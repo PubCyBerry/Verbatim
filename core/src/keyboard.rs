@@ -1275,6 +1275,14 @@ impl Typing {
         self.withholds() && !self.restless
     }
 
+    /// 앱이 답하지 않아, 빼려던 글자 `text`가 확정한 글의 뒤에 그대로 남았다. 이미 보이는 것으로 알아야 [`Self::go_on`]에서 다시 넣지 않는다.
+    pub fn stays_shown(&mut self, text: &str) {
+        if self.withholds() && self.composed.is_empty() {
+            text.clone_into(&mut self.composed);
+            self.loose = true;
+        }
+    }
+
     /// 여기부터 새 글로 본다. 앞에 넣은 글은 더 되돌리거나 정리하지 않는다.
     fn begin(&mut self) {
         if let Some(fresh) = self.sealed.take() {

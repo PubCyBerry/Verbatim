@@ -432,6 +432,9 @@ impl Pen {
         }
         if typing.composed().is_empty() {
             self.seen = None;
+            if !self.plain.is_empty() {
+                typing.stays_shown(&self.plain);
+            }
             self.plain.clear();
         } else if composes {
             self.look(line, typing.composed())?;
@@ -530,6 +533,9 @@ impl Pen {
                 }
                 if let Some((behind, committed)) = left {
                     typing.left_behind(behind, &committed);
+                }
+                if !there.is_empty() {
+                    typing.stays_shown(there);
                 }
                 put
             }
