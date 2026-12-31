@@ -1,6 +1,6 @@
 //! 설정의 "자판 및 입력 옵션". 음성 키보드에서 손으로 치는 것에 관한 설정이다.
 
-use verbatim_core::{ipc::Command, screenshot, settings::Change};
+use verbatim_core::{ipc::Command, keys::Hangul, screenshot, settings::Change};
 
 use crate::{
     data::Data,
@@ -17,6 +17,9 @@ const CAPITALS: u64 = 4;
 const DOUBLE_SPACE: u64 = 5;
 const SCREENSHOTS: u64 = 6;
 const LEARNED: u64 = 7;
+const SPLIT_TALL: u64 = 8;
+const SPLIT_WIDE: u64 = 9;
+const CHEONJIIN_LEFT: u64 = 10;
 
 #[derive(Default)]
 pub struct Typing {
@@ -29,13 +32,32 @@ impl Page for Typing {
         let mut stack = Stack::new(room);
         stack.back("자판 및 입력 옵션", room);
 
-        let rows = vec![
+        let mut rows = vec![
             Row::new(HANGUL, "한글 자판").value(settings.hangul.label()).opens(Act::Show(Window::Hangul)),
             Row::new(NUMBER_ROW, "숫자 줄")
                 .detail("쿼티의 맨 위에 숫자를 둡니다. 천지인은 글자를 길게 눌러 적습니다")
                 .switch(settings.number_row),
             Row::new(EMOJIS, "이모지 버튼").detail("키보드의 위쪽 줄에 둡니다").switch(settings.emojis),
         ];
+        if room.large() {
+            rows.push(
+                Row::new(SPLIT_TALL, "세로에서 자판 나누기")
+                    .detail("자판을 둘로 나눠 화면의 양쪽 끝에 둡니다")
+                    .switch(settings.split_tall),
+            );
+            rows.push(
+                Row::new(SPLIT_WIDE, "가로에서 자판 나누기")
+                    .detail("자판을 둘로 나눠 화면의 양쪽 끝에 둡니다")
+                    .switch(settings.split_wide),
+            );
+            if settings.hangul == Hangul::Cheonjiin && (settings.split_tall || settings.split_wide) {
+                rows.push(
+                    Row::new(CHEONJIIN_LEFT, "나눈 천지인을 왼쪽에 두기")
+                        .detail("다른 쪽에는 숫자와 자주 쓰는 부호를 둡니다")
+                        .switch(settings.cheonjiin_left),
+                );
+            }
+        }
         stack.group("자판", rows, living, room);
 
         let mut rows = vec![
@@ -60,6 +82,9 @@ impl Page for Typing {
         let settings = &data.state.settings;
         let (on, change): (bool, fn(bool) -> Change) = match number {
             NUMBER_ROW => (settings.number_row, Change::NumberRow),
+            SPLIT_TALL => (settings.split_tall, Change::SplitTall),
+            SPLIT_WIDE => (settings.split_wide, Change::SplitWide),
+            CHEONJIIN_LEFT => (settings.cheonjiin_left, Change::CheonjiinLeft),
             EMOJIS => (settings.emojis, Change::Emojis),
             CAPITALS => (settings.capitals, Change::Capitals),
             DOUBLE_SPACE => (settings.double_space, Change::DoubleSpace),

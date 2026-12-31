@@ -546,6 +546,7 @@ impl Keyboard {
         // 상태는 입력란이 열린 뒤에 온다. 그때 줄의 수가 바뀌면 앱의 화면이 움직인다.
         let settings = controller().view.settings();
         scene.set_number_row(settings.number_row);
+        scene.set_split([settings.split_tall, settings.split_wide], settings.side());
         scene.set_emojis(settings.emojis);
         scene.set_helps(settings.capitals, settings.double_space, uptime());
         scene.set_gestures(settings.gestures, uptime());
@@ -2610,6 +2611,7 @@ impl Keyboard {
 
     fn on_state(&mut self, env: &mut JNIEnv, state: &State) -> JniResult<()> {
         self.scene.set_number_row(state.settings.number_row);
+        self.scene.set_split([state.settings.split_tall, state.settings.split_wide], state.settings.side());
         self.scene.set_emojis(state.settings.emojis);
         self.scene.set_helps(state.settings.capitals, state.settings.double_space, uptime());
         self.scene.set_gestures(state.settings.gestures, uptime());

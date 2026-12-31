@@ -10,7 +10,7 @@ use serde::{
 use crate::{
     catalog::{self, Model},
     ending::Ending,
-    keys::{Gestures, Hangul},
+    keys::{Gestures, Hangul, Side},
     record::Keep,
     refine::Rules,
     vad::VadConfig,
@@ -62,6 +62,12 @@ pub struct Settings {
     pub ending: Ending,
     /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
     pub number_row: bool,
+    /// 넓은 화면을 세로로 들었을 때 음성 키보드의 자판을 둘로 나눌지 여부.
+    pub split_tall: bool,
+    /// 넓은 화면을 가로로 들었을 때 음성 키보드의 자판을 둘로 나눌지 여부.
+    pub split_wide: bool,
+    /// 나눈 자판에서 천지인을 왼쪽에 둘지 여부. 다른 쪽에는 숫자를 둔다.
+    pub cheonjiin_left: bool,
     /// 음성 키보드의 위쪽 줄에 이모지 버튼을 둘지 여부.
     pub emojis: bool,
     /// 영문 자판에서 문장의 첫 글자를 저절로 대문자로 적을지 여부.
@@ -103,6 +109,9 @@ impl Default for Settings {
             tape: true,
             ending: Ending::default(),
             number_row: true,
+            split_tall: false,
+            split_wide: false,
+            cheonjiin_left: false,
             emojis: false,
             capitals: false,
             double_space: false,
@@ -135,6 +144,9 @@ pub enum Change {
     Tape(bool),
     Ending(Ending),
     NumberRow(bool),
+    SplitTall(bool),
+    SplitWide(bool),
+    CheonjiinLeft(bool),
     Emojis(bool),
     Capitals(bool),
     DoubleSpace(bool),
@@ -165,6 +177,9 @@ impl Settings {
             Change::Tape(v) => self.tape = v,
             Change::Ending(v) => self.ending = v,
             Change::NumberRow(v) => self.number_row = v,
+            Change::SplitTall(v) => self.split_tall = v,
+            Change::SplitWide(v) => self.split_wide = v,
+            Change::CheonjiinLeft(v) => self.cheonjiin_left = v,
             Change::Emojis(v) => self.emojis = v,
             Change::Capitals(v) => self.capitals = v,
             Change::DoubleSpace(v) => self.double_space = v,
@@ -199,6 +214,11 @@ impl Settings {
         self.version = VERSION;
         self.gestures = self.gestures.fitted();
         self
+    }
+
+    /// 나눈 자판에서 천지인을 두는 쪽.
+    pub fn side(&self) -> Side {
+        if self.cheonjiin_left { Side::Left } else { Side::Right }
     }
 
     /// 스레드 수를 코어 수에 맞춘다. 정하지 않았으면 코어 두 개를 오디오 입력과 화면 몫으로 남긴 값을 쓴다.
@@ -257,6 +277,9 @@ impl Settings {
             tape: d.tape,
             ending: d.ending,
             number_row: d.number_row,
+            split_tall: d.split_tall,
+            split_wide: d.split_wide,
+            cheonjiin_left: d.cheonjiin_left,
             emojis: d.emojis,
             capitals: d.capitals,
             double_space: d.double_space,
@@ -410,6 +433,9 @@ mod tests {
             tape: true,
             ending: Ending::TwoMinutes,
             number_row: true,
+            split_tall: false,
+            split_wide: false,
+            cheonjiin_left: false,
             emojis: false,
             capitals: false,
             double_space: false,

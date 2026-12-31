@@ -631,6 +631,18 @@ fn large_screens_keep_the_words_in_a_column() {
     }
 }
 
+/// 자판을 나누는 설정은 나눌 수 있는 화면에만 나온다.
+#[test]
+fn only_large_screens_offer_to_split_the_keyboard() {
+    for size in SIZES {
+        let mut phone = Phone::new(Case::Usual, 1.0, size);
+        open(&mut phone, "typing");
+        let count = phone.inks().0.iter().filter(|ink| ink.text.ends_with("에서 자판 나누기")).count();
+        let expected = if size.width.min(size.height) < 600.0 { 0 } else { 2 };
+        assert_eq!(count, expected, "{}", size.name);
+    }
+}
+
 /// 상황마다 달라지는 줄이 실제로 나와야 위의 시험이 그 줄을 본 것이다.
 #[test]
 fn the_home_page_asks_for_the_missing_speaker_model() {

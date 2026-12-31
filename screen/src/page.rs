@@ -272,12 +272,17 @@ impl Room<'_> {
         (dp * self.density).round()
     }
 
+    /// 태블릿처럼 큰 화면인지 여부.
+    pub fn large(&self) -> bool {
+        self.width.min(self.height) >= self.dp(LARGE)
+    }
+
     /// 페이지의 내용이 놓이는 왼쪽 끝과 폭. 태블릿처럼 큰 화면에서는 읽기 좋은 폭으로 줄여 가운데에 둔다.
     pub fn column(&mut self) -> (f32, f32) {
         let (left, margin) = (self.insets[3], self.dp(MARGIN));
         let whole = self.width - left - self.insets[1] - margin * 2.0;
         // 전화기를 가로로 들었을 때는 줄이지 않는다. 높이가 낮아 한 줄이라도 더 보이는 편이 낫다.
-        if self.width.min(self.height) < self.dp(LARGE) {
+        if !self.large() {
             return (left + margin, whole);
         }
         let width = whole.min((self.metrics(PROSE).em * MEASURE).round());

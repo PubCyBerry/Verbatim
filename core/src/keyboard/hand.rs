@@ -5,11 +5,7 @@
 
 use std::collections::VecDeque;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    Left,
-    Right,
-}
+use crate::keys::Side;
 
 /// 판단에 쓰는 최근의 횟수.
 const RECENT: usize = 8;

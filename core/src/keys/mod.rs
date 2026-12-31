@@ -27,7 +27,7 @@ pub use action::{Action, Text};
 pub use cheonjiin::group;
 pub use editor::{Caps, Editor, Kind};
 pub use gesture::{Gestures, Grip, Pace, Switch};
-pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, shifted};
+pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, Side, Split, shifted};
 pub use memory::{Memory, Shared};
 
 use crate::dictionary::Entry;
@@ -42,6 +42,8 @@ const ROLL: u64 = 300;
 /// 마이크 키를 이보다 오래 누르고 있으면 누르는 동안만 받아쓰는 것으로 본다.
 const TALK: u64 = 400;
 
+/// 커서를 옮기는 키를 누르고 있을 때 되풀이하는 간격(ms).
+const MOVE: u64 = 50;
 /// 지우기를 되풀이할 때 한 번마다 줄이는 간격(ms). 나머지는 [`Pace::repeat`]에 있다.
 const REPEAT_FASTER: u64 = 3;
 /// 글자를 이만큼 지운 뒤에는 낱말 단위로 지운다.
@@ -184,6 +186,11 @@ enum Press {
         used: bool,
         slid: bool,
     },
+    /// 커서를 옮기는 키를 누르고 있다. `next`에 한 번 더 옮긴다.
+    Move {
+        right: bool,
+        next: u64,
+    },
     Erase {
         count: u32,
         next: u64,
@@ -218,6 +225,8 @@ pub struct Keys {
     number_row: bool,
     /// 한글을 천지인으로 적는지 여부.
     cheonjiin: bool,
+    /// 판을 둘로 나누는 방법. 나누지 않으면 `None`이다.
+    split: Option<Split>,
     gestures: Gestures,
     /// 영문의 문장 첫 글자에서 shift를 저절로 켤지 여부.
     capitals: bool,
@@ -255,6 +264,7 @@ impl Keys {
             editor: Editor::default(),
             number_row: false,
             cheonjiin: false,
+            split: None,
             gestures: Gestures::default(),
             capitals: false,
             double_space: false,
@@ -288,6 +298,14 @@ impl Keys {
     pub fn set_number_row(&mut self, shown: bool) {
         if self.number_row != shown {
             self.number_row = shown;
+            self.set_layer(self.board.layer);
+        }
+    }
+
+    /// 판을 둘로 나눌지 정한다. 화면의 크기가 바뀔 때마다 부른다.
+    pub fn set_split(&mut self, split: Option<Split>) {
+        if self.split != split {
+            self.split = split;
             self.set_layer(self.board.layer);
         }
     }
@@ -367,6 +385,11 @@ impl Keys {
             Code::Delete => {
                 self.erase(false);
                 Press::Erase { count: 1, next: now + self.gestures.erase.repeat().after }
+            }
+            Code::Left | Code::Right => {
+                let right = key.code == Code::Right;
+                self.step(right);
+                Press::Move { right, next: now + self.gestures.erase.repeat().after }
             }
             Code::Voice => {
                 self.end_word();
@@ -562,7 +585,7 @@ impl Keys {
     pub fn wake(&self) -> Option<u64> {
         let due = |touch: &Touch| match touch.state {
             Press::Tap { hold } => hold,
-            Press::Erase { next, .. } => Some(next),
+            Press::Erase { next, .. } | Press::Move { next, .. } => Some(next),
             _ => None,
         };
         self.touches.iter().filter_map(due).min()
@@ -611,10 +634,22 @@ impl Keys {
                     // 늦게 불렸어도 밀린 만큼 한꺼번에 지우지 않는다.
                     Press::Erase { count: count + 1, next: now + if words { repeat.word } else { faster } }
                 }
+                Press::Move { right, next } if next <= now => {
+                    self.step(right);
+                    Press::Move { right, next: now + MOVE }
+                }
                 state => state,
             };
         }
         &self.sheet.out
+    }
+
+    /// 커서를 글자 하나만큼 옮긴다.
+    fn step(&mut self, right: bool) {
+        self.start_steering();
+        self.sheet.out.push(Action::Cursor(if right { 1 } else { -1 }));
+        self.sheet.lose();
+        self.fresh = false;
     }
 
     /// 커서가 옮겨졌다. 이 키보드가 옮긴 것이 아니면 `true`이고, 화면은 이어서 [`Self::sync`]를 부른다.
@@ -827,10 +862,14 @@ impl Keys {
             self.shift = Shift::Off;
         }
         let numbers = self.number_row || self.editor.kind == Kind::Password;
+        let kind = self.editor.kind;
         self.board = if self.cheonjiin && layer == Layer::Letters(Language::Hangul) {
-            Board::cheonjiin(self.editor.kind)
+            self.split.map_or_else(|| Board::cheonjiin(kind), |split| Board::split_cheonjiin(kind, split))
         } else {
-            let board = Board::new(layer, self.editor.kind, numbers);
+            let board = match self.split {
+                Some(split) => Board::split(layer, kind, numbers, split),
+                None => Board::new(layer, kind, numbers),
+            };
             let symbols = matches!(layer, Layer::Symbols | Layer::More);
             if symbols && self.language == Language::Latin { board.with_dollar() } else { board }
         };
