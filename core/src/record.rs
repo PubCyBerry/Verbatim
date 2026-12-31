@@ -8,6 +8,7 @@ use crate::{
     import::Origin,
     moves::{HAND, Move},
     prose,
+    say::{common, terms},
     speaker::{Cast, SpeakerTurn, renumber},
     state::{Segment, SegmentState},
     trim::Rest,
@@ -149,9 +150,9 @@ fn total(segments: &[Segment], value: fn(&Segment) -> u64) -> u64 {
 pub fn speaker_name(names: &[(i32, String)], speaker: i32) -> String {
     let given = names.iter().find(|(number, _)| *number == speaker).map(|(_, name)| name.clone());
     given.unwrap_or_else(|| match speaker - HAND {
-        1 => "새 화자".to_owned(),
-        number if number > 1 => format!("새 화자 {number}"),
-        _ => format!("화자 {speaker}"),
+        1 => terms::new_speaker().to_owned(),
+        number if number > 1 => common::new_speaker(number),
+        _ => common::speaker(speaker),
     })
 }
 
@@ -192,8 +193,8 @@ pub enum Keep {
 /// "녹음도 저장" 아래에 적는 글. `keep`은 지금의 두는 기간이다.
 pub fn describe_tape(keep: Keep) -> &'static str {
     match keep {
-        Keep::Never => "기록을 남기지 않으면 녹음도 남지 않습니다",
-        _ => "앱에서 말한 소리를 저장합니다. 다른 사람의 목소리도 이 기기에 남습니다",
+        Keep::Never => common::tape_not_kept(),
+        _ => common::tape_kept(),
     }
 }
 
@@ -202,11 +203,11 @@ impl Keep {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Forever => "계속",
-            Self::Month => "30일",
-            Self::Week => "7일",
-            Self::Day => "24시간",
-            Self::Never => "남기지 않음",
+            Self::Forever => common::keep_forever(),
+            Self::Month => common::keep_month(),
+            Self::Week => common::keep_week(),
+            Self::Day => common::keep_day(),
+            Self::Never => common::keep_never(),
         }
     }
 
@@ -229,21 +230,21 @@ impl Keep {
             records.iter().filter(|record| self.expired(record.spoken_at, now)).count()
         });
         let words = self == Self::Never && learned;
-        let what = match (self, count, words) {
+        let text = match (self, count, words) {
             (_, 0, false) => return None,
-            (_, 0, true) => "키보드가 제안하려고 배운 낱말을 모두".to_owned(),
-            (Self::Never, _, true) => "지금까지의 기록과 녹음, 배운 낱말을 모두".to_owned(),
-            (Self::Never, _, false) => "지금까지의 기록과 녹음을 모두".to_owned(),
-            _ => format!("{}이 지난 기록과 녹음을", self.label()),
+            (_, 0, true) => common::delete_learned().to_owned(),
+            (Self::Never, _, true) => common::delete_all_and_learned().to_owned(),
+            (Self::Never, _, false) => common::delete_all().to_owned(),
+            _ => common::delete_older(self.label()),
         };
         let title = if count == 0 {
-            "배운 낱말을 지울까요?".to_owned()
+            common::delete_learned_title().to_owned()
         } else if records.is_none() {
-            "지난 기록을 지울까요?".to_owned()
+            common::delete_older_title().to_owned()
         } else {
-            format!("기록 {count}개를 지울까요?")
+            common::delete_records_title(count)
         };
-        Some((title, format!("{what} 지웁니다. 되돌릴 수 없습니다.")))
+        Some((title, text))
     }
 }
 

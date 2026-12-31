@@ -5,7 +5,7 @@ use verbatim_core::{
     haptic::Haptic,
     ipc::{Command, Event},
     paint::Rect,
-    screenshot::ASK_FOR_IMAGES,
+    say::common,
     settings::Change,
 };
 
@@ -71,7 +71,7 @@ impl Confirm {
             }
             Window::AllowImages => (
                 "스크린샷을 클립보드에 넣을까요?".to_owned(),
-                ASK_FOR_IMAGES.to_owned(),
+                common::ask_for_images().to_owned(),
                 "허용하기",
                 Command::AllowImages,
             ),

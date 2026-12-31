@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
+use crate::say::common;
+
 /// "계속"을 누르면 같은 까닭으로 이만큼 묻지 않는다.
 pub const HUSHED: u64 = 10 * MINUTE;
 
@@ -47,10 +49,10 @@ impl Ending {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::TwoMinutes => "2분",
-            Self::FiveMinutes => "5분",
-            Self::TenMinutes => "10분",
-            Self::Never => "하지 않음",
+            Self::TwoMinutes => common::ends_after_two(),
+            Self::FiveMinutes => common::ends_after_five(),
+            Self::TenMinutes => common::ends_after_ten(),
+            Self::Never => common::ends_never(),
         }
     }
 
@@ -74,8 +76,8 @@ pub struct Question {
 
 /// 멈출 때를 알리는 글. 예: "오후 3:24에 멈춥니다"
 pub fn stops_note(hour: u32, minute: u32) -> String {
-    let (half, hour) = (if hour < 12 { "오전" } else { "오후" }, (hour + 11) % 12 + 1);
-    format!("{half} {hour}:{minute:02}에 멈춥니다")
+    let said = if hour < 12 { common::stops_in_the_morning } else { common::stops_in_the_afternoon };
+    said((hour + 11) % 12 + 1, minute)
 }
 
 /// 묻는 까닭.
@@ -99,8 +101,8 @@ impl Reason {
     /// 멈춘 뒤에 알리는 글.
     pub fn stopped(self) -> &'static str {
         match self {
-            Self::Quiet => "말이 없어 녹음을 멈췄습니다",
-            Self::Walking => "이동 중이라 녹음을 멈췄습니다",
+            Self::Quiet => common::stopped_quiet(),
+            Self::Walking => common::stopped_walking(),
         }
     }
 }

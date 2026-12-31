@@ -252,6 +252,38 @@ mod tests {
         assert_eq!([josa("Hexagon", "을"), josa("Hexagon", "으로")], ["을(를)", "(으)로"]);
     }
 
+    /// 한 언어에서만 빠뜨린 인자는 컴파일러가 찾지 못한다. 넣은 값이 네 언어에 모두 나와야 한다.
+    #[test]
+    fn every_value_is_written_in_every_language() {
+        type Said = (&'static [&'static str], fn() -> String);
+        let all: [Said; 17] = [
+            (&["1.5"], || common::decimal_seconds(1.5)),
+            (&["7"], || common::seconds(7)),
+            (&["7"], || common::minutes(7)),
+            (&["7", "38"], || common::minutes_seconds(7, 38)),
+            (&["7"], || common::hours(7)),
+            (&["7", "38"], || common::hours_minutes(7, 38)),
+            (&["12 MB"], || common::each_second("12 MB")),
+            (&["7"], || common::speaker(7)),
+            (&["7"], || common::new_speaker(7)),
+            (&["1"], || common::delete_records_title(1)),
+            (&["7"], || common::delete_records_title(7)),
+            (&["7 days"], || common::delete_older("7 days")),
+            (&["7:05"], || common::stops_in_the_morning(7, 5)),
+            (&["7:05"], || common::stops_in_the_afternoon(7, 5)),
+            (&["38"], || common::transcribing_file(38)),
+            (&["1"], || fixing::tidying_undone_but(1)),
+            (&["7"], || fixing::tidying_undone_but(7)),
+        ];
+        for (values, say) in all {
+            for locale in Locale::ALL {
+                let said = within(locale, say);
+                assert!(values.iter().all(|value| said.contains(value)), "{locale:?}: {said}");
+                assert!(locale == Locale::Korean || !hangul(&said), "{locale:?}: {said}");
+            }
+        }
+    }
+
     fn hangul(text: &str) -> bool {
         text.chars().any(|letter| matches!(letter, '가'..='힣' | 'ㄱ'..='ㅣ'))
     }

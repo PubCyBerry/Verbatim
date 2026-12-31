@@ -3,6 +3,7 @@
 use crate::{
     ending::Question,
     import::Importing,
+    say::{common, terms},
     state::{State, Transfer, Unheard, Wait},
 };
 
@@ -50,11 +51,11 @@ impl Work {
     /// 알림의 제목.
     pub fn title(self) -> String {
         match self {
-            Self { asks_end: Some(_), .. } => "녹음을 끝낼까요?".to_owned(),
+            Self { asks_end: Some(_), .. } => common::ask_to_stop().to_owned(),
             Self { unheard: Some(why), .. } => why.text().to_owned(),
-            Self { listening: true, .. } => "듣는 중".to_owned(),
-            Self { transcribing: true, .. } => "전사 중".to_owned(),
-            Self { file: Some(percent), .. } => format!("파일 받아쓰는 중 {percent}%"),
+            Self { listening: true, .. } => terms::listening().to_owned(),
+            Self { transcribing: true, .. } => common::transcribing().to_owned(),
+            Self { file: Some(percent), .. } => common::transcribing_file(percent),
             _ => self.progress().unwrap_or_default(),
         }
     }
@@ -65,7 +66,7 @@ impl Work {
     }
 
     fn progress(self) -> Option<String> {
-        let doing = self.waiting.map_or("모델 받는 중", Wait::text);
+        let doing = self.waiting.map_or_else(common::downloading_model, Wait::text);
         self.receiving.map(|percent| format!("{doing} {percent}%"))
     }
 }
