@@ -2900,6 +2900,54 @@ fn a_letter_typed_after_a_call_is_not_kept_out_of_a_silent_app() {
     }
 }
 
+/// 부르는 말의 뒤에 글자를 치고 앱이 늦게 답한다. 앱마다, 늦는 때와 그다음에 하는 일마다 친 글자가 한 번씩만 있어야 한다.
+#[test]
+fn a_letter_typed_after_a_call_is_typed_once() {
+    let mut wrong = Vec::new();
+    for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
+        for silent in [0, 50, 100, 250, 400, 1000, 3000] {
+            for (tidies, first) in [(true, true), (true, false), (false, true), (false, false)] {
+                for (hand, next) in [Hand::Commit, Hand::Compose]
+                    .into_iter()
+                    .flat_map(|hand| ["기다림", "말", "글자", "돌림"].map(|next| (hand, next)))
+                {
+                    let mut calls = Calls::new(app, FIELD, tidies, ("앞말.", ""), "가나은행 123-45");
+                    calls.hear(0, SegmentState::Listening, NAME);
+                    let late = calls.keyboard.input.now + silent;
+                    if first {
+                        calls.keyboard.input.silent = late;
+                    }
+                    calls.keyboard.hand("퓀", hand);
+                    calls.keyboard.input.silent = late;
+                    calls.hear(0, SegmentState::Done, "우리 집 주소.");
+                    match next {
+                        "말" => calls.say(1, "둘이에요."),
+                        "글자" => calls.keyboard.hand("퓁", Hand::Commit),
+                        "돌림" => {
+                            calls.keyboard.close(false);
+                            calls.keyboard.turn();
+                        }
+                        _ => {}
+                    }
+                    calls.keyboard.tidy();
+                    for _ in 0..12 {
+                        calls.keyboard.wait(500);
+                        calls.keyboard.tidy();
+                    }
+                    let text = calls.text();
+                    // 조합하던 글자는 다음 글자로 바뀐다. 입력란을 다시 열면 조합이 끝나 그대로 남는다.
+                    let replaced = hand == Hand::Compose && next == "글자";
+                    let times = text.matches('퓀').count();
+                    if times > 1 || times == 0 && !replaced {
+                        wrong.push(format!("{app:?} {silent} {tidies} {first} {hand:?} {next}: {text:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}
+
 #[test]
 fn speech_around_a_called_text_is_tidied_without_it() {
     for app in [App::Plain, App::Restless, App::Paragraphs] {
