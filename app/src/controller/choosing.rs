@@ -32,6 +32,9 @@ const PICKS: bool = false;
 /// 고르게 한 때부터 답할 때까지 쓰는 가장 긴 시간. 이미 넣은 글이 뒤늦게 바뀌지 않게 한다.
 const WITHIN: Duration = Duration::from_secs(1);
 
+/// 그 가운데 헷갈린 낱말을 다 찾기를 기다리는 가장 긴 시간. 지나면 찾은 것에서만 고른다.
+const FINDING: Duration = Duration::from_millis(400);
+
 /// 그만두라고 했는지 확인하는 간격.
 const GLANCE: Duration = Duration::from_millis(20);
 
@@ -220,7 +223,7 @@ impl Controller {
             self.writer.doubted.take(&|| true);
             return None;
         };
-        let heard = self.writer.doubted.take(&stopped);
+        let heard = self.writer.doubted.take(&|| stopped() || since.elapsed() >= FINDING);
         let found_ms = since.elapsed().as_millis();
         let start = choose::tail(said);
         let (front, said) = said.split_at(start);
