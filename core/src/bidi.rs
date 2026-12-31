@@ -71,7 +71,17 @@ fn class(letter: char) -> Class {
         | '\u{fb1e}'
         | '\u{fe00}'..='\u{fe0f}' => Mark,
         '\u{660}'..='\u{669}' | '\u{66b}'..='\u{66c}' | '\u{600}'..='\u{605}' | '\u{6dd}' => AN,
-        '0'..='9' | '\u{6f0}'..='\u{6f9}' => EN,
+        '0'..='9'
+        | '\u{b2}'..='\u{b3}'
+        | '\u{b9}'
+        | '\u{6f0}'..='\u{6f9}'
+        | '\u{2070}'
+        | '\u{2074}'..='\u{2079}'
+        | '\u{2080}'..='\u{2089}'
+        | '\u{2488}'..='\u{249b}'
+        | '\u{ff10}'..='\u{ff19}'
+        | '\u{1d7ce}'..='\u{1d7ff}'
+        | '\u{1f100}'..='\u{1f10a}' => EN,
         '+' | '-' | '\u{2212}' => ES,
         ',' | '.' | '/' | ':' | '\u{a0}' | '\u{60c}' => CS,
         '#' | '$' | '%' | '\u{a2}'..='\u{a5}' | '°' | '±' | '\u{66a}' | '‰' | '\u{20a0}'..='\u{20cf}' => ET,
@@ -79,6 +89,18 @@ fn class(letter: char) -> Class {
         '\u{590}'..='\u{5ff}' | '\u{7c0}'..='\u{85f}' | '\u{200f}' | '\u{fb1d}'..='\u{fb4f}' => R,
         '\u{600}'..='\u{8ff}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefe}' => AL,
         '\u{200e}' => L,
+        // 원 안의 수와 분수. 수를 나타내지만 글자로도 숫자로도 보지 않는다.
+        '\u{bc}'..='\u{be}'
+        | '\u{c78}'..='\u{c7e}'
+        | '\u{17f0}'..='\u{17f9}'
+        | '\u{2150}'..='\u{215f}'
+        | '\u{2189}'
+        | '\u{2460}'..='\u{2487}'
+        | '\u{24ea}'..='\u{24ff}'
+        | '\u{2776}'..='\u{2793}'
+        | '\u{3251}'..='\u{325f}'
+        | '\u{32b1}'..='\u{32bf}'
+        | '\u{1f10b}'..='\u{1f10c}' => ON,
         letter if letter.is_alphanumeric() => L,
         _ => ON,
     }
@@ -300,6 +322,22 @@ mod tests {
         ] {
             assert_eq!(placed(text), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn signs_that_stand_for_numbers_do_not_set_the_direction() {
+        for sign in "①⑳⓪❶➓㉑㊿½¼¾⅓↉¹²³⁰⁹₀₉⒈５".chars() {
+            let units: Vec<u16> = format!("{sign} مرحبا").encode_utf16().collect();
+            assert_eq!(Levels::new(&units).unwrap().base(0), 1, "{sign}");
+        }
+        // 로마 숫자와, 괄호나 원 안의 한자는 글자다.
+        for sign in "Ⅳ㈠㊀".chars() {
+            let units: Vec<u16> = format!("{sign} مرحبا").encode_utf16().collect();
+            assert_eq!(Levels::new(&units).unwrap().base(0), 0, "{sign}");
+        }
+        assert_eq!(placed("① مرحبا بكم"), ["<① مرحبا بكم"]);
+        assert_eq!(placed("½ كوب"), ["<½ كوب"]);
+        assert_eq!(placed("م² واحد"), ["< واحد", "²", "<م"]);
     }
 
     #[test]
