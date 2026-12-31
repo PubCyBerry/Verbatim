@@ -1,7 +1,7 @@
 //! Cohere Transcribe 2. Nano(456M)와 2B가 같은 코드를 쓴다.
 
 mod align;
-mod chunk;
+pub(crate) mod chunk;
 mod config;
 mod decoding;
 mod encoder;

@@ -11,7 +11,7 @@ const SEARCH: usize = 5 * SAMPLE_RATE;
 const WINDOW: usize = SAMPLE_RATE / 10;
 
 /// 음성을 나눌 범위. 30초까지는 나누지 않는다.
-pub fn split(pcm: &[f32]) -> Vec<Range<usize>> {
+pub(crate) fn split(pcm: &[f32]) -> Vec<Range<usize>> {
     if pcm.len() <= MAX - SEARCH {
         return std::iter::once(0..pcm.len()).collect();
     }
