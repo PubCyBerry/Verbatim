@@ -776,6 +776,15 @@ fn whether_to_end_is_asked_once_and_answered() {
         tell(&mut rig, asks(question));
         assert_ne!(rig.screen.title(), title);
     }
+    // 묻는 동안 전화가 오면 멈출 때가 밀린다.
+    let mut rig = Rig::new(Window::Keep, asks(None), SHAPE, 1.0);
+    rig.screen.back(rig.now);
+    tell(&mut rig, asks(question));
+    let later = FakeCalendar.local(at + 5 * 60_000);
+    let put_off = stops_note(later.hour, later.minute);
+    assert!(put_off != note && !rig.names().iter().any(|name| name.contains(&put_off)));
+    tell(&mut rig, asks(Some(Question { stops_at: at + 5 * 60_000 })));
+    assert!(rig.names().iter().any(|name| name.contains(&put_off)) && rig.screen.title() == title);
     // 알림에서 답하면 닫히고, 다른 창을 가로막지 않는다.
     let mut rig = Rig::new(Window::Keep, asks(None), SHAPE, 1.0);
     tell(&mut rig, asks(question));

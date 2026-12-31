@@ -94,7 +94,11 @@ impl Confirm {
 }
 
 impl Page for Confirm {
-    fn lay(&mut self, _: &Data, room: &mut Room) -> Plan {
+    fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
+        // 묻는 동안 전화가 오면 멈출 때가 밀린다. 답해서 닫히는 동안에는 적혀 있던 때를 그대로 둔다.
+        if let Some(note) = data.stops_note().filter(|_| self.command == Command::Stop) {
+            self.text = note;
+        }
         let width = room.dp(WIDEST).min(room.width - room.dp(LEFT_OVER) * 2.0);
         let (pad, gap) = (room.dp(PAD), room.dp(S2));
         let inner = width - pad * 2.0;
