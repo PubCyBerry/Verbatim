@@ -39,6 +39,7 @@ use verbatim_win::{
     input::{self, Break},
     mic,
     process::{self, Only},
+    startup,
     tone::{self, Tone},
     tray::{self, Row},
     watch::{Keys, Seen, Watch},
@@ -99,6 +100,10 @@ pub fn run(sample: Option<Sample>) {
     // 글을 적는 스레드만 끝나면 마이크가 켜진 채 단축키도 듣지 않는다. 앱이 끝나면 모두 풀린다.
     panics::end_the_app();
     let controller = controller();
+    // 폴더를 옮긴 뒤 켜면 다음 로그인에도 켜지게 고친다. 켜 두지 않았으면 아무 일도 하지 않는다.
+    if let Err(e) = startup::follow() {
+        error!("Verbatim", "the path to start at login cannot be updated: {e}");
+    }
     choose_installed(controller);
     let keys = Keys::usual();
     let (tell, told) = mpsc::channel();
@@ -119,7 +124,8 @@ pub fn run(sample: Option<Sample>) {
     })));
     if get_model(controller).is_some() {
         tray::tell("작업 표시줄의 아이콘을 눌러 음성 모델을 받으면 말로 글을 적을 수 있습니다");
-    } else {
+    } else if !startup::is_on() {
+        // 로그인할 때마다 켜지면 매번 알리지 않는다.
         tray::tell(&format!("{} 키를 누르고 말하면 쓰던 칸에 글이 적힙니다", keys.name()));
     }
     let last = Arc::new(Mutex::new(String::new()));
@@ -173,6 +179,7 @@ pub fn run(sample: Option<Sample>) {
             None,
             Some(Row { checked: sounds, ..Row::new("시작과 끝의 소리", Choice::Sounds) }),
             Some(Row { checked: ghost, ..Row::new("커서 뒤에 회색 글", Choice::Ghost) }),
+            Some(Row { checked: startup::is_on(), ..Row::new("로그인할 때 켜기", Choice::Startup) }),
             None,
             row("끝내기", true, Choice::Quit),
         ];
@@ -200,6 +207,12 @@ pub fn run(sample: Option<Sample>) {
                 let mut taste = taste.lock().unwrap();
                 taste.ghost = !taste.ghost;
                 taste.save();
+            }
+            Choice::Startup => {
+                if let Err(e) = startup::set(!startup::is_on()) {
+                    error!("Verbatim", "starting at login cannot be changed: {e}");
+                    tray::tell("로그인할 때 켜기를 바꾸지 못했습니다");
+                }
             }
             Choice::Quit => return false,
         }
@@ -229,6 +242,8 @@ enum Choice {
     Finish,
     Sounds,
     Ghost,
+    /// 로그인할 때 켤지 바꾼다.
+    Startup,
     Quit,
 }
 
