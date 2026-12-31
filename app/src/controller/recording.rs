@@ -408,6 +408,10 @@ impl Controller {
         }
         // 견주느라 닫은 모델은 멈춘 뒤에 다시 열린다. 그동안 한 말은 모아 둔다.
         self.stop_comparing();
+        if take.source == Source::Keyboard {
+            self.stop_rehearing();
+            self.echo.lock().unwrap().start();
+        }
         let first = self.next_segment.load(Ordering::Relaxed);
         self.plain_before.fetch_min(first, Ordering::SeqCst);
         self.with_worker(|worker| worker.rewrite_from(first));
@@ -701,6 +705,9 @@ impl Controller {
         let refined = self.refine(&said, &words, &owner);
         if owner.source == Source::Keyboard {
             self.hear_tongue(&refined.text, owner.language.as_deref());
+            if !self.field.lock().unwrap().secret {
+                self.echo.lock().unwrap().push(id, &pcm);
+            }
         }
         // 간투어만 말한 구간은 다듬으면 글이 남지 않는다.
         let (state, note) = if failure.is_some() {

@@ -492,6 +492,8 @@ pub struct Scene {
     held_back: Option<u64>,
     /// 말한 글을 정리하고 있음을 보여 주기 시작할 시각과, 보이는 정도.
     arranging: Option<u64>,
+    /// 정리하는 것이 아니라 바꾼 언어로 다시 받아쓰는 중인지 여부. 표시가 사라지는 동안에도 글이 바뀌지 않게 끝나도 그대로 둔다.
+    pub(super) rehears: bool,
     pub(super) arranged: Moving,
     /// 입력란을 열거나 말한 뒤로 글을 쳤는지 여부.
     typing: bool,
@@ -671,6 +673,7 @@ impl Scene {
             sending: false,
             held_back: None,
             arranging: None,
+            rehears: false,
             typing: false,
             refused: None,
             dimmed: Moving::rest(0.0),
@@ -2294,6 +2297,7 @@ impl Scene {
     /// 누르는 자리는 바뀌지 않고 화면 낭독기도 읽지 않는다. 다시 듣기 시작하거나 다른 입력란이 열리면 저절로 사라진다.
     pub fn set_arranging(&mut self, arranging: bool, now: u64) {
         if arranging {
+            self.rehears = false;
             // 이미 기다리고 있거나 보이고 있으면 그대로 둔다.
             if self.arranged.target() == 0.0 {
                 self.arranging = self.arranging.or(Some(now + PATIENT));
@@ -2305,6 +2309,13 @@ impl Scene {
             send(&mut self.arranged, 0.0, GLIDE, self.still, now);
             self.dirty = true;
         }
+    }
+
+    /// [`Self::set_arranging`]과 같은 자리에, 방금 한 말을 바꾼 언어로 다시 받아쓰고 있다고 보인다. 끝나면 `set_arranging`으로 치운다.
+    pub fn show_rehearing(&mut self, now: u64) {
+        self.dirty |= !self.rehears;
+        self.set_arranging(true, now);
+        self.rehears = true;
     }
 
     fn hold_back(&mut self, now: u64) {

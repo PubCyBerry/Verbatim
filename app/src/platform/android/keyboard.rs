@@ -87,6 +87,9 @@ const VOICE: &str = "keyboard-voice.json";
 /// 부르는 말을 자주 쓰는 글로 바꾸거나, 바꾼 것을 확인하려고 기다리는 가장 긴 시간(ms). 그동안 뒤에 말한 글을 넣지 않는다.
 const CALLING: u64 = 2000;
 
+/// 말이 끝나거나 다시 받아쓴 뒤, 언어를 바꿔 다시 받아쓸 수 있는 시간(ms). 그 뒤에는 소리를 지운다.
+const ECHO: u64 = 60_000;
+
 thread_local! {
     /// 열려 있는 키보드. 메인 스레드에만 있다.
     static KEYBOARD: RefCell<Option<Keyboard>> = const { RefCell::new(None) };
@@ -201,6 +204,13 @@ struct Keyboard {
     words: Vec<String>,
     /// 자동 시험에서 언어 모델의 답 대신 쓰는 글.
     answer: Option<String>,
+    again: Again,
+    /// 지금 칸에 있는 말한 글을 받아쓸 때의 "말하는 언어". 구간에 적힌 언어는 들은 글을 보고 정한 것이라 이것과 다를 수 있다.
+    tongue: Option<String>,
+    /// 다른 언어로 다시 받아쓴 횟수. 마지막 것의 번호다.
+    agains: u64,
+    /// 소리를 지우기로 한 횟수. 마지막으로 정한 것만 지운다.
+    fades: u64,
     /// 이어서 고친 글. 먼저 고친 것부터 있고, 되돌릴 수 있는 동안만 있다.
     fixed: Vec<Reversible>,
     /// 글을 바꾸다가 연결이 끊겨 확인하지 못한 채 두고 온 것.
@@ -248,6 +258,19 @@ struct Reversible {
     held: Option<char>,
     /// 고친 글이 입력란에 들어간 것을 읽어서 확인했는지 여부.
     sure: bool,
+    /// 다른 언어로 다시 받아쓴 것이면, 첫 구간의 번호와 그 전의 구간들과 [`Keyboard::tongue`].
+    again: Option<(i32, Vec<Segment>, Option<String>)>,
+}
+
+/// 언어를 바꿔 방금 한 말을 다시 받아쓰는 일.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Again {
+    #[default]
+    None,
+    /// 말이 끝나고 글을 다 넣으면 시작한다.
+    Wanted,
+    /// 이 번호의 답을 기다린다.
+    Running(u64),
 }
 
 /// 확정했지만 아직 등록한 글로 바꾸지 못한, 부르는 말.
@@ -622,6 +645,10 @@ impl Keyboard {
             pen: Pen::default(),
             words: Vec::new(),
             answer: None,
+            again: Again::None,
+            tongue: None,
+            agains: 0,
+            fades: 0,
             fixed: Vec::new(),
             left: None,
             lost: None,
@@ -662,6 +689,9 @@ impl Keyboard {
         self.came_from = last.came_from;
         // 기다리던 답은 입력란이 열릴 때 멈추고 알린다.
         (self.asking, self.question) = (last.asking, last.question);
+        // 화면을 돌리는 사이에 온 답은 버리므로 처음부터 다시 받아쓴다.
+        self.again = if last.again == Again::None { Again::None } else { Again::Wanted };
+        (self.agains, self.fades, self.tongue) = (last.agains, last.fades, last.tongue);
         // 다듬던 글은 같은 칸이 열리면 이어 간다.
         (self.tidying, self.tidy_question) = (last.tidying, last.tidy_question);
         (self.unsure, self.unlined, self.unlined_page) = (last.unsure, last.unlined, last.unlined_page);
@@ -1303,6 +1333,7 @@ impl Keyboard {
             }
         })?;
         if let Some(first) = first {
+            self.again = Again::None;
             // 마이크를 다시 눌러 이어 말하면 앞에서 넣지 않은 마침표부터 넣는다.
             let held = self.typing.as_ref().and_then(|typing| typing.held(&around.before));
             let held = held.or_else(|| self.leaving.held(&self.site, &around.before));
@@ -1312,7 +1343,8 @@ impl Keyboard {
             // 사전의 단어에 든 부호는 그 말의 일부다.
             self.typing = Some(Typing::new(around, self.field, first).resume(held).tidy(tidies).spare(&self.words));
             revive::hush();
-            self.tidying.speak(controller().view.settings().language.as_deref());
+            self.tongue = controller().view.settings().language;
+            self.tidying.speak(self.tongue.as_deref());
             (self.stale, self.warmed) = (false, tidies.then_some(false));
             self.unheard.clear();
             self.left_out.forget();
@@ -1882,6 +1914,7 @@ impl Keyboard {
             dictated,
             held: before,
             sure,
+            again: None,
         });
         self.show_undo();
         Ok(true)
@@ -1940,7 +1973,11 @@ impl Keyboard {
             }
         }
         // 듣는 동안에는 듣고 있다는 것을 보여 준다.
-        self.scene.set_arranging(self.tidying.arranges() && !listening, uptime());
+        if matches!(self.again, Again::Running(_)) && !listening {
+            self.scene.show_rehearing(uptime());
+        } else {
+            self.scene.set_arranging(self.tidying.arranges() && !listening, uptime());
+        }
         self.show_undo();
         self.tell_cut_short(env)?;
         // 맡지 않았다는 것도 답이다. 다시 묻지 않으므로 끝난다.
@@ -2199,6 +2236,122 @@ impl Keyboard {
         }
     }
 
+    // 다른 언어로 다시 받아쓰기 -----------------------------------------------------
+
+    /// 언어를 바꿨다. 이번에 한 말이 있으면 그 언어로 다시 받아쓴다. 말하는 중이면 말이 끝난 뒤에 한다.
+    fn want_again(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        controller().stop_rehearing();
+        self.again = Again::None;
+        let Some(typing) = self.typing.as_ref().filter(|typing| typing.whole_from().is_some()) else { return Ok(()) };
+        let speaks = matches!(self.scene.face(), Face::Listening { .. } | Face::Transcribing);
+        if typing.typed().is_empty() && !typing.speaks() {
+            // 아직 한 말이 없다. 이제부터 하는 말은 바꾼 언어로 받아쓴다.
+            return Ok(());
+        }
+        self.again = Again::Wanted;
+        if speaks {
+            let settings = controller().view.settings();
+            let label = catalog::language_label(settings.language.as_deref());
+            self.scene.tell(format!("말을 마치면 앞의 말도 다시 받아씁니다({label})"), uptime());
+        }
+        self.hear_again(env)
+    }
+
+    /// 다시 받아쓰기로 했고 말이 끝나 글을 다 넣었으면 시작한다.
+    fn hear_again(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let free = self.fixing.is_none() && self.asking.is_none() && self.sending.is_none();
+        let idle = *self.scene.face() == Face::Ready && free;
+        if self.again != Again::Wanted || !idle || self.closed || self.turn.waits() || self.placing.is_some() {
+            return Ok(());
+        }
+        let Some(typing) = self.typing.as_ref().filter(|typing| typing.is_all_heard()) else { return Ok(()) };
+        let first = typing.whole_from();
+        self.again = Again::None;
+        // 정리하던 글이 나중에 들어오면 다시 받아쓴 글을 덮는다.
+        self.stop_tidying();
+        self.tidying.forget();
+        self.confirm(env)?;
+        self.typing.iter_mut().for_each(Typing::close);
+        let Some(first) = first.filter(|_| !self.stale && !self.ours) else { return Ok(()) };
+        if controller().view.settings().language == self.tongue {
+            // 이미 그렇게 받아쓴 글이다.
+            return Ok(());
+        }
+        self.agains += 1;
+        let number = self.agains;
+        let started = controller().rehear(first, move |segments| {
+            post(0, move |env| {
+                with_keyboard(env, |keyboard, env| {
+                    if keyboard.closed || keyboard.again != Again::Running(number) {
+                        return Ok(());
+                    }
+                    keyboard.again = Again::None;
+                    env.with_local_frame(64, |env| keyboard.heard_again(env, first, segments))?;
+                    keyboard.follow(env)
+                });
+                Ok(())
+            });
+        });
+        // 말한 지 오래되어 소리를 지웠으면 다음 말의 언어만 바꾼 것이다.
+        if started {
+            self.again = Again::Running(number);
+        }
+        Ok(())
+    }
+
+    /// 다시 받아쓴 글이 왔다. 그 사이에 손을 댔으면 그대로 둔다.
+    fn heard_again(&mut self, env: &mut JNIEnv, first: i32, segments: Option<Vec<Segment>>) -> JniResult<()> {
+        let Some(segments) = segments else {
+            self.scene.tell("다시 받아쓰지 못했습니다".to_owned(), uptime());
+            return Ok(());
+        };
+        let typing = self.typing.as_ref().filter(|typing| typing.whole_from() == Some(first) && !self.stale);
+        let Some((swap, held)) = typing.and_then(|typing| typing.again(&segments)) else { return Ok(()) };
+        if swap.from == swap.to {
+            self.tongue = controller().view.settings().language;
+            controller().put_typed(segments);
+            self.scene.tell("다시 받아써도 글이 같습니다".to_owned(), uptime());
+            return Ok(());
+        }
+        let settings = controller().view.settings();
+        let label = catalog::language_label(settings.language.as_deref());
+        let Some(before) = self.text_before(env, Fixing::reach(&swap.from))? else {
+            return self.miss(env, &Miss::Unanswered);
+        };
+        let Some(fixed) = Fixed::again(swap, &before, label) else { return self.miss(env, &Miss::Moved) };
+        let ids: Vec<i32> = segments.iter().map(|segment| segment.id).collect();
+        let old = controller().view.typed().into_iter().filter(|segment| ids.contains(&segment.id)).collect();
+        if self.insert(env, fixed, held)? {
+            self.typing.iter_mut().for_each(|typing| typing.stays_whole(first));
+            if let Some(fixed) = self.fixed.last_mut() {
+                fixed.again = Some((first, old, std::mem::replace(&mut self.tongue, settings.language.clone())));
+            }
+            controller().put_typed(segments);
+        }
+        self.forget_later();
+        Ok(())
+    }
+
+    /// 지금부터 [`ECHO`]가 지나면 소리를 지운다. 그 사이에 새로 말하거나 다시 받아썼으면 그때부터 다시 센다.
+    fn forget_later(&mut self) {
+        self.fades += 1;
+        let number = self.fades;
+        Self::later(ECHO, move |keyboard, _| {
+            if keyboard.fades == number && keyboard.again == Again::None && *keyboard.scene.face() == Face::Ready {
+                controller().forget_spoken(false);
+            }
+            Ok(())
+        });
+    }
+
+    /// 이번에 한 말을 다시 받아쓸 수 없게 되었으면 그 소리를 지운다. 보냈거나 손을 댔을 때다.
+    fn forget_spoken(&mut self) {
+        if self.typing.as_ref().is_none_or(|typing| typing.whole_from().is_none()) {
+            self.again = Again::None;
+            controller().forget_spoken(false);
+        }
+    }
+
     // 언어 모델 ----------------------------------------------------------------
 
     /// 규칙이 읽지 못한 지시를 언어 모델에 맡긴다. 모델이 없으면 할 수 있는 말을 알린다.
@@ -2397,6 +2550,12 @@ impl Keyboard {
         };
         if let Some(fixed) = self.fixed.pop() {
             self.rewrite(fixed.dictated, &text, fixed.held);
+            if let Some((first, segments, tongue)) = fixed.again {
+                self.tongue = tongue;
+                self.typing.iter_mut().for_each(|typing| typing.stays_whole(first));
+                controller().put_typed(segments);
+                self.forget_later();
+            }
             // 글을 모두 뺐던 동안에는 커서가 받아쓴 글의 뒤에 있는지 알 수 없었다. 지금은 읽어서 확인했다.
             self.stale &= !fixed.dictated;
         }
@@ -2764,7 +2923,8 @@ impl Keyboard {
     /// 말한 글을 보냈거나 손대서 최종 결과를 넣지 않게 되었으면 다시 받아쓰지 않게 한다.
     ///
     /// 글을 읽을 수 없는 칸에서는 보냈는지 알 수 없어, 보낸 뒤에 바뀐 글이 빈 칸에 다시 적힌다. 그런 칸에서는 처음부터 다시 받아쓰지 않는다.
-    fn let_go(&self) {
+    fn let_go(&mut self) {
+        self.forget_spoken();
         let Some(typing) = &self.typing else { return };
         if !self.readable || self.pen.rests(uptime()) {
             controller().settle_typing();
@@ -2791,6 +2951,8 @@ impl Keyboard {
         // 화면이 생각하는 중인지는 `end_fixing`이 지우므로 그보다 먼저 끝낸다.
         let ended = self.end_asking(env);
         self.stop_tidying();
+        self.again = Again::None;
+        controller().forget_spoken(true);
         self.keep();
         self.leave();
         learn_fixes(self.watching.end());
@@ -2929,6 +3091,7 @@ impl Keyboard {
         match &face {
             Face::Ready if fixed => {}
             Face::Ready if matches!(last, Face::Listening { .. } | Face::Transcribing) => {
+                self.forget_later();
                 self.show_undo();
                 self.view.announce("받아쓰기를 마쳤습니다");
             }
@@ -3012,6 +3175,7 @@ impl Keyboard {
         if self.sending.as_ref().is_some_and(due) {
             self.send_now(env)?;
         }
+        self.hear_again(env)?;
         self.tidy(env)?;
         self.watch_fixes(env)?;
         if typed > 0 {
@@ -3072,8 +3236,10 @@ impl Keyboard {
             Order::Undo => self.take_back(env),
             Order::OpenApp => self.open_app(env),
             Order::Language(index) => {
-                controller().change([Change::Language(LANGUAGES[index].code.map(str::to_owned))]);
-                Ok(())
+                let code = LANGUAGES[index].code;
+                let changed = controller().view.settings().language.as_deref() != code;
+                controller().change([Change::Language(code.map(str::to_owned))]);
+                if changed { self.want_again(env) } else { Ok(()) }
             }
             Order::Place(grip, height) => {
                 let gestures = controller().view.settings().gestures;

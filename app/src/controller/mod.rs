@@ -11,6 +11,7 @@ mod import;
 mod picked;
 mod playing;
 mod recording;
+mod rehear;
 mod second;
 mod sending;
 mod session;
@@ -41,7 +42,7 @@ use verbatim_core::{
     settings::{Change, Settings},
     state::{self, State, WordSource},
 };
-use verbatim_engine::{diarizer::DiarizerWeights, error, followup::SpeakerLabeler, info};
+use verbatim_engine::{asr::Abort, diarizer::DiarizerWeights, error, followup::SpeakerLabeler, info};
 
 use self::{
     compare::{Comparing, Heard},
@@ -122,6 +123,10 @@ pub struct Controller {
     asking_for_images: AtomicBool,
     /// 음성 키보드가 글을 적는 입력란.
     field: Mutex<Field>,
+    /// 음성 키보드로 방금 한 말의 소리.
+    echo: Mutex<rehear::Echo>,
+    /// 방금 한 말을 다른 언어로 다시 받아쓰고 있으면 멈추는 신호.
+    rehearing: Mutex<Option<Abort>>,
     /// 오래 쓰지 않아 모델을 닫아 두었는지 여부.
     resting: AtomicBool,
     /// 자동 시험이 CPU로만 실행하도록 했는지 여부. 저장하지 않으므로 앱을 다시 시작하면 NPU를 우선으로 쓴다.
@@ -226,6 +231,8 @@ impl Controller {
             lapsed: AtomicBool::default(),
             asking_for_images: AtomicBool::default(),
             field: Mutex::default(),
+            echo: Mutex::default(),
+            rehearing: Mutex::default(),
             resting: AtomicBool::new(false),
             cpu_only: AtomicBool::new(false),
             transfers: Mutex::default(),

@@ -24,6 +24,7 @@ const BAR_WIDTH: f32 = 3.0;
 
 /// 확정한 글을 언어 모델이 정리하는 동안 적는 글.
 const ARRANGING: &str = "정리하는 중";
+const REHEARING: &str = "다시 받아쓰는 중";
 
 /// 띄운 것의 그림자. 조금씩 넓혀(dp) 겹쳐 그린다.
 pub(super) const SHADOW: [(f32, f32); 5] = [(9.0, 0.012), (7.0, 0.016), (5.0, 0.022), (3.0, 0.03), (1.0, 0.05)];
@@ -293,20 +294,25 @@ impl Scene {
         }
     }
 
+    fn arranging_text(&self) -> &'static str {
+        if self.rehears { REHEARING } else { ARRANGING }
+    }
+
     /// 자판에서 정리가 늦어질 때 보이는 글. 되돌리기 버튼이 나올 자리에 둔다.
     fn draw_arranging(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
         let arranged = self.arranged.at(now).clamp(0.0, 1.0);
         if arranged <= 0.0 || self.undo_placed() || !self.suggested.is_empty() {
             return;
         }
-        let (button, wide) = (self.undo_button(), canvas.width(ARRANGING, self.small()));
+        let text = self.arranging_text();
+        let (button, wide) = (self.undo_button(), canvas.width(text, self.small()));
         if self.mic_centered() {
             let end = button.x + button.w - self.dp(S3);
             if end - wide >= self.mic_button().x + self.mic_button().w {
                 let ink = self.theme.ink_2.fade(arranged * room);
                 let at = (end, button.center().1);
-                self.show(canvas, (Part::Arranging, "끝"), None, now, &mut |canvas| {
-                    canvas.text(ARRANGING, at, Align::End, self.small(), ink);
+                self.show(canvas, (Part::Arranging, &format!("끝 {text}")), None, now, &mut |canvas| {
+                    canvas.text(text, at, Align::End, self.small(), ink);
                 });
             }
             return;
@@ -314,15 +320,10 @@ impl Scene {
         let x = button.x + self.dp(S2);
         if x + wide <= self.tail() {
             let ink = self.theme.ink_2.fade(arranged * room);
-            self.show(
-                canvas,
-                (Part::Arranging, if x > self.strip().center().0 { "오른쪽" } else { "왼쪽" }),
-                None,
-                now,
-                &mut |canvas| {
-                    canvas.text(ARRANGING, (x, button.center().1), Align::Start, self.small(), ink);
-                },
-            );
+            let side = if x > self.strip().center().0 { "오른쪽" } else { "왼쪽" };
+            self.show(canvas, (Part::Arranging, &format!("{side} {text}")), None, now, &mut |canvas| {
+                canvas.text(text, (x, button.center().1), Align::Start, self.small(), ink);
+            });
         }
     }
 
@@ -664,7 +665,7 @@ impl Scene {
             if self.arranged.target() <= 0.0 {
                 return;
             }
-            (ARRANGING, faint)
+            (self.arranging_text(), faint)
         };
         let wide = canvas.width(text, self.label());
         let fits = wide <= room.w - 2.0 * side;

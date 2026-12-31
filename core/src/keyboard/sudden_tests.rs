@@ -211,7 +211,7 @@ fn card(note: Option<&str>) -> Card {
 }
 
 /// 앱이 화면에 알리는 것과 사용자가 누르는 것. 낱말을 치는 것은 뺐다. 치는 동안의 제안과 누른 키는 기다리지 않고 바뀌어야 한다.
-const EVENTS: [Event; 47] = [
+const EVENTS: [Event; 48] = [
     ("알림", |scene, now| scene.notify("고칠 글이 없습니다".to_owned(), now)),
     ("긴 알림", |scene, now| {
         scene.notify("언어 모델을 여는 데 필요한 메모리가 모자라 고치지 못했습니다".to_owned(), now)
@@ -240,6 +240,7 @@ const EVENTS: [Event; 47] = [
     ("쉬며 정리함", |scene, _| scene.set_paused(true)),
     ("정리하는 중", |scene, now| scene.set_arranging(true, now)),
     ("정리 끝", |scene, now| scene.set_arranging(false, now)),
+    ("바꾼 언어로 다시 받아쓰는 중", |scene, now| scene.show_rehearing(now)),
     ("글을 고름", |scene, _| scene.set_fixable(true, true)),
     ("고칠 수 있음", |scene, _| scene.set_fixable(true, false)),
     ("고칠 수 없음", |scene, _| scene.set_fixable(false, false)),

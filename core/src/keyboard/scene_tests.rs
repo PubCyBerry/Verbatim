@@ -3350,3 +3350,14 @@ fn leaving_keys_stay_where_they_were() {
     assert_eq!(before, after);
     assert!(after.iter().any(|rect| rect.x < 10.0) && after.iter().any(|rect| rect.x + rect.w > 1300.0));
 }
+
+#[test]
+fn hearing_again_is_told_from_arranging() {
+    let mut scene = open(TEXT, true);
+    scene.show_rehearing(0);
+    assert!(scene.rehears);
+    scene.set_arranging(false, 2000);
+    assert!(scene.rehears, "the words stay the same while they fade");
+    scene.set_arranging(true, 5000);
+    assert!(!scene.rehears);
+}
