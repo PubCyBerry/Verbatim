@@ -307,7 +307,10 @@ impl Records {
     fn settle_sounds(&mut self, whole: bool) {
         let Some(changed) = self.reading.take().filter(|_| whole) else { return };
         let folders = fs::read_dir(&self.sounds).into_iter().flatten().flatten();
-        for name in folders.filter_map(|folder| folder.file_name().into_string().ok()) {
+        let mut names: Vec<_> = folders.filter_map(|folder| folder.file_name().into_string().ok()).collect();
+        // 파일을 하나씩 옮기다 끝나면 한 기록의 폴더가 둘이다. 휴지통의 것부터 제자리에 모은 뒤에 제자리의 것을 본다.
+        names.sort_by_key(|name| !name.ends_with(".trash"));
+        for name in names {
             let (number, is_trash) = name.strip_suffix(".trash").map_or((&*name, false), |number| (number, true));
             // 이번 실행에서 쓰거나 지운 것은 그때 맞춰 두었다.
             let Some(id) = number.parse().ok().filter(|id| !changed.contains(id)) else { continue };
@@ -324,6 +327,8 @@ impl Records {
                 // 소리만 옮기고 앱이 끝났다. 글이 남아 있으므로 지우지 않은 기록이다.
                 let _ = report(&folder, move_folder(&folder, &self.sound(id)));
                 if wordless {
+                    // 제자리의 폴더를 볼 때 방금 돌려놓은 소리를 지우지 않게 한다.
+                    self.unlisted.retain(|&other| other != id);
                     self.list_again(id);
                 }
             }
@@ -1374,6 +1379,29 @@ mod tests {
         let records = Records::open(dir.path());
         assert_eq!((records.tape_ms(1), trash.exists(), sound.join("other").exists()), (100, false, true));
         assert!(records.summaries()[0].taped);
+    }
+
+    /// 폴더를 읽는 순서는 운영체제가 정하므로 여러 개로 본다.
+    #[test]
+    fn a_sound_without_text_left_in_two_folders_is_put_together() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        for id in 1..=40 {
+            say(&mut records, id, 1600);
+            records.begin(&record(id, &[])).unwrap();
+            let (sound, trash) = (records.sound(id), records.sound_trash(id));
+            fs::create_dir(&trash).unwrap();
+            fs::rename(sound.join(TAPE), trash.join(TAPE)).unwrap();
+            if id % 2 == 0 {
+                fs::write(sound.join("other"), "").unwrap();
+            }
+        }
+        let records = Records::open(dir.path());
+        for id in 1..=40 {
+            assert_eq!((records.tape_ms(id), records.sound_trash(id).exists()), (100, false), "{id}");
+            assert_eq!(records.sound(id).join("other").exists(), id % 2 == 0, "{id}");
+        }
+        assert_eq!(ids(&records).len(), 40);
     }
 
     /// 글이 없는 녹음을 지우거나 되돌리는 도중에 앱이 끝나면, 글의 파일은 있고 소리는 휴지통에 있다.
