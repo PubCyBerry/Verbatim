@@ -1339,6 +1339,20 @@ fn deleting_from_more_leaves_the_record_and_can_be_undone() {
     assert!(!rig.names().contains(&"되돌리기".to_owned()));
 }
 
+#[test]
+fn a_deleted_record_with_only_its_sound_can_be_put_back() {
+    let mut rig = recorded(Window::More(RECORD), state(), &[catalog::DEFAULT]);
+    let sound = Record { segments: Vec::new(), tape_ms: 16_000, ..record() };
+    rig.screen.apply(Event::Record(Box::new(sound)), rig.now);
+    let listed = Summary { id: RECORD, preview: "받아쓴 글이 없는 녹음".to_owned(), ..Summary::default() };
+    rig.screen.apply(Event::Records(vec![listed]), rig.now);
+    rig.settle();
+    rig.tap("기록 지우기");
+    rig.settle();
+    rig.tap("되돌리기");
+    assert_eq!(asked(&mut rig), [Command::DeleteRecord(RECORD), Command::RestoreRecord]);
+}
+
 /// 소리가 있는 기록을 열어 둔 창. `models`를 받아 두었다.
 fn recorded(window: Window, state: State, models: &[catalog::Model]) -> Rig {
     let mut state = State { npu: Some("Hexagon HTP v79, SoC 69, QNN 2.53.0".to_owned()), ..state };
