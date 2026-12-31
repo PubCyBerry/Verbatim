@@ -6,13 +6,16 @@
 
 mod canvas;
 mod fonts;
+mod glass;
 mod gpu;
 mod pen;
 mod system;
 mod window;
 
 pub use canvas::Canvas;
-pub use fonts::family;
+pub use fonts::{Extent, FieldFont, Fonts, family};
+pub use glass::{Glass, Sketch};
 pub use gpu::{Gpu, Sheet};
+pub use pen::Pen;
 pub use system::WindowsCalendar;
 pub use window::{Host, Window};

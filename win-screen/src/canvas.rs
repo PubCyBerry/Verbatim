@@ -29,8 +29,6 @@ pub struct Canvas {
     layers: HashMap<LayerId, Kept>,
 }
 
-const MEASURED: &str = "DirectWrite can measure text";
-
 impl Canvas {
     /// `family`는 글꼴의 이름, `density`는 1 dp의 px, `text`는 글자 크기 설정이다.
     pub fn new(gpu: Gpu, family: &str, density: f32, text: f32) -> Result<Self> {
@@ -64,23 +62,23 @@ impl Canvas {
 
 impl Ruler for Canvas {
     fn metrics(&mut self, face: Face) -> Metrics {
-        self.fonts.metrics(face).expect(MEASURED)
+        self.fonts.metrics(face)
     }
 
     fn widths(&mut self, text: &Letters, face: Face, out: &mut Vec<f32>) {
-        self.fonts.widths(text, face, out).expect(MEASURED);
+        self.fonts.widths(text, face, out);
     }
 
     fn block(&mut self, text: &Letters, width: f32, face: Face) -> Bounds {
-        self.fonts.bounds(text, width, face).expect(MEASURED)
+        self.fonts.block(text, width, face)
     }
 
     fn block_letter(&mut self, text: &Letters, width: f32, face: Face, at: (f32, f32)) -> Letter {
-        self.fonts.letter(text, width, face, at).expect(MEASURED)
+        self.fonts.block_letter(text, width, face, at)
     }
 
     fn block_spots(&mut self, text: &Letters, width: f32, face: Face, range: Range<usize>, out: &mut Vec<Spot>) {
-        self.fonts.spots(text, width, face, range, out).expect(MEASURED);
+        self.fonts.block_spots(text, width, face, range, out);
     }
 }
 
