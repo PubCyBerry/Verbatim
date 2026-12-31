@@ -14,7 +14,7 @@ mod matrix;
 pub mod ops;
 
 #[cfg(windows)]
-pub use d3d12::{Adapter, D3d12, adapters};
+pub use d3d12::{Adapter, D3d12, adapters, find};
 pub use decoder::GpuDecoder;
 pub use matrix::{Inputs, Matrix};
 
@@ -74,6 +74,9 @@ pub trait Gpu {
 
     fn name(&self) -> &str;
 
+    /// 이 프로그램이 붙잡고 있는 것으로 운영체제가 세는 그래픽 메모리의 바이트 수.
+    fn held(&self) -> Result<u64>;
+
     /// 다른 프로그램을 느리게 하지 않고 더 쓸 수 있는 메모리의 바이트 수.
     fn room(&self) -> Result<u64>;
 
@@ -82,6 +85,8 @@ pub trait Gpu {
 
     /// 모델을 여는 동안만 [`fill`](Self::fill)로 채우고 그 뒤로는 읽기만 하는 버퍼를 만든다. 여러 개가 한 메모리를 나눠 쓰므로 빨리
     /// 만들어진다. [`finish`](Self::finish)를 부른 뒤에 만든 것은 앞의 것과 메모리를 나눠 쓰지 않는다.
+    ///
+    /// 이 메모리는 장치가 붙잡고 있다. 버퍼를 모두 버려도 그래픽 메모리는 돌아오지 않고, 장치를 버려야 돌아온다.
     fn weights(&mut self, bytes: usize) -> Result<Self::Buffer>;
 
     fn len(&self, buffer: &Self::Buffer) -> usize;

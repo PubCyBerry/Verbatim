@@ -53,7 +53,7 @@ const LITTLE_UPLOAD: usize = 1 << 20;
 /// 답을 기다리는 시간. Windows는 2초 동안 답이 없는 GPU를 다시 시작하므로 이보다 길면 돌아오지 않는다.
 const PATIENCE_MS: u32 = 10_000;
 
-/// 모델을 실행할 수 있는 GPU 하나.
+/// 모델을 실행할 수 있는 GPU 하나. 장치를 붙잡고 있으므로 [`D3d12`]를 연 뒤에는 버린다. 그러지 않으면 잃은 장치를 다시 열 수 없다.
 pub struct Adapter {
     /// 앱을 다시 켜도 같은 GPU를 가리키는 이름. 제조사와 제품의 번호이고, 같은 제품이 여럿이면 차례를 붙인다.
     pub id: String,
@@ -65,33 +65,43 @@ pub struct Adapter {
     /// GPU에만 달린 메모리의 바이트 수. 내장 GPU는 작거나 0이다.
     pub memory: u64,
     inner: IDXGIAdapter1,
+    /// 여는 데 시간이 걸려 갖고 있는다.
+    device: ID3D12Device,
 }
 
-/// 이 PC에서 모델을 실행할 수 있는 GPU를 운영체제가 정한 순서로 찾는다. CPU로 흉내 내는 장치는 뺀다.
+/// 이 PC에서 모델을 실행할 수 있는 GPU를 운영체제가 정한 순서로 찾는다. CPU로 흉내 내는 장치는 뺀다. GPU마다 장치를 연다.
 pub fn adapters() -> Result<Vec<Adapter>> {
+    Ok(hardware()?.into_iter().filter_map(|(id, inner)| inspect(id, inner).ok()).collect())
+}
+
+/// [`Adapter::id`]가 `id`인 GPU만 연다. 없으면 `None`이다.
+pub fn find(id: &str) -> Result<Option<Adapter>> {
+    let found = hardware()?.into_iter().find(|(other, _)| other == id);
+    found.map(|(id, inner)| inspect(id, inner)).transpose()
+}
+
+/// 장치를 열지 않고 GPU와 그 이름만 찾는다.
+fn hardware() -> Result<Vec<(String, IDXGIAdapter1)>> {
     // SAFETY: COM 객체를 만들고 묻기만 한다.
     unsafe {
         let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
-        let mut found = Vec::new();
+        let mut found: Vec<(String, IDXGIAdapter1)> = Vec::new();
         for index in 0.. {
             let Ok(adapter) = factory.EnumAdapters1(index) else { break };
-            if adapter.GetDesc1()?.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
-                && let Ok((mut adapter, _)) = inspect(adapter)
-            {
-                let same = |other: &&Adapter| other.id.split('/').next() == Some(&adapter.id);
-                let before = found.iter().filter(same).count();
-                if before > 0 {
-                    adapter.id = format!("{}/{before}", adapter.id);
-                }
-                found.push(adapter);
+            let desc = adapter.GetDesc1()?;
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                continue;
             }
+            let id = format!("{:04x}-{:04x}-{:08x}", desc.VendorId, desc.DeviceId, desc.SubSysId);
+            let before = found.iter().filter(|(other, _)| other.split('/').next() == Some(&id)).count();
+            found.push((if before > 0 { format!("{id}/{before}") } else { id }, adapter));
         }
         Ok(found)
     }
 }
 
 /// 필요한 기능이 모두 있으면 장치를 연다.
-fn inspect(inner: IDXGIAdapter1) -> Result<(Adapter, ID3D12Device)> {
+fn inspect(id: String, inner: IDXGIAdapter1) -> Result<Adapter> {
     // SAFETY: 묻는 구조체의 크기를 함께 넘긴다.
     unsafe {
         let desc = inner.GetDesc1()?;
@@ -111,15 +121,15 @@ fn inspect(inner: IDXGIAdapter1) -> Result<(Adapter, ID3D12Device)> {
             let part = |at: u32| version >> (at * 16) & 0xffff;
             format!("{}.{}.{}.{}", part(3), part(2), part(1), part(0))
         });
-        let adapter = Adapter {
-            id: format!("{:04x}-{:04x}-{:08x}", desc.VendorId, desc.DeviceId, desc.SubSysId),
+        Ok(Adapter {
+            id,
             driver: version.unwrap_or_default(),
             name: name.trim_end_matches('\0').to_owned(),
             integrated: kind.UMA.as_bool(),
             memory: desc.DedicatedVideoMemory as u64,
             inner,
-        };
-        Ok((adapter, device))
+            device,
+        })
     }
 }
 
@@ -187,8 +197,7 @@ unsafe impl Send for D3d12 {}
 
 impl D3d12 {
     pub fn new(adapter: &Adapter) -> Result<Self> {
-        let (adapter, device) = inspect(adapter.inner.clone())?;
-        Self::open(adapter, device)
+        Self::open(adapter)
     }
 
     /// Windows에 들어 있는, CPU로 흉내 내는 장치. GPU가 없는 PC에서 결과를 시험하는 데 쓴다.
@@ -198,11 +207,11 @@ impl D3d12 {
             let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             factory.EnumWarpAdapter()?
         };
-        let (adapter, device) = inspect(inner)?;
-        Self::open(adapter, device)
+        Self::open(&inspect("software".to_owned(), inner)?)
     }
 
-    fn open(adapter: Adapter, device: ID3D12Device) -> Result<Self> {
+    fn open(adapter: &Adapter) -> Result<Self> {
+        let device = adapter.device.clone();
         // SAFETY: 구조체가 가리키는 배열은 부르는 동안 살아 있다.
         unsafe {
             let kind = D3D12_COMMAND_LIST_TYPE_COMPUTE;
@@ -231,7 +240,7 @@ impl D3d12 {
             device.CreateQueryHeap(&heap, &mut stamps)?;
             Ok(Self {
                 adapter: adapter.inner.cast()?,
-                name: adapter.name,
+                name: adapter.name.clone(),
                 root: root_signature(&device)?,
                 pipelines: [const { None }; Shader::COUNT],
                 fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
@@ -410,6 +419,13 @@ impl D3d12 {
         }
     }
 
+    fn usage(&self) -> Result<DXGI_QUERY_VIDEO_MEMORY_INFO> {
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: 구조체 하나를 채운다.
+        unsafe { self.adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)? };
+        Ok(info)
+    }
+
     fn pageable(&self) -> Result<Vec<Option<ID3D12Pageable>>> {
         self.blocks.iter().map(|block| Ok(Some(block.cast()?))).collect()
     }
@@ -442,11 +458,13 @@ impl Gpu for D3d12 {
         &self.name
     }
 
+    fn held(&self) -> Result<u64> {
+        Ok(self.usage()?.CurrentUsage)
+    }
+
     fn room(&self) -> Result<u64> {
-        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-        // SAFETY: 구조체 하나를 채운다.
-        unsafe { self.adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)? };
-        Ok(info.Budget.saturating_sub(info.CurrentUsage))
+        let usage = self.usage()?;
+        Ok(usage.Budget.saturating_sub(usage.CurrentUsage))
     }
 
     fn buffer(&mut self, bytes: usize) -> Result<Buffer> {
@@ -568,7 +586,11 @@ impl Gpu for D3d12 {
     fn wake(&mut self) -> Result<()> {
         if self.resting {
             // SAFETY: 내보낸 것과 같은 메모리다.
-            unsafe { self.device.MakeResident(&self.pageable()?)? };
+            unsafe {
+                self.device.MakeResident(&self.pageable()?)?;
+                // 장치를 잃었어도 위의 함수는 성공할 수 있다.
+                self.device.GetDeviceRemovedReason()?;
+            }
             self.resting = false;
         }
         Ok(())
@@ -873,8 +895,16 @@ pub(super) mod tests {
         let mut gpu = device();
         let buffer = gpu.buffer(16).unwrap();
         gpu.upload(&buffer, 0, &[1; 16]).unwrap();
-        // SAFETY: 이 장치만 잃는다.
+        // 하나는 쉬는 동안에 장치를 잃는다.
+        let mut resting = D3d12::software().unwrap();
+        let weights = resting.weights(16).unwrap();
+        resting.upload(&weights, 0, &[1; 16]).unwrap();
+        resting.rest().unwrap();
+        // SAFETY: 이 프로세스의 장치만 잃는다.
         unsafe { gpu.device.cast::<ID3D12Device5>().unwrap().RemoveDevice() };
+        assert!(resting.wake().is_err());
+        assert!(resting.read(&weights, 0, &mut [0; 16]).is_err());
+        drop((resting, weights));
         assert!(gpu.read(&buffer, 0, &mut [0; 16]).is_err());
         assert!(gpu.upload(&buffer, 0, &[1; 16]).and_then(|()| gpu.finish()).is_err());
         let started = std::time::Instant::now();
@@ -905,5 +935,27 @@ pub(super) mod tests {
         assert!(gpu.upload(&buffer, 990, &[0; 11]).is_err());
         assert!(gpu.read(&buffer, usize::MAX, &mut out).is_err());
         assert_eq!(complaints(&gpu).unwrap_or_default(), Vec::<String>::new());
+    }
+
+    /// 쉬는 동안에는 운영체제가 가중치를 이 프로그램의 몫으로 세지 않는다. 소프트웨어 장치에서는 볼 수 없다.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn resting_weights_are_not_held() {
+        const SIZE: usize = 256 << 20;
+        let adapter = super::adapters().unwrap().into_iter().next().expect("a GPU");
+        let mut gpu = D3d12::new(&adapter).unwrap();
+        let before = gpu.held().unwrap();
+        let weights = gpu.weights(SIZE).unwrap();
+        gpu.fill(&weights, 0, 4, &mut |space| space.fill(1)).unwrap();
+        gpu.finish().unwrap();
+        let held = gpu.held().unwrap();
+        gpu.rest().unwrap();
+        let resting = gpu.held().unwrap();
+        gpu.wake().unwrap();
+        let again = gpu.held().unwrap();
+        println!("held {before}, with weights {held}, resting {resting}, again {again}");
+        assert!(held >= before + SIZE as u64);
+        assert!(resting + SIZE as u64 <= held);
+        assert!(again >= resting + SIZE as u64);
     }
 }
