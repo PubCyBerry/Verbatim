@@ -13,6 +13,7 @@ use std::collections::HashSet;
 mod align;
 mod last;
 mod later;
+mod lost;
 mod mirror;
 mod reason;
 mod reslot;
@@ -53,8 +54,15 @@ pub enum Kept {
 
 /// 모델의 답 `answer`를 보고 `said` 대신 넣을 글을 정한다. `lines`는 줄을 나눌 수 있는 칸인지, `doubtful`은 확신할 수 없는 글도 넣고 알릴지 여부다.
 ///
-/// 어느 길로 정한 글이든 [`last::check`]를 지나야 넣는다.
+/// 어느 길로 정한 글이든 [`last::check`]와 [`lost::lost`]를 지나야 넣는다.
 pub fn weigh(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept, Fault> {
+    let kept = choose(said, answer, lines, doubtful)?;
+    let (Kept::Sure(text) | Kept::Told(Unsure { text, .. })) = &kept;
+    lost::lost(said, text).map_or(Ok(()), |word| Err(Fault::Removed(word)))?;
+    Ok(kept)
+}
+
+fn choose(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept, Fault> {
     // "전화를 아"를 "전화: "로 적으면 말하지 않은 머리글이 된다.
     if !answer.trim().contains('\n') && answer.contains(": ") && !said.contains(':') {
         let old = read(said);
