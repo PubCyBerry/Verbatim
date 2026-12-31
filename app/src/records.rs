@@ -318,11 +318,14 @@ impl Records {
             let unwritten = textless && !is_trash && tape::length(&folder.join(TAPE)) > 0;
             if unwritten && self.begin(&Record { id, ..Record::default() }).is_ok() {
                 self.list_again(id);
-            } else if textless || wordless {
+            } else if textless || wordless && !(is_trash && tape::length(&folder.join(TAPE)) > 0) {
                 let _ = self.remove_sound(&folder);
             } else if is_trash {
                 // 소리만 옮기고 앱이 끝났다. 글이 남아 있으므로 지우지 않은 기록이다.
                 let _ = report(&folder, move_folder(&folder, &self.sound(id)));
+                if wordless {
+                    self.list_again(id);
+                }
             }
         }
     }
@@ -901,7 +904,9 @@ fn move_files(from: &Path, to: &Path) -> io::Result<()> {
         }
         return result;
     }
-    fs::remove_dir(from)
+    // 다른 프로그램이 빈 폴더를 잡고 있어 지우지 못해도 옮긴 것은 맞다. 남은 폴더는 다음에 켤 때 지운다.
+    let _ = fs::remove_dir(from);
+    Ok(())
 }
 
 fn remove_folder(path: &Path) -> io::Result<()> {
@@ -1369,6 +1374,39 @@ mod tests {
         let records = Records::open(dir.path());
         assert_eq!((records.tape_ms(1), trash.exists(), sound.join("other").exists()), (100, false, true));
         assert!(records.summaries()[0].taped);
+    }
+
+    /// 글이 없는 녹음을 지우거나 되돌리는 도중에 앱이 끝나면, 글의 파일은 있고 소리는 휴지통에 있다.
+    #[test]
+    fn a_sound_without_text_is_not_lost_while_it_is_put_back() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        say(&mut records, 1, 1600);
+        records.begin(&record(1, &[])).unwrap();
+        fs::rename(records.sound(1), records.sound_trash(1)).unwrap();
+        let mut records = Records::open(dir.path());
+        assert_eq!((ids(&records), records.tape_ms(1), names(dir.path())[1].len()), (vec![1], 100, 1));
+        assert!(records.summaries()[0].taped && records.delete(1).unwrap());
+    }
+
+    /// 다른 프로그램이 잡고 있어 지우지 못한 빈 폴더가 남아도 다시 지우고 되돌릴 수 있다.
+    #[test]
+    fn an_empty_folder_left_behind_changes_nothing() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        say(&mut records, 1, 1600);
+        records.save(&record(1, &["글"])).unwrap();
+        let (sound, trash) = (records.sound(1), records.sound_trash(1));
+        fs::create_dir(&trash).unwrap();
+        assert!(records.delete(1).unwrap());
+        assert_eq!(tape::length_ms(&trash.join(TAPE)), 100);
+        fs::create_dir(&sound).unwrap();
+        assert!(records.restore().unwrap());
+        assert_eq!(records.tape_ms(1), 100);
+        // 켤 때 치운다.
+        fs::create_dir_all(&trash).unwrap();
+        let records = Records::open(dir.path());
+        assert_eq!((ids(&records), records.tape_ms(1), trash.exists()), (vec![1], 100, false));
     }
 
     #[test]
