@@ -1684,3 +1684,29 @@ fn words_around_punctuation_are_learned_when_the_piece_ends() {
     let kept = saved(&phone);
     assert!(kept.contains("내일") && kept.contains("회의"), "{kept}");
 }
+
+#[test]
+fn a_piece_goes_on_when_the_field_is_reopened() {
+    // 칸이 다시 열려도 이어 적은 낱말은 배우고, 이메일의 조각은 배우지 않는다.
+    for (keys, rest, learned) in [("ㅎㅗㅣㅇ", "ㅡㅣ ", true), ("ㅎㅗㅣㅇㅡㅣ@", "ㅎㅗㅣㅇㅡㅣ ", false)]
+    {
+        let mut phone = Phone::open(PLAIN, 0, "");
+        for _ in 0..2 {
+            for key in keys.chars() {
+                if key == '@' {
+                    mark(&mut phone, key);
+                } else {
+                    phone.type_keys(&key.to_string());
+                }
+            }
+            let (text, at) = (phone.text(), phone.cursor.0 as i32);
+            let standing = phone.keys.standing(&text);
+            assert_ne!(standing, Standing::Changed);
+            phone.keys.keep(standing);
+            phone.keys.open(Editor::from_editor(PLAIN, 0), &text, Cursor { start: at, end: at, composed: -1 });
+            phone.type_keys(rest);
+            phone.keys.leave();
+        }
+        assert_eq!(saved(&phone).contains("회의"), learned, "{keys}: {}", saved(&phone));
+    }
+}
