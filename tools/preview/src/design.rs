@@ -181,7 +181,15 @@ pub fn show() {
         [("home", ""), ("record", ""), ("settings", ""), ("models", ""), ("record", "more"), ("record", "delete-npu")]
     {
         for dark in [false, true] {
-            let options = Options { device: DEVICES[0], dark, wide: false, reduced: false, outlines: false, text: 1.0 };
+            let options = Options {
+                device: DEVICES[0],
+                dark,
+                wide: false,
+                reduced: false,
+                outlines: false,
+                english: false,
+                text: 1.0,
+            };
             shots::draw(&sheet, page, over, options);
             let image = sheet.to_data_url().expect("nothing from another site was drawn");
             let _ = write!(html, r#"<img alt="{page} {over}" src="{image}">"#);

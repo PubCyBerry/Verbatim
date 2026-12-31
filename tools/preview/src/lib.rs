@@ -17,6 +17,7 @@ use js_sys::Date;
 use verbatim_core::{
     ipc::{Command, Event},
     paint::{Color, Rect, Ruler},
+    say::{self, Locale},
     spring::FADE_OUT,
 };
 use verbatim_screen::{
@@ -70,7 +71,7 @@ const TOUCHABLE: f32 = 44.0;
 /// 앱을 흉내 내는 간격.
 const TICK_MS: i32 = 100;
 
-const SWITCHES: [&str; 4] = ["dark", "wide", "reduced", "outlines"];
+const SWITCHES: [&str; 5] = ["dark", "wide", "reduced", "outlines", "english"];
 
 /// 화면을 빌린 채로 할 수 없는 일. 입력란의 초점이 바뀌면 브라우저가 곧바로 이쪽을 다시 부른다.
 enum Later {
@@ -89,6 +90,8 @@ struct Options {
     reduced: bool,
     /// 화면 낭독기가 읽는 자리를 선으로 두를지 여부.
     outlines: bool,
+    /// 화면의 글을 영어로 적을지 여부.
+    english: bool,
     /// 글자 크기 설정.
     text: f32,
 }
@@ -169,11 +172,16 @@ impl Calendar for Clock {
 
 impl Options {
     fn read() -> Self {
-        let [dark, wide, reduced, outlines] = SWITCHES.map(|id| element::<HtmlInputElement>(id).checked());
+        let [dark, wide, reduced, outlines, english] = SWITCHES.map(|id| element::<HtmlInputElement>(id).checked());
         let text = element::<HtmlSelectElement>("text").value().parse().unwrap_or(1.0);
         let chosen = element::<HtmlSelectElement>("device").value();
         let device = DEVICES.into_iter().find(|device| device.key == chosen).unwrap_or(DEVICES[0]);
-        Self { device, dark, wide, reduced, outlines, text }
+        Self { device, dark, wide, reduced, outlines, english, text }
+    }
+
+    /// 화면의 글을 적는 언어.
+    fn locale(self) -> Locale {
+        if self.english { Locale::English } else { Locale::Korean }
     }
 
     /// 화면의 폭과 높이(dp).
@@ -362,6 +370,7 @@ fn start() {
     restore();
 
     let options = Options::read();
+    say::choose(options.locale());
     let chosen = element::<HtmlSelectElement>("case").value();
     let case = Case::ALL.iter().find(|(key, ..)| *key == chosen).map_or(Case::Usual, |(.., case)| *case);
     let app = App::new(case, date());
@@ -470,8 +479,8 @@ fn listen() {
             });
         });
     }
-    // 기기와 상황은 앱과 화면을 처음부터 다시 만들어야 바뀐다.
-    for id in ["device", "case"] {
+    // 기기, 상황, 언어는 앱과 화면을 처음부터 다시 만들어야 바뀐다.
+    for id in ["device", "case", "english"] {
         on(&element::<HtmlElement>(id), "change", |_: web_sys::Event| {
             changed(false);
             let _ = window().location().reload();
