@@ -222,6 +222,8 @@ pub struct Tidying {
     /// 정리한 글로 바꾸게 한 글과, 바뀌기를 기다리는 때의 끝.
     placing: Option<(String, u64)>,
     now: u64,
+    /// 말이 끝난 때.
+    ended: Option<u64>,
     /// 마이크를 켠 채 쉴 때 정리한 것.
     pausing: Pausing,
     /// 답을 받았거나 물을 것이 없어 더 묻지 않을 글.
@@ -252,6 +254,7 @@ impl Tidying {
     /// 일을 하나 마칠 때마다, 그리고 [`Self::next`]의 시각에 부른다.
     pub fn follow(&mut self, typing: &mut Typing, ear: Ear, now: u64) -> Vec<Step> {
         (self.ear, self.next, self.now) = (ear, None, now);
+        self.ended = ear.end.and(self.ended.or(Some(now)));
         self.note(typing, now);
         let unheard = (typing.is_unheard() || ear.speaking).then(|| typing.is_unheard());
         if self.unheard.map(|(closed, _)| closed) != unheard {
@@ -335,7 +338,8 @@ impl Tidying {
 
     /// 말이 끝나고 정리도 마쳤으면, 헷갈린 낱말을 고르게 한다. 같은 글은 한 번만 맡긴다.
     ///
-    /// 글을 먼저 넣고 나중에 낱말만 바꾼다. 줄을 나눈 글은 하지 않는다.
+    /// 글을 먼저 넣고 나중에 낱말만 바꾼다. 줄을 나눈 글은 하지 않는다. 정리가 늦게 끝나 [`arranging::LIMIT`]이 지났으면 하지 않는다. 그때까지
+    /// 답을 기다릴 수 없으면 기다릴 수 있는 만큼만 기다린다.
     fn choose(&mut self, typing: &Typing, steps: &mut Vec<Step>) {
         let ended = self.ear.end.is_some() && !self.ear.listening && self.unheard.is_none();
         let waits = self.asked.is_some() || self.arranging.is_some() || self.choosing.is_some();
@@ -354,8 +358,12 @@ impl Tidying {
         if text.contains('\n') {
             return;
         }
+        let until = (self.now + CHOOSING).min(self.ended.unwrap_or(self.now) + arranging::LIMIT);
+        if until <= self.now {
+            return;
+        }
         self.counts.asked += 1;
-        let (number, until) = (self.counts.asked, self.now + CHOOSING);
+        let number = self.counts.asked;
         steps.push(Step::Choose { number, text: text.clone() });
         self.choosing = Some(Arranging::choosing(number, text, typing, until));
         self.next = Some(self.next.map_or(until, |next| next.min(until)));
@@ -903,6 +911,20 @@ mod tests {
         desk.tidying.doubt(true);
         desk.follow(END, 2400);
         assert_eq!((desk.shown(), desk.choices.len()), ((said, ""), 1));
+    }
+
+    #[test]
+    fn nothing_is_chosen_when_tidying_took_too_long() {
+        let mut desk = Desk::new(prose());
+        desk.say(0, "음 올해는 소티라서 운세가 좋아.", 1000);
+        desk.tidying.doubt(true);
+        desk.follow(END, 1400);
+        // 답이 끝까지 오지 않는다.
+        for now in [4000, 9399, 9400, 9401] {
+            desk.follow(END, now);
+        }
+        assert!(!desk.tidying.arranges());
+        assert_eq!(desk.choices, []);
     }
 
     #[test]

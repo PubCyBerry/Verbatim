@@ -500,6 +500,10 @@ struct Keyboard {
     /// 이번 받아쓰기에서 글 전체를 물은 수와, 확정한 글을 바꾼 수.
     wholes: u32,
     puts: u32,
+    /// 헷갈린 낱말이 있는지 여부와, 이번 받아쓰기에서 고르게 한 수.
+    doubts: bool,
+    chooses: u32,
+    choice: Option<u64>,
     /// 지금까지 확정한 글을 바꾼 수.
     arranged: u32,
     /// 정리한 글로 바꾸기 전의 말한 글과, 그 뒤에 넣지 않은 마침표.
@@ -567,6 +571,9 @@ impl Keyboard {
             handled: false,
             wholes: 0,
             puts: 0,
+            doubts: true,
+            chooses: 0,
+            choice: None,
             arranged: 0,
             before: None,
             listing,
@@ -606,6 +613,7 @@ impl Keyboard {
         let rests = room.filter(|_| self.pauses && self.listening && !self.typing.is_doubled());
         let end = room.filter(|_| ends);
         let ear = Ear { listening: self.listening, speaking, partials: self.partials, end, rests };
+        self.tidying.doubt(self.doubts);
         let (typing, now) = (&mut self.typing, self.input.now);
         let tidied = done(self.pen.tidy(&mut self.input, typing, &mut self.tidying, ear, now));
         self.stale |= tidied.moved;
@@ -620,7 +628,14 @@ impl Keyboard {
                         self.fail("the whole text is asked twice");
                     }
                 }
-                Step::Choose { .. } => self.fail("no word was doubted"),
+                Step::Choose { number, text } => {
+                    (self.doubts, self.chooses) = (false, self.chooses + 1);
+                    if self.listening || self.chooses > 1 {
+                        self.fail("a word is asked while speaking or twice");
+                    }
+                    self.choice = Some(number);
+                    self.question = Some((number, text));
+                }
                 Step::Put { swap, held } => self.arrange(&swap, held),
                 Step::Stop => self.question = None,
                 Step::Write { .. } => panic!("the pen writes"),
@@ -691,7 +706,7 @@ impl Keyboard {
         }
         self.puts += 1;
         self.arranged += 1;
-        if self.puts > 1 && !self.pauses {
+        if self.puts > 1 + self.chooses && !self.pauses {
             self.fail("the text is arranged twice");
         }
         // 여러 번 정리해도 처음에 말한 글로 돌아간다. 그 뒤에 이어 말했으면 여기서는 알 수 없다.
@@ -1143,6 +1158,7 @@ impl Keyboard {
             Typing::new(around, self.field, self.next).resume(held).tidy(self.tidies && self.input.app != App::Blind);
         (self.stale, self.listening, self.voice) = (false, true, true);
         (self.handled, self.wholes, self.puts, self.before) = (false, 0, 0, None);
+        (self.doubts, self.chooses) = (true, 0);
         self.tidying.speak(None);
         self.holds = None;
         self.unheard.clear();
@@ -1683,7 +1699,10 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             // 언어 모델이 답한다.
             15 => {
                 let Some((number, text)) = keyboard.question.clone() else { continue };
+                let picks = keyboard.choice == Some(number);
                 let answer = match dice.pick(6) {
+                    0..=1 if picks => Answer::Missing,
+                    _ if picks => Answer::Tidied(text.replace('나', "다")),
                     0 => Answer::Same,
                     1 => Answer::Refused,
                     2 => Answer::Missing,
@@ -2567,6 +2586,7 @@ fn a_long_text_after_a_list_is_arranged_by_itself() {
         keyboard.listing.put(&Site::default(), &first);
         let say = |keyboard: &mut Keyboard, id, text: &str| {
             keyboard.start();
+            keyboard.doubts = false;
             keyboard.next = id + 1;
             for (state, text) in
                 [(SegmentState::Listening, "내"), (SegmentState::Queued, "내"), (SegmentState::Done, text)]
