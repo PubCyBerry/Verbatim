@@ -131,6 +131,8 @@ pub fn missing(record: &Record) -> Sound {
     } else if record.segments.iter().any(|segment| segment.at_ms.is_some()) {
         // 구간에 녹음에서의 자리가 남아 있으면 녹음이 있던 기록이다.
         "녹음을 지웠거나 저장하지 못했습니다"
+    } else if record.untaped {
+        "설정에서 녹음을 꺼 두고 말한 글입니다"
     } else {
         "녹음이 없습니다"
     })

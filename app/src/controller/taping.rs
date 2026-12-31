@@ -288,6 +288,27 @@ mod tests {
     }
 
     #[test]
+    fn a_record_remembers_that_recording_was_off() {
+        let (controller, dir) = controller();
+        let say_once = |source, on, id| {
+            controller.change([Change::Tape(on)]);
+            let record = listen(controller, source, false, id);
+            hear(controller, 0.125);
+            say(controller, id, 0);
+            stop(controller);
+            record
+        };
+        let on = say_once(Source::App, true, 0);
+        let off = say_once(Source::App, false, 1);
+        let keyboard = say_once(Source::Keyboard, false, 2);
+        let read = crate::records::Records::open(&dir.path().join("files"));
+        let untaped = [on, off, keyboard].map(|id| read.load(id).unwrap().untaped);
+        // 음성 키보드로 말한 소리는 설정과 상관없이 저장하지 않는다.
+        assert_eq!(untaped, [false, true, false]);
+        assert_eq!(read.summaries().iter().map(|s| s.taped).collect::<Vec<_>>(), [false, false, true]);
+    }
+
+    #[test]
     fn what_was_not_written_has_no_place() {
         let (controller, _dir) = controller();
         let record = listen(controller, Source::App, false, 0);

@@ -344,12 +344,22 @@ pub fn record_row(
 ) -> Item {
     let preview = Preview::new(&summary.preview, width, room);
     let mut facts = vec![data.clock(summary.id), fmt::duration(summary.audio_ms)];
+    // 음성 파일을 받아쓴 기록은 "파일"이 들을 수 있음을 함께 알린다.
+    facts.extend((summary.taped && !summary.file).then(|| "녹음".to_owned()));
     facts.extend((summary.speakers > 1).then(|| format!("화자 {}명", summary.speakers)));
     facts.extend((summary.source == Source::Keyboard).then(|| "키보드".to_owned()));
     facts.extend(summary.file.then(|| "파일".to_owned()));
     facts.extend(summary.again.then(|| "다시 받아씀".to_owned()));
     let name = format!("{}, {}", preview.text, facts.join(", "));
-    let facts: Vec<_> = facts.iter().map(|fact| Words::single(fact, CAPTION, room)).collect();
+    let mut facts: Vec<_> = facts.iter().map(|fact| Words::single(fact, CAPTION, room)).collect();
+    // 큰 글자에서는 한 줄에 다 들어가지 않을 수 있다. 뒤의 것부터 빼고, 화면 낭독기는 모두 읽는다.
+    let mut end = -room.dp(BETWEEN);
+    let fits = |fact: &Words| {
+        end += room.dp(BETWEEN) + fact.width();
+        end <= width
+    };
+    let shown = facts.iter().map(fits).take_while(|fits| *fits).count();
+    facts.truncate(shown);
 
     let thin = room.dp(HAIR).max(1.0);
     let height = row_height(preview.lines.len(), room) + if lined { thin } else { 0.0 };

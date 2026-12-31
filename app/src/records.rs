@@ -79,6 +79,8 @@ enum Line<'a> {
         divided: Option<Box<Divided>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rest: Option<Box<Rest>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        untaped: bool,
     },
     Segment(Box<std::borrow::Cow<'a, Segment>>),
 }
@@ -418,7 +420,19 @@ impl Records {
 
     /// 새것부터 차례로.
     pub fn summaries(&self) -> Vec<Summary> {
-        self.kept.values().rev().map(|kept| kept.summary.clone()).collect()
+        let taped = self.taped();
+        let summary = |(id, kept): (&u64, &Kept)| Summary { taped: taped.contains(id), ..kept.summary.clone() };
+        self.kept.iter().rev().map(summary).collect()
+    }
+
+    /// 녹음이 있는 기록. 기록마다 [`Self::tape_ms`]를 부르면 함께 쓰는 녹음을 찾느라 폴더를 되풀이해 훑으므로 한 번만 훑는다.
+    fn taped(&self) -> HashSet<u64> {
+        let folders = fs::read_dir(&self.sounds).into_iter().flatten().flatten().map(|entry| entry.path());
+        let folders: Vec<_> =
+            folders.map(|folder| (tape::length_ms(&folder.join(TAPE)) > 0, group(&folder), folder)).collect();
+        let shared: HashSet<u64> = folders.iter().filter(|(own, ..)| *own).filter_map(|(_, group, _)| *group).collect();
+        let heard = folders.iter().filter(|(own, group, _)| *own || group.is_some_and(|group| shared.contains(&group)));
+        heard.filter_map(|(.., folder)| folder.file_name()?.to_str()?.parse().ok()).collect()
     }
 
     pub fn load(&self, id: u64) -> Option<Record> {
@@ -701,7 +715,7 @@ pub fn set_name(names: &mut Vec<(i32, String)>, speaker: i32, name: &str) {
 }
 
 fn head(record: &Record) -> String {
-    let Record { id, source, names, own, moves, apart, file, model, ended, divided, rest, .. } = record;
+    let Record { id, source, names, own, moves, apart, file, model, ended, divided, rest, untaped, .. } = record;
     line(&Line::Head {
         id: *id,
         source: *source,
@@ -714,6 +728,7 @@ fn head(record: &Record) -> String {
         ended: *ended,
         divided: divided.clone(),
         rest: rest.clone().map(Box::new),
+        untaped: *untaped,
     })
 }
 
@@ -793,10 +808,11 @@ fn parse_all(path: &Path) -> Option<(Record, bool)> {
             continue;
         };
         match line {
-            Line::Head { source, names, own, moves, apart, file, model, ended, divided, rest, .. } => {
+            Line::Head { source, names, own, moves, apart, file, model, ended, divided, rest, untaped, .. } => {
                 (record.source, record.names, record.moves) = (source, names, moves);
                 (record.own, record.apart, record.file, record.model) = (own, apart, file, model);
                 (record.ended, record.divided, record.rest) = (ended, divided, rest.map(|rest| *rest));
+                record.untaped = untaped;
             }
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
                 Some(known) => *known = (*segment).into_owned(),
@@ -945,6 +961,11 @@ mod tests {
         records.share_tape(1, 2).unwrap();
         records.save(&record(2, &["다시"])).unwrap();
         assert_eq!((tapes(dir.path()), records.tape_ms(1), records.load(2).unwrap().tape_ms), (1, 100, 100));
+        records.save(&record(7, &["소리 없음"])).unwrap();
+        let taped = |records: &Records| records.summaries().iter().map(|s| (s.id, s.taped)).collect::<Vec<_>>();
+        assert_eq!(taped(&records), [(7, false), (2, true), (1, true)]);
+        assert_eq!(taped(&Records::open(dir.path())), taped(&records));
+        records.delete(7).unwrap();
         // 함께 쓰는 소리에는 이어 적지 않고, 뒤를 자르지도 않는다.
         assert!(records.shares_tape(1) && records.shares_tape(2) && records.make_tape(1).is_err());
         records.cut_tape(1, 800).unwrap();

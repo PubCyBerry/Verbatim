@@ -65,6 +65,9 @@ pub struct Record {
     pub rest: Option<Rest>,
     /// 함께 둔 소리의 길이. 소리가 없으면 0이다. 소리 파일이 정하는 값이라 기록 파일에는 적지 않는다.
     pub tape_ms: u64,
+    /// 설정에서 녹음을 저장하지 않게 해 둔 채로 말하기 시작했는지 여부. 녹음이 없는 까닭을 알릴 때 쓴다.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub untaped: bool,
     pub segments: Vec<Segment>,
 }
 
@@ -133,6 +136,7 @@ impl Record {
             speakers: cast.len(),
             file: self.file.as_ref().is_some_and(|file| file.again.is_none()),
             again: self.file.as_ref().is_some_and(|file| file.again.is_some()),
+            taped: self.tape_ms > 0,
         }
     }
 }
@@ -169,6 +173,8 @@ pub struct Summary {
     pub file: bool,
     /// 다른 기록의 녹음을 다시 받아쓴 기록인지 여부.
     pub again: bool,
+    /// 들을 수 있는 녹음이 있는지 여부.
+    pub taped: bool,
 }
 
 /// 기록을 이 기기에 두는 기간.
@@ -368,6 +374,7 @@ mod tests {
             ended: None,
             rest: None,
             tape_ms: 0,
+            untaped: false,
             segments: vec![Segment {
                 id: 3,
                 state: SegmentState::Done,

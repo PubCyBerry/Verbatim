@@ -116,6 +116,26 @@ fn records_are_grouped_by_day() {
 }
 
 #[test]
+fn a_row_tells_which_records_can_be_heard() {
+    let now = FakeCalendar.now();
+    let taped = Summary { taped: true, speakers: 3, again: true, audio_ms: 3_725_000, ..summary(now, "회의") };
+    let file = Summary { taped: true, file: true, ..summary(now - 1, "파일") };
+    for (scale, all) in [(1.0, true), (2.0, false)] {
+        let mut rig = Rig::new(Vec::new());
+        rig.stage = FakeStage { scale, ..FakeStage::new() };
+        rig.send(Event::Records(vec![taped.clone(), file.clone()]));
+        rig.settle();
+        let row = |start: &str| rig.names().into_iter().find(|name| name.starts_with(start)).unwrap();
+        assert!(row("회의,").ends_with(", 1시간 2분, 녹음, 화자 3명, 다시 받아씀"), "{}", row("회의,"));
+        assert!(!row("파일,").contains("녹음"), "{}", row("파일,"));
+        // 들어가지 않는 것은 뒤에서부터 빼고, 넘치게 그리지 않는다.
+        let texts = rig.texts();
+        assert!(texts.iter().any(|text| text == "녹음"), "{texts:?}");
+        assert_eq!(texts.iter().any(|text| text == "다시 받아씀"), all, "{texts:?}");
+    }
+}
+
+#[test]
 fn a_long_list_makes_only_the_rows_near_the_screen() {
     let mut rig = Rig::new(records(3_000));
     let near = rig.names().len();

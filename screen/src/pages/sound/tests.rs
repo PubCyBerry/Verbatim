@@ -181,6 +181,10 @@ fn a_record_without_a_recording_tells_why() {
     assert_eq!(keyboard, Sound::Missing("음성 키보드로 말한 글은 녹음하지 않습니다"));
     assert_eq!(lost, Sound::Missing("녹음을 지웠거나 저장하지 못했습니다"));
     assert_eq!(unknown, Sound::Missing("녹음이 없습니다"));
+    // 끄고 시작했다가 켠 뒤에 녹음을 지웠으면, 지운 것이 까닭이다.
+    let off = |at_ms| missing(&Record { untaped: true, segments: vec![segment(at_ms)], ..Record::default() });
+    assert_eq!(off(None), Sound::Missing("설정에서 녹음을 꺼 두고 말한 글입니다"));
+    assert_eq!(off(Some(0)), lost);
 }
 
 /// 한 줄에 있어야 말하기를 마칠 때 읽던 글이 내려가지 않는다.
