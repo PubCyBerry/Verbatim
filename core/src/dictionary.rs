@@ -182,6 +182,28 @@ fn is_titled(name: &str, titles: &[&str]) -> bool {
     name.chars().next().is_some_and(|first| SURNAMES.contains(first) && titles.contains(&&name[first.len_utf8()..]))
 }
 
+/// 두 글자 성.
+const LONG_SURNAMES: [&str; 8] = ["남궁", "황보", "제갈", "사공", "선우", "서문", "독고", "동방"];
+
+/// 사람의 이름으로 보이는지 여부. 성의 뒤에 한두 글자가 있거나, 뒤에 "씨"나 "님"이 붙어 있다. "김민수네"도 이름이다.
+pub(crate) fn is_full_name(name: &str) -> bool {
+    let called = name.strip_suffix(['씨', '님']).filter(|name| !name.is_empty());
+    let name = called.or(name.strip_suffix('네')).unwrap_or(name);
+    let given = |rest: &str| (1..=2).contains(&rest.chars().count());
+    let long = LONG_SURNAMES.iter().filter_map(|surname| name.strip_prefix(surname)).any(given);
+    let short = name.strip_prefix(|first: char| SURNAMES.contains(first)).is_some_and(given);
+    name.chars().all(|c| ('가'..='힣').contains(&c)) && (called.is_some() || long || short)
+}
+
+/// 이름의 뒤에 두고 사람을 부르는 말인지 여부. "씨", "님", "팀장님", "교수"
+pub(crate) fn is_title(word: &str) -> bool {
+    let bare = word.strip_suffix('님').unwrap_or(word);
+    bare.is_empty()
+        || ["씨", "양", "군", "선생", "선배"].contains(&bare)
+        || TITLES.contains(&bare)
+        || JOBS.contains(&bare)
+}
+
 /// 단어를 소리로도 찾을 수 있으면 그 소리. 한글로만 된 두 낱말 이상의 이름이거나, 긴 한 낱말이거나, 성과 직함으로 된 이름이어야 한다.
 fn heard_as(form: &[Letter], titled: bool) -> Option<Vec<sound::Syllable>> {
     let parted = form.iter().skip(1).any(|letter| letter.spaced);

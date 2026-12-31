@@ -2,14 +2,15 @@
 //!
 //! 고친 까닭은 물어보지 않으면 알 수 없다. 뜻을 바꾸려고 고친 것까지 배우면 맞는 글을 틀리게 바꾸므로, 소리가 비슷하고 흔한 말이 아닌 것만 보고, 같은
 //! 짝을 두 번 고쳐야 쓴다. 한 번 고친 것은 글자로 남기지 않고 해시로만 둔다.
-
-use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
+//!
+//! 흔한 말이나 사람의 이름으로 잘못 적힌 것은 저절로 바꾸지 않는다. 다음에는 그 말을 맞게 적은 것일 수 있다. 짝만 [`Lessons::doubts`]에 둔다.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     alike,
-    dictionary::{Entry, can_be_heard, is_common},
+    dictionary::{Entry, can_be_heard, is_common, is_full_name, is_title},
+    keyed::Key,
     refine::words::split_josa,
     sound::{self, Syllable},
 };
@@ -30,20 +31,46 @@ const MOST_AT_ONCE: usize = 3;
 const MOST_SAID: usize = 300;
 const MOST_SEEN: usize = 1500;
 
+/// 배운 말로 고칠 자리.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Place {
+    /// 그 말만 있는 글. 옆의 낱말을 본 적이 없다.
+    #[default]
+    Alone,
+    /// 이 해시의 낱말 옆.
+    Beside(u64),
+    Anywhere,
+    /// 다음에는 잘못 적힌 말이 맞는 말일 수 있어 저절로 고치지 않는다. 한 번이라도 그랬으면 다른 곳에서 고쳐도 같다.
+    Nowhere,
+}
+
+impl Place {
+    /// 앞서 `self`에서 고친 짝을 `now`에서도 고쳤을 때의 자리. 서로 다른 낱말의 옆에서 고친 것을 봐야 어디에서나 고친다.
+    fn and(self, now: Self) -> Self {
+        match (self, now) {
+            (Self::Nowhere, _) | (_, Self::Nowhere) => Self::Nowhere,
+            (Self::Alone, now) => now,
+            (known, Self::Alone) => known,
+            (known, now) if known == now => known,
+            _ => Self::Anywhere,
+        }
+    }
+}
+
 /// 배운 말 하나.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lesson {
     pub wrong: String,
     pub right: String,
-    /// 이 낱말의 옆에서만 고치면 그 낱말의 해시.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    beside: Option<u64>,
+    #[serde(default)]
+    place: Place,
 }
 
 impl Lesson {
     /// 어디에서나 고치는 말.
     pub fn new(wrong: &str, right: &str) -> Self {
-        Self { wrong: wrong.to_owned(), right: right.to_owned(), beside: None }
+        Self { wrong: wrong.to_owned(), right: right.to_owned(), place: Place::Anywhere }
     }
 }
 
@@ -51,8 +78,7 @@ impl Lesson {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Once {
     pair: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    beside: Option<u64>,
+    place: Place,
 }
 
 /// 사용자가 고친 낱말 하나.
@@ -62,6 +88,8 @@ pub struct Change {
     pub right: String,
     /// 옆에 있던 낱말. 조사는 뺀다. 문장이 아니라 해시로만 저장한다.
     beside: Option<String>,
+    /// 뒤에 "씨"나 직함이 있어 사람을 부른 말인지 여부.
+    calls: bool,
 }
 
 /// 배운 것. 앱이 JSON으로 저장한다.
@@ -70,10 +98,12 @@ pub struct Change {
 pub struct Lessons {
     /// 새로 배운 것부터 있다.
     list: Vec<Lesson>,
-    /// 오래된 것부터 있다.
+    /// 값의 차례로 있다. 고친 차례를 남기지 않는다.
     once: Vec<Once>,
-    /// 해시에 섞는 값. 설치마다 다르다. 아직 정하지 않았으면 0이다.
-    salt: u64,
+    /// 두 번 고쳤지만 저절로 바꾸지 않는 짝. 새것부터 있다.
+    doubts: Vec<Entry>,
+    /// 해시를 만든 열쇠를 알아보는 값.
+    check: u64,
 }
 
 impl Lessons {
@@ -81,73 +111,115 @@ impl Lessons {
         &self.list
     }
 
+    /// 두 번 고쳤지만, 잘못 적힌 말이 흔한 말이거나 사람의 이름이어서 저절로 바꾸지 않는 짝. 사전의 모양이지만 사전에 넣으면 안 된다.
+    ///
+    /// 음성 모델이 자신 없어 하는 곳에서 문맥을 보고 고를 후보로만 쓴다.
+    pub fn doubts(&self) -> &[Entry] {
+        &self.doubts
+    }
+
     /// 한 번 고친 것도 없는지 여부.
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty() && self.once.is_empty()
+        self.list.is_empty() && self.once.is_empty() && self.doubts.is_empty()
+    }
+
+    /// 저장한 것을 읽은 뒤에 부른다. 다른 열쇠로 만든 해시는 알아볼 수 없으므로 버린다. 새 휴대폰으로 옮기면 열쇠가 바뀐다.
+    pub fn unlock(mut self, key: &Key) -> Self {
+        let check = key.hash(&["lessons"]);
+        if self.check != check {
+            self.once.clear();
+            self.list.retain(|lesson| !matches!(lesson.place, Place::Beside(_)));
+            self.check = check;
+        }
+        self
     }
 
     /// 고친 낱말을 배운다. 바뀐 것이 있으면 `true`다. `known`은 사용자의 사전이다.
     ///
     /// 배운 말로 적힌 것을 원래의 말로 되돌렸으면 잊는다.
-    pub fn note(&mut self, change: &Change, known: &[Entry]) -> bool {
+    pub fn note(&mut self, change: &Change, known: &[Entry], key: &Key) -> bool {
         let Change { wrong, right, .. } = change;
         let count = self.list.len();
         self.list.retain(|lesson| lesson.right != *wrong || !reads_alike(&lesson.wrong, right));
         if self.list.len() != count {
             return true;
         }
-        if !is_misheard(wrong, right) || !can_be_heard(known, right, wrong) {
+        if !is_misheard(wrong, right) {
             return false;
         }
-        if self.salt == 0 {
-            self.salt = RandomState::new().hash_one(0_u8).max(1);
+        let doubtful = change.calls || is_doubtful(wrong);
+        if !doubtful && !can_be_heard(known, right, wrong) || doubtful && !(is_single(wrong) && is_single(right)) {
+            return false;
         }
         let short = wrong.chars().filter(|c| !c.is_whitespace()).count() < LONG;
-        let beside = change.beside.as_ref().filter(|_| short).map(|word| self.hash(&[word]));
-        if let Some(lesson) = self.list.iter_mut().find(|lesson| lesson.wrong == *wrong && lesson.right == *right) {
-            // 다른 낱말의 옆에서도 고쳤다.
-            let wider = lesson.beside.is_some() && lesson.beside != beside;
-            if wider {
-                lesson.beside = None;
-            }
-            return wider;
-        }
-        let pair = self.hash(&[wrong, right]);
-        let Some(at) = self.once.iter().position(|once| once.pair == pair) else {
-            self.once.push(Once { pair, beside });
-            self.once.drain(..self.once.len().saturating_sub(MOST_ONCE));
-            return true;
+        let place = match &change.beside {
+            _ if doubtful => Place::Nowhere,
+            _ if !short => Place::Anywhere,
+            Some(word) => Place::Beside(hash(key, &[word])),
+            None => Place::Alone,
         };
-        let before = self.once.remove(at);
-        let beside = before.beside.filter(|_| before.beside == beside);
+        let known = self.list.iter().position(|lesson| lesson.wrong == *wrong && lesson.right == *right);
+        if let Some(at) = known {
+            let before = self.list[at].place;
+            self.list[at].place = before.and(place);
+            if doubtful {
+                // 배운 뒤에 사람의 이름인 것을 알았다.
+                self.list.remove(at);
+                self.doubt(wrong, right);
+            }
+            return doubtful || self.list[at].place != before;
+        }
+        if self.doubts.iter().any(|entry| entry.word == *right && entry.heard.contains(wrong)) {
+            return false;
+        }
+        let pair = hash(key, &[wrong, right]);
+        let at = match self.once.binary_search_by_key(&pair, |once| once.pair) {
+            Ok(at) => at,
+            Err(_) => {
+                if self.once.len() >= MOST_ONCE {
+                    // 오래된 것을 알 수 없으므로 아무것이나 버린다.
+                    self.once.remove((pair % MOST_ONCE as u64) as usize);
+                }
+                let at = self.once.partition_point(|once| once.pair < pair);
+                self.once.insert(at, Once { pair, place });
+                return true;
+            }
+        };
+        let place = self.once.remove(at).place.and(place);
+        if place == Place::Nowhere {
+            self.doubt(wrong, right);
+            return true;
+        }
         // 같은 말을 이번에는 다르게 고쳤다. 나중에 고친 것이 맞다.
         self.list.retain(|lesson| lesson.wrong != *wrong);
-        self.list.insert(0, Lesson { wrong: wrong.clone(), right: right.clone(), beside });
+        self.list.insert(0, Lesson { wrong: wrong.clone(), right: right.clone(), place });
         self.list.truncate(MOST);
         true
+    }
+
+    fn doubt(&mut self, wrong: &str, right: &str) {
+        let known = self.doubts.iter().position(|entry| entry.word == right).map(|at| self.doubts.remove(at));
+        let mut entry = known.unwrap_or_else(|| Entry { word: right.to_owned(), heard: Vec::new() });
+        entry.heard.insert(0, wrong.to_owned());
+        self.doubts.insert(0, entry);
+        self.doubts.truncate(MOST);
     }
 
     /// `text`에서 바르게 적을, 배운 말. 사전의 단어처럼 쓴다. 옆의 낱말이 같아야 하는 것은 `text`에 그런 곳이 있을 때만 넣는다.
     ///
     /// 사용자가 사전에 직접 넣은 것이 먼저다.
-    pub fn entries(&self, text: &str, known: &[Entry]) -> Vec<Entry> {
+    pub fn entries(&self, text: &str, known: &[Entry], key: &Key) -> Vec<Entry> {
         let fits = |lesson: &&Lesson| {
-            let here = || lesson.beside.is_none_or(|beside| self.stands_beside(text, &lesson.wrong, beside));
+            let here = || match lesson.place {
+                Place::Anywhere => true,
+                Place::Beside(beside) => stands_beside(text, &lesson.wrong, beside, key),
+                Place::Alone => stands_alone(text, &lesson.wrong),
+                Place::Nowhere => false,
+            };
             can_be_heard(known, &lesson.right, &lesson.wrong) && text.contains(&*lesson.wrong) && here()
         };
         let entry = |lesson: &Lesson| Entry { word: lesson.right.clone(), heard: vec![lesson.wrong.clone()] };
         self.list.iter().filter(fits).map(entry).collect()
-    }
-
-    /// `wrong`이 나온 곳의 옆에 해시가 `beside`인 낱말이 있는지 여부.
-    fn stands_beside(&self, text: &str, wrong: &str, beside: u64) -> bool {
-        text.match_indices(wrong).any(|(start, _)| {
-            let (before, after) = (&text[..start], &text[start + wrong.len()..]);
-            // 뒤에 붙은 조사는 옆의 낱말이 아니다.
-            let after = after.split_once(char::is_whitespace).map_or("", |(_, after)| after);
-            let sides = [before.split_whitespace().next_back(), after.split_whitespace().next()];
-            sides.into_iter().flatten().filter_map(stem).any(|word| self.hash(&[&word]) == beside)
-        })
     }
 
     pub fn forget(&mut self, wrong: &str, right: &str) {
@@ -161,14 +233,30 @@ impl Lessons {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self { check: self.check, ..Self::default() };
     }
+}
 
-    fn hash(&self, parts: &[&str]) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        (self.salt, parts).hash(&mut hasher);
-        hasher.finish()
-    }
+/// 열쇠를 함께 쓰는 다른 통계와 값이 겹치지 않게 이름을 앞에 넣는다.
+fn hash(key: &Key, parts: &[&str]) -> u64 {
+    key.hash(&[&["lesson"], parts].concat())
+}
+
+/// `wrong`이 나온 곳의 옆에 해시가 `beside`인 낱말이 있는지 여부.
+fn stands_beside(text: &str, wrong: &str, beside: u64, key: &Key) -> bool {
+    text.match_indices(wrong).any(|(start, _)| {
+        let (before, after) = (&text[..start], &text[start + wrong.len()..]);
+        // 뒤에 붙은 조사는 옆의 낱말이 아니다.
+        let after = after.split_once(char::is_whitespace).map_or("", |(_, after)| after);
+        let sides = [before.split_whitespace().next_back(), after.split_whitespace().next()];
+        sides.into_iter().flatten().filter_map(stem).any(|word| hash(key, &[&word]) == beside)
+    })
+}
+
+/// `text`가 `wrong`과 조사뿐인지 여부.
+fn stands_alone(text: &str, wrong: &str) -> bool {
+    let words = |text: &str| text.split_whitespace().filter_map(stem).collect::<Vec<_>>();
+    words(text) == words(wrong)
 }
 
 /// 앞뒤의 부호와 조사를 뺀 낱말. 남는 것이 없으면 `None`이다.
@@ -186,18 +274,31 @@ fn is_misheard(wrong: &str, right: &str) -> bool {
     // 숫자가 든 말은 번호일 수 있어 배우지 않는다.
     let plain = |word: &str| !word.chars().any(char::is_numeric);
     [wrong, right].into_iter().all(|word| sized(word) && plain(word))
-        && !is_common(&wrong.split_whitespace().collect::<String>())
         && !is_manner(wrong, right)
         && reads_alike(wrong, right)
 }
 
-/// 말끝의 글자만 바꾼 것인지 여부. "수고했어"와 "수고했오"는 둘 다 맞게 들은 것이고 말투가 다르다.
+/// 다음에는 `wrong`이 맞는 말일 수 있어 저절로 바꾸면 안 되는지 여부. "김민수"를 "김민서"로 고쳤어도 김민수라는 사람이 따로 있을 수 있다.
+fn is_doubtful(wrong: &str) -> bool {
+    let letters: String = wrong.split_whitespace().collect();
+    is_common(&letters) || is_full_name(&letters)
+}
+
+fn is_single(word: &str) -> bool {
+    !word.contains(char::is_whitespace)
+}
+
+/// 말끝을 바꾼 것인지 여부. "수고했어"와 "수고했오"는 둘 다 맞게 들은 것이고 말투가 다르다.
 fn is_manner(wrong: &str, right: &str) -> bool {
     const ENDS: &str = "어오아야여유요용욤염엉옹웅당다댱네넹넴지징죠쥬쥐까깡나냐니닝래랭자장게겡구궁든듕";
     let split =
         |word: &str| word.chars().next_back().map(|last| (word[..word.len() - last.len_utf8()].to_owned(), last));
     let (Some((a, from)), Some((b, to))) = (split(wrong), split(right)) else { return false };
     let ends = |c| ENDS.contains(c);
+    // "먹어요"와 "먹었어요"는 때가 다른 말이다.
+    if [from, to].into_iter().all(|last| "요다".contains(last)) {
+        return true;
+    }
     // "했어"와 "했어용"처럼 글자를 덧붙인 것도 같다.
     a == b && ends(from) && ends(to) || wrong == b && ends(to) && ends(from) || right == a && ends(from) && ends(to)
 }
@@ -367,8 +468,10 @@ pub fn changes(said: &str, seen: &str) -> Vec<Change> {
         let put = new[to].iter().map(|(_, word)| *word).collect::<Vec<_>>().join(" ");
         let Some((wrong, right)) = alike::pair(said, start..end, &put) else { continue };
         let side = |at: Option<usize>| at.and_then(|at| old.get(at)).and_then(|(_, word)| stem(word));
-        let beside = side(Some(from.end)).or_else(|| side(from.start.checked_sub(1)));
-        found.push(Change { wrong, right, beside });
+        let next = side(Some(from.end));
+        let calls = next.as_deref().is_some_and(is_title);
+        let beside = next.or_else(|| side(from.start.checked_sub(1)));
+        found.push(Change { wrong, right, beside, calls });
     }
     if found.len() > MOST_AT_ONCE { Vec::new() } else { found }
 }
@@ -443,14 +546,18 @@ mod tests {
         vec![(wrong.to_owned(), right.to_owned())]
     }
 
+    fn key() -> Key {
+        Key::from_bytes(&[7; Key::LEN]).unwrap()
+    }
+
     fn put(lessons: &Lessons, text: &str) -> String {
-        dictionary::correct(text, &[], &lessons.entries(text, &[])).map_or(text.to_owned(), |(text, _)| text)
+        dictionary::correct(text, &[], &lessons.entries(text, &[], &key())).map_or(text.to_owned(), |(text, _)| text)
     }
 
     /// 받아쓴 글을 고친 뒤의 모습으로 배운다.
     fn teach(lessons: &mut Lessons, said: &str, seen: &str) {
         for change in changes(said, seen) {
-            lessons.note(&change, &[]);
+            lessons.note(&change, &[], &key());
         }
     }
 
@@ -503,7 +610,6 @@ mod tests {
             ("버버팀", "Verbatim"),
             ("컨플루언스", "Confluence"),
             ("쿠버네티스", "Kubernetes"),
-            ("안되요", "안돼요"),
             ("Verbatin", "Verbatim"),
         ] {
             assert!(is_misheard(wrong, right), "{wrong} {right}");
@@ -514,9 +620,10 @@ mod tests {
             ("가온누리", "한빛나라"),
             ("김민정", "박서준"),
             ("헥사곤", "Android"),
-            // 맞는 말일 수 있는 것.
-            ("결제", "결재"),
-            // 말투.
+            // 때와 말투.
+            ("먹어요", "먹었어요"),
+            ("갑니다", "갔습니다"),
+            ("못가요", "못 가요"),
             ("수고했어", "수고했오"),
             ("수고했어", "수고했어용"),
             ("고마워요", "고마워용"),
@@ -574,17 +681,121 @@ mod tests {
         let mut lessons = Lessons::default();
         let known = [Entry { word: "가운누리".to_owned(), heard: Vec::new() }];
         for change in changes("오늘 가운누리 회의", "오늘 가온누리 회의") {
-            assert!(!lessons.note(&change, &known));
+            assert!(!lessons.note(&change, &known, &key()));
         }
         for said in ["오늘 가운누리 회의", "내일 가운누리 공연"] {
             teach(&mut lessons, said, &said.replace("가운", "가온"));
         }
-        assert_eq!(lessons.entries("가운누리에서", &known), []);
+        assert_eq!(lessons.entries("가운누리에서", &known, &key()), []);
         // 지우고 되돌린다.
         let lesson = lessons.list()[0].clone();
         lessons.forget("가운누리", "가온누리");
         assert_eq!(put(&lessons, "가운누리에서"), "가운누리에서");
         lessons.restore(lesson);
         assert_eq!(put(&lessons, "가운누리에서"), "가온누리에서");
+    }
+
+    #[test]
+    fn a_common_word_or_a_name_is_only_kept_as_a_doubt() {
+        let mut lessons = Lessons::default();
+        for (wrong, right) in [("김민수", "김민서"), ("결제", "결재"), ("결재", "결제")] {
+            for said in [format!("오늘 {wrong} 얘기"), format!("내일 {wrong} 준비")] {
+                teach(&mut lessons, &said, &said.replace(wrong, right));
+                assert_eq!(put(&lessons, &said), said);
+            }
+        }
+        assert!(lessons.list().is_empty());
+        let doubt = |word: &str, heard: &str| Entry { word: word.to_owned(), heard: vec![heard.to_owned()] };
+        assert_eq!(lessons.doubts(), [doubt("결제", "결재"), doubt("결재", "결제"), doubt("김민서", "김민수")]);
+        // 이미 있는 짝을 또 고쳐도 그대로고, 다르게 적힌 것은 함께 모은다.
+        teach(&mut lessons, "모레 김민수 준비", "모레 김민서 준비");
+        for said in ["오늘 김민사 얘기", "내일 김민사 준비"] {
+            teach(&mut lessons, said, &said.replace("김민사", "김민서"));
+        }
+        assert_eq!(lessons.doubts()[0].heard, ["김민사", "김민수"]);
+        lessons.clear();
+        assert!(lessons.is_empty());
+    }
+
+    #[test]
+    fn a_word_fixed_alone_is_not_fixed_everywhere() {
+        let mut lessons = Lessons::default();
+        for _ in 0..2 {
+            teach(&mut lessons, "입행", "이펭");
+        }
+        assert_eq!(put(&lessons, "입행."), "이펭.");
+        assert_eq!(put(&lessons, "입행 동기들과 봐요"), "입행 동기들과 봐요");
+        // 옆의 낱말을 본 뒤로는 그 옆에서 고치고, 다른 낱말도 보면 어디에서나 고친다.
+        teach(&mut lessons, "입행 축제", "이펭 축제");
+        assert_eq!(put(&lessons, "입행 축제"), "이펭 축제");
+        assert_eq!(put(&lessons, "입행 동기들과 봐요"), "입행 동기들과 봐요");
+        teach(&mut lessons, "입행", "이펭");
+        assert_eq!(put(&lessons, "입행 동기들과 봐요"), "입행 동기들과 봐요");
+        teach(&mut lessons, "올해 입행 공연이 좋았어요", "올해 이펭 공연이 좋았어요");
+        assert_eq!(put(&lessons, "입행 동기들과 봐요"), "이펭 동기들과 봐요");
+    }
+
+    #[test]
+    fn hashes_of_another_key_are_thrown_away() {
+        let mut lessons = Lessons::default().unlock(&key());
+        for said in ["입행 축제에 가요", "다음 입행 축제", "오늘 가운누리 회의", "내일 가운누리 공연", "헥사곤 얘기"]
+        {
+            let seen = said.replace("입행", "이펭").replace("가운", "가온").replace("헥사곤", "Hexagon");
+            teach(&mut lessons, said, &seen);
+        }
+        assert_eq!((lessons.list().len(), lessons.once.len()), (2, 1));
+        assert_eq!(lessons.clone().unlock(&key()), lessons);
+        let moved = lessons.unlock(&Key::from_bytes(&[8; Key::LEN]).unwrap());
+        assert_eq!((moved.list().len(), moved.once.len()), (1, 0));
+        assert_eq!(moved.list()[0].right, "가온누리");
+    }
+
+    #[test]
+    fn what_was_fixed_once_does_not_tell_its_order() {
+        let mut lessons = Lessons::default();
+        for number in 0..MOST_ONCE + 20 {
+            let tail = |at: usize| char::from_u32('각' as u32 + (at * 28) as u32).unwrap();
+            let wrong = format!("헥사곤{}{}", tail(number / 300), tail(number % 300));
+            let change = Change { right: wrong.replace("헥사곤", "헥사콘"), wrong, beside: None, calls: false };
+            assert!(lessons.note(&change, &[], &key()));
+        }
+        assert_eq!(lessons.once.len(), MOST_ONCE);
+        assert!(lessons.once.is_sorted_by_key(|once| once.pair));
+    }
+
+    #[test]
+    fn the_name_of_a_person_is_only_kept_as_a_doubt() {
+        let texts = |name: &str, right: &str, around: [&str; 2]| {
+            around.map(|text| (text.replace("{}", name), text.replace("{}", right)))
+        };
+        let called = [
+            ("서연", "서현", ["오늘 {} 씨 와요", "내일 {} 씨는 쉬어요"]),
+            ("지훈", "지운", ["{} 님께 보냈어요", "{} 팀장님께 물어봐요"]),
+            ("서연씨", "서현씨", ["오늘 {} 와요", "내일 {} 쉬어요"]),
+            // 한 번은 부르고 한 번은 부르지 않았다. 차례가 바뀌어도 같다.
+            ("유진", "우진", ["오늘 {} 씨 와요", "내일 {} 차례예요"]),
+            ("다은", "다운", ["내일 {} 차례예요", "오늘 {} 씨 와요"]),
+            // 성까지 있는 이름.
+            ("남궁민수", "남궁민서", ["오늘 {} 얘기", "내일 {} 준비"]),
+            ("김민", "김빈", ["오늘 {} 얘기", "내일 {} 준비"]),
+            ("김민수네", "김민서네", ["오늘 {} 가요", "내일 {} 모여요"]),
+        ];
+        for (name, right, around) in called {
+            let mut lessons = Lessons::default();
+            for (said, seen) in texts(name, right, around) {
+                teach(&mut lessons, &said, &seen);
+            }
+            assert!(lessons.list().is_empty(), "{name}");
+            assert_eq!(lessons.doubts().len(), 1, "{name}");
+            assert_eq!(put(&lessons, &format!("그런데 {name} 씨 와요")), format!("그런데 {name} 씨 와요"));
+        }
+        // 이름인 줄 모르고 배웠어도, 부르는 것을 보면 그만둔다.
+        let mut lessons = Lessons::default();
+        for (said, seen) in texts("다은", "다운", ["오늘 {} 차례예요", "내일 {} 생일이에요"]) {
+            teach(&mut lessons, &said, &seen);
+        }
+        assert_eq!(lessons.list().len(), 1);
+        teach(&mut lessons, "모레 다은 씨 와요", "모레 다운 씨 와요");
+        assert_eq!((lessons.list().len(), lessons.doubts().len()), (0, 1));
     }
 }
