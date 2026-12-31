@@ -855,8 +855,17 @@ impl Keyboard {
         self.tidy();
     }
 
-    fn grip(&mut self) {
-        self.stale |= done(self.pen.grip(&mut self.input, &mut self.typing)) == Grip::Moved;
+    fn grip(&mut self) -> Grip {
+        let grip = done(self.pen.grip(&mut self.input, &mut self.typing));
+        self.stale |= grip == Grip::Moved;
+        grip
+    }
+
+    /// 앱의 `let_be`와 같다.
+    fn let_be(&mut self) -> bool {
+        let settled = done(self.pen.let_be(&mut self.input, &mut self.typing));
+        self.settle_down();
+        settled
     }
 
     fn confirm(&mut self) {
@@ -1020,8 +1029,11 @@ impl Keyboard {
         self.pen.open(Some(&mut self.typing));
         self.release();
         self.make_sure();
-        let edits = self.typing.reopen(self.field, Reading::Untouched, self.next);
         let read = self.input.near();
+        if read.is_none() {
+            self.let_be();
+        }
+        let edits = self.typing.reopen(self.field, Reading::Untouched, self.next);
         if let Some(before) = &read {
             if self.stale && !self.typing.speaks() {
                 self.typing.follow(before.as_str());
@@ -1124,9 +1136,12 @@ impl Keyboard {
             return self.missed.push(Call::Hear(Box::new(segment.clone())));
         }
         self.insert_called();
-        self.grip();
+        let grip = self.grip();
         if !self.typing.expects(segment.id) {
             return;
+        }
+        if grip == Grip::Unread && !segment.text.trim().is_empty() && !self.typing.has_heard(segment.id) {
+            self.let_be();
         }
         let (new, silent) = (!self.typing.shows(segment.id), segment.text.trim().is_empty());
         self.unheard.retain(|id| *id != segment.id);
@@ -1204,8 +1219,9 @@ impl Keyboard {
             self.give_in();
             done(self.pen.catch_up(&mut self.input, true));
         }
-        self.grip();
-        if self.typing.speaks() || self.typing.withholds() {
+        let types = matches!(hand, Hand::Commit | Hand::Compose);
+        let follows = self.grip() == Grip::Unread && types && self.let_be();
+        if self.typing.speaks() || self.typing.withholds() || follows {
             let edits = match hand {
                 Hand::Commit => Some(self.typing.hand(text, true)),
                 Hand::Compose => Some(self.typing.hand(text, false)),
@@ -2139,7 +2155,6 @@ fn what_was_sent_does_not_come_back_while_the_app_is_silent() {
                     hear(&mut keyboard, 1, SegmentState::Done, "둘이에요.");
                     "둘이에요"
                 } else {
-                    keyboard.hand("둘", Hand::Compose);
                     keyboard.hand("둘", Hand::Commit);
                     "둘"
                 };
@@ -2175,11 +2190,20 @@ fn what_was_sent_does_not_come_back_after_a_turn() {
                 keyboard.input.clear();
             }
             keyboard.close(forgets);
-            keyboard.turn();
+            let why = format!("{silent} restarts={restarts} forgets={forgets}");
+            assert!(keyboard.turn(), "{why}");
             keyboard.wait(5000);
-            let text = keyboard.input.text();
             let left = if sends { "" } else { "하나 저녁에 봐요" };
-            assert_eq!(text, left, "{silent} restarts={restarts} forgets={forgets}");
+            assert_eq!(keyboard.input.text(), left, "{why}");
+            // 듣기는 이어지고, 다음 말은 새 칸에 들어간다.
+            keyboard.next = 2;
+            keyboard.hear(&Segment {
+                id: 1,
+                state: SegmentState::Done,
+                text: "둘이에요.".to_owned(),
+                ..Segment::default()
+            });
+            assert_eq!(keyboard.input.text(), if sends { "둘이에요" } else { "하나 저녁에 봐요. 둘이에요" }, "{why}");
         }
     }
     TOLD.set(false);

@@ -849,12 +849,23 @@ impl Keyboard {
 
     /// 밑줄 친 글이 그대로 있는지 읽는다. 말한 글이나 손으로 조합하는 글을 바꾸기 직전에 부른다. 그대로 있지 않으면 그 글을 잊고,
     /// 다음에 말한 글은 커서의 앞뒤를 다시 읽고 넣는다.
-    fn grip(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        let Some(mut typing) = self.typing.take_if(|typing| !typing.composed().is_empty()) else { return Ok(()) };
+    fn grip(&mut self, env: &mut JNIEnv) -> JniResult<Grip> {
+        let Some(mut typing) = self.typing.take_if(|typing| !typing.composed().is_empty()) else {
+            return Ok(Grip::Held);
+        };
         let grip = self.with_line(env, Grip::Unread, |pen, line| pen.grip(line, &mut typing));
         self.typing = Some(typing);
-        self.stale |= grip? == Grip::Moved;
-        Ok(())
+        let grip = grip?;
+        self.stale |= grip == Grip::Moved;
+        Ok(grip)
+    }
+
+    /// 밑줄 친 글이 그대로 있는지 읽지 못했다. 보내서 없을 수도 있으므로, 정리를 기다리던 글은 다음 글과 함께 바꾸지 않는다.
+    fn let_be(&mut self, env: &mut JNIEnv) -> JniResult<bool> {
+        let Some(mut typing) = self.typing.take() else { return Ok(false) };
+        let done = self.with_line(env, false, |pen, line| pen.let_be(line, &mut typing));
+        self.typing = Some(typing);
+        done
     }
 
     /// 말한 글을 넣는다.
@@ -890,8 +901,10 @@ impl Keyboard {
             }
         }
         let mut action = action;
-        self.grip(env)?;
-        if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks() || typing.withholds()) {
+        let types = matches!(action, Action::Commit(_) | Action::Compose(_));
+        // 확정한 말의 뒤에 친 글까지 알아야, 화면을 돌린 뒤에 같은 칸인지 가릴 수 있다.
+        let follows = self.grip(env)? == Grip::Unread && types && self.let_be(env)?;
+        if let Some(typing) = self.typing.as_mut().filter(|typing| typing.speaks() || typing.withholds() || follows) {
             // 말한 글이 아직 확정되지 않았거나 등록한 글로 바꾸는 중이므로 손으로 친 글을 그 뒤에 줄 세운다.
             let edits = match action {
                 Action::Commit(_) | Action::Compose(_) => {
@@ -2325,10 +2338,14 @@ impl Keyboard {
         }
         self.insert_called(env)?;
         // 밑줄 친 글이 그대로 있지 않으면 앞의 글을 그 자리에 두고, 이 글은 커서의 자리에 새로 넣는다.
-        self.grip(env)?;
+        let grip = self.grip(env)?;
+        let silent = segment.text.trim().is_empty();
+        let adds = |typing: &Typing| !silent && typing.expects(segment.id) && !typing.has_heard(segment.id);
+        if grip == Grip::Unread && self.typing.as_ref().is_some_and(adds) {
+            self.let_be(env)?;
+        }
         let Some(typing) = self.typing.as_ref().filter(|typing| typing.expects(segment.id)) else { return Ok(()) };
         let new = !typing.shows(segment.id);
-        let silent = segment.text.trim().is_empty();
         self.unheard.retain(|id| *id != segment.id);
         if silent && segment.pending() {
             self.unheard.push(segment.id);
@@ -2996,6 +3013,14 @@ impl Keyboard {
         };
         let mut typing = typing;
         self.make_sure(typing.as_mut(), read.as_deref());
+        if untouched
+            && told
+            && let Some(typing) = &mut typing
+        {
+            // 앱이 화면을 다시 만들면 보낸 글이 없어진 것인지, 옮기지 못한 것인지 가릴 수 없다.
+            let done = self.with_line(env, false, |pen, line| pen.let_be(line, typing));
+            done.map(drop).unwrap_or_else(|e| drop(skip(env, e)));
+        }
         // 앱이 답하지 않으면 또 기다리지 않는다.
         let rejoins = typing.is_some() && (parted || !again || renews) && !untouched && !told;
         let after = match rejoins {

@@ -669,6 +669,17 @@ impl Pen {
         self.write(line, typing, edits)
     }
 
+    /// 앱이 답하지 않아 밑줄 친 글이 그대로 있는지 읽지 못했다. 보내서 이미 없을 수도 있으므로, 정리를 기다리던 글은 밑줄만 없애 확정하고 다음 글을
+    /// 그 뒤에 따로 넣게 한다. 밑줄 친 글을 다음 글과 함께 바꾸면 보낸 글이 빈 칸에 다시 적힌다.
+    ///
+    /// 확정했으면 `true`다. 말하는 중인 글이 함께 보이면 아무것도 하지 않는다. 그 글이 바뀔 때 앞의 것을 지울 수 없어 두 번 적힌다.
+    pub fn let_be<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<bool, L::Error> {
+        let Some((settled, edits)) = typing.let_be() else { return Ok(false) };
+        *typing = settled;
+        self.write(line, typing, edits)?;
+        Ok(true)
+    }
+
     /// 말하는 도중에 키보드만 닫힌다. 다듬던 글을 보이는 대로 확정하고, 뒤에 오는 결과는 다듬지 않고 바로 확정하게 한다.
     pub fn part<L: Line>(&mut self, line: &mut L, typing: &mut Typing) -> Result<(), L::Error> {
         self.confirm(line, typing)?;
