@@ -122,6 +122,10 @@ impl Controller {
                 self.prefs.block_npu(true);
                 self.view.notice(say::app::npu_search_crashed());
             }
+            DriverCall::Gpu { model, gpu, driver } => {
+                let Some(model) = Model::by_id(&model) else { return };
+                self.block_gpu(model, gpu, driver);
+            }
             DriverCall::Open(id) | DriverCall::FirstRun(id, _) => {
                 let Some(model) = Model::by_id(&id) else { return };
                 self.save_check(model, DeviceCheck::failed(say::app::crashed()));
@@ -223,12 +227,22 @@ impl Controller {
 
     fn run_locked(&self, asr: &mut impl Transcriber, pcm: &[f32], options: &AsrOptions) -> Transcript {
         let result = asr.transcribe(pcm, options);
+        self.follow_device(asr);
+        result
+    }
+
+    /// 전사하는 도중에 NPU나 GPU가 실패해 CPU로 바뀌었으면 화면과 스레드 수를 맞춘다.
+    fn follow_device(&self, asr: &mut impl Transcriber) {
         if !asr.on_npu()
             && let Some(threads) = self.lose_npu()
         {
             asr.set_threads(threads);
         }
-        result
+        if !asr.on_gpu()
+            && let Some(threads) = self.lose_gpu()
+        {
+            asr.set_threads(threads);
+        }
     }
 
     /// 받아쓰기를 거치지 않고 바로 전사한다. `abort`가 켜지면 그만둔다. 모델이 없으면 `None`.
@@ -278,11 +292,8 @@ impl Controller {
             // 낱말의 시각을 내지 못하는 모델의 글이면 전사 모델이 맞춘다. 그것도 못하면 정렬 모델이 나중에 채운다.
             result.words = first.lock().unwrap().align(pcm, result.language.as_deref(), &result.text);
         }
-        if other.is_none()
-            && !asr.on_npu()
-            && let Some(threads) = self.lose_npu()
-        {
-            asr.set_threads(threads);
+        if other.is_none() {
+            self.follow_device(&mut *asr);
         }
         Some(result)
     }
@@ -340,7 +351,7 @@ impl Controller {
         Some(threads)
     }
 
-    /// 모델을 열고 여는 데 걸린 시간(ms)도 돌려준다. NPU로 열지 못하거나 결과가 틀리면 CPU로 연다.
+    /// 모델을 열고 여는 데 걸린 시간(ms)도 돌려준다. NPU나 GPU로 열지 못하거나 결과가 틀리면 CPU로 연다.
     fn open_model(&'static self, settings: &Settings, on_npu: bool) -> Result<(Asr, u64), String> {
         let model = settings.model;
         let mut started = Instant::now();
@@ -360,6 +371,9 @@ impl Controller {
                 }
             }
             started = Instant::now();
+        }
+        if let Some(opened) = self.open_on_gpu(settings) {
+            return Ok(opened);
         }
         self.preload(model, false)?;
         let asr = self.open_asr(model, settings.threads, Placement::Cpu)?;
@@ -495,7 +509,11 @@ impl Controller {
         let model = settings.model;
         let vad = Mutex::new(Vad::new());
         let aligner = self.open_aligner(settings, asr.supports_words);
-        let device = if asr.on_npu() { Device::Npu } else { Device::Cpu };
+        let device = match (asr.on_npu(), asr.on_gpu()) {
+            (true, _) => Device::Npu,
+            (_, true) => Device::Gpu,
+            _ => Device::Cpu,
+        };
         let words = match &aligner {
             _ if !settings.word_timestamps => WordSource::Off,
             _ if asr.supports_words => WordSource::Model,

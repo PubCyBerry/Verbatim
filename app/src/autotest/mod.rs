@@ -350,7 +350,7 @@ fn prepare(controller: &'static Controller, request: &Request, stop: &Abort) -> 
     settle()?;
     let device = match request.device.as_deref() {
         None => None,
-        Some(key) => Some(Device::from_key(key).ok_or_else(|| format!("unknown device '{key}' (cpu, npu)"))?),
+        Some(key) => Some(Device::from_key(key).ok_or_else(|| format!("unknown device '{key}' (cpu, npu, gpu)"))?),
     };
     if device == Some(Device::Npu) && controller.view.read(|s| s.npu.is_none()) {
         return Err("this device has no NPU".to_owned());

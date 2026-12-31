@@ -31,6 +31,7 @@ const FIRST_JOINED_MS: u64 = 5_000;
 pub(super) trait Transcriber {
     fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript;
     fn on_npu(&self) -> bool;
+    fn on_gpu(&self) -> bool;
     fn set_threads(&mut self, threads: usize);
     fn obey(&mut self, abort: &Abort);
     fn align(&mut self, pcm: &[f32], language: Option<&str>, text: &str) -> Vec<Word>;
@@ -43,6 +44,10 @@ impl Transcriber for Asr {
 
     fn on_npu(&self) -> bool {
         self.on_npu()
+    }
+
+    fn on_gpu(&self) -> bool {
+        self.on_gpu()
     }
 
     fn set_threads(&mut self, threads: usize) {
@@ -378,6 +383,7 @@ mod tests {
     struct Fake {
         answer: Transcript,
         npu: bool,
+        gpu: bool,
         /// 멈추라고 할 때까지 끝내지 않는지 여부.
         stuck: bool,
         abort: Abort,
@@ -390,7 +396,7 @@ mod tests {
     fn fake(text: &str, npu: bool) -> Fake {
         let answer = Transcript::written(text, 2_000, 100);
         let (abort, asked, aligned) = (Abort::default(), Vec::new(), Vec::new());
-        Fake { answer, npu, stuck: false, abort, asked, affordable: 0, aligned, threads: None }
+        Fake { answer, npu, gpu: false, stuck: false, abort, asked, affordable: 0, aligned, threads: None }
     }
 
     impl Transcriber for Fake {
@@ -405,6 +411,10 @@ mod tests {
 
         fn on_npu(&self) -> bool {
             self.npu
+        }
+
+        fn on_gpu(&self) -> bool {
+            self.gpu
         }
 
         fn set_threads(&mut self, threads: usize) {
@@ -482,6 +492,25 @@ mod tests {
         // 전사 모델이 정말 NPU를 잃으면 전처럼 CPU로 바꾼다.
         let (_, first, _) = finish(controller, fake("뚫리나", false), fake("들리나", false), &AsrOptions::default());
         assert_eq!((device(), passed(), first.threads), (Device::Cpu, false, Some(6)));
+    }
+
+    #[test]
+    fn a_model_that_lost_its_gpu_is_opened_again() {
+        let (controller, _dir) = controller();
+        let model = catalog::DEFAULT;
+        let gpu = controller.use_gpu(model, 6);
+        // 두 번째 모델은 늘 CPU에 있다.
+        let on_gpu = || Fake { gpu: true, ..fake("뚫리나", false) };
+        let (_, first, _) = finish(controller, on_gpu(), fake("들리나", false), &AsrOptions::default());
+        assert_eq!((first.threads, controller.knows_gpu(model, &gpu)), (None, true));
+        let (result, first, _) =
+            finish(controller, fake("뚫리나", false), fake("들리나", false), &AsrOptions::default());
+        // 하던 말의 글은 그대로 나온다.
+        assert_eq!((result.text.as_str(), first.threads), ("들리나", Some(6)));
+        assert!(!controller.knows_gpu(model, &gpu), "it is checked again");
+        // 기기에 모델이 없는 시험이라, 다시 열면 열려 있던 것이 없어진다.
+        controller.settle_unless(|| false);
+        assert!(controller.view.read(|s| s.ready().is_none()));
     }
 
     #[test]

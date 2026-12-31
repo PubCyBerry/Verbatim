@@ -15,6 +15,7 @@ mod driver;
 #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
 mod export;
 mod files;
+mod gpu_checks;
 mod key;
 mod learned;
 mod panics;
