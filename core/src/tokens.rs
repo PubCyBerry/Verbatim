@@ -39,6 +39,11 @@ pub struct Colors {
 }
 
 impl Colors {
+    /// 면을 두르는 선이 없는 그림자. 다른 앱의 위에 뜨는 것에는 선을 두르지 않는다.
+    pub const fn shadow_only(&self) -> Shadow {
+        Shadow { edge: Color(0), ..self.shadow }
+    }
+
     pub const LIGHT: Self = Self {
         canvas: Color(0xffff_ffff),
         surface: Color(0xfff6_f6f8),

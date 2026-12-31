@@ -7,6 +7,7 @@ pub mod alike;
 pub mod audio;
 pub mod autotest;
 pub mod bidi;
+pub mod bubble;
 pub mod catalog;
 pub mod check;
 pub mod choose;

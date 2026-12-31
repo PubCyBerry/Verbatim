@@ -2265,6 +2265,9 @@ dependencies = [
  "verbatim-core",
  "verbatim-engine",
  "verbatim-screen",
+ "verbatim-win",
+ "verbatim-win-screen",
+ "windows",
 ]
 
 [[package]]

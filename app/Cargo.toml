@@ -25,5 +25,10 @@ jni = "0.21"
 libc = "0.2"
 verbatim-screen.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+verbatim-win.workspace = true
+verbatim-win-screen.workspace = true
+windows.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

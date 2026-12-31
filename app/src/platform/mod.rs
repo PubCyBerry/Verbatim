@@ -4,8 +4,12 @@
 mod android;
 #[cfg(not(target_os = "android"))]
 mod desktop;
+#[cfg(windows)]
+mod windows;
 
-use std::{fs, path::PathBuf};
+#[cfg(not(windows))]
+use std::fs;
+use std::path::PathBuf;
 
 use crate::sent::Sent;
 
@@ -75,14 +79,21 @@ pub struct BatteryStatus {
 
 /// 앱 프로세스가 지금 물리 메모리에 올려 둔 크기(RSS). mmap으로 연 모델 가중치 중 읽힌 부분도 포함된다. 읽지 못하면 0.
 pub fn rss_bytes() -> u64 {
+    #[cfg(windows)]
+    return verbatim_win::process::working_set()[0];
+    #[cfg(not(windows))]
     process_status("VmRSS:")
 }
 
 /// 프로세스가 시작된 뒤 RSS의 최댓값. 읽지 못하면 0.
 pub fn peak_rss_bytes() -> u64 {
+    #[cfg(windows)]
+    return verbatim_win::process::working_set()[1];
+    #[cfg(not(windows))]
     process_status("VmHWM:")
 }
 
+#[cfg(not(windows))]
 fn process_status(key: &str) -> u64 {
     // "VmRSS:    123456 kB"
     kilobytes("/proc/self/status", key).unwrap_or(0)
@@ -90,10 +101,14 @@ fn process_status(key: &str) -> u64 {
 
 /// 다른 앱을 끝내지 않고 더 쓸 수 있는 메모리. 알 수 없으면 모자라지 않은 것으로 본다.
 pub fn available_memory() -> u64 {
+    #[cfg(windows)]
+    return verbatim_win::process::available_memory().unwrap_or(u64::MAX);
+    #[cfg(not(windows))]
     kilobytes("/proc/meminfo", "MemAvailable:").unwrap_or(u64::MAX)
 }
 
 /// kB로 적힌 값을 바이트로 읽는다.
+#[cfg(not(windows))]
 fn kilobytes(file: &str, key: &str) -> Option<u64> {
     let text = fs::read_to_string(file).ok()?;
     let value = text.lines().find_map(|line| line.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok());
