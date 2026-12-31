@@ -598,12 +598,15 @@ impl Controller {
 
     /// 음성 파일 `record`의 소리를 적을 파일을 연다. 그 기록이 없어졌으면 `None`.
     fn make_import_tape(&self, record: u64) -> Option<Result<Tape, Halt>> {
-        let open = || {
+        let open = |known: &Record| {
             let path = self.records.lock().unwrap().make_tape(record)?;
             let files = self.dirs.files.clone();
-            Tape::open(&path, move || platform::free_bytes(&files)).inspect_err(|_| {
+            let tape = Tape::open(&path, move || platform::free_bytes(&files)).inspect_err(|_| {
                 let _ = path.parent().map(fs::remove_dir);
-            })
+            })?;
+            // 첫 글이 나오기 전에 앱이 끝나도 어느 파일의 소리인지 알 수 있다.
+            let _ = self.records.lock().unwrap().begin(known);
+            Ok(tape)
         };
         self.with_import(record, open)
     }
@@ -947,5 +950,20 @@ mod tests {
         let mut silent = Sound { pcm: vec![0.0; 5 * SAMPLE_RATE], piece: SAMPLE_RATE, ended: Ended::Whole };
         assert_eq!(read(&mut silent, &mut desk), (Finish::Ended(Ended::Whole), 5 * SAMPLE_RATE as u64));
         assert!(desk.written.is_empty() && desk.asked.is_empty());
+    }
+
+    #[test]
+    fn a_file_whose_first_words_never_came_is_listed_by_its_name() {
+        let (controller, dir) = crate::controller::session::tests::controller();
+        let id = controller.reserve_record();
+        assert!(controller.open_import(id, Origin { name: "회의.m4a".to_owned(), ..Origin::default() }));
+        let mut tape = controller.make_import_tape(id).unwrap().unwrap();
+        tape.append(&[0.5; SAMPLE_RATE]).unwrap();
+        drop(tape);
+        // 앱이 여기에서 끝났다.
+        let records = crate::records::Records::open(&dir.path().join("files"));
+        let listed: Vec<_> = records.summaries().iter().map(|s| (s.id, s.file, s.audio_ms, s.spoken_at)).collect();
+        assert_eq!(listed, [(id, true, 1000, id)]);
+        assert_eq!(records.load(id).unwrap().file.unwrap().name, "회의.m4a");
     }
 }

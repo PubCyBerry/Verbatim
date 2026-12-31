@@ -79,6 +79,8 @@ struct Dictation {
     private: bool,
     /// 마지막으로 말한 것이 자동 시험이 넣은 음성인지 여부.
     replayed: bool,
+    /// 모델을 열지 못해 들은 소리를 받아쓰지 못했는지 여부. 말소리가 있었는지 모르므로 글이 없어도 소리를 남긴다.
+    unread: bool,
     /// 마이크가 켜져 있는지 여부.
     listening: bool,
     /// 버리려고 녹음이 끝나기를 기다리는 중인지 여부. 녹음이 끝날 때 저장하고 배우지 않게 한다.
@@ -110,6 +112,16 @@ impl Looking {
 }
 
 impl Dictation {
+    /// 이어서 말한 것만 버릴 때 앞서 받아쓰지 못한 소리가 있는지 여부.
+    fn keeps_before(&self) -> bool {
+        self.unread && self.taped > 0
+    }
+
+    /// 받아쓴 글이 없어도 소리를 남겨야 하는지 여부. 말소리가 없었으면 거짓이다.
+    fn keeps_sound(&self) -> bool {
+        self.unread || self.record.segments.iter().any(|s| s.state == SegmentState::Failed)
+    }
+
     /// 듣고 있거나, 버리는 중이거나, 결과를 기다리는 구간이 있는지 여부.
     fn waiting(&self) -> bool {
         self.listening
@@ -222,6 +234,11 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    #[cfg(test)]
+    pub fn start_discarding(&mut self, source: Source) {
+        self.latest(source).as_mut().expect("something was said").discarding = true;
+    }
+
     fn all(&self) -> impl Iterator<Item = &Dictation> {
         self.closing.iter().chain(&self.typing).chain(&self.live).chain(&self.file)
     }
@@ -357,6 +374,7 @@ impl Controller {
             saved,
             private,
             replayed,
+            unread: false,
             listening: true,
             discarding: false,
             changed: false,
@@ -385,8 +403,8 @@ impl Controller {
         let ended = !sessions.all().any(|d| d.listening);
         let live = sessions.live.as_mut().filter(|live| !live.listening);
         let session = live.and_then(|live| {
-            // 구간이 하나도 없으면 곧 지울 소리다.
-            let empty = live.record.segments.is_empty();
+            // 말소리가 없었으면 곧 지울 소리다.
+            let empty = live.record.segments.is_empty() && !live.keeps_sound();
             let tape_ms = self.records.lock().unwrap().tape_ms(live.record.id);
             let tape_ms = if empty { 0 } else { live.record.heard_ms(tape_ms) };
             let before = std::mem::replace(&mut live.record.tape_ms, tape_ms);
@@ -400,11 +418,21 @@ impl Controller {
         });
     }
 
+    /// 모델을 열지 못해 듣던 것을 받아쓰지 못했다. 저장하던 소리가 있으면 남기고, 까닭에 그것을 덧붙인다.
+    pub(super) fn leave_unread(&self, reason: String) -> String {
+        let mut sessions = self.sessions.lock().unwrap();
+        let listening = sessions.all_mut().find(|d| d.listening);
+        let taped = listening.filter(|d| self.taping.lock().unwrap().since(d.record.id).is_some());
+        let Some(dictation) = taped else { return reason };
+        dictation.unread = true;
+        say::app::tape_kept_too(&reason)
+    }
+
     /// 마이크를 켠 뒤로 글이 하나도 없는 채로 끝난 까닭에, 녹음도 남지 않으면 그것을 덧붙인다.
     pub(super) fn with_lost_tape(&self, reason: String) -> String {
         let sessions = self.sessions.lock().unwrap();
         let listening = sessions.all().find(|d| d.listening);
-        let empty = listening.filter(|d| d.record.segments.is_empty()).map(|d| d.record.id);
+        let empty = listening.filter(|d| d.record.segments.is_empty() && !d.unread).map(|d| d.record.id);
         let lost = empty.is_some_and(|id| self.taping.lock().unwrap().since(id).is_some());
         if lost { say::app::tape_lost_too(&reason) } else { reason }
     }
@@ -508,7 +536,8 @@ impl Controller {
         dictation.touch();
         let segment = dictation.record.segments[index].clone();
         // 더 할 일이 없는 받아쓰기는 바로 아래에서 전체를 저장한다.
-        if dictation.saved && dictation.busy() && !segment.pending() && keep != Keep::Never {
+        let writes = dictation.saved && !dictation.discarding && dictation.busy();
+        if writes && !segment.pending() && keep != Keep::Never {
             let written = self.records.lock().unwrap().append(&dictation.record, &segment);
             written.unwrap_or_else(|e| self.warn(dictation, &e));
         }
@@ -610,17 +639,21 @@ impl Controller {
             }
             let mut record = dictation.record.clone();
             record.segments.retain(|s| s.state == SegmentState::Done);
-            let failed = dictation.record.segments.iter().any(|s| s.state == SegmentState::Failed);
             let mut records = self.records.lock().unwrap();
             let had_tape = records.tape_ms(record.id) > 0;
-            let written = if keep == Keep::Never { records.count(&record) } else { records.save(&record) };
+            let sound_only = record.segments.is_empty() && had_tape && dictation.keeps_sound();
+            let written = match keep {
+                Keep::Never => records.count(&record),
+                _ if sound_only => records.save_sound_only(&record),
+                _ => records.save(&record),
+            };
             let has_tape = records.tape_ms(record.id) > 0;
             drop(records);
             match written {
                 Ok(()) => {
                     silenced |= had_tape && !has_tape;
-                    if had_tape && !has_tape && failed && record.segments.is_empty() && keep != Keep::Never {
-                        self.view.notice(say::app::tape_lost());
+                    if sound_only && has_tape && !dictation.unread {
+                        self.view.notice(say::app::tape_kept_too(say::app::words_failed()));
                     }
                     if has_tape && self.prefs.first_tape_notice() {
                         self.view.notice(say::app::tape_saved());
@@ -754,6 +787,7 @@ impl Controller {
             saved: true,
             private: false,
             replayed: false,
+            unread: false,
             listening: false,
             discarding: false,
             changed: false,
@@ -841,10 +875,10 @@ impl Controller {
     }
 
     /// 받아쓰고 있는 음성 파일의 기록이 있는 동안 `run`을 한다. 그 사이에 지우지 못하므로, 지운 기록의 번호로 파일을 만들지 않는다.
-    pub(super) fn with_import<T>(&self, id: u64, run: impl FnOnce() -> T) -> Option<T> {
+    pub(super) fn with_import<T>(&self, id: u64, run: impl FnOnce(&Record) -> T) -> Option<T> {
         let sessions = self.sessions.lock().unwrap();
-        sessions.file.as_ref().filter(|file| file.record.id == id && file.reading)?;
-        Some(run())
+        let file = sessions.file.as_ref().filter(|file| file.record.id == id && file.reading)?;
+        Some(run(&file.record))
     }
 
     /// 음성 파일 `id`를 지금 받아써도 되는지 여부. 그 기록이 없어졌으면 `None`이다. 말하는 글이 먼저이므로 다른 받아쓰기에 할 일이 남았으면
@@ -939,6 +973,8 @@ impl Controller {
             // 녹음 스레드는 끝나면서 다 된 글을 저장하고 배운다.
             if let Some(latest) = self.sessions.lock().unwrap().latest(source) {
                 latest.discarding = true;
+                let whole = latest.record.segments.iter().all(|s| s.id >= latest.since) && !latest.keeps_before();
+                self.drop_take(latest.record.id, latest.taped, whole);
             }
             recording.finish();
         }
@@ -960,7 +996,7 @@ impl Controller {
             records.empty_trash();
         }
         drop(records);
-        if latest.record.segments.is_empty() {
+        if latest.record.segments.is_empty() && !latest.keeps_before() {
             *slot = None;
             let mut records = self.records.lock().unwrap();
             let removed = records.save(&Record { id, ..Record::default() }).inspect_err(|_| records.list_again(id));
