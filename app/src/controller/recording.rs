@@ -729,6 +729,9 @@ impl Controller {
         // 글이 나온 구간만 화자 구분 모델에 넣는다. 전사는 구간 순서대로 끝나므로 넣는 순서도 말한 순서와 같다.
         let labeler = labeler.as_ref().filter(|_| done_here && settings.diarize);
         self.note_model(id, result.model.filter(|_| done));
+        if done {
+            self.expect_doubts(id, owner.record, owner.source);
+        }
         self.edit(id, |s| {
             s.state = state;
             s.note = note.map(str::to_owned);

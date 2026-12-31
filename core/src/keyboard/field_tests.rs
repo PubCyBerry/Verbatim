@@ -620,6 +620,7 @@ impl Keyboard {
                         self.fail("the whole text is asked twice");
                     }
                 }
+                Step::Choose { .. } => self.fail("no word was doubted"),
                 Step::Put { swap, held } => self.arrange(&swap, held),
                 Step::Stop => self.question = None,
                 Step::Write { .. } => panic!("the pen writes"),

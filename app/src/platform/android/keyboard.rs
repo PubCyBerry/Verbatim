@@ -1937,6 +1937,7 @@ impl Keyboard {
         let speaking = listening && !self.unheard.is_empty();
         let ear = Ear { listening, speaking, partials, end: self.room(env)?, rests: self.pause(env, speaking)? };
         let (mut typing, mut tidying) = (self.typing.take(), std::mem::take(&mut self.tidying));
+        tidying.doubt(controller().has_doubts());
         let heard = typing.as_ref().is_some_and(|typing| typing.bundle().is_some());
         let mut none = Typing::default();
         let now = uptime();
@@ -1964,6 +1965,7 @@ impl Keyboard {
         for step in steps {
             match step {
                 TidyStep::Ask { number, text, language } => refused |= !self.ask_to_tidy(number, text, language),
+                TidyStep::Choose { number, text } => refused |= !self.ask_to_choose(number, &text),
                 TidyStep::Put { swap, held } => self.arrange(env, &swap, held)?,
                 TidyStep::Stop => {
                     info!("Verbatim", "tidy stopped");
@@ -2154,19 +2156,37 @@ impl Keyboard {
                 Answer::Missing => "missing",
             };
             info!("Verbatim", "tidy answered: number={number} {kind}");
-            post(0, move |env| {
-                with_keyboard(env, |keyboard, env| {
-                    // 그만둔 물음의 답이 새로 맡긴 뒤에 올 수 있다.
-                    if keyboard.tidy_question.take_if(|(asked, _)| *asked == number).is_some() {
-                        keyboard.pen.answer(number, answer);
-                    }
-                    // 화면을 돌리는 동안에는 적어 두기만 하고, 입력란이 다시 열리면 넣는다.
-                    if keyboard.closed { Ok(()) } else { keyboard.follow(env) }
-                });
-                Ok(())
-            });
+            Self::take_answer(number, answer);
         });
         info!("Verbatim", "tidy asked: number={number} chars={length} taken={}", question.is_some());
+        self.await_answer(number, question)
+    }
+
+    /// 정리를 마친 글 `text`에서 음성 모델이 헷갈린 낱말을 고르게 한다. 맡지 않으면 `false`이고, 답하지 못한 것으로 적는다.
+    fn ask_to_choose(&mut self, number: u64, text: &str) -> bool {
+        self.stop_tidying();
+        let question = controller().ask_chooser(text, move |answer| {
+            Self::take_answer(number, answer.map_or(Answer::Missing, Answer::Tidied));
+        });
+        self.await_answer(number, question)
+    }
+
+    /// 언어 모델의 스레드에서 온 답을 키보드의 스레드로 넘긴다.
+    fn take_answer(number: u64, answer: Answer) {
+        post(0, move |env| {
+            with_keyboard(env, |keyboard, env| {
+                // 그만둔 물음의 답이 새로 맡긴 뒤에 올 수 있다.
+                if keyboard.tidy_question.take_if(|(asked, _)| *asked == number).is_some() {
+                    keyboard.pen.answer(number, answer);
+                }
+                // 화면을 돌리는 동안에는 적어 두기만 하고, 입력란이 다시 열리면 넣는다.
+                if keyboard.closed { Ok(()) } else { keyboard.follow(env) }
+            });
+            Ok(())
+        });
+    }
+
+    fn await_answer(&mut self, number: u64, question: Option<u64>) -> bool {
         self.tidy_question = question.map(|question| (number, question));
         if question.is_none() {
             self.pen.answer(number, Answer::Missing);

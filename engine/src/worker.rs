@@ -143,12 +143,15 @@ struct Shared {
 }
 
 /// 확정한 글에서 모델이 헷갈린 낱말을 찾는 함수.
-type Find = dyn FnMut(&str) -> Vec<Doubt> + Send;
+type Find = dyn FnMut(i32, &str) -> Vec<Doubt> + Send;
+
+/// 구간의 번호, 확정한 글, 헷갈린 낱말을 받는 함수.
+type Tell = dyn Fn(i32, &str, Vec<Doubt>) + Send;
 
 /// 헷갈린 낱말을 찾는 함수와 알리는 함수.
 struct Doubts {
     find: Box<Find>,
-    tell: Box<dyn Fn(i32, Vec<Doubt>) + Send>,
+    tell: Box<Tell>,
 }
 
 impl Shared {
@@ -267,12 +270,12 @@ impl AsrWorker {
 
     /// 결과를 전달한 뒤 쉴 때 그 글에서 모델이 헷갈린 낱말을 찾게 한다. 정하지 않으면 찾지 않는다.
     ///
-    /// `find`는 전사 스레드에서 확정한 글을 넣어 부르고, `abort`가 켜지면 일찍 끝나야 한다. 새 말이나 다른 작업이 들어오면 그만두고 알리지
-    /// 않는다. 찾은 것이 없어도 알리지 않는다.
+    /// `find`는 전사 스레드에서 구간의 번호와 확정한 글을 넣어 부르고, `abort`가 켜지면 일찍 끝나야 한다. `tell`은 글이 있는 구간마다 결과를
+    /// 전달한 뒤에 한 번 부른다. 찾은 것이 없거나 새 말이나 다른 작업이 들어와 그만뒀으면 빈 목록을 넘긴다.
     pub fn find_doubts(
         &self,
-        find: impl FnMut(&str) -> Vec<Doubt> + Send + 'static,
-        tell: impl Fn(i32, Vec<Doubt>) + Send + 'static,
+        find: impl FnMut(i32, &str) -> Vec<Doubt> + Send + 'static,
+        tell: impl Fn(i32, &str, Vec<Doubt>) + Send + 'static,
     ) {
         *self.shared.doubts.lock().unwrap() = Some(Doubts { find: Box::new(find), tell: Box::new(tell) });
     }
@@ -508,19 +511,18 @@ impl Shared {
         let mut queue = self.lock();
         let busy = !queue.finals.is_empty() || queue.partial.is_some() || queue.speaking || queue.closed;
         if busy || queue.discard || queue.settled {
-            return;
+            drop(queue);
+            return tell(id, text, Vec::new());
         }
         queue.doubting = Some(id);
         self.abort.set(false);
         drop(queue);
-        let found = find(text);
+        let found = find(id, text);
         let mut queue = self.lock();
         queue.doubting = None;
         let stopped = self.abort.is_set();
         drop(queue);
-        if !stopped && !found.is_empty() {
-            tell(id, found);
-        }
+        tell(id, text, if stopped { Vec::new() } else { found });
     }
 
     fn finish(&self, job: Job, result: Transcript) {
@@ -881,12 +883,14 @@ mod tests {
                 event.send(format!("final {id}")).unwrap();
             }
         });
-        let find = move |text: &str| {
+        let find = move |_: i32, text: &str| {
             told.send(format!("look {text}")).unwrap();
             while !signal.is_set() && finished.recv_timeout(Duration::from_millis(1)).is_err() {}
             vec![Doubt { range: 0..4, margin: 1.0, others: Vec::new() }]
         };
-        worker.find_doubts(find, move |id, doubts| tells.send(format!("doubt {id} {}", doubts.len())).unwrap());
+        worker.find_doubts(find, move |id, text, doubts| {
+            tells.send(format!("doubt {id} {text} {}", doubts.len())).unwrap();
+        });
         let next = || events.recv_timeout(Duration::from_secs(5)).expect("an event arrives");
         let submit = |id| worker.submit_final(id, None, pcm(10), AsrOptions::default());
         submit(1);
@@ -896,27 +900,27 @@ mod tests {
             thread::yield_now();
         }
         finish.send(()).unwrap();
-        assert_eq!(next(), "doubt 1 1");
-        // 새 구간, 새 말, 중간 결과가 오거나 구간을 버리면 그만두고 알리지 않는다.
+        assert_eq!(next(), "doubt 1 text 1");
+        // 새 구간, 새 말, 중간 결과가 오거나 구간을 버리면 그만둔다.
         submit(2);
         assert_eq!([next(), next()], ["final 2", "look text"]);
         submit(3);
-        assert_eq!([next(), next()], ["final 3", "look text"]);
+        assert_eq!([next(), next(), next()], ["doubt 2 text 0", "final 3", "look text"]);
         worker.cancel(|id| id == 3);
         submit(4);
-        assert_eq!([next(), next()], ["final 4", "look text"]);
+        assert_eq!([next(), next(), next()], ["doubt 3 text 0", "final 4", "look text"]);
         while !worker.is_idle() {
             thread::yield_now();
         }
         assert!(worker.offer_partial(5, None, pcm(10), AsrOptions::default()));
         submit(5);
-        assert_eq!([next(), next()], ["final 5", "look text"]);
+        assert_eq!([next(), next(), next()], ["doubt 4 text 0", "final 5", "look text"]);
         worker.speech_started();
         submit(6);
-        assert_eq!([next(), next()], ["final 6", "look text"]);
+        assert_eq!([next(), next(), next()], ["doubt 5 text 0", "final 6", "look text"]);
         // 닫을 때 기다리지 않는다.
         drop(worker);
-        assert_eq!(events.try_iter().count(), 0);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), ["doubt 6 text 0"]);
     }
 
     #[test]

@@ -18,8 +18,11 @@ const SENSE: f64 = -6.5;
 const AFTER: usize = 3;
 /// 소리가 이보다 다른 말은 후보로 보지 않는다. 0이면 같고 1이면 모두 다르다.
 const APART: f64 = 0.5;
+/// 한 번에 견주는 가장 긴 글(글자). 더 길면 뒷부분만 본다.
+const LONGEST: usize = 250;
 
 /// 음성 모델이 헷갈린 낱말. `range`는 글에서 그 낱말의 자리(바이트)이고, `others`는 쓸 뻔한 말과 그것이 뒤진 점수다.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Doubt {
     pub range: Range<usize>,
     pub others: Vec<(String, f32)>,
@@ -36,6 +39,83 @@ pub struct Try {
     gap: f32,
 }
 
+/// 전사한 글마다 헷갈린 낱말 `heard`를, 그 글들을 다듬어 이은 `now`의 자리로 옮긴다. 다듬으면서 바뀌었거나 없어진 낱말은 뺀다.
+pub fn carry(heard: &[(String, Vec<Doubt>)], now: &str) -> Vec<Doubt> {
+    let before: Vec<(usize, Range<usize>)> =
+        heard.iter().enumerate().flat_map(|(at, (said, _))| words(said).map(move |range| (at, range))).collect();
+    let after: Vec<Range<usize>> = words(now).collect();
+    let old: Vec<&str> = before.iter().map(|(at, range)| bare(&heard[*at].0[range.clone()])).collect();
+    let new: Vec<&str> = after.iter().map(|range| bare(&now[range.clone()])).collect();
+    let places = align(&old, &new);
+    let next_to = |at: usize, place: usize| {
+        let left = at > 0 && place > 0 && places[at - 1] == Some(place - 1);
+        left || places.get(at + 1) == Some(&Some(place + 1))
+    };
+    let carried = |text: usize, doubt: &Doubt| {
+        let inside = |(at, word): &(usize, Range<usize>)| {
+            *at == text && word.start < doubt.range.end && doubt.range.start < word.end
+        };
+        let first = before.iter().position(inside)?;
+        let count = before[first..].iter().take_while(|word| inside(word)).count();
+        let place = places[first]?;
+        let together = (0..count).all(|step| places[first + step] == Some(place + step));
+        // 같은 낱말이 여럿이면 옆의 낱말도 그대로여야 어느 것인지 안다.
+        let sure = next_to(first, place) || new.iter().filter(|word| **word == old[first]).count() == 1;
+        let range = after[place].start..after[(place + count - 1).min(after.len() - 1)].end;
+        (together && sure).then(|| Doubt { range, others: doubt.others.clone() })
+    };
+    let doubts = heard.iter().enumerate().flat_map(|(at, (_, doubts))| doubts.iter().map(move |doubt| (at, doubt)));
+    doubts.filter_map(|(at, doubt)| carried(at, doubt)).collect()
+}
+
+/// 글이 길면 견줄 뒷부분이 시작하는 자리. 문장의 처음이다.
+pub fn tail(text: &str) -> usize {
+    let Some((from, _)) = text.char_indices().rev().nth(LONGEST).map(|(at, c)| (at + c.len_utf8(), c)) else {
+        return 0;
+    };
+    let ends = [". ", "? ", "! "];
+    ends.iter().filter_map(|end| text[from..].find(end)).min().map_or(text.len(), |at| from + at + 2)
+}
+
+/// 띄어쓰기로 나눈 낱말의 자리.
+fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
+    text.split_whitespace().map(|word| {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        start..start + word.len()
+    })
+}
+
+/// 앞뒤의 부호를 뺀 낱말.
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// 두 글에 같은 차례로 있는 낱말을 가장 많이 맞췄을 때, `old`의 낱말마다 `new`에서의 자리.
+fn align(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+    let wide = new.len() + 1;
+    let mut most = vec![0_u32; (old.len() + 1) * wide];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            most[i * wide + j] = if old[i] == new[j] {
+                most[(i + 1) * wide + j + 1] + 1
+            } else {
+                most[(i + 1) * wide + j].max(most[i * wide + j + 1])
+            };
+        }
+    }
+    let (mut places, mut j) = (vec![None; old.len()], 0);
+    for i in 0..old.len() {
+        while j < new.len() && old[i] != new[j] && most[i * wide + j + 1] > most[(i + 1) * wide + j] {
+            j += 1;
+        }
+        if j < new.len() && old[i] == new[j] {
+            places[i] = Some(j);
+            j += 1;
+        }
+    }
+    places
+}
+
 /// 견줘 볼 말. 표기만 다른 것, 소리가 많이 다른 것, 글자가 줄거나 둘 넘게 느는 것은 뺀다. `dictionary`에 있는 말은 사용자가 바르다고 한 것이므로
 /// 바꾸지 않는다.
 pub fn tries(said: &str, doubts: &[Doubt], dictionary: &[String]) -> Vec<Try> {
@@ -43,7 +123,7 @@ pub fn tries(said: &str, doubts: &[Doubt], dictionary: &[String]) -> Vec<Try> {
     for Doubt { range, others } in doubts {
         let Some(word) = said.get(range.clone()) else { continue };
         // 낱말의 앞뒤에 있는 부호는 그대로 둔다.
-        let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let bare = bare(word);
         if bare.is_empty() || dictionary.iter().any(|known| !known.is_empty() && bare.starts_with(known.as_str())) {
             continue;
         }
@@ -52,7 +132,7 @@ pub fn tries(said: &str, doubts: &[Doubt], dictionary: &[String]) -> Vec<Try> {
         let rest = &said[range.end..];
         let end = range.end + rest.match_indices(' ').nth(AFTER).map_or(rest.len(), |(at, _)| at);
         for (other, gap) in others {
-            let other = other.trim_matches(|c: char| !c.is_alphanumeric());
+            let other = self::bare(other);
             if !fits(bare, other) {
                 continue;
             }
@@ -213,6 +293,36 @@ mod tests {
         // 바꿔도 말이 되지 않는 글은 그대로 둔다.
         assert_eq!(picked(-90.0, [20.0, 8.0, 15.0]), None);
         assert_eq!(pick(said, &[], &[(-60.0, 10)]), None);
+    }
+
+    #[test]
+    fn doubts_follow_their_words_into_the_tidied_text() {
+        let first = "음 나는 소티라서 그 운세를 봐.";
+        let second = "그 사람은 안 데 갔어.";
+        let heard = [
+            (
+                first.to_owned(),
+                vec![doubt(first, "소티라서", &[("소띠라서", 1.0)]), doubt(first, "음", &[("응", 1.0)])],
+            ),
+            (second.to_owned(), vec![doubt(second, "그", &[("구", 1.0)]), doubt(second, "안 데", &[("안대", 1.0)])]),
+        ];
+        let found = |now: &str| carry(&heard, now).iter().map(|d| now[d.range.clone()].to_owned()).collect::<Vec<_>>();
+        assert_eq!(found("나는 소티라서 그 운세를 봐. 그 사람은 안 데 갔어"), ["소티라서", "그", "안 데"]);
+        let now = "나는 소티라서 그 운세를 봐. 그 사람은 안 데 갔어";
+        assert_eq!(carry(&heard, now)[1].range.start, now.rfind("그 ").unwrap());
+        // 바뀌었거나 사이에 말이 들어간 낱말은 뺀다.
+        assert_eq!(found("나는 소띠라서 운세를 봐. 사람은 안 그런 데 갔어"), Vec::<String>::new());
+        assert_eq!(found(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_the_end_of_a_long_text_is_compared() {
+        assert_eq!(tail("짧은 글이야."), 0);
+        let long = "문장이 하나 있어. ".repeat(40);
+        let start = tail(&long);
+        assert!(long[start..].starts_with("문장이") && long[start..].chars().count() <= LONGEST);
+        let endless = "말이 끝나지 않아 ".repeat(40);
+        assert_eq!(tail(&endless), endless.len());
     }
 
     #[test]

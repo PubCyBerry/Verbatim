@@ -514,7 +514,7 @@ impl Controller {
         let (abort, supports_words) = (asr.abort(), asr.supports_words);
         let asr = Arc::new(Mutex::new(asr));
         let (transcriber, signal) = (asr.clone(), abort.clone());
-        let first = asr.clone();
+        let (first, doubter) = (asr.clone(), asr.clone());
         let worker = AsrWorker::rewriting(
             move |pcm, options| {
                 let mut result = self.run_asr(&transcriber, pcm, options);
@@ -525,6 +525,13 @@ impl Controller {
             abort,
             model.fixed_cost,
             move |event| self.on_asr(event),
+        );
+        worker.find_doubts(
+            move |id, said| {
+                let wants = self.wants_doubts(id);
+                if wants { doubter.lock().unwrap().doubts(said, &|_| Vec::new()) } else { Vec::new() }
+            },
+            move |id, said, doubts| self.tell_doubts(id, said, doubts),
         );
         // 걸리는 시간이 고정된 모델은 NPU를 확인할 때 잰 시간으로 첫 구간의 중간 결과 여부를 정한다.
         if model.fixed_cost

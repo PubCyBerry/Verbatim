@@ -115,6 +115,14 @@ impl Writer {
         Ok(done(answer))
     }
 
+    /// `texts`마다 로그 확률과 토큰 수. 첫째와 같은 앞부분은 한 번만 읽는다. 도중에 멈추면 `None`.
+    ///
+    /// 읽어 둔 지시문이 사라지므로, 다음에 물을 것이 있으면 [`Self::prepare`]를 다시 부른다.
+    pub fn weigh(&mut self, texts: &[&str], aborted: &dyn Fn() -> bool) -> Option<Vec<(f64, usize)>> {
+        let weights = self.0.weigh(texts, aborted)?;
+        Some(weights.iter().map(|weight| (weight.log, weight.tokens)).collect())
+    }
+
     fn answer_once(
         &mut self,
         ask: &Ask,
