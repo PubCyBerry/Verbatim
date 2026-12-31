@@ -3,8 +3,6 @@
 //! ```text
 //! cargo run -p verbatim-win-screen --example shots -- <폴더> [이름에 들어 있는 글] [글꼴]
 //! ```
-#![cfg(windows)]
-
 use std::{path::Path, time::Duration};
 
 use verbatim_core::{
@@ -140,7 +138,7 @@ fn save(path: &Path, (width, height): (u32, u32), pixels: &[u8]) -> Result<()> {
     }
 }
 
-fn main() -> Result<()> {
+pub fn run() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let folder = Path::new(arguments.first().expect("the first argument is a folder"));
     let only = arguments.get(1).map_or("", String::as_str);
