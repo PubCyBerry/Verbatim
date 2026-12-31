@@ -378,7 +378,8 @@ mod tests {
         const BEFORE: &str = "먼저 적은 글.";
         let mut page = Page::new(BEFORE, field(), 0, true);
         let (mut typist, mut there) = (Typist::default(), BEFORE.to_owned());
-        let apply = |step: typist::Step, there: &mut String| {
+        let apply = |typist: &mut Typist, step: typist::Step, there: &mut String| {
+            typist.wrote(&step);
             if let typist::Step::Write { over, text } = step {
                 let kept = there.strip_suffix(&over).expect("the replaced text is there").len();
                 there.truncate(kept);
@@ -407,11 +408,12 @@ mod tests {
                 true => typist.settle(&format!("{settled}{open}"), field),
                 false => typist.hear(settled, open, field),
             };
-            apply(step, &mut there);
+            apply(&mut typist, step, &mut there);
         }
         let text = finish(&mut page, now + 100, |_| None);
         let before = there.clone();
-        apply(typist.settle(&text, typist::Field::Before(&before)), &mut there);
+        let step = typist.settle(&text, typist::Field::Before(&before));
+        apply(&mut typist, step, &mut there);
         assert_eq!(there, format!("{BEFORE} 내일 모임은 3시로 옮겼어요. 장소는 도서관이고, 자료를 가져오면 돼요."));
     }
 }

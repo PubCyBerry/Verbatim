@@ -21,6 +21,7 @@ pub mod fingerprint;
 pub mod fix;
 pub mod flow;
 pub mod fmt;
+pub mod ghost;
 pub mod guard;
 pub mod haptic;
 pub mod import;

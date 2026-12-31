@@ -2347,6 +2347,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "verbatim-win"
+version = "0.0.0"
+dependencies = [
+ "verbatim-core",
+ "windows",
+]
+
+[[package]]
 name = "verbatim-win-screen"
 version = "0.0.0"
 dependencies = [

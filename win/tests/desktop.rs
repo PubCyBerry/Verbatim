@@ -1,0 +1,527 @@
+//! 글쇠를 실제로 넣어 보는 시험. 화면을 쓰는 사람이 없는 GitHub Actions의 Windows에서만 실행한다.
+//!
+//! 글쇠는 지금 입력을 받는 창에 들어가므로, 쓰고 있는 PC에서 실행하면 사용자의 글에 들어간다. 그래서 `GITHUB_ACTIONS`가 없으면 실패한다.
+#![cfg(windows)]
+
+use std::{
+    env,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use verbatim_core::{
+    shortcut::{Act, Way},
+    typist::{Field, Step, Typist},
+};
+use verbatim_win::{
+    aim::Aim,
+    field::{Failed, Reader},
+    input::{self, Break},
+    watch::{Keys, Seen, Watch},
+};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
+        Graphics::Gdi::{
+            BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+        },
+        System::{DataExchange::GetClipboardSequenceNumber, LibraryLoader::LoadLibraryW},
+        UI::{
+            Input::KeyboardAndMouse::{
+                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+                SendInput, SetFocus, VIRTUAL_KEY, VK_A, VK_LEFT, VK_MENU, VK_RMENU, VK_TAB, VK_V,
+            },
+            WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD,
+                FindWindowW, GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowRect,
+                GetWindowThreadProcessId, IsWindowVisible, MSG, PostMessageW, SendMessageW, SetForegroundWindow,
+                TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
+                WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            },
+        },
+    },
+    core::{HSTRING, PCWSTR, w},
+};
+
+/// 지금 입력을 받는 칸.
+fn here() -> Aim {
+    Aim::take(Arc::default())
+}
+
+/// 한 번에 하나만 입력을 받을 수 있다.
+static ONE: Mutex<()> = Mutex::new(());
+
+/// 시험용 창과 그 안의 입력란.
+struct Page {
+    top: isize,
+    edit: isize,
+}
+
+impl Page {
+    fn open(class: &'static str) -> Self {
+        Self::open_with(class, ES_MULTILINE | ES_AUTOVSCROLL)
+    }
+
+    fn open_with(class: &'static str, kind: i32) -> Self {
+        assert!(
+            env::var_os("GITHUB_ACTIONS").is_some(),
+            "this test types into the window in front, so it runs only in CI"
+        );
+        let (told, ready) = mpsc::channel();
+        thread::spawn(move || {
+            // SAFETY: 창은 만든 스레드에서 다루고, 끝날 때 없앤다.
+            unsafe {
+                LoadLibraryW(w!("Msftedit.dll")).unwrap();
+                let make = |class: PCWSTR, style: WINDOW_STYLE, parent: Option<HWND>, extra: WINDOW_EX_STYLE| {
+                    CreateWindowExW(extra, class, w!("page"), style, 20, 20, 700, 400, parent, None, None, None)
+                        .unwrap()
+                };
+                let top = make(w!("STATIC"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, None, WS_EX_TOPMOST);
+                let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(kind as u32);
+                let edit = make(PCWSTR(HSTRING::from(class).as_ptr()), style, Some(top), WINDOW_EX_STYLE(0));
+                _ = SetForegroundWindow(top);
+                SetFocus(Some(edit)).unwrap();
+                told.send((top.0 as isize, edit.0 as isize)).unwrap();
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                    if message.message == WM_CLOSE {
+                        break;
+                    }
+                    _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                DestroyWindow(top).unwrap();
+            }
+        });
+        let (top, edit) = ready.recv().unwrap();
+        let page = Self { top, edit };
+        until("the window to come to the front", || {
+            // SAFETY: 앞에 있는 창을 묻기만 한다.
+            unsafe { GetForegroundWindow().0 as isize == top }
+        });
+        // 창의 이름이 입력란의 처음 글이 된다.
+        page.set("");
+        page
+    }
+
+    /// 시스템이 알려 주는 커서의 왼쪽, 위, 아래. 화면의 좌표다.
+    fn caret(&self) -> (i32, i32, i32) {
+        let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        // SAFETY: 크기를 적은 자리를 넘긴다.
+        unsafe {
+            GetGUIThreadInfo(GetWindowThreadProcessId(self.edit(), None), &mut info).unwrap();
+            let (mut top, mut bottom) =
+                (POINT { x: info.rcCaret.left, y: info.rcCaret.top }, POINT { x: 0, y: info.rcCaret.bottom });
+            assert!(ClientToScreen(info.hwndCaret, &mut top).as_bool());
+            assert!(ClientToScreen(info.hwndCaret, &mut bottom).as_bool());
+            (top.x, top.y, bottom.y)
+        }
+    }
+
+    fn edit(&self) -> HWND {
+        HWND(self.edit as *mut _)
+    }
+
+    fn text(&self) -> String {
+        // SAFETY: 받을 자리와 그 길이를 넘긴다.
+        unsafe {
+            let length = SendMessageW(self.edit(), WM_GETTEXTLENGTH, None, None).0 as usize;
+            let mut units = vec![0u16; length + 1];
+            let (size, to) = (WPARAM(units.len()), LPARAM(units.as_mut_ptr() as isize));
+            let read = SendMessageW(self.edit(), WM_GETTEXT, Some(size), Some(to)).0 as usize;
+            // 글이 들어가는 도중에 읽으면 이모지가 반만 있을 수 있다.
+            String::from_utf16_lossy(&units[..read]).replace("\r\n", "\n").replace(['\r', '\u{b}'], "\n")
+        }
+    }
+
+    fn set(&self, text: &str) {
+        let text = HSTRING::from(text);
+        // SAFETY: 부르는 동안 글이 살아 있다.
+        unsafe { SendMessageW(self.edit(), WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize))) };
+    }
+
+    #[track_caller]
+    fn shows(&self, text: &str) {
+        let end = Instant::now() + Duration::from_secs(3);
+        while self.text() != text && Instant::now() < end {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(self.text(), text);
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        // SAFETY: 메시지를 하나 보내기만 한다.
+        drop(unsafe { PostMessageW(Some(HWND(self.top as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)) });
+    }
+}
+
+#[track_caller]
+fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(Instant::now() < end, "waited too long for {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// 사용자가 누른 것처럼, 이 앱의 표시가 없는 글쇠를 넣는다.
+fn user(key: VIRTUAL_KEY, down: bool) {
+    let right = if key == VK_RMENU { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+    let up = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
+    let key = if key == VK_RMENU { VK_MENU } else { key };
+    let ki = KEYBDINPUT { wVk: key, wScan: 0, dwFlags: right | up, time: 0, dwExtraInfo: 0 };
+    let input = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } };
+    // SAFETY: 배열과 원소의 크기를 넘긴다.
+    assert_eq!(unsafe { SendInput(&[input], size_of::<INPUT>() as i32) }, 1);
+    thread::sleep(Duration::from_millis(40));
+}
+
+fn tap(key: VIRTUAL_KEY) {
+    user(key, true);
+    user(key, false);
+}
+
+const CLASSES: [&str; 2] = ["EDIT", "RICHEDIT50W"];
+
+#[test]
+#[ignore = "types into the window in front"]
+fn text_is_typed_as_it_is() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: 번호를 묻기만 한다.
+    let clipboard = unsafe { GetClipboardSequenceNumber() };
+    for class in CLASSES {
+        let page = Page::open(class);
+        let text = "안녕하세요. \"따옴표\", café 3시 😀 끝";
+        input::write(text, Break::ShiftEnter).unwrap();
+        page.shows(text);
+        input::write("\n둘째 줄", Break::ShiftEnter).unwrap();
+        page.shows(&format!("{text}\n둘째 줄"));
+        input::write("\n셋째", Break::Space).unwrap();
+        page.shows(&format!("{text}\n둘째 줄 셋째"));
+        let long = "긴 글을 한 번에 넣습니다. ".repeat(100);
+        page.set("");
+        input::write(&long, Break::ShiftEnter).unwrap();
+        page.shows(&long);
+    }
+    // SAFETY: 위와 같다.
+    assert_eq!(unsafe { GetClipboardSequenceNumber() }, clipboard, "the clipboard was touched");
+}
+
+#[test]
+#[ignore = "types into the window in front"]
+fn typed_text_is_read_and_replaced() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let reader = Reader::new().unwrap();
+    for class in CLASSES {
+        let page = Page::open(class);
+        input::write("앞의 글. ", Break::ShiftEnter).unwrap();
+        page.shows("앞의 글. ");
+        let mut typist = Typist::default();
+        let mut settle = |whole: &str| {
+            let before = reader.before(typist.typed()).expect("the box can be read");
+            let step = typist.settle(whole, Field::Before(&before));
+            typist.wrote(&step);
+            assert_ne!(step, Step::Keep, "{class}: {before:?}");
+            reader.apply(&step, Break::ShiftEnter, &here()).unwrap();
+            page.shows(&format!("앞의 글. {whole}"));
+        };
+        settle("음 내일 모임은 세 시로 옮겼어요");
+        settle("내일 모임은 3시로 옮겼어요. 😀");
+        settle("내일 모임은 3시로 옮겼어요.");
+        settle("준비할 것\n- 의자\n- 자료");
+        settle("준비할 것\n- 의자\n- 물");
+
+        // 다른 글이 뒤에 붙었으면 바꾸지 않는다.
+        input::write("ㅋ", Break::ShiftEnter).unwrap();
+        page.shows("앞의 글. 준비할 것\n- 의자\n- 물ㅋ");
+        let step = Step::Write { over: "물".into(), text: "불".into() };
+        assert_eq!(reader.apply(&step, Break::ShiftEnter, &here()), Err(Failed::Gone));
+        page.shows("앞의 글. 준비할 것\n- 의자\n- 물ㅋ");
+    }
+}
+
+/// 단축키를 지켜보며 한 일을 모은다. 앱처럼 듣기 시작하면 `Watch::listen`을 부른다.
+struct Ear {
+    watch: Watch,
+    seen: mpsc::Receiver<Seen>,
+    acts: Vec<Act>,
+    touched: bool,
+}
+
+impl Ear {
+    fn new(way: Way) -> Self {
+        let (tell, seen) = mpsc::channel();
+        let watch = Watch::start(Keys::RightAlt, way, move |one| _ = tell.send(one)).unwrap();
+        Self { watch, seen, acts: Vec::new(), touched: false }
+    }
+
+    /// 지금까지 온 것을 읽는다.
+    fn listen(&mut self) -> &mut Self {
+        while let Ok(seen) = self.seen.recv_timeout(Duration::from_millis(100)) {
+            match seen {
+                Seen::Touched => self.touched = true,
+                Seen::Act(act) => {
+                    match act {
+                        Act::Start => self.watch.listen(true),
+                        Act::Finish | Act::Discard => self.watch.listen(false),
+                        Act::Again => {}
+                    }
+                    self.acts.push(act);
+                }
+            }
+        }
+        self
+    }
+}
+
+#[test]
+#[ignore = "types into the window in front"]
+fn the_shortcut_starts_and_the_app_goes_on() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("EDIT");
+    let mut ear = Ear::new(Way::Press);
+    tap(VK_A);
+    assert!(!ear.listen().touched, "keys are told while resting");
+    page.shows("a");
+    tap(VK_RMENU);
+    assert_eq!(ear.listen().acts, [Act::Start]);
+    input::write("말한 글", Break::ShiftEnter).unwrap();
+    page.shows("a말한 글");
+    assert!(!ear.listen().touched, "typing by this app looks like the user");
+    tap(VK_A);
+    assert!(ear.listen().touched);
+    page.shows("a말한 글a");
+    tap(VK_RMENU);
+    assert_eq!(ear.listen().acts, [Act::Start, Act::Finish]);
+
+    // Alt+V는 앱에 들어가지 않고, 메뉴도 열리지 않아 이어서 칠 수 있다.
+    user(VK_RMENU, true);
+    tap(VK_V);
+    // 아직 누르고 있으면 적지 않는다. 뗀 뒤에 적으면 그대로 들어간다.
+    assert!(!input::hands_off(Duration::from_millis(100)));
+    let writer =
+        thread::spawn(|| input::hands_off(Duration::from_secs(5)) && input::write("다시", Break::ShiftEnter).is_ok());
+    thread::sleep(Duration::from_millis(150));
+    page.shows("a말한 글a");
+    user(VK_RMENU, false);
+    assert!(writer.join().unwrap());
+    page.shows("a말한 글a다시");
+    assert_eq!(ear.listen().acts.last(), Some(&Act::Again));
+    tap(VK_A);
+    page.shows("a말한 글a다시a");
+}
+
+#[test]
+#[ignore = "types into the window in front"]
+fn text_is_typed_while_the_shortcut_is_held() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("EDIT");
+    let mut ear = Ear::new(Way::Hold);
+    user(VK_RMENU, true);
+    assert_eq!(ear.listen().acts, [Act::Start]);
+    input::write("누르고 있는 동안", Break::ShiftEnter).unwrap();
+    page.shows("누르고 있는 동안");
+    user(VK_RMENU, false);
+    assert_eq!(ear.listen().acts, [Act::Start, Act::Finish]);
+}
+
+#[test]
+#[ignore = "types into the window in front"]
+fn another_window_is_noticed_only_while_listening() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let first = Page::open("EDIT");
+    let mut ear = Ear::new(Way::Press);
+    let second = Page::open("EDIT");
+    assert!(!ear.listen().touched);
+    // 다른 키와 함께 누른 것은 단축키가 아니다.
+    user(VK_RMENU, true);
+    tap(VK_TAB);
+    user(VK_RMENU, false);
+    assert_eq!(ear.listen().acts, []);
+    // Alt+Tab으로 앞의 창이 바뀌었을 수 있다.
+    let third = Page::open("EDIT");
+    tap(VK_RMENU);
+    assert_eq!(ear.listen().acts, [Act::Start]);
+    assert!(!ear.touched);
+    let fourth = Page::open("EDIT");
+    assert!(ear.listen().touched);
+    drop((first, second, third, fourth));
+}
+
+#[test]
+#[ignore = "types into the window in front"]
+fn nothing_is_typed_after_the_window_has_changed() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let reader = Reader::new().unwrap();
+    let step = Step::Write { over: String::new(), text: "말한 글".into() };
+    let first = Page::open("EDIT");
+    let aim = here();
+    let second = Page::open("EDIT");
+    assert_eq!(reader.apply(&step, Break::ShiftEnter, &aim), Err(Failed::Moved));
+    // 같은 칸이어도 사용자가 손댔으면 적지 않는다.
+    let touched = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    assert_eq!(reader.apply(&step, Break::ShiftEnter, &Aim::take(touched)), Err(Failed::Moved));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!((first.text(), second.text()), (String::new(), String::new()));
+}
+
+#[test]
+#[ignore = "types into the window in front"]
+fn nothing_is_typed_into_a_password_box() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let reader = Reader::new().unwrap();
+    let step = Step::Write { over: String::new(), text: "말한 글".into() };
+    let page = Page::open_with("EDIT", ES_PASSWORD);
+    assert!(reader.is_password());
+    assert_eq!(reader.apply(&step, Break::ShiftEnter, &here()), Err(Failed::Password));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(page.text(), "");
+    drop(page);
+    let page = Page::open("EDIT");
+    assert!(!reader.is_password());
+    reader.apply(&step, Break::ShiftEnter, &here()).unwrap();
+    page.shows("말한 글");
+}
+
+#[test]
+#[ignore = "types into the window in front"]
+fn the_place_of_the_caret_is_known() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let reader = Reader::new().unwrap();
+    for class in CLASSES {
+        let page = Page::open(class);
+        input::write("내일 모임은", Break::ShiftEnter).unwrap();
+        page.shows("내일 모임은");
+        reader.before("내일 모임은").unwrap();
+        let place = reader.place("내일 모임은").expect("the place is known");
+        let caret = page.caret();
+        println!("{class}: {place:?}, caret {caret:?}");
+        assert_eq!((place.sample.as_str(), place.last), ("모임은", true));
+        assert!(place.shown > 0.0 && place.end > place.left);
+        assert!((place.left - caret.0 as f32).abs() <= 3.0, "the word ends away from the caret");
+        assert!(place.top <= caret.1 as f32 + 3.0 && place.bottom + 3.0 >= caret.2 as f32);
+
+        // 커서를 한 글자 앞으로 옮기면 뒤에 글이 있다.
+        tap(VK_LEFT);
+        assert!(!reader.place("내일 모임").expect("the place is known").last);
+    }
+}
+
+/// 앱의 작은 창이 보이면 그 자리. 화면의 왼쪽, 위, 오른쪽, 아래다.
+fn pane() -> Option<RECT> {
+    // SAFETY: 창을 찾고 그 자리를 묻기만 한다.
+    unsafe {
+        let window =
+            FindWindowW(w!("verbatim-float"), None).ok().filter(|window| IsWindowVisible(*window).as_bool())?;
+        let mut rect = RECT::default();
+        GetWindowRect(window, &mut rect).ok()?;
+        Some(rect)
+    }
+}
+
+/// 화면의 한 부분을 `VERBATIM_SHOTS` 폴더에 BMP로 남긴다. 사람이 눈으로 보는 데 쓴다.
+fn shoot(name: &str, rect: RECT) {
+    let Some(folder) = env::var_os("VERBATIM_SHOTS") else { return };
+    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+    let mut pixels = vec![0_u8; (width * height * 4) as usize];
+    let header = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        biHeight: -height,
+        biPlanes: 1,
+        biBitCount: 32,
+        ..Default::default()
+    };
+    let mut form = BITMAPINFO { bmiHeader: header, ..Default::default() };
+    // SAFETY: 만든 그림과 DC는 여기에서 놓고, 픽셀은 그림의 크기만큼 잡은 자리에 읽는다.
+    unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let picture = CreateCompatibleBitmap(screen, width, height);
+        let old = SelectObject(memory, picture.into());
+        BitBlt(memory, 0, 0, width, height, Some(screen), rect.left, rect.top, SRCCOPY).unwrap();
+        SelectObject(memory, old);
+        let to = Some(pixels.as_mut_ptr().cast());
+        assert_ne!(GetDIBits(memory, picture, 0, height as u32, to, &mut form, DIB_RGB_COLORS), 0);
+        _ = DeleteObject(picture.into());
+        _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+    }
+    let mut file = b"BM".to_vec();
+    file.extend((54 + pixels.len() as u32).to_le_bytes());
+    file.extend([0; 4]);
+    file.extend(54_u32.to_le_bytes());
+    for number in [40, width, -height] {
+        file.extend(number.to_le_bytes());
+    }
+    file.extend([1, 0, 32, 0]);
+    file.extend([0; 24]);
+    file.extend(&pixels);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(std::path::Path::new(&folder).join(format!("{name}.bmp")), file).unwrap();
+}
+
+/// 앱을 따로 실행해 단축키를 누르고, 시험용 음성의 글이 칸에 적히는지 본다. `VERBATIM_APP`은 앱의 실행 파일이다.
+#[test]
+#[ignore = "types into the window in front"]
+fn spoken_text_is_written_by_the_app() {
+    struct App(std::process::Child);
+    impl Drop for App {
+        fn drop(&mut self) {
+            _ = self.0.kill();
+            _ = self.0.wait();
+        }
+    }
+
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(path) = env::var_os("VERBATIM_APP") else { return println!("VERBATIM_APP is not set") };
+    let page = Page::open("RICHEDIT50W");
+    let app = std::process::Command::new(path).arg("type=ko-10s").current_dir("..").spawn().unwrap();
+    let mut app = App(app);
+    // 모델을 연다. 여는 동안에도 말할 수 있지만 hook이 걸린 뒤여야 한다.
+    thread::sleep(Duration::from_secs(15));
+    assert!(app.0.try_wait().unwrap().is_none(), "the app has ended");
+    input::write("앞의 글.", Break::ShiftEnter).unwrap();
+    page.shows("앞의 글.");
+    let started = Instant::now();
+    assert!(pane().is_none(), "the small window is shown while resting");
+    tap(VK_RMENU);
+    // 나타나는 동안과 다 나타난 뒤.
+    for i in 0..8 {
+        if let Some(rect) = pane() {
+            shoot(&format!("1-appears-{i}"), rect);
+        }
+        thread::sleep(Duration::from_millis(60));
+    }
+    let mut shots = 0;
+    let (mut last, mut changed) = (page.text(), Instant::now());
+    // 음성이 끝나면 스스로 멈춘다. 글이 있고 8초 동안 그대로면 다 적은 것이다.
+    while started.elapsed() < Duration::from_secs(120)
+        && (last == "앞의 글." || changed.elapsed() < Duration::from_secs(8))
+    {
+        thread::sleep(Duration::from_millis(50));
+        let now = page.text();
+        assert!(now.starts_with("앞의 글."), "{now}");
+        if now != last {
+            println!("{:5} ms: {}", started.elapsed().as_millis(), &now["앞의 글.".len()..]);
+            (last, changed) = (now, Instant::now());
+        }
+        let due = shots < 30 && started.elapsed() > Duration::from_millis(1000 + shots * 300);
+        if let Some(rect) = pane().filter(|_| due) {
+            shoot(&format!("2-listens-{shots:02}"), rect);
+            shots += 1;
+        }
+        // SAFETY: 앞에 있는 창을 묻기만 한다.
+        assert_eq!(unsafe { GetForegroundWindow().0 as isize }, page.top, "the small window took the input");
+    }
+    assert!(shots > 3, "the small window was not shown");
+    assert!(pane().is_none(), "the small window stays after everything is written");
+    let bare: String = last.chars().filter(|c| !c.is_whitespace()).collect();
+    // 끝의 마침표는 휴대폰의 음성 키보드처럼 처음 값으로는 빼고 적는다.
+    assert_eq!(bare, "앞의글.에어로스미스는투어콘서트에남아있는공연들을취소했다");
+    assert!(last.starts_with("앞의 글. 에어로"), "the text is not spaced from the text before: {last}");
+}
