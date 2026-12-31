@@ -435,6 +435,8 @@ pub struct Typing {
     held: Option<char>,
     /// 아직 넣지 않은 글. 말하거나 친 순서대로.
     waiting: Vec<Waiting>,
+    /// 마지막으로 확정한 글. 입력란에 한 번에 넣은 만큼이다.
+    put: String,
     /// 모델이 열리기 전에 한 말의 자리를 잡아 두었으면, 그 구간의 번호보다 큰 번호.
     holding: Option<i32>,
     /// 마지막으로 넣은 구간의 번호.
@@ -804,6 +806,11 @@ impl Typing {
         let (typed, origin) = (self.typed.to_string(), self.origin);
         let shown = format!("{typed}{composed}");
         let edits = self.finish_hand();
+        if let Reading::Text(before) = reading
+            && let Some(edits) = self.trim_late(before)
+        {
+            return edits;
+        }
         let reading = if reading == Reading::Emptied && shown.is_empty() { Reading::Text("") } else { reading };
         match reading {
             Reading::Untouched => edits,
@@ -1821,6 +1828,7 @@ impl Typing {
             self.begin();
             self.fresh = false;
         }
+        self.put.clone_from(&text);
         self.around.push(&text);
         // 앱이 돌려준 글로 바뀌어 있으면 뺀 부호의 자리를 알 수 없다.
         let marked = if marked[0] == text { &marked[1] } else { &text };
@@ -2147,6 +2155,24 @@ impl Typing {
         self.maybe_sent = false;
     }
 
+    /// 앱이 글을 비우는 사이에 확정한 글이 비운 칸에 늦게 들어갔으면, 앞 문장에 이어 붙인 마침표와 띄어쓰기를 뗀다. `before`는 커서 앞의 글이다.
+    ///
+    /// 앞의 글은 없고 마지막으로 넣은 글만 그대로 있을 때만 그렇게 본다. 아니면 `None`이고, 아무것도 바뀌지 않는다.
+    pub fn trim_late(&mut self, before: &str) -> Option<Vec<Edit>> {
+        let rest = before.trim_start_matches(|c: char| STOPS.contains(&c) || c.is_whitespace());
+        let late = before == self.put && self.composed.is_empty() && self.typed.len() > before.len();
+        if !late || !self.typed.ends_with(before) || rest.is_empty() || rest.len() == before.len() {
+            return None;
+        }
+        let held = self.held;
+        self.last = self.last.max(self.last_shown());
+        self.moved("");
+        self.around.push(rest);
+        self.typed.push(rest);
+        (self.held, self.put) = (held, rest.to_owned());
+        Some(vec![Edit::Remove(before.to_owned()), Edit::Commit(rest.to_owned())])
+    }
+
     /// 커서 앞의 글이 `before`일 때, 커서가 말해서 넣은 글의 바로 뒤에 있는지 여부. 말한 글이 없으면 `false`다.
     pub fn is_at(&self, before: &str) -> bool {
         if self.typed.is_empty() {
@@ -2324,6 +2350,11 @@ impl Typing {
                 self.turned.iter_mut().for_each(|turned| turned.put.push_str(&text));
                 edits.push(Edit::Commit(text));
             }
+        }
+        let put: String =
+            edits.iter().map(|edit| if let Edit::Commit(text) = edit { text.as_str() } else { "" }).collect();
+        if !put.is_empty() {
+            self.put = put;
         }
         if rest != self.composed {
             self.composed.clone_from(&rest);
@@ -3116,6 +3147,35 @@ mod tests {
         typing.update(&segment(0, Listening, ""));
         assert_eq!(typing.reopen(SENTENCE, Reading::Emptied, 1), []);
         assert_eq!(typing.update(&segment(0, Done, "네.")), [commit("네.")]);
+    }
+
+    /// 앱이 글을 비우는 사이에 확정한 글은 비운 칸에 늦게 들어간다. 앞 문장에 이어 붙인 마침표와 띄어쓰기는 뗀다.
+    #[test]
+    fn a_text_put_while_the_field_is_emptied_loses_the_stop_before_it() {
+        for (drops_stop, late, left) in [(true, ". 둘", "둘"), (false, " 둘.", "둘.")] {
+            for reopens in [false, true] {
+                let field = Field { drops_stop, ..SENTENCE };
+                let mut typing = Typing::new("", field, 0);
+                typing.update(&segment(0, Done, "하나."));
+                assert_eq!(typing.update(&segment(1, Done, "둘.")), [commit(late)]);
+                typing.update(&segment(2, Listening, ""));
+                let edits = match reopens {
+                    true => typing.reopen(field, Reading::Text(late), 3),
+                    false => typing.trim_late(late).expect("it came late"),
+                };
+                assert_eq!(edits, [Edit::Remove(late.to_owned()), commit(left)]);
+                // 아직 보이지 않던 말은 그 뒤에 이어진다.
+                let next = if drops_stop { ". 셋" } else { " 셋." };
+                assert_eq!(typing.update(&segment(2, Done, "셋.")), [commit(next)], "{drops_stop} {reopens}");
+            }
+        }
+        // 보낸 글에 앞의 글까지 있으면 그대로 둔다.
+        let mut typing = Typing::new("", SENTENCE, 0);
+        typing.update(&segment(0, Done, "하나."));
+        assert_eq!(typing.trim_late("하나."), None);
+        typing.update(&segment(1, Done, "둘."));
+        assert_eq!(typing.trim_late("하나. 둘."), None);
+        assert_eq!(typing.trim_late(""), None);
     }
 
     #[test]

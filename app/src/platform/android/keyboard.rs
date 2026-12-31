@@ -1038,7 +1038,9 @@ impl Keyboard {
             let at_end = cursor.start == cursor.end && cursor.composed == cursor.start;
             if composed.is_empty() {
                 let before = self.text_before(env, BEFORE)?;
-                self.compare(before);
+                if !self.trim_late(env, before.as_deref())? {
+                    self.compare(before);
+                }
                 return Ok(());
             }
             if at_end {
@@ -1075,7 +1077,10 @@ impl Keyboard {
                     self.act(env, action)?;
                 }
             }
-            self.compare(before.map(|before| nearest(&before).to_owned()));
+            let before = before.map(|before| nearest(&before).to_owned());
+            if !self.trim_late(env, before.as_deref())? {
+                self.compare(before);
+            }
             self.scene.refresh(uptime());
         }
         // 고친 글을 넣은 뒤에도 알림이 온다. 커서가 그 글의 뒤에 있으면 되돌릴 수 있다.
@@ -1216,6 +1221,14 @@ impl Keyboard {
         } else if controller().tells_of_images() {
             self.scene.ask("찍은 화면을 붙여넣으려면 눌러서 사진을 허용해 주세요".to_owned(), uptime());
         }
+    }
+
+    /// 앱이 글을 비우는 사이에 넣은 글이 비운 칸에 늦게 들어갔으면 앞 문장의 마침표를 떼고 `true`를 돌려준다.
+    fn trim_late(&mut self, env: &mut JNIEnv, before: Option<&str>) -> JniResult<bool> {
+        let edits = before.and_then(|before| self.typing.as_mut()?.trim_late(before));
+        let Some(edits) = edits.filter(|_| self.fixing.is_none()) else { return Ok(false) };
+        self.stale = false;
+        self.write(env, edits).map(|_| true)
     }
 
     /// 커서 앞의 글이 말해서 넣은 글이 아니면, 다음에 말한 글을 넣을 때 커서 앞을 다시 읽게 한다.
