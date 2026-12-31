@@ -13,6 +13,7 @@ use crate::{
     clip::Preview,
     haptic::Haptic,
     keys::{Action, Code, Cursor, Editor, Gestures, Grip, Language, Layer, Memory, Shared, Side, Switch},
+    say::{Locale, within},
     writer::Failure,
 };
 
@@ -2116,8 +2117,9 @@ fn every_notice_fits_the_strip() {
         "Wi-Fi가 끊겨 멈췄습니다. 이어 받기를 누르면 지금 연결로 받습니다",
         "답이 도중에 끊겼습니다",
     ];
+    let english = within(Locale::English, || misses.iter().map(Miss::text).collect::<Vec<_>>());
     let texts = misses.iter().map(Miss::text).chain(failures.iter().map(|failure| failure.text().to_owned()));
-    for text in texts.chain(others.map(str::to_owned)) {
+    for text in texts.chain(others.map(str::to_owned)).chain(english) {
         for room in rooms {
             let (size, first, rest) = two_lines(&text, room, &mut width);
             assert!(width(first, size) <= room && width(rest, size) <= room, "{room}: {first} / {rest}");

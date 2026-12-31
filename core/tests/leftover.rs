@@ -94,6 +94,10 @@ const KEYBOARD: &[Done] = &[
             "줄의 왼쪽",
         ],
     ),
+    (
+        "core/src/keyboard/fixing.rs",
+        &["다시 받아쓰기({label})", "부호", "마침표", "온점", "쉼표", "반점", "물음표", "느낌표", "말줄임"],
+    ),
     ("core/src/keyboard/left_out.rs", &[]),
     ("core/src/keyboard/scene.rs", &["아래", "오른쪽", "왼쪽", "위"]),
     ("core/src/keys/emoji.rs", &[]),

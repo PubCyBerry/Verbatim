@@ -14,6 +14,7 @@ use crate::refine::{
     Rules, refine, value,
     words::{has_hangul, is_hangul, split_josa},
 };
+use crate::say::fixing;
 
 /// 고친 글에서 찾은 잘못.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,11 +65,11 @@ impl Refusal {
     /// 글을 그대로 둔 까닭. [`Verdict::refused`]일 때 쓴다.
     pub fn text(&self) -> String {
         match self {
-            Self::Empty => "모델이 빈 글을 내서 그대로 두었습니다".to_owned(),
-            Self::TooLong => "모델의 글이 지나치게 길어 그대로 두었습니다".to_owned(),
-            Self::Language(word) => format!("다른 언어의 글자가 섞여 그대로 두었습니다: {word}"),
-            Self::Tone => "모델이 말투를 바꿔서 그대로 두었습니다".to_owned(),
-            _ => "글이 아닌 말이 섞여 그대로 두었습니다".to_owned(),
+            Self::Empty => fixing::blank_answer().to_owned(),
+            Self::TooLong => fixing::long_answer().to_owned(),
+            Self::Language(word) => fixing::foreign_answer(word),
+            Self::Tone => fixing::tone_answer().to_owned(),
+            _ => fixing::chatty_answer().to_owned(),
         }
     }
 
@@ -78,45 +79,42 @@ impl Refusal {
     pub fn note(&self, source: &str, answer: &str) -> String {
         match self {
             Self::Value(word) | Self::Address(word) => moved(word, source, answer),
-            Self::HalfDay(word) => format!("오전과 오후가 바뀌었을 수 있습니다: {word}"),
-            Self::Dropped(word) => format!("빠진 것이 있습니다: {word}"),
-            Self::Sentences(1) => "한 문장입니다".to_owned(),
-            Self::Sentences(2) => "두 문장입니다".to_owned(),
-            Self::Sentences(3) => "세 문장입니다".to_owned(),
-            Self::Sentences(count) => format!("{count}문장입니다"),
-            Self::Vanished | Self::Empty => "글이 거의 다 빠졌습니다".to_owned(),
-            Self::TooLong => "글이 많이 길어졌습니다".to_owned(),
-            Self::Chatter(word) => format!("글이 아닌 말이 섞였을 수 있습니다: {word}"),
-            Self::Left(word) => format!("빼라고 한 말이 남아 있습니다: {word}"),
-            Self::Emoji => "이모지가 빠졌습니다".to_owned(),
-            Self::Language(_) if has_hangul(source) != has_hangul(answer) => "다른 언어로 바뀌었습니다".to_owned(),
-            Self::Language(word) => format!("원래 글에 없던 말이 생겼습니다: {word}"),
-            Self::Name(word) if !answer.contains(word.as_str()) => {
-                format!("이름이 빠졌거나 바뀌었을 수 있습니다: {word}")
-            }
-            Self::Name(word) if !source.contains(word.as_str()) => format!("없던 이름이 생겼을 수 있습니다: {word}"),
-            Self::Name(word) => format!("이름이 달라졌을 수 있습니다: {word}"),
-            Self::Negation => "하지 않는다는 말이 빠졌거나 생겼을 수 있습니다".to_owned(),
-            Self::Answered => "글을 고치지 않고 대답했을 수 있습니다".to_owned(),
-            Self::Asked => "말한 것이 묻는 말로 바뀌었을 수 있습니다".to_owned(),
-            Self::Rewritten => "맞춤법이 아닌 말도 바뀌었을 수 있습니다".to_owned(),
-            Self::Condition => "조건이 빠졌을 수 있습니다".to_owned(),
-            Self::Tone => "말투가 달라졌을 수 있습니다".to_owned(),
-            Self::Promise(word) => format!("말하지 않은 약속이 생겼을 수 있습니다: {word}"),
-            Self::Roles(word) => format!("누가 하는 일인지 달라졌을 수 있습니다: {word}"),
+            Self::HalfDay(word) => fixing::half_day(word),
+            Self::Dropped(word) => fixing::dropped(word),
+            Self::Sentences(count) => fixing::sentences(*count),
+            Self::Vanished | Self::Empty => fixing::mostly_gone().to_owned(),
+            Self::TooLong => fixing::much_longer().to_owned(),
+            Self::Chatter(word) => fixing::chatter(word),
+            Self::Left(word) => fixing::still_there(word),
+            Self::Emoji => fixing::emoji_gone().to_owned(),
+            Self::Language(_) if has_hangul(source) != has_hangul(answer) => fixing::other_language().to_owned(),
+            Self::Language(word) => fixing::not_in_original(word),
+            Self::Name(word) if !answer.contains(word.as_str()) => fixing::name_gone(word),
+            Self::Name(word) if !source.contains(word.as_str()) => fixing::name_new(word),
+            Self::Name(word) => fixing::name_changed(word),
+            Self::Negation => fixing::negation().to_owned(),
+            Self::Answered => fixing::answered().to_owned(),
+            Self::Asked => fixing::asked().to_owned(),
+            Self::Rewritten => fixing::rewritten().to_owned(),
+            Self::Condition => fixing::condition().to_owned(),
+            Self::Tone => fixing::tone().to_owned(),
+            Self::Promise(word) => fixing::promise(word),
+            Self::Roles(word) => fixing::roles(word),
         }
     }
 }
 
 /// 어느 값이 무엇으로 바뀌었는지 적은 글. `word`는 확인이 찾은 값이다. "금액이 바뀌었을 수 있습니다: 3만 원 → 5만 원"
 fn moved(word: &str, source: &str, answer: &str) -> String {
+    const MONEY: [&str; 4] = ["원", "달러", "엔", "유로"];
+    let is_amount = |value: &Value| matches!(value, Value::Number { unit, .. } if MONEY.contains(&unit.as_str()));
     let name = |value: &Value| match value {
-        Value::Number { unit, .. } if ["원", "달러", "엔", "유로"].contains(&unit.as_str()) => "금액이",
-        Value::Number { unit, .. } if ["날짜", "일"].contains(&unit.as_str()) => "날짜가",
-        Value::Time { .. } => "시각이",
-        Value::Day(_) => "날이",
-        Value::Address(_) => "주소가",
-        _ => "숫자가",
+        value if is_amount(value) => fixing::amount(),
+        Value::Number { unit, .. } if ["날짜", "일"].contains(&unit.as_str()) => fixing::date(),
+        Value::Time { .. } => fixing::time(),
+        Value::Day(_) => fixing::day(),
+        Value::Address(_) => fixing::address(),
+        _ => fixing::number(),
     };
     // "3만 원을"의 조사와 "3만 원이야"의 맺음말과 부호는 값이 아니다.
     #[rustfmt::skip]
@@ -132,12 +130,12 @@ fn moved(word: &str, source: &str, answer: &str) -> String {
     };
     // 번역한 글에서는 값의 종류를 견줄 수 없다.
     if has_hangul(source) != has_hangul(answer) {
-        return format!("숫자가 빠졌거나 바뀌었을 수 있습니다: {word}");
+        return fixing::number_unsure(word);
     }
     // "올랐습니다"와 "내렸어", "찬성"과 "반대"처럼 값이 아니라 방향이 바뀌었다.
     let valued = |fact: &Fact| !matches!(fact.value, Value::Trend(_));
     if !facts(&words(word)).iter().any(valued) {
-        return format!("뜻이 거꾸로 바뀌었을 수 있습니다: {}", word.trim_end_matches(['.', ',', '!', '?']));
+        return fixing::reversed(word.trim_end_matches(['.', ',', '!', '?']));
     }
     // 확인과 똑같이 "4일(수)"를 펴서 읽는다.
     let plain = |text: &str| weekdays(text).replace(['(', ')'], " ");
@@ -151,7 +149,7 @@ fn moved(word: &str, source: &str, answer: &str) -> String {
     let mut pairs: Vec<(&Fact, &Fact)> = pairs
         .filter(|(a, b)| {
             // "50달러"와 "50유로"는 단위가 달라도 금액이다.
-            kind(&a.value) == kind(&b.value) || [a, b].iter().all(|fact| name(&fact.value) == "금액이")
+            kind(&a.value) == kind(&b.value) || [a, b].iter().all(|fact| is_amount(&fact.value))
         })
         .collect();
     // 확인이 찾은 값이 든 짝을 먼저 알린다.
@@ -160,16 +158,16 @@ fn moved(word: &str, source: &str, answer: &str) -> String {
         if let (Value::Time { minutes: x, .. }, Value::Time { minutes: y, .. }) = (&a.value, &b.value)
             && x.rem_euclid(720) == y.rem_euclid(720)
         {
-            return format!("오전과 오후가 바뀌었을 수 있습니다: {}", bare(&a.text));
+            return fixing::half_day(&bare(&a.text));
         }
-        return format!("{} 바뀌었을 수 있습니다: {} → {}", name(&a.value), bare(&a.text), bare(&b.text));
+        return fixing::value_changed(name(&a.value), &bare(&a.text), &bare(&b.text));
     }
     let find = |list: &[&Fact]| list.iter().find(|fact| fact.text == word).or(list.first()).copied().cloned();
     match (find(&gone), find(&come)) {
-        (Some(fact), _) => format!("{} 빠졌을 수 있습니다: {}", name(&fact.value), bare(&fact.text)),
-        (None, Some(fact)) => format!("{} 새로 생겼을 수 있습니다: {}", name(&fact.value), bare(&fact.text)),
+        (Some(fact), _) => fixing::value_gone(name(&fact.value), &bare(&fact.text)),
+        (None, Some(fact)) => fixing::value_new(name(&fact.value), &bare(&fact.text)),
         // 값은 모두 있는데 짝이 바뀌었다.
-        _ => format!("숫자나 때가 다른 말에 붙었을 수 있습니다: {}", bare(word)),
+        _ => fixing::value_misplaced(&bare(word)),
     }
 }
 

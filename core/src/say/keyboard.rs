@@ -6,7 +6,7 @@ words! {
     // 받아쓸 수 없는 까닭
     app_listens {
         ko: "앱에서 받아쓰는 중입니다",
-        en: "The app is using dictation",
+        en: "Dictation is already running in the app",
         ja: "アプリで音声入力中です",
         zh: "应用正在听写",
     }
@@ -115,6 +115,8 @@ words! {
     }
 
     // 화면 낭독기가 읽는 이름
+    /// 음성 판에서 자판을 여는 버튼. 배열을 고르는 [`key_layout`](super::terms::key_layout)과 영어가 다르다.
+    open_keys { ko: "자판", en: "Keyboard", ja: "キーボード", zh: "键盘" }
     recent_emoji { ko: "최근에 쓴 이모지", en: "Recent emoji", ja: "最近使った絵文字", zh: "最近使用的表情" }
     close_emoji { ko: "이모지 닫기", en: "Close emoji", ja: "絵文字を閉じる", zh: "关闭表情" }
     emoji { ko: "이모지", en: "Emoji", ja: "絵文字", zh: "表情" }
@@ -161,7 +163,7 @@ words! {
     period { ko: "마침표", en: "Period", ja: "ピリオド", zh: "句点" }
     comma { ko: "쉼표", en: "Comma", ja: "コンマ", zh: "逗号" }
     question_mark { ko: "물음표", en: "Question mark", ja: "疑問符", zh: "问号" }
-    exclamation_mark { ko: "느낌표", en: "Exclamation mark", ja: "感嘆符", zh: "感叹号" }
+    exclamation_mark { ko: "느낌표", en: "Exclamation point", ja: "感嘆符", zh: "感叹号" }
     tilde { ko: "물결표", en: "Tilde", ja: "チルダ", zh: "波浪号" }
     shift_off { ko: "shift", en: "Shift", ja: "shift", zh: "shift" }
     shift_on { ko: "shift, 켜짐", en: "Shift, on", ja: "shift、オン", zh: "shift，已开启" }
