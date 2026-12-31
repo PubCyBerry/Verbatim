@@ -15,7 +15,11 @@ use windows::{
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::{canvas::Kept, fonts::Fonts, gpu::Gpu};
+use crate::{
+    canvas::Kept,
+    fonts::{FieldFont, Font, Fonts},
+    gpu::Gpu,
+};
 
 /// 색 글꼴의 색 번호가 이 값이면 글의 색으로 그린다.
 const OWN_COLOR: u16 = 0xffff;
@@ -95,7 +99,7 @@ impl Tools {
 }
 
 /// 층들을 그리는 것. [`Painter`]의 함수는 오류를 돌려줄 수 없어 처음 난 것을 적어 둔다.
-pub(crate) struct Pen<'a> {
+pub struct Pen<'a> {
     context: ID2D1DeviceContext,
     tools: &'a mut Tools,
     fonts: &'a mut Fonts,
@@ -106,7 +110,7 @@ pub(crate) struct Pen<'a> {
 }
 
 impl<'a> Pen<'a> {
-    pub fn draw(
+    pub(crate) fn draw(
         tools: &'a mut Tools,
         fonts: &'a mut Fonts,
         layers: &'a HashMap<LayerId, Kept>,
@@ -256,7 +260,7 @@ impl<'a> Pen<'a> {
     }
 
     fn lines(&mut self, text: &Letters, width: f32, at: (f32, f32), face: Face, tints: &[Tint]) -> Result<()> {
-        let layout = self.fonts.block(text, width, face)?;
+        let layout = self.fonts.lines(text, width, face)?;
         // SAFETY: 넘긴 값은 부르는 동안 살아 있고, 받은 것은 참조를 세는 COM 객체다.
         unsafe {
             Fonts::tint(&layout, tints, |tint| self.context.CreateSolidColorBrush(&tone(tint.color), None)?.cast())?;
@@ -264,6 +268,40 @@ impl<'a> Pen<'a> {
             self.context.DrawTextLayout(point(at.0, at.1), &layout, self.brush(Color(0xff00_0000)), options);
         }
         Ok(())
+    }
+
+    /// 다른 앱의 칸의 글꼴로 한 줄을 그린다. 자리는 [`Fonts::extent`]로 잰다.
+    pub fn field_text(&mut self, text: &Letters, left: f32, baseline: f32, field: &FieldFont, color: Color) {
+        let font = self.fonts.field(field);
+        if let Some(font) = self.note(font) {
+            self.line(text, 0..text.units().len(), (left, baseline), &font, color);
+        }
+    }
+
+    fn line(
+        &mut self,
+        text: &Letters,
+        range: Range<usize>,
+        (mut left, baseline): (f32, f32),
+        font: &Font,
+        color: Color,
+    ) {
+        let pieces = self.fonts.pieces(text, font);
+        let Some(pieces) = self.note(pieces) else { return };
+        for run in text.runs(range) {
+            let mut found: Vec<_> = pieces.iter().filter(|piece| !piece.shared(&run.range).is_empty()).collect();
+            if run.backwards {
+                found.reverse();
+            }
+            for piece in found {
+                piece.draw(piece.shared(&run.range), |glyphs, width| {
+                    // 오른쪽에서 왼쪽으로 쓰는 글리프는 오른쪽 끝에서 시작한다.
+                    let start = if piece.backwards() { left + width } else { left };
+                    self.run(glyphs, point(start, baseline), color);
+                    left += width;
+                });
+            }
+        }
     }
 
     fn gradient(&self, line: D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, colors: [Color; 2]) -> Result<ID2D1Brush> {
@@ -341,22 +379,10 @@ impl Painter for Pen<'_> {
         self.apply();
     }
 
-    fn glyphs(&mut self, text: &Letters, range: Range<usize>, mut left: f32, baseline: f32, face: Face, color: Color) {
-        let pieces = self.fonts.pieces(text, face);
-        let Some(pieces) = self.note(pieces) else { return };
-        for run in text.runs(range) {
-            let mut found: Vec<_> = pieces.iter().filter(|piece| !piece.shared(&run.range).is_empty()).collect();
-            if run.backwards {
-                found.reverse();
-            }
-            for piece in found {
-                piece.draw(piece.shared(&run.range), |glyphs, width| {
-                    // 오른쪽에서 왼쪽으로 쓰는 글리프는 오른쪽 끝에서 시작한다.
-                    let start = if piece.backwards() { left + width } else { left };
-                    self.run(glyphs, point(start, baseline), color);
-                    left += width;
-                });
-            }
+    fn glyphs(&mut self, text: &Letters, range: Range<usize>, left: f32, baseline: f32, face: Face, color: Color) {
+        let font = self.fonts.font(face);
+        if let Some(font) = self.note(font) {
+            self.line(text, range, (left, baseline), &font, color);
         }
     }
 

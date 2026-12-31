@@ -17,7 +17,7 @@ use std::{
 
 use verbatim_core::{
     ipc::{Command, Event},
-    paint::{Face, Letters},
+    paint::{Face, Letters, Ruler},
 };
 use verbatim_screen::{Next, Order, Screen, Shape, Time, Touch, TouchKind, Widths};
 use windows::{
@@ -247,7 +247,6 @@ enum Later {
     Copy(String),
     Show,
     Close,
-    Minimize,
 }
 
 thread_local! {
@@ -338,7 +337,6 @@ impl State {
                 Order::Ask(command) => later.push(Later::Ask(command)),
                 Order::Measure(texts) => self.measure(texts),
                 Order::Copy(text) => later.push(Later::Copy(text)),
-                Order::Leave => later.push(Later::Minimize),
                 // 진동은 PC에 없다. 입력란과 글 고르기는 아직 만들지 않았다.
                 Order::Feel(_)
                 | Order::Edit(_)
@@ -363,10 +361,10 @@ impl State {
             let Ok(mut fonts) = Fonts::new(&fit.family, fit.scale) else { return };
             let measure = |(letters, face)| {
                 let mut widths = Vec::new();
-                fonts.widths(&letters, face, &mut widths).ok()?;
-                Some(Widths { letters, face, widths })
+                fonts.widths(&letters, face, &mut widths);
+                Widths { letters, face, widths }
             };
-            let measured = texts.into_iter().filter_map(measure).collect();
+            let measured = texts.into_iter().map(measure).collect();
             notes.send(Note::Measured(fit, measured));
         };
         // 스레드를 만들지 못하면 화면이 다시 배치될 때 또 맡긴다.
@@ -477,7 +475,6 @@ fn with<T>(work: impl FnOnce(&mut State, &mut Vec<Later>) -> T) -> Option<T> {
                     let _ = ShowWindow(window, if IsIconic(window).as_bool() { SW_RESTORE } else { SW_SHOW });
                     let _ = SetForegroundWindow(window);
                 }
-                Later::Minimize => drop(ShowWindow(window, SW_MINIMIZE)),
                 Later::Close => drop(DestroyWindow(window)),
             }
         }

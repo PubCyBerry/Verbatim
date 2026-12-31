@@ -4,7 +4,7 @@
 
 use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop, ops::Range, rc::Rc};
 
-use verbatim_core::paint::{Bounds, Face, Han, Letter, Letters, Metrics, Rect, Spot, Tint};
+use verbatim_core::paint::{Bounds, Face, Han, Letter, Letters, Metrics, Rect, Ruler, Spot, Tint};
 use windows::{
     Win32::Graphics::DirectWrite::*,
     core::{BOOL, HSTRING, IUnknown, Interface, Ref, Result, implement, w},
@@ -13,6 +13,8 @@ use windows::{
 /// 오래 쓰지 않은 글을 버리기 시작하는 수와, 쓰지 않은 프레임의 수.
 const MOST: usize = 512;
 const UNUSED: u64 = 240;
+/// 기억해 두는 다른 앱의 글꼴의 수.
+const FIELDS: usize = 8;
 /// 줄을 나누지 않는 글의 폭.
 const ENDLESS: f32 = 1.0e6;
 /// 글자의 밑선에서 줄의 가운데까지(글자 크기에 대한 비율). 휴대폰의 글꼴인 Roboto의 값이다. 맑은 고딕의 값을 쓰면 위의 여백이 넓어
@@ -34,9 +36,32 @@ pub fn family() -> Result<&'static str> {
     Ok(if found.as_bool() { "Noto Sans KR" } else { "Malgun Gothic" })
 }
 
-struct Font {
+/// 다른 앱의 입력란이 쓰는 글꼴. 그 칸의 글에 이어 적는 글에 쓴다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldFont {
+    pub family: String,
+    /// 글자의 크기(px). 화면의 배율이 들어 있다.
+    pub size: f32,
+    pub weight: u16,
+    pub italic: bool,
+}
+
+/// 한 줄로 쓴 글이 차지하는 크기(px).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Extent {
+    /// 끝의 띄어쓰기까지 더한 폭.
+    pub width: f32,
+    pub height: f32,
+    /// 줄의 위에서 글자의 밑선까지.
+    pub baseline: f32,
+}
+
+pub(crate) struct Font {
+    /// 글꼴마다 다른 번호.
+    serial: u32,
     format: IDWriteTextFormat,
-    typography: IDWriteTypography,
+    /// 다른 앱의 글꼴이면 그 앱처럼 처음 값을 쓴다.
+    typography: Option<IDWriteTypography>,
     spacing: f32,
     metrics: Metrics,
 }
@@ -98,14 +123,18 @@ struct Kept<T> {
     used: u64,
 }
 
-pub(crate) struct Fonts {
-    pub factory: IDWriteFactory2,
+/// 글을 재고 그릴 글리프를 고르는 것.
+pub struct Fonts {
+    pub(crate) factory: IDWriteFactory2,
     family: HSTRING,
     /// 1 sp의 px.
     scale: f32,
     generation: u32,
     fonts: HashMap<Face, Rc<Font>>,
-    pieces: HashMap<(u64, Face), Kept<Rc<[Piece]>>>,
+    fields: Vec<(FieldFont, Rc<Font>)>,
+    last_serial: u32,
+    /// 글과 글꼴의 번호로 찾는다.
+    pieces: HashMap<(u64, u32), Kept<Rc<[Piece]>>>,
     /// 폭은 소수점 아래까지 견준다.
     blocks: HashMap<(u64, u32, Face), Kept<IDWriteTextLayout>>,
     turn: u64,
@@ -120,13 +149,15 @@ impl Fonts {
             scale,
             generation: 0,
             fonts: HashMap::new(),
+            fields: Vec::new(),
+            last_serial: 0,
             pieces: HashMap::new(),
             blocks: HashMap::new(),
             turn: 0,
         })
     }
 
-    pub fn resize(&mut self, scale: f32) {
+    pub(crate) fn resize(&mut self, scale: f32) {
         if self.scale != scale {
             self.scale = scale;
             self.generation += 1;
@@ -137,7 +168,7 @@ impl Fonts {
     }
 
     /// 프레임을 새로 시작한다. 오래 쓰지 않은 글을 버린다.
-    pub fn turn(&mut self) {
+    pub(crate) fn turn(&mut self) {
         self.turn += 1;
         let old = self.turn.saturating_sub(UNUSED);
         if self.pieces.len() > MOST {
@@ -148,7 +179,7 @@ impl Fonts {
         }
     }
 
-    fn font(&mut self, face: Face) -> Result<Rc<Font>> {
+    pub(crate) fn font(&mut self, face: Face) -> Result<Rc<Font>> {
         if let Some(font) = self.fonts.get(&face) {
             return Ok(font.clone());
         }
@@ -160,6 +191,7 @@ impl Fonts {
             Han::Japanese => w!("ja-JP"),
             Han::Chinese => w!("zh-CN"),
         };
+        self.last_serial += 1;
         // SAFETY: 넘기는 글은 부르는 동안 살아 있고, 받은 것은 참조를 세는 COM 객체다.
         let font = unsafe {
             let weight = DWRITE_FONT_WEIGHT(face.weight().into());
@@ -174,10 +206,51 @@ impl Fonts {
                 let digits = DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 };
                 typography.AddFontFeature(digits)?;
             }
-            Rc::new(Font { format, typography, spacing: kind.spacing * em, metrics })
+            let typography = Some(typography);
+            Rc::new(Font { serial: self.last_serial, format, typography, spacing: kind.spacing * em, metrics })
         };
         self.fonts.insert(face, font.clone());
         Ok(font)
+    }
+
+    /// 다른 앱의 칸이 쓰는 글꼴. 그 이름의 글꼴이 없으면 DirectWrite가 글자마다 다른 글꼴을 찾는다.
+    pub(crate) fn field(&mut self, field: &FieldFont) -> Result<Rc<Font>> {
+        if let Some((_, font)) = self.fields.iter().find(|(known, _)| known == field) {
+            return Ok(font.clone());
+        }
+        // 칸을 옮겨 다닐 때마다 늘지 않게 한다.
+        if self.fields.len() >= FIELDS {
+            self.fields.remove(0);
+        }
+        self.last_serial += 1;
+        let em = field.size.max(1.0);
+        // SAFETY: 넘기는 글은 부르는 동안 살아 있고, 받은 것은 참조를 세는 COM 객체다.
+        let format = unsafe {
+            let (family, weight) =
+                (HSTRING::from(&field.family), DWRITE_FONT_WEIGHT(field.weight.clamp(1, 950).into()));
+            let style = if field.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
+            self.factory.CreateTextFormat(&family, None, weight, style, DWRITE_FONT_STRETCH_NORMAL, em, w!("ko-KR"))?
+        };
+        // 줄의 높이는 글마다 다르므로 여기에서 정하지 않는다.
+        let metrics = Metrics { em, line: em, baseline: em, fonts: self.generation };
+        let font = Rc::new(Font { serial: self.last_serial, format, typography: None, spacing: 0.0, metrics });
+        self.fields.push((field.clone(), font.clone()));
+        Ok(font)
+    }
+
+    /// `field`의 글꼴로 한 줄로 쓴 글의 크기.
+    pub fn extent(&mut self, text: &Letters, field: &FieldFont) -> Result<Extent> {
+        let font = self.field(field)?;
+        let layout = self.layout(text, ENDLESS, &font)?;
+        let (mut size, mut line, mut count) = (DWRITE_TEXT_METRICS::default(), [DWRITE_LINE_METRICS::default()], 0);
+        // SAFETY: 결과를 적을 자리는 부르는 동안 살아 있다.
+        unsafe {
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            layout.GetMetrics(&mut size)?;
+            layout.GetLineMetrics(Some(&mut line), &mut count)?;
+        }
+        let [DWRITE_LINE_METRICS { height, baseline, .. }] = line;
+        Ok(Extent { width: size.widthIncludingTrailingWhitespace, height, baseline })
     }
 
     fn layout(&self, text: &Letters, width: f32, font: &Font) -> Result<IDWriteTextLayout> {
@@ -185,25 +258,26 @@ impl Fonts {
         // SAFETY: 글은 부르는 동안 살아 있고 DirectWrite가 베껴 간다.
         unsafe {
             let layout = self.factory.CreateTextLayout(text.units(), &font.format, width, ENDLESS)?;
-            layout.SetTypography(&font.typography, all)?;
+            if let Some(typography) = &font.typography {
+                layout.SetTypography(typography, all)?;
+            }
             layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(0.0, font.spacing, 0.0, all)?;
             Ok(layout)
         }
     }
 
-    pub fn metrics(&mut self, face: Face) -> Result<Metrics> {
+    fn face_metrics(&mut self, face: Face) -> Result<Metrics> {
         Ok(self.font(face)?.metrics)
     }
 
     /// 글을 그릴 글리프들. 글의 차례대로다.
-    pub fn pieces(&mut self, text: &Letters, face: Face) -> Result<Rc<[Piece]>> {
-        let (key, used) = ((text.id(), face), self.turn);
+    pub(crate) fn pieces(&mut self, text: &Letters, font: &Font) -> Result<Rc<[Piece]>> {
+        let (key, used) = ((text.id(), font.serial), self.turn);
         if let Some(kept) = self.pieces.get_mut(&key) {
             kept.used = used;
             return Ok(kept.value.clone());
         }
-        let font = self.font(face)?;
-        let layout = self.layout(text, ENDLESS, &font)?;
+        let layout = self.layout(text, ENDLESS, font)?;
         let found = Rc::new(RefCell::new(Vec::new()));
         let taker: IDWriteTextRenderer = Taker(found.clone()).into();
         // SAFETY: `taker`는 부르는 동안에만 불리고, 받은 것을 베껴 둔다.
@@ -218,9 +292,10 @@ impl Fonts {
         Ok(value)
     }
 
-    pub fn widths(&mut self, text: &Letters, face: Face, out: &mut Vec<f32>) -> Result<()> {
+    fn face_widths(&mut self, text: &Letters, face: Face, out: &mut Vec<f32>) -> Result<()> {
         out.resize(text.units().len(), 0.0);
-        for piece in self.pieces(text, face)?.iter() {
+        let font = self.font(face)?;
+        for piece in self.pieces(text, &font)?.iter() {
             let glyph = |unit: usize| piece.clusters[unit - piece.range.start];
             let mut start = piece.range.start;
             while start < piece.range.end {
@@ -234,7 +309,7 @@ impl Fonts {
     }
 
     /// 시스템이 줄을 나눈 글.
-    pub fn block(&mut self, text: &Letters, width: f32, face: Face) -> Result<IDWriteTextLayout> {
+    pub(crate) fn lines(&mut self, text: &Letters, width: f32, face: Face) -> Result<IDWriteTextLayout> {
         let (key, used) = ((text.id(), width.to_bits(), face), self.turn);
         if let Some(kept) = self.blocks.get_mut(&key) {
             kept.used = used;
@@ -251,7 +326,11 @@ impl Fonts {
     }
 
     /// 블록의 색과 취소선을 정한다. 색은 `brush`가 만든다.
-    pub fn tint(layout: &IDWriteTextLayout, tints: &[Tint], brush: impl Fn(&Tint) -> Result<IUnknown>) -> Result<()> {
+    pub(crate) fn tint(
+        layout: &IDWriteTextLayout,
+        tints: &[Tint],
+        brush: impl Fn(&Tint) -> Result<IUnknown>,
+    ) -> Result<()> {
         for tint in tints {
             let range = span(tint.range.clone());
             // SAFETY: 이 스레드만 쓰는 객체의 값을 바꾼다.
@@ -263,8 +342,8 @@ impl Fonts {
         Ok(())
     }
 
-    pub fn bounds(&mut self, text: &Letters, width: f32, face: Face) -> Result<Bounds> {
-        let layout = self.block(text, width, face)?;
+    fn bounds(&mut self, text: &Letters, width: f32, face: Face) -> Result<Bounds> {
+        let layout = self.lines(text, width, face)?;
         let (mut size, mut hit) = (DWRITE_TEXT_METRICS::default(), DWRITE_HIT_TEST_METRICS::default());
         let mut end = (0.0, 0.0);
         // SAFETY: 결과를 적을 자리는 부르는 동안 살아 있다.
@@ -276,8 +355,8 @@ impl Fonts {
         Ok(Bounds { height: size.height, end: (end.0, hit.top) })
     }
 
-    pub fn letter(&mut self, text: &Letters, width: f32, face: Face, at: (f32, f32)) -> Result<Letter> {
-        let layout = self.block(text, width, face)?;
+    fn letter(&mut self, text: &Letters, width: f32, face: Face, at: (f32, f32)) -> Result<Letter> {
+        let layout = self.lines(text, width, face)?;
         let (mut after, mut inside) = (BOOL::default(), BOOL::default());
         let mut hit = DWRITE_HIT_TEST_METRICS::default();
         // SAFETY: 결과를 적을 자리는 부르는 동안 살아 있다.
@@ -287,7 +366,7 @@ impl Fonts {
         Ok(Letter { start, near, hit: inside.as_bool() })
     }
 
-    pub fn spots(
+    fn spots(
         &mut self,
         text: &Letters,
         width: f32,
@@ -295,8 +374,8 @@ impl Fonts {
         range: Range<usize>,
         out: &mut Vec<Spot>,
     ) -> Result<()> {
-        let line = self.metrics(face)?.line;
-        let layout = self.block(text, width, face)?;
+        let line = self.face_metrics(face)?.line;
+        let layout = self.lines(text, width, face)?;
         let (from, long) = (range.start as u32, range.len() as u32);
         let mut count = 0;
         // SAFETY: 처음에는 수만 묻고, 그만큼 자리를 만들어 다시 묻는다.
@@ -315,6 +394,30 @@ impl Fonts {
             }
         }));
         Ok(())
+    }
+}
+
+const MEASURED: &str = "DirectWrite can measure text";
+
+impl Ruler for Fonts {
+    fn metrics(&mut self, face: Face) -> Metrics {
+        self.face_metrics(face).expect(MEASURED)
+    }
+
+    fn widths(&mut self, text: &Letters, face: Face, out: &mut Vec<f32>) {
+        self.face_widths(text, face, out).expect(MEASURED);
+    }
+
+    fn block(&mut self, text: &Letters, width: f32, face: Face) -> Bounds {
+        self.bounds(text, width, face).expect(MEASURED)
+    }
+
+    fn block_letter(&mut self, text: &Letters, width: f32, face: Face, at: (f32, f32)) -> Letter {
+        self.letter(text, width, face, at).expect(MEASURED)
+    }
+
+    fn block_spots(&mut self, text: &Letters, width: f32, face: Face, range: Range<usize>, out: &mut Vec<Spot>) {
+        self.spots(text, width, face, range, out).expect(MEASURED);
     }
 }
 

@@ -14,17 +14,10 @@ use verbatim_screen::{
     fake::FakeCalendar,
     sample::{App, Case, pages, windows},
 };
-use verbatim_win_screen::{Canvas, Gpu};
+use verbatim_win_screen::{Canvas, Gpu, Sheet};
 use windows::{
-    Win32::{
-        Foundation::GENERIC_WRITE,
-        Graphics::Imaging::{
-            CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
-            WICBitmapEncoderNoCache,
-        },
-        System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
-    },
-    core::{HSTRING, Result},
+    Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
+    core::Result,
 };
 
 /// 이름의 끝, 짧은 변과 긴 변(dp), 1 dp의 px, 세로와 가로에서 가려지는 폭. `tools/preview/src/lib.rs`의 `DEVICES`와 같다.
@@ -86,7 +79,7 @@ impl Show {
     }
 }
 
-fn draw(page: &str, over: &str, shape: Shape, text: f32, family: &str) -> Result<Vec<u8>> {
+fn draw(page: &str, over: &str, shape: Shape, text: f32, family: &str) -> Result<(Canvas, Sheet)> {
     let canvas = Canvas::new(Gpu::software()?, family, shape.density, text)?;
     let screen = Screen::new(Box::new(FakeCalendar), shape);
     let mut show = Show { screen, canvas, app: App::new(Case::Usual, FakeCalendar.now()), now: Time::ZERO };
@@ -114,28 +107,7 @@ fn draw(page: &str, over: &str, shape: Shape, text: f32, family: &str) -> Result
         show.obey();
     }
     show.canvas.show(&sheet, show.screen.colors().canvas)?;
-    show.canvas.gpu().read(&sheet)
-}
-
-fn save(path: &Path, (width, height): (u32, u32), pixels: &[u8]) -> Result<()> {
-    // SAFETY: 받은 것은 참조를 세는 COM 객체이고, 넘긴 값은 부르는 동안 살아 있다.
-    unsafe {
-        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let stream = factory.CreateStream()?;
-        stream.InitializeFromFilename(&HSTRING::from(path), GENERIC_WRITE.0)?;
-        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
-        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
-        let mut frame = None;
-        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
-        let frame = frame.expect("the call succeeded");
-        frame.Initialize(None)?;
-        frame.SetSize(width, height)?;
-        let mut format = GUID_WICPixelFormat32bppBGRA;
-        frame.SetPixelFormat(&mut format)?;
-        frame.WritePixels(height, width * 4, pixels)?;
-        frame.Commit()?;
-        encoder.Commit()
-    }
+    Ok((show.canvas, sheet))
 }
 
 pub fn run() -> Result<()> {
@@ -169,9 +141,8 @@ pub fn run() -> Result<()> {
                             dark,
                             reduced: false,
                         };
-                        let pixels = draw(page, over, shape, text, family)?;
-                        let size = (shape.width as u32, shape.height as u32);
-                        save(&folder.join(format!("{name}.png")), size, &pixels)?;
+                        let (canvas, sheet) = draw(page, over, shape, text, family)?;
+                        canvas.gpu().save(&sheet, &folder.join(format!("{name}.png")))?;
                     }
                 }
             }
