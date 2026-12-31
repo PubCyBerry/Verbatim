@@ -4,7 +4,7 @@
 
 use super::{
     Gpu, Inputs, Matrix, ops,
-    ops::{Columns, Floats, Heads, LONGEST, Ops, Place, Reads, Rows, Size, Turned},
+    ops::{Columns, Floats, Gate, Heads, LONGEST, Ops, Place, Reads, Rows, Size, Turned},
 };
 use crate::{
     Result,
@@ -86,7 +86,7 @@ impl<G: Gpu> GpuDecoder<G> {
         let c = config.clone();
         let (width, heads, kv_heads) = (c.width, c.heads * c.head_width, c.kv_heads * c.head_width);
         // 이보다 긴 글은 CPU가 이어서 계산한다.
-        let room = c.max_tokens.min(LONGEST);
+        let room = c.max_tokens.min(LONGEST[1]);
         let weight = |name: &str| format!("{name}.weight");
         let mut all = Floats::default();
         let mut pack = |gpu: &mut G, cols: usize, parts: &[(usize, String)]| -> Result<Matrix<G>> {
@@ -237,6 +237,7 @@ impl<G: Gpu> GpuDecoder<G> {
         tokens.iter().zip(rows.chunks_exact_mut(width)).for_each(|(token, row)| self.table.row(*token as usize, row));
         ops::write(&mut self.gpu, &s.state, &rows)?;
 
+        let scale = 1.0 / (c.head_width as f32).sqrt();
         let size = Size { rows: count, width };
         let queries = Heads { count, heads: c.heads, width: c.head_width };
         let keys = Heads { heads: c.kv_heads, ..queries };
@@ -259,7 +260,7 @@ impl<G: Gpu> GpuDecoder<G> {
             let plain = Turned { norm: None, turns: None };
             ops.split(from(heads + kv_heads), &layer.state, to(values), keys, plain)?;
             let (length, share, position) = (self.len + count, c.heads / c.kv_heads, Some(self.len));
-            let reads = Reads { keys: 0, values, room, length, share, position };
+            let reads = Reads { keys: 0, values, room, length, share, position, window: None, scale };
             ops.attend(&s.queries, &layer.state, &s.inner, queries, reads)?;
             multiply(ops.gpu, &layer.self_out, &s.inner, &s.hidden)?;
             ops.add(&s.hidden, &s.state, size, None, 1.0)?;
@@ -272,7 +273,16 @@ impl<G: Gpu> GpuDecoder<G> {
                 let how = Turned { norm: Some((cross.query_norm, eps)), turns: None };
                 ops.split(from, &s.queries, own, queries, how)?;
                 let (room, length) = (heard.room, heard.frames);
-                let reads = Reads { keys: 0, values: heads * room, room, length, share: 1, position: None };
+                let reads = Reads {
+                    keys: 0,
+                    values: heads * room,
+                    room,
+                    length,
+                    share: 1,
+                    position: None,
+                    window: None,
+                    scale,
+                };
                 ops.attend(&s.queries, &heard.states[index], &s.inner, queries, reads)?;
                 multiply(ops.gpu, &cross.out, &s.inner, &s.hidden)?;
                 ops.add(&s.hidden, &s.state, size, None, 1.0)?;
@@ -280,7 +290,7 @@ impl<G: Gpu> GpuDecoder<G> {
 
             ops.norm(&s.state, &s.hidden, count, layer.ff_norm, eps)?;
             multiply(ops.gpu, &layer.ff_in, &s.hidden, &s.wide)?;
-            ops.gate(&s.wide, &s.inner, Size { rows: count, width: c.ff_width }, None, true)?;
+            ops.gate(&s.wide, &s.inner, Size { rows: count, width: c.ff_width }, None, Gate::Swiglu)?;
             multiply(ops.gpu, &layer.ff_out, &s.inner, &s.hidden)?;
             ops.add(&s.hidden, &s.state, size, None, 1.0)?;
         }

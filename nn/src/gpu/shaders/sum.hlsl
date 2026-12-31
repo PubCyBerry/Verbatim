@@ -3,7 +3,7 @@
 #define WIDTH numbers[0].x
 #define BIAS numbers[0].y
 #define SCALE asfloat(numbers[0].z)
-#define KEEP numbers[0].w
+#define KEEP asfloat(numbers[0].w)
 #define SILU numbers[1].x
 
 ByteAddressBuffer X : register(t0);
@@ -18,6 +18,6 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (BIAS != NONE) x += asfloat(FLOATS.Load4((BIAS + id.x * 4) * 4));
     if (SILU) x = silu(x);
     x *= SCALE;
-    if (KEEP) x += asfloat(OUT.Load4(at));
+    if (KEEP != 0) x = mad(asfloat(OUT.Load4(at)), KEEP, x);
     OUT.Store4(at, asuint(x));
 }

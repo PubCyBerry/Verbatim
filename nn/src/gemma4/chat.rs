@@ -10,6 +10,23 @@ use crate::{
 };
 
 pub fn open(gguf: &Gguf, pool: &mut Pool) -> Result<Opened> {
+    let (config, format) = format(gguf)?;
+    Ok(Opened { model: Box::new(Gemma4::load(gguf, &config, pool)?), format })
+}
+
+/// [`open`]과 같고 GPU에서 실행한다. `path`는 `gguf`를 연 파일이다.
+#[cfg(windows)]
+pub fn open_on_gpu<G>(gpu: G, gguf: &Gguf, path: &std::path::Path, pool: &mut Pool) -> Result<Opened>
+where
+    G: crate::gpu::Gpu + Send + 'static,
+    G::Buffer: Send,
+{
+    let (config, format) = format(gguf)?;
+    let model = super::OnGpu::load(gpu, gguf, path.to_owned(), &config, pool)?;
+    Ok(Opened { model: Box::new(model), format })
+}
+
+fn format(gguf: &Gguf) -> Result<(Config, Box<dyn Format>)> {
     let config = Config::load(gguf, MAX_TOKENS)?;
     let tokenizer = PieceTokenizer::load(gguf)?;
     if tokenizer.len() != config.vocab {
@@ -23,7 +40,7 @@ pub fn open(gguf: &Gguf, pool: &mut Pool) -> Result<Opened> {
         ends: [tokenizer.control("<turn|>")?, tokenizer.control("<eos>")?, tokenizer.control("<|tool_response>")?],
         tokenizer,
     };
-    Ok(Opened { model: Box::new(Gemma4::load(gguf, &config, pool)?), format: Box::new(format) })
+    Ok((config, Box::new(format)))
 }
 
 struct Turns {

@@ -192,7 +192,7 @@ impl<G: Gpu> GpuEncoder<G> {
             return Ok(space);
         }
         // 말하는 동안 음성이 조금씩 길어지므로 넉넉히 만든다.
-        let count = count.next_multiple_of(128).min(ops::LONGEST);
+        let count = count.next_multiple_of(128).min(ops::LONGEST[0]);
         let c = &self.config;
         let (width, row) = (c.width, c.sub_channels * c.mels);
         let gpu = &mut self.gpu;
@@ -270,14 +270,16 @@ impl<G: Gpu> GpuEncoder<G> {
                 o.ops.split(from, to, ops::Rows { at, room: count, first: 0 }, sizes, how)?;
             }
             let (room, length) = (count, count);
-            let reads = ops::Reads { keys: 0, values: count * width, room, length, share: 1, position: None };
+            let scale = 1.0 / (c.head_width as f32).sqrt();
+            let values = count * width;
+            let reads = ops::Reads { keys: 0, values, room, length, share: 1, position: None, window: None, scale };
             o.ops.attend(&s.queries, &s.read, &s.inner, sizes, reads)?;
             o.mul(&layer.attention_out, &s.inner, count, &s.hidden)?;
             o.ops.add(&s.hidden, &s.state, size, Some(layer.attention_bias), 1.0)?;
 
             o.ops.norm(&s.state, &s.hidden, count, layer.conv_norm, c.eps)?;
             o.mul(&layer.conv_in, &s.hidden, count, &s.wide)?;
-            o.ops.gate(&s.wide, &s.inner, size, Some(layer.conv_in_bias), false)?;
+            o.ops.gate(&s.wide, &s.inner, size, Some(layer.conv_in_bias), ops::Gate::Glu)?;
             o.ops.taps(&s.inner, &s.wide, count, layer.taps, layer.taps_bias)?;
             o.mul(&layer.conv_out, &s.wide, count, &s.hidden)?;
             o.ops.add(&s.hidden, &s.state, size, Some(layer.conv_out_bias), 1.0)?;
@@ -315,7 +317,7 @@ impl<G: Gpu> Ops<'_, G> {
             &s.inner,
             ops::Size { rows: count, width: layer.output.cols() },
             Some(layer.input_bias),
-            true,
+            ops::Gate::Swiglu,
         )?;
         self.mul(&layer.output, &s.inner, count, &s.hidden)?;
         let size = ops::Size { rows: count, width: layer.output.rows() };
@@ -335,7 +337,7 @@ where
 
     fn encode(&mut self, mel: &[f32], heads: bool, out: &mut Output) -> Result<bool> {
         let count = encoder_frames(mel.len() / self.config.mels);
-        if count == 0 || count > ops::LONGEST {
+        if count == 0 || count > ops::LONGEST[0] {
             return Ok(false);
         }
         let space = self.space(count)?;

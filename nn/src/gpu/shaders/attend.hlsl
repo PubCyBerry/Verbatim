@@ -1,4 +1,4 @@
-// attention. group 하나가 head 하나의 query 네 개를 맡아 key와 value를 함께 읽는다.
+// attention. group 하나가 head 하나의 query LANES개를 맡아 key와 value를 함께 읽는다.
 #include "common.hlsli"
 #define COUNT numbers[0].x
 #define HEADS numbers[0].y
@@ -12,6 +12,18 @@
 #define POSITION numbers[1].w
 #define KEYS numbers[2].x
 #define VALUES numbers[2].y
+// query가 자기 위치까지 세어 읽는 key의 수의 한도.
+#define WINDOW numbers[2].z
+
+#if LANES == 4
+typedef float4 Lanes;
+#define MOST 1024
+#define AT(x, i) x[i]
+#else
+typedef float Lanes;
+#define MOST 6400
+#define AT(x, i) x
+#endif
 
 // [head][COUNT][HEAD]
 ByteAddressBuffer QUERIES : register(t0);
@@ -19,36 +31,43 @@ ByteAddressBuffer QUERIES : register(t0);
 ByteAddressBuffer STATE : register(t1);
 RWByteAddressBuffer OUT : register(u0);
 
-// 읽는 key의 수의 한도. gpu/ops.rs의 LONGEST와 같다.
-groupshared float4 weights[1024];
-groupshared float4 queries[64][4];
-groupshared float4 parts[64];
+// 읽는 key의 수의 한도는 gpu/ops.rs의 LONGEST와 같다.
+groupshared Lanes weights[MOST];
+groupshared float4 queries[128][LANES];
+groupshared Lanes parts[64];
 
 static const float LOWEST = -3.402823466e38;
 
 [numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
-    uint first = group.x * 4, head = group.y, vectors = HEAD / 4, at, i, k;
+    uint first = group.x * LANES, head = group.y, vectors = HEAD / 4, at, i, k;
     uint rows = head / SHARE * ROOM * HEAD;
-    if (thread < vectors) {
-        for (i = 0; i < 4; i++) {
-            at = (head * COUNT + min(first + i, COUNT - 1)) * HEAD + thread * 4;
-            queries[thread][i] = asfloat(QUERIES.Load4(at * 4));
+    for (k = thread; k < vectors; k += 64) {
+        for (i = 0; i < LANES; i++) {
+            at = (head * COUNT + min(first + i, COUNT - 1)) * HEAD + k * 4;
+            queries[k][i] = asfloat(QUERIES.Load4(at * 4));
         }
     }
     GroupMemoryBarrierWithGroupSync();
 
-    float4 most = LOWEST;
-    for (at = thread; at < LENGTH; at += 64) {
-        float4 sum = 0;
+    // 어느 query도 읽지 않는 앞의 key는 건너뛴다. 어느 스레드가 맡는지는 key의 자리로만 정해, 함께 계산하는 query의 수가 달라도
+    // 더하는 순서가 같다.
+    uint start = POSITION == NONE ? 0 : POSITION + 1 - min(POSITION + 1, WINDOW);
+    uint mine = start + ((thread - start) & 63);
+    Lanes most = LOWEST;
+    for (at = mine; at < LENGTH; at += 64) {
+        Lanes sum = 0;
         for (k = 0; k < vectors; k++) {
             float4 key = asfloat(STATE.Load4((KEYS + rows + at * HEAD + k * 4) * 4));
-            sum += float4(dot(queries[k][0], key), dot(queries[k][1], key), dot(queries[k][2], key), dot(queries[k][3], key));
+            for (i = 0; i < LANES; i++) AT(sum, i) += dot(queries[k][i], key);
         }
         if (POSITION != NONE) {
-            for (i = 0; i < 4; i++) if (at > POSITION + first + i) sum[i] = LOWEST;
+            for (i = 0; i < LANES; i++) {
+                uint own = POSITION + first + i;
+                if (at > own || own - at >= WINDOW) AT(sum, i) = LOWEST;
+            }
         }
-        weights[at] = sum;
+        weights[at - start] = sum;
         most = max(most, sum);
     }
     parts[thread] = most;
@@ -56,26 +75,30 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     for (i = 0; i < 64; i++) most = max(most, parts[i]);
     GroupMemoryBarrierWithGroupSync();
 
-    float4 total = 0;
-    for (at = thread; at < LENGTH; at += 64) {
-        float4 weight = weights[at];
-        for (i = 0; i < 4; i++) weight[i] = weight[i] == LOWEST ? 0 : exp((weight[i] - most[i]) * SCALE);
-        weights[at] = weight;
+    Lanes total = 0;
+    for (at = mine; at < LENGTH; at += 64) {
+        Lanes weight = weights[at - start];
+        for (i = 0; i < LANES; i++) {
+            AT(weight, i) = AT(weight, i) == LOWEST ? 0 : exp((AT(weight, i) - AT(most, i)) * SCALE);
+        }
+        weights[at - start] = weight;
         total += weight;
     }
     parts[thread] = total;
     GroupMemoryBarrierWithGroupSync();
-    if (thread >= vectors) return;
     total = 0;
     for (i = 0; i < 64; i++) total += parts[i];
 
-    float4 mixed[4];
-    for (i = 0; i < 4; i++) mixed[i] = 0;
-    for (at = 0; at < LENGTH; at++) {
-        float4 value = asfloat(STATE.Load4((VALUES + rows + at * HEAD + thread * 4) * 4)), weight = weights[at];
-        for (i = 0; i < 4; i++) mixed[i] = mad(value, weight[i], mixed[i]);
-    }
-    for (i = 0; i < 4; i++) if (first + i < COUNT) {
-        OUT.Store4((((first + i) * HEADS + head) * HEAD + thread * 4) * 4, asuint(mixed[i] / total[i]));
+    for (k = thread; k < vectors; k += 64) {
+        float4 mixed[LANES];
+        for (i = 0; i < LANES; i++) mixed[i] = 0;
+        for (at = start; at < LENGTH; at++) {
+            float4 value = asfloat(STATE.Load4((VALUES + rows + at * HEAD + k * 4) * 4));
+            Lanes weight = weights[at - start];
+            for (i = 0; i < LANES; i++) mixed[i] = mad(value, AT(weight, i), mixed[i]);
+        }
+        for (i = 0; i < LANES; i++) if (first + i < COUNT) {
+            OUT.Store4((((first + i) * HEADS + head) * HEAD + k * 4) * 4, asuint(mixed[i] / AT(total, i)));
+        }
     }
 }

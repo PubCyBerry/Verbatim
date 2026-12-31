@@ -723,10 +723,14 @@ fn code(shader: Shader) -> &'static [u8] {
         Shader::Gate => include_bytes!("shaders/gate.dxil"),
         Shader::Sum => include_bytes!("shaders/sum.dxil"),
         Shader::Heads => include_bytes!("shaders/heads.dxil"),
-        Shader::Attend => include_bytes!("shaders/attend.dxil"),
+        Shader::Attend4 => include_bytes!("shaders/attend4.dxil"),
+        Shader::Attend1 => include_bytes!("shaders/attend1.dxil"),
         Shader::Taps => include_bytes!("shaders/taps.dxil"),
         Shader::Image => include_bytes!("shaders/image.dxil"),
         Shader::Flip => include_bytes!("shaders/flip.dxil"),
+        Shader::Side => include_bytes!("shaders/side.dxil"),
+        Shader::Pick => include_bytes!("shaders/pick.dxil"),
+        Shader::Best => include_bytes!("shaders/best.dxil"),
     }
 }
 
