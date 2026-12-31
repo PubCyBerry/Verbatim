@@ -1,7 +1,6 @@
-//! 모델 파일 하나를 열어 음성을 글로 바꾼다.
+//! 모델 하나로 음성을 글로 바꾼다.
 
 use std::{
-    path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
@@ -27,8 +26,8 @@ const OFF: f32 = 0.35;
 const BEAM: usize = 4;
 /// 말소리가 이만큼은 있어야 빈 글을 다시 찾는다.
 const HEARD: usize = 5;
-/// 말이 끝났음을 나타내는 토큰. 글이 아니다.
-const END: u32 = 12;
+/// 글로 적지 않는 토큰. 다른 언어의 모델에서는 말이 끝났음을 나타낸다. 한국어 모델에서는 큰따옴표이고, 원래 구현도 적지 않는다.
+const SKIPPED: u32 = 12;
 
 pub struct Session {
     pool: Pool,
@@ -41,8 +40,9 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn open(path: &Path, threads: usize) -> Result<Self> {
-        let file = File::open(path)?;
+    /// `bytes`는 압축을 푼 모델 파일이다.
+    pub fn new(bytes: Vec<u8>, threads: usize) -> Result<Self> {
+        let file = File::parse(bytes)?;
         let mut pool = Pool::new(threads);
         let encoder = Encoder::load(&file, &mut pool, 0)?;
         let decoder = Decoder::load(&file, &mut pool, encoder.width())?;
@@ -151,7 +151,7 @@ fn kept(voiced: &[bool]) -> Vec<usize> {
 }
 
 fn text(pieces: &[String], tokens: &[Token]) -> String {
-    let pieces = tokens.iter().filter(|token| token.id != END).filter_map(|token| pieces.get(token.id as usize));
+    let pieces = tokens.iter().filter(|token| token.id != SKIPPED).filter_map(|token| pieces.get(token.id as usize));
     let text: String = pieces.map(String::as_str).collect();
     text.replace('▁', " ").trim().to_owned()
 }

@@ -1,4 +1,4 @@
-//! 앱에서 받아 쓸 수 있는 GGUF 모델 목록.
+//! 앱에서 받아 쓸 수 있는 모델 목록. TinyASR을 뺀 모델은 GGUF 파일이다.
 //!
 //! 전사 모델과 화자 구분 모델의 파일 출처는 <https://huggingface.co/handy-computer>이고 각 원본 모델의 변환본이다. 언어 모델은
 //! 저장소가 모델마다 다르다.
@@ -136,17 +136,20 @@ pub struct ModelSpec {
     pub params: u64,
     /// 양자화 수준.
     pub quant: &'static str,
-    /// GGUF 파일이 있는 저장소. 소유자의 이름까지 적는다.
+    /// 모델 파일이 있는 저장소. 소유자의 이름까지 적는다.
     repo: &'static str,
     /// 파일을 받는 commit. 저장소의 파일이 바뀌어도 크기와 SHA-256을 확인한 것을 받는다.
     revision: &'static str,
     pub file_name: &'static str,
+    /// 저장소에 있는 경로가 `file_name`과 다르면 그 경로.
+    remote_name: Option<&'static str>,
     pub size_bytes: u64,
     pub sha256: &'static str,
     /// 모델을 열고 내장 샘플(한국어 26초)을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS).
     /// Android 15 x86_64 에뮬레이터에서 잰 값이다. 재지 않았으면 0.
     pub memory_bytes: u64,
-    /// Cohere Transcribe 2 모델 카드에 실린 FLEURS 한국어 글자 오류율(%). 양자화하지 않은 원본 모델의 값이다.
+    /// Cohere Transcribe 2 모델 카드에 실린 FLEURS 한국어 글자 오류율(%). 양자화하지 않은 원본 모델의 값이다. TinyASR은 만든 쪽의
+    /// 모델 카드에 실린 4비트 모델의 값이다.
     /// 전사 모델이 아니면 0.
     pub error_rate: f32,
     /// Galaxy S25에서 음성 1분을 전사하는 데 걸린 시간(초). 잰 기록은 docs/benchmarks에 있다. 재지 않았으면 `None`.
@@ -191,7 +194,8 @@ impl ModelSpec {
     }
 
     pub fn url(&self) -> String {
-        format!("{HF}/{}/resolve/{}/{}", self.repo, self.revision, self.file_name)
+        let path = self.remote_name.unwrap_or(self.file_name);
+        format!("{HF}/{}/resolve/{}/{path}", self.repo, self.revision)
     }
 
     /// 원본 모델의 모델 카드.
@@ -430,6 +434,7 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
     repo: "handy-computer/cohere-transcribe-2.0-gguf",
     revision: "c5ee570b152bafdede71a08da15a10526d889209",
     file_name: "cohere-transcribe-2.0-Q8_0.gguf",
+    remote_name: None,
     size_bytes: 2_352_361_856,
     sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
     memory_bytes: 2502 * MIB,
@@ -452,6 +457,7 @@ static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     repo: "handy-computer/cohere-transcribe-2.0-gguf",
     revision: "c5ee570b152bafdede71a08da15a10526d889209",
     file_name: "cohere-transcribe-2.0-Q4_K_M.gguf",
+    remote_name: None,
     size_bytes: 1_404_711_296,
     sha256: "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
     memory_bytes: 1596 * MIB,
@@ -474,6 +480,7 @@ static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
     revision: "e964315c3683c5c767418452ccce0819f455ac11",
     file_name: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+    remote_name: None,
     size_bytes: 527_797_280,
     sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
     memory_bytes: 772 * MIB,
@@ -496,6 +503,7 @@ static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
     repo: "handy-computer/Qwen3-ASR-1.7B-gguf",
     revision: "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f",
     file_name: "Qwen3-ASR-1.7B-Q8_0.gguf",
+    remote_name: None,
     size_bytes: 2_185_030_624,
     sha256: "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
     memory_bytes: 2819 * MIB,
@@ -518,6 +526,7 @@ static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
     repo: "handy-computer/Qwen3-ASR-1.7B-gguf",
     revision: "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f",
     file_name: "Qwen3-ASR-1.7B-Q4_K_M.gguf",
+    remote_name: None,
     size_bytes: 1_319_830_496,
     sha256: "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e",
     memory_bytes: 2027 * MIB,
@@ -540,6 +549,7 @@ static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
     repo: "handy-computer/Qwen3-ASR-0.6B-gguf",
     revision: "7e7c69a577fa2725dfedbe34b5e999336e30a19b",
     file_name: "Qwen3-ASR-0.6B-Q8_0.gguf",
+    remote_name: None,
     size_bytes: 850_423_456,
     sha256: "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
     memory_bytes: 1543 * MIB,
@@ -562,6 +572,7 @@ static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     repo: "handy-computer/whisper-large-v3-turbo-gguf",
     revision: "18ada752005f5fddef499256f9a458d0b37a203a",
     file_name: "whisper-large-v3-turbo-Q8_0.gguf",
+    remote_name: None,
     size_bytes: 886_381_728,
     sha256: "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220",
     memory_bytes: 1151 * MIB,
@@ -577,6 +588,30 @@ static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     writer: None,
 };
 
+/// 한국어만 받아쓴다. gzip으로 압축된 파일을 그대로 두고 열 때마다 메모리에서 푼다.
+static TINYASR_KO: ModelSpec = ModelSpec {
+    id: "tinyasr-ko",
+    name: "TinyASR 한국어",
+    params: 65_446_433,
+    quant: "INT4",
+    repo: "TelegramMessenger/TinyASR",
+    revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+    file_name: "tinyasr-ko.tzf.gz",
+    remote_name: Some("models/ko.tzf.gz"),
+    size_bytes: 37_771_646,
+    sha256: "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0",
+    memory_bytes: 0,
+    error_rate: 5.5,
+    seconds_per_minute: None,
+    card: "TelegramMessenger/TinyASR",
+    word_timestamps: false,
+    language_scores: false,
+    language_split: false,
+    fixed_cost: false,
+    npus: &[],
+    writer: None,
+};
+
 static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     id: "nemotron-3-diarization-q8_0",
     name: "Nemotron 3 Diarization",
@@ -585,6 +620,7 @@ static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     repo: "handy-computer/Nemotron-3-Diarization-gguf",
     revision: "dfb4385f5adcd8a108821404b787dbf3835b4590",
     file_name: "Nemotron-3-Diarization-Q8_0.gguf",
+    remote_name: None,
     size_bytes: 108_664_384,
     sha256: "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028",
     memory_bytes: 0,
@@ -607,6 +643,7 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
     repo: "google/gemma-4-E2B-it-qat-q4_0-gguf",
     revision: "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
     file_name: "gemma-4-E2B_q4_0-it.gguf",
+    remote_name: None,
     size_bytes: 3_349_516_256,
     sha256: "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
     memory_bytes: 0,
@@ -640,6 +677,7 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
     repo: "LiquidAI/LFM3-1.7B-GGUF",
     revision: "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
     file_name: "LFM3-1.7B-QAD-Q4_0.gguf",
+    remote_name: None,
     size_bytes: 1_049_615_680,
     sha256: "43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452",
     memory_bytes: 0,
@@ -673,6 +711,7 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
     repo: "unsloth/Qwen3-1.7B-GGUF",
     revision: "d7f544eead698dbd1f15126ef60b45a1e1933222",
     file_name: "Qwen3-1.7B-Q4_K_M.gguf",
+    remote_name: None,
     size_bytes: 1_107_409_472,
     sha256: "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
     memory_bytes: 0,
@@ -706,6 +745,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
     repo: "KRAFTON/Raon-1-nano-gguf",
     revision: "680b8f82004a5de0a0726c8611739baeb20bea3a",
     file_name: "raon-1-nano-Q4_K_M.gguf",
+    remote_name: None,
     size_bytes: 2_082_677_632,
     sha256: "90e9ea83613626457c1249bb85e8d8471dd8874e62b4fa707d40c96737d764b6",
     memory_bytes: 0,
@@ -732,7 +772,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
 };
 
 /// 전사 모델.
-pub static ALL: [Model; 7] = [
+pub static ALL: [Model; 8] = [
     Model(&COHERE_NANO_Q8_0),
     Model(&COHERE_Q8_0),
     Model(&COHERE_Q4_K_M),
@@ -740,6 +780,7 @@ pub static ALL: [Model; 7] = [
     Model(&QWEN3_ASR_1_7B_Q4_K_M),
     Model(&QWEN3_ASR_0_6B_Q8_0),
     Model(&WHISPER_LARGE_V3_TURBO_Q8_0),
+    Model(&TINYASR_KO),
 ];
 
 /// 처음 쓰는 모델. Galaxy S25에서 가장 빠르고 에너지를 가장 적게 쓰며, 정렬 모델로도 쓰는 가장 작은 모델이다.
@@ -786,7 +827,7 @@ const fn language(code: &'static str, label: &'static str) -> Language {
     Language { code: Some(code), label }
 }
 
-/// 목록에 있는 모델이 모두 지원하는 언어만 둔다.
+/// 한 언어만 받아쓰는 TinyASR을 빼고, 목록에 있는 모델이 모두 지원하는 언어만 둔다.
 pub static LANGUAGES: [Language; 15] = [
     Language { code: None, label: "한국어와 영어" },
     language("ko", "한국어"),
@@ -852,6 +893,11 @@ mod tests {
              c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf",
         );
         assert_eq!(model.card_url(), "https://huggingface.co/CohereLabs/cohere-transcribe-2.0");
+        assert_eq!(
+            Model::by_id("tinyasr-ko").unwrap().url(),
+            "https://huggingface.co/TelegramMessenger/TinyASR/resolve/\
+             0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/ko.tzf.gz",
+        );
         assert_eq!(
             DEFAULT_WRITER.url(),
             "https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/\

@@ -6,7 +6,7 @@
 //!
 //! `list.txt`에는 음성 파일의 경로가 한 줄에 하나씩 있다. 파일마다 이름, 음성의 길이(ms), 걸린 시간(ms), 글을 탭으로 나눠 적는다.
 
-use std::{env, fs, path::Path, sync::atomic::AtomicBool, time::Instant};
+use std::{env, fs, sync::atomic::AtomicBool, time::Instant};
 
 use verbatim_nn::{Result, kernels::cpu, tiny::Session};
 
@@ -16,7 +16,7 @@ fn main() -> Result<()> {
         return Err("usage: tiny <model.tzf> <threads> <list.txt | audio.wav>...".into());
     };
     let started = Instant::now();
-    let mut session = Session::open(Path::new(model), threads.parse()?)?;
+    let mut session = Session::new(fs::read(model)?, threads.parse()?)?;
     let (opened, size) = (started.elapsed().as_millis(), session.size() >> 20);
     eprintln!("opened in {opened} ms, {size} MB of weights, {} kernels", cpu().name);
     let stop = AtomicBool::new(false);

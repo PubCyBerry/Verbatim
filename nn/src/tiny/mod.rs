@@ -1,6 +1,6 @@
 //! TinyASR의 음성 인식 모델. 언어 하나를 받아쓰는 Zapformer encoder와 TDT transducer다.
 //!
-//! 구조와 파일 형식은 <https://github.com/dkaraush/tinyasr>(Apache-2.0, c2e03f264)의 것을 옮겼다.
+//! 파일은 GGUF가 아니라 TZF이고, 가중치를 다시 놓은 것을 파일로 저장하지 않는다. 구조와 파일 형식은 <https://github.com/dkaraush/tinyasr>(Apache-2.0, c2e03f264)의 것을 옮겼다.
 
 mod encoder;
 mod fbank;
