@@ -190,11 +190,12 @@ impl Decoder {
             let mut sums = self.second_bias.clone();
             let mut out = vec![0f32; width];
             for (at, second) in self.second.chunks_exact(width).enumerate() {
-                for (channel, (out, weights)) in out.iter_mut().zip(self.first.chunks_exact(GROUP * FIRST)).enumerate()
+                for (channel, (out, weights)) in
+                    out.iter_mut().zip(self.first.as_chunks::<{ GROUP * FIRST }>().0).enumerate()
                 {
                     let start = channel / GROUP * GROUP;
                     let mut sum = 0.0;
-                    for (input, weights) in weights.chunks_exact(FIRST).enumerate() {
+                    for (input, weights) in weights.as_chunks::<FIRST>().0.iter().enumerate() {
                         for (step, weight) in weights.iter().enumerate() {
                             sum += weight * rows[(at + step) * width + start + input];
                         }
