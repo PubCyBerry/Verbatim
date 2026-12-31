@@ -57,7 +57,7 @@ tags: [tauri, android, build]
 
 - `dexdump`로 본 `classes.dex`의 클래스가 `xtask/src/class.rs`의 표와 같다.
 - `cargo xtask apk`이 Gradle 없이 끝난다.
-- Tauri의 버전을 올리면 [README](../../README.md#자동-시험)의 자동 시험과 함께 화면 표시, 뒤로 가기, 백그라운드 받아쓰기, 최근 앱에서 지운 뒤 다시 열기를 확인한다.
+- Tauri의 버전을 올리면 [자동 시험](../development/autotest.md)과 함께 화면 표시, 뒤로 가기, 백그라운드 받아쓰기, 최근 앱에서 지운 뒤 다시 열기를 확인한다.
 
 ## 선택지별 장단점
 

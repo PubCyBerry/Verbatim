@@ -22,6 +22,10 @@ cargo xtask preview --shots <폴더>   # 모든 페이지와 창을 PNG로 저�
 
 `target/preview.html#design`을 브라우저에서 열면 색, 글자, 간격, 모서리, 크기, 부품, 움직임을 한 페이지에서 봅니다. 값은 `core/src/tokens.rs`와 `core/src/spring.rs`에서 읽으므로 토큰을 고치고 다시 만들면 따라 바뀝니다. 쓰임새의 규칙은 [디자인](../../docs/standards/design.md)에 있습니다.
 
+## 문서의 그림
+
+`README.md`와 `docs/guides/`의 그림(`docs/screen-*`)은 이 도구의 화면을 밝은 모드와 글자 크기 1.0으로 저장한 것입니다. `docs/screen-speaking.gif`는 홈에서 마이크 버튼을 누른 뒤의 화면을 이어 찍은 것입니다. 음성 키보드의 그림(`docs/keyboard-*.png`)은 `cargo run -p verbatim-core --example keyboard`로 만든 HTML의 "듣는 중"과 "한글"입니다. 글과 기록의 시각, 길이, 속도는 지어낸 것이고, 모델의 비교 값은 앱에 들어 있는 값입니다. 화면을 만드는 규칙은 [디자인](../../docs/standards/design.md)에 있습니다.
+
 ## 쓰는 방법
 
 | 할 일 | 방법 |

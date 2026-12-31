@@ -66,6 +66,44 @@ okf_version: "0.2"
 
 * [Windows에서는 말하는 동안의 글을 쓰던 칸에 글쇠로 적음](decisions/0025-type-into-other-apps-on-windows.md) - Windows 앱의 지원 범위와 배포 방법, 다른 앱의 칸에 글을 적고 이미 적은 글을 바꾸는 방법, 모든 앱의 글쇠를 받는 hook에서 보는 것과 남기지 않는 것을 정한 결정 (accepted)
 
+# docs/development
+
+* [자동 시험](development/autotest.md) - adb로 샘플 음성을 받아쓰게 하는 방법과 extra, 결과로 찍히는 줄, 기록 꺼내기, 성능 측정
+
+* [빌드](development/building.md) - 빌드에 필요한 것, 명령, 모델로 하는 시험, APK를 묶는 순서, 서명 키
+
+* [릴리스](development/releasing.md) - release-please로 릴리스하는 순서와 workflow, 검사를 되풀이하지 않는 조건, 서명
+
+* [검증 결과](development/verification.md) - PC와 CI가 실행하는 검사, 에뮬레이터에서 확인한 동작, 검증하지 못한 것
+
+# docs/guides
+
+* [자동 포맷과 사전](guides/formatting-and-dictionary.md) - 받아쓴 글을 다듬는 규칙과 때, 사전이 고치는 말과 고치지 않는 말, 자주 쓰는 글
+
+* [제한 사항](guides/limitations.md) - 중간 결과, 긴 말과 짧은 말, 언어, 음성 키보드, NPU, 화자 구분의 알려진 한계
+
+* [기록과 음성 파일](guides/records-and-files.md) - 기록과 녹음에 저장하는 것, 두는 기간, 지우기와 보내기, 음성 파일 받아쓰기
+
+* [사용 방법](guides/using-the-app.md) - 앱의 화면과 조작과 설정, 모델을 받는 방법
+
+* [음성 키보드](guides/voice-keyboard.md) - 음성 판과 자판의 조작, 말한 글이 정리되는 때, 붙여넣기, 말로 고치기
+
+# docs/reference
+
+* [백그라운드 동작](reference/background-work.md) - 앱을 가린 동안 이어 가는 일과 알림, 모델을 열고 닫는 때, 받기의 재시도, 녹음 자동 종료의 조건
+
+* [받아쓰기의 처리 과정](reference/dictation-pipeline.md) - 마이크의 소리가 글이 될 때까지의 단계와 기본값, 앞의 말을 함께 듣기, 다시 받아쓰기, 단어 타임스탬프, 화자 구분
+
+* [링크 분석과 반영 내용](reference/influences.md) - 참고한 모델과 받아쓰기 앱의 내용과, 앱에 반영하거나 넣지 않은 것
+
+* [라이선스와 출처](reference/licenses.md) - 모델, 라이브러리, 샘플 음성, 낱말 목록, 아이콘의 라이선스와 출처
+
+* [모델과 추론 엔진](reference/models.md) - 음성 모델과 언어 모델의 목록, 용량, 오류율, 메모리, 라이선스 안내, 추론 엔진, 속도와 전력을 잰 기록
+
+* [NPU 실행](reference/npu.md) - 실행 장치를 고르는 방법, NPU 결과 검증, NPU용 encoder의 준비와 구성, 시뮬레이터와 Galaxy S25에서 확인한 결과
+
+* [프로젝트 구조](reference/project-structure.md) - 저장소의 폴더와 crate마다 맡은 일
+
 # docs/standards
 
 * [결정 기록](standards/decisions.md) - 결정을 기록하는 기준과 docs/decisions/에 MADR 4.0 형식으로 쓰는 방법

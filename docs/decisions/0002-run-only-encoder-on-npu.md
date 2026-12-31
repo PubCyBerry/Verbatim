@@ -72,4 +72,4 @@ LiteRT와 QNN 직접 호출의 속도를 비교한 값은 없다.
 
 - Qwen3-ASR 1.7B처럼 decoder가 전사 시간의 대부분을 차지하는 모델을 더 빠르게 해야 하면 decoder의 NPU 실행을 다시 검토한다.
 - LiteRT는 GPU용 encoder 런타임의 후보로 남긴다. encoder를 연결하는 API가 런타임을 가리지 않으므로 나중에 붙일 수 있다.
-- 측정값은 [Galaxy S25의 속도와 전성비](../../README.md#galaxy-s25의-속도와-전성비)에, 변환 방법은 [NPU용 encoder 변환](../../tools/npu/README.md)에 있다.
+- 측정값은 [속도와 전력](../reference/models.md#속도와-전력)에, 변환 방법은 [NPU용 encoder 변환](../../tools/npu/README.md)에 있다.
