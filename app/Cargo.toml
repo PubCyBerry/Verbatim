@@ -17,18 +17,13 @@ panic-switch = []
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2.13", default-features = false, features = ["wry", "compression"] }
 verbatim-core.workspace = true
 verbatim-engine.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 libc = "0.2"
-ndk-context = "0.1"
 verbatim-screen.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-
-[build-dependencies]
-tauri-build = { version = "2.8", features = [] }

@@ -1,8 +1,7 @@
 //! 화면이 약속대로 배치하고 그리는지 확인한다.
 
-use verbatim_core::ipc::Event;
 use verbatim_screen::{
-    Calendar, Local, Mark, Next, Order, PageName, Role, Screen, Shape, Time,
+    Calendar, Local, Mark, Next, PageName, Role, Screen, Shape, Time,
     fake::{FakeCalendar, FakeStage},
 };
 
@@ -31,8 +30,6 @@ fn going_back_from_home_is_left_to_the_app() {
     let mut screen = Screen::new(Box::new(FakeCalendar), SHAPE);
     assert!(!screen.back(Time::ZERO));
     assert_eq!(screen.take_orders(), []);
-    screen.apply(Event::Back, Time::ZERO);
-    assert_eq!(screen.take_orders(), [Order::Leave]);
     assert_eq!(screen.page_name(), PageName::Home);
 }
 

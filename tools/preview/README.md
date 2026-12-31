@@ -1,6 +1,6 @@
-# 새 화면 미리 보기
+# 앱의 화면 미리 보기
 
-WebView 없이 그리는 새 화면(`screen/`)을 PC의 Chrome에서 열어 마우스로 누르고 밀어 보는 도구입니다. 화면의 코드는 기기와 같고, 그리는 곳은 canvas(`src/canvas.rs`)로, 앱은 예시 자료를 보내는 코드(`screen/src/sample.rs`)로 바꿨습니다. APK에는 들어가지 않습니다.
+앱의 화면(`screen/`)을 PC의 Chrome에서 열어 마우스로 누르고 밀어 보는 도구입니다. 화면의 코드는 기기와 같고, 그리는 곳은 canvas(`src/canvas.rs`)로, 앱은 예시 자료를 보내는 코드(`screen/src/sample.rs`)로 바꿨습니다. APK에는 들어가지 않습니다.
 
 ## 실행
 

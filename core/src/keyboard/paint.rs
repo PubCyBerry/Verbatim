@@ -25,7 +25,7 @@ impl Color {
     }
 }
 
-/// 화면의 색. 이름은 `ui/style.css`의 토큰을 따르고, 값은 키가 바탕과 구별되도록 따로 정한 것이 있다.
+/// 화면의 색. 이름은 앱의 색([`crate::paint::Colors`])을 따르고, 값은 키가 바탕과 구별되도록 따로 정한 것이 있다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub canvas: Color,
@@ -176,7 +176,7 @@ pub enum Step {
     Close,
 }
 
-/// 24 x 24에 그린 선. 굵기는 [`Icon::STROKE`]다. 앱의 아이콘(`ui/src/widgets.rs`)과 모양이 같다.
+/// 24 x 24에 그린 선. 굵기는 [`Icon::STROKE`]다. 앱의 화면과 음성 키보드가 함께 쓴다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Mic,

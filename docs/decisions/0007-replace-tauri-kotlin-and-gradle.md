@@ -75,3 +75,4 @@ tags: [tauri, android, build]
 
 - [ADR-0003](0003-bundle-qnn-runtime.md)
 - [ADR-0004](0004-rewrite-in-rust-with-tauri.md)
+- [ADR-0011](0011-draw-screens-without-webview.md): Tauri 2를 빼, 이 기록에서 wry와 tauri가 찾는 클래스와 WebView를 다루는 부분을 없앤 결정. DEX를 직접 쓰고 Gradle 없이 묶는 것은 그대로임

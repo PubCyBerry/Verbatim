@@ -1,4 +1,4 @@
-//! 새 화면(`screen`)을 PC의 Chrome에서 보고 만져 보는 도구. 사용법은 `tools/preview/README.md`에 있다.
+//! 앱의 화면(`screen`)을 PC의 Chrome에서 보고 만져 보는 도구. 사용법은 `tools/preview/README.md`에 있다.
 //!
 //! 화면의 코드는 기기와 같고, 그리는 곳([`canvas`])과 앱([`verbatim_screen::sample`])만 다르다.
 
@@ -227,9 +227,7 @@ impl Preview {
             for order in orders {
                 match order {
                     Order::Ask(command) => {
-                        if command != Command::Drawn {
-                            self.later.push(Later::Log(format!("{command:?}")));
-                        }
+                        self.later.push(Later::Log(format!("{command:?}")));
                         let events = self.app.ask(command, date);
                         answered |= !events.is_empty();
                         self.apply(events);
@@ -247,11 +245,7 @@ impl Preview {
                     Order::Edit(field) => self.later.push(Later::Edit(field)),
                     Order::Copy(text) => self.later.push(Later::Copy(text)),
                     // 미리 보기의 입력란은 칸이 멈춘 뒤의 자리에 놓는다.
-                    Order::CarryField(..)
-                    | Order::Select(_)
-                    | Order::SlideSelection(_)
-                    | Order::Feel(_)
-                    | Order::Leave => {
+                    Order::CarryField(..) | Order::Select(_) | Order::SlideSelection(_) | Order::Feel(_) => {
                         self.later.push(Later::Log(format!("{order:?}")));
                     }
                 }

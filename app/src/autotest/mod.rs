@@ -82,6 +82,12 @@ impl Runner {
         Turn(self)
     }
 
+    /// 실행하거나 기다리는 시험이 없어질 때까지 기다린다.
+    #[cfg(not(target_os = "android"))]
+    pub fn wait_until_idle(&self) {
+        drop(self.moved.wait_while(self.line.lock().unwrap(), |line| line.now != line.next).unwrap());
+    }
+
     /// 실행하거나 기다리는 시험이 없는지 여부.
     #[cfg(test)]
     pub fn is_idle(&self) -> bool {

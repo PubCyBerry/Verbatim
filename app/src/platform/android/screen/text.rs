@@ -137,7 +137,7 @@ impl Fonts {
             density: env.get_field(&display, "density", "F")?.f()?,
             // Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED
             heavier: if heavier == i32::MAX { 0 } else { heavier },
-            languages: super::to_text(env, &languages)?,
+            languages: super::super::to_text(env, &languages)?,
         };
         self.display = Some(env.new_global_ref(display)?);
         if self.setup != setup {

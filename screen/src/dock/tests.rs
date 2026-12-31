@@ -189,7 +189,7 @@ fn finishing_twice_does_not_start_again() {
 fn listening_goes_on_when_another_page_is_open() {
     let mut rig = Rig::new(SHAPE);
     rig.listen(true, 1000);
-    rig.apply(Event::Back, 2000);
+    assert!(rig.screen.back(ms(2000)));
     rig.frame(3000);
     assert_eq!(rig.screen.page_name(), PageName::Home);
     rig.screen.take_orders();
@@ -479,7 +479,7 @@ fn the_microphone_waits_a_little_after_listening_ends() {
     let mut rig = Rig::new(SHAPE);
     let mic = rig.at("받아쓰기 시작");
     rig.listen(true, 1000);
-    rig.apply(Event::Back, 2000);
+    assert!(rig.screen.back(ms(2000)));
     rig.frame(3000);
     rig.listen(false, 3100);
     assert_eq!(rig.tap(mic, 3300), []);

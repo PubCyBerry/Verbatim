@@ -1,7 +1,4 @@
-//! WebView 없이 그리는 화면. activity의 수명, View, vsync를 [`Screen`]에 잇는다.
-//!
-//! 프로세스가 시작할 때 이 화면과 WebView의 화면 가운데 하나를 고르고 끝날 때까지 바꾸지 않는다. 이 화면을 골랐으면 tao와 wry를
-//! 부르지 않는다.
+//! 앱의 화면. activity의 수명, View, vsync를 [`Screen`]에 잇는다.
 //!
 //! ```text
 //! 제어부의 스레드   Event를 INBOX에 넣고 UI 스레드를 한 번 깨움
@@ -18,7 +15,6 @@ mod text;
 
 use std::{
     cell::RefCell,
-    path::{Path, PathBuf},
     sync::{
         Condvar, Mutex, Once, OnceLock,
         atomic::{AtomicBool, AtomicI32, Ordering},
@@ -35,7 +31,6 @@ use jni::{
     sys::{jboolean, jint, jobject},
 };
 use verbatim_core::{
-    autotest::Extra,
     ipc::{Command, Event},
     keyboard::Setup,
     paint::Colors,
@@ -48,20 +43,13 @@ use verbatim_screen::{
 use super::{
     APP, App, call_parent, describe, insets, keyboard, load_class, match_system_bars, read_extras,
     reader::{self, Check, Entry, Focus},
-    system_service, to_text,
+    system_service,
 };
-use crate::{
-    CONTROLLER, controller, platform,
-    screens::{self, Opening},
-};
+use crate::{CONTROLLER, controller, platform};
 use measure::Measuring;
 use stage::{Hand, Tools};
 
 const VIEW: &str = "android/view/View";
-
-/// 처음 그린 뒤 이만큼 지나거나 앱을 떠나면 열린 것으로 본다. 그 뒤에 매번 끝나면 스스로 돌아가지 못하므로, 사용자가 설정에서 이 화면을 끌 수
-/// 있을 만큼 길다.
-const SETTLED_MS: u64 = 15_000;
 
 /// 처음 보일 내용이 모일 때까지 기다리는 시간. 기다리지 않으면 빈 화면이 먼저 보인다.
 const FIRST_WAIT: Duration = Duration::from_millis(50);
@@ -72,9 +60,6 @@ const MOST_RETRIES: u32 = 2;
 /// activity가 없어진 뒤 프로세스를 끝낼 때까지의 시간. 바로 이어서 새 activity가 열릴 수 있다.
 const LINGER_MS: u64 = 300;
 
-static CHOSEN: OnceLock<bool> = OnceLock::new();
-/// 이어서 열지 못해 이 화면을 쓰지 않기로 했는지 여부.
-static GAVE_UP: AtomicBool = AtomicBool::new(false);
 /// 이 프로세스에서 한 번이라도 제대로 그렸는지 여부.
 static DRAWN: AtomicBool = AtomicBool::new(false);
 
@@ -137,76 +122,6 @@ impl Ui {
         self.screen.resize(self.shape, clock());
         Ok(())
     }
-}
-
-/// 이 화면을 쓰는 프로세스인지 여부. 처음 부를 때 정한다.
-pub fn chosen(env: &mut JNIEnv, activity: &JObject) -> bool {
-    *CHOSEN.get_or_init(|| match folder(env, activity) {
-        Ok(files) => try_open(&files),
-        Err(e) => {
-            error!("Verbatim", "screen: {}", describe(env, e));
-            false
-        }
-    })
-}
-
-/// 이 화면을 열어도 되는지 정하고, 여는 중임을 적는다.
-fn try_open(files: &Path) -> bool {
-    let opening = screens::open(files).unwrap_or_else(|e| {
-        error!("Verbatim", "could not note which screen opens: {e}");
-        Opening::Old
-    });
-    if opening == Opening::GaveUp {
-        error!("Verbatim", "the new screen failed to open, going back to the WebView");
-        GAVE_UP.store(true, Ordering::SeqCst);
-    }
-    let open = opening == Opening::New;
-    // 음성 키보드가 먼저 시작했으면 제어부는 지우기 전의 값을 읽었다.
-    if let Some(controller) = CONTROLLER.get().filter(|_| !open) {
-        controller.view.update(|s| s.new_screen = false);
-    }
-    open
-}
-
-/// 화면이 제대로 열렸다. 그린 적이 없으면 아무것도 하지 않는다.
-fn settle() {
-    static SETTLED: Once = Once::new();
-    if DRAWN.load(Ordering::SeqCst) {
-        SETTLED.call_once(|| {
-            if let Err(e) = screens::opened(&platform::dirs().files) {
-                error!("Verbatim", "could not note that the screen opened: {e}");
-            }
-        });
-    }
-}
-
-/// 이어서 열지 못해 이번에 WebView의 화면으로 바꿨는지 여부. 한 번만 `true`다.
-pub fn take_gave_up() -> bool {
-    GAVE_UP.swap(false, Ordering::SeqCst)
-}
-
-/// 이미 고른 것. activity가 열린 적이 없으면 `false`다.
-pub fn active() -> bool {
-    CHOSEN.get() == Some(&true)
-}
-
-/// 앱 내부 저장소. 제어부가 없어도 읽을 수 있다.
-fn folder(env: &mut JNIEnv, context: &JObject) -> JniResult<PathBuf> {
-    let folder = env.call_method(context, "getFilesDir", "()Ljava/io/File;", &[])?.l()?;
-    Ok(to_text(env, &folder)?.into())
-}
-
-/// 자동 시험의 `newScreen`으로 다음 시작부터 쓸 화면을 고른다.
-pub fn read_choice(env: &mut JNIEnv, activity: &JObject, intent: &JObject) -> JniResult<()> {
-    // 방금 포기했으면 이 화면을 열려던 intent가 다시 켜지 않게 한다.
-    let gave_up = GAVE_UP.load(Ordering::SeqCst);
-    if let Some(Extra::Bool(on)) = read_extras(env, intent)?.get("newScreen")
-        && !(*on && gave_up)
-        && let Err(e) = screens::choose(&folder(env, activity)?, *on)
-    {
-        error!("Verbatim", "newScreen: {e}");
-    }
-    Ok(())
 }
 
 /// UI 스레드에서 실행한다. activity가 없으면 실행하지 않는다.
@@ -423,24 +338,22 @@ pub fn on_start(env: &mut JNIEnv) {
     drop(READY.1.wait_timeout_while(ready, FIRST_WAIT, |ready| !*ready).unwrap());
 }
 
-/// 설정을 연다. 아직 그리지 않았으면 처음부터 설정이 보인다. 옛 화면은 이미 열려 있을 때만 옮겨 간다.
+/// 설정을 연다. 아직 그리지 않았으면 처음부터 설정이 보인다.
 pub fn open_settings() {
-    if active() { receive(Event::OpenSettings) } else { controller().view.answer(Event::OpenSettings) }
+    receive(Event::OpenSettings);
 }
 
-/// 화면이 처음 상태를 받아 그릴 때까지 기다린다. 그 전에 파일을 받아쓰기 시작하면 화면은 전부터 받아쓰던 것으로 보고 기록을 열지 않는다. 옛
-/// 화면이면 기다리지 않는다.
+/// 화면이 처음 상태를 받아 그릴 때까지 기다린다. 그 전에 파일을 받아쓰기 시작하면 화면은 전부터 받아쓰던 것으로 보고 기록을 열지 않는다.
 pub fn wait_until_drawn() {
     const MOST: Duration = Duration::from_secs(20);
     let started = Instant::now();
     let drawn = || *READY.0.lock().unwrap() && DRAWN.load(Ordering::SeqCst);
-    while active() && !drawn() && started.elapsed() < MOST {
+    while !drawn() && started.elapsed() < MOST {
         thread::sleep(Duration::from_millis(50));
     }
 }
 
 pub fn on_stop() {
-    settle();
     if VISIBLE.fetch_sub(1, Ordering::SeqCst) == 1 {
         show(false);
     }
@@ -481,7 +394,7 @@ pub fn on_destroy(env: &mut JNIEnv, activity: &JObject) {
     });
     if ended {
         // 하던 일이 남았거나 음성 키보드를 쓰면 남겨 둔다. 끝내지 않으면 모델의 메모리가 오래 남는다. 한 번도 그리지 못했으면 음성
-        // 키보드를 쓰더라도 끝낸다. 프로세스가 남으면 다시 열어도 같은 화면이라 열지 못한 횟수가 늘지 않는다.
+        // 키보드를 쓰더라도 끝낸다. 다시 열 때 처음부터 시작해야 그릴 수 있다.
         keyboard::post(LINGER_MS, move |_| {
             let used = CONTROLLER.get().is_some_and(|controller| controller.in_use());
             let kept = !blank && platform::keyboard_setup() == Setup::Chosen;
@@ -595,10 +508,6 @@ fn report() {
     let ready = |ui: &mut Ui| ui.placed && DRAWN.load(Ordering::SeqCst) && !std::mem::replace(&mut ui.reported, true);
     if with_ui(ready) == Some(true) {
         on_ui_thread(|env, activity| env.call_method(activity, "reportFullyDrawn", "()V", &[]).map(drop));
-        keyboard::post(SETTLED_MS, |_| {
-            settle();
-            Ok(())
-        });
     }
 }
 
@@ -642,7 +551,6 @@ fn follow(env: &mut JNIEnv) -> JniResult<()> {
             }
             Order::Copy(text) => copy(env, &text)?,
             Order::Feel(haptic) => platform::feel(haptic),
-            Order::Leave => platform::leave(),
             Order::Edit(field) => field::apply(env, field)?,
             Order::CarryField(x, y) => field::carry(env, (x, y))?,
             Order::Select(selection) => selection::apply(env, selection)?,

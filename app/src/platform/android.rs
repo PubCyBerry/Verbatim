@@ -18,16 +18,14 @@ mod service;
 use std::{
     ffi::CString,
     fs::File,
-    io,
     mem::MaybeUninit,
     os::fd::AsRawFd,
     path::{Path, PathBuf},
     ptr,
     sync::{
-        Mutex, OnceLock,
+        OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
     time::Duration,
 };
 
@@ -36,7 +34,6 @@ use jni::{
     errors::{Error, Result as JniResult},
     objects::{GlobalRef, JClass, JFloatArray, JObject, JObjectArray, JString, JValue, JValueOwned},
 };
-use tauri::WebviewWindow;
 use verbatim_core::{
     audio::{CHUNK_SAMPLES, SAMPLE_RATE},
     autotest::{Extra, Extras},
@@ -49,8 +46,7 @@ use verbatim_engine::{error, info};
 pub use self::{
     http::{get, is_metered},
     keyboard::{
-        after_main, fix as fix_on_keyboard, play as play_on_keyboard, set_up as set_up_keyboard,
-        setup as keyboard_setup, try_buzz,
+        fix as fix_on_keyboard, play as play_on_keyboard, set_up as set_up_keyboard, setup as keyboard_setup, try_buzz,
     },
     media::open_sound,
     motion::{Motion, watch_motion},
@@ -62,13 +58,10 @@ pub use self::{
 use super::{Battery, BatteryStatus, Dirs, Permission};
 use crate::{
     audio::{AudioSource, HIDDEN_CHUNKS},
-    controller,
     driver::Exit,
-    panics, screens,
+    panics,
 };
-
-/// 열려 있는 activity의 창. 하던 일이 남아 있으면 activity가 없어져도 앱은 계속 실행된다.
-static WINDOW: Mutex<Option<WebviewWindow>> = Mutex::new(None);
+use screen::on_ui_thread;
 
 /// 자동 시험을 실행할 때 쓰는 activity의 이름. adb와 시스템만 열 수 있다(app/android/AndroidManifest.xml).
 const AUTOTEST: &str = "dev.verbatim.demo.Autotest";
@@ -93,41 +86,9 @@ struct App {
 
 static APP: OnceLock<App> = OnceLock::new();
 
-/// 음성 키보드가 화면보다 먼저 시작했으면 그때 넣어 둔 것이 있고, 아니면 Tauri가 아는 것을 쓴다.
+/// 화면과 음성 키보드 가운데 먼저 시작한 쪽이 넣어 둔 것.
 fn app() -> &'static App {
-    APP.get_or_init(|| {
-        let android = ndk_context::android_context();
-        // SAFETY: Tauri가 프로세스가 끝날 때까지 유지하는 JavaVM과 application context다.
-        let (vm, context) =
-            unsafe { (JavaVM::from_raw(android.vm().cast()), JObject::from_raw(android.context().cast())) };
-        let vm = vm.expect("Tauri has the running VM");
-        let context = vm.attach_current_thread_permanently().and_then(|env| env.new_global_ref(&context));
-        App { vm, context: context.expect("the application context is alive") }
-    })
-}
-
-/// UI 스레드에서 실행한다. `run`이 받는 객체는 activity다. activity가 없으면 실행하지 않는다.
-fn on_ui_thread(run: impl FnOnce(&mut JNIEnv, &JObject) -> JniResult<()> + Send + 'static) {
-    if screen::active() {
-        screen::on_ui_thread(run);
-    } else {
-        on_webview(|env, activity, _| run(env, activity));
-    }
-}
-
-/// [`on_ui_thread`]와 같고, `run`은 WebView도 받는다.
-fn on_webview(run: impl FnOnce(&mut JNIEnv, &JObject, &JObject) -> JniResult<()> + Send + 'static) {
-    let Some(window) = WINDOW.lock().unwrap().clone() else { return };
-    let posted = window.with_webview(move |webview| {
-        webview.jni_handle().exec(move |env, activity, webview| {
-            if let Err(e) = run(env, activity, webview) {
-                error!("Verbatim", "{}", describe(env, e));
-            }
-        });
-    });
-    if let Err(e) = posted {
-        error!("Verbatim", "{e}");
-    }
+    APP.get().expect("the screen or the voice keyboard has started")
 }
 
 /// 지금 스레드에서 실행한다. `run`이 받는 객체는 application context다.
@@ -229,19 +190,6 @@ pub fn cores() -> usize {
     usize::try_from(count).unwrap_or(1).max(1)
 }
 
-/// activity의 창을 쓰기 시작한다. 앱을 자동 시험으로 실행했으면 그 시험을 시작한다.
-pub fn attach(window: WebviewWindow) {
-    *WINDOW.lock().unwrap() = Some(window);
-    activity::share_visible();
-    on_ui_thread(|env, activity| {
-        let intent = env.call_method(activity, "getIntent", "()Landroid/content/Intent;", &[])?.l()?;
-        let extras = read_extras(env, &intent)?;
-        controller().run_autotest(&extras);
-        Ok(())
-    });
-    match_theme();
-}
-
 /// 앱의 클래스. 네이티브 코드에서 시작한 호출은 시스템의 클래스만 찾으므로 앱의 class loader로 찾는다.
 fn load_class<'a>(env: &mut JNIEnv<'a>, context: &JObject, name: &str) -> JniResult<JClass<'a>> {
     let name = env.new_string(name)?;
@@ -287,23 +235,6 @@ fn resource(env: &mut JNIEnv, context: &JObject, kind: &str, name: &str) -> JniR
     let signature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I";
     let arguments = [(&name).into(), (&kind).into(), (&package).into()];
     env.call_method(&resources, "getIdentifier", signature, &arguments)?.i()
-}
-
-/// 화면의 내용이 처음 그려졌음을 시스템에 알린다. 시스템은 앱을 연 때부터 걸린 시간을 logcat에 남긴다.
-///
-/// 알리지 않으면 시스템은 WebView가 빈 화면을 그린 때를 앱이 표시된 때로 본다.
-pub fn report_drawn() {
-    on_ui_thread(|env, activity| env.call_method(activity, "reportFullyDrawn", "()V", &[]).map(drop));
-}
-
-/// activity가 없어졌다.
-pub fn detach() {
-    *WINDOW.lock().unwrap() = None;
-}
-
-/// 화면이 있는 activity를 끝낸다. 이미 끝나는 중이면 아무 일도 하지 않는다.
-pub fn close_screen() {
-    on_ui_thread(|env, activity| env.call_method(activity, "finish", "()V", &[])?.v());
 }
 
 /// activity를 이 이름으로 새로 열었는지 여부.
@@ -355,27 +286,6 @@ fn read_extras(env: &mut JNIEnv, intent: &JObject) -> JniResult<Extras> {
 /// 상태 표시줄과 내비게이션 막대의 글자를 밝은 화면에서는 어둡게, 어두운 화면에서는 밝게 한다.
 ///
 /// 시스템의 화면 모드가 바뀌어도 activity를 다시 만들지 않으므로 처음 정해진 색이 남는다.
-pub fn match_theme() {
-    on_ui_thread(match_system_bars);
-}
-
-/// 글자의 크기를 시스템 설정에 맞춘다.
-///
-/// WebView는 만들 때의 크기만 읽는다. 설정이 바뀌어도 activity를 다시 만들지 않으므로 직접 고친다.
-pub fn match_text_size() {
-    on_webview(|env, activity, webview| {
-        let resources = env.call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
-        let signature = "()Landroid/content/res/Configuration;";
-        let configuration = env.call_method(&resources, "getConfiguration", signature, &[])?.l()?;
-        let scale = env.get_field(&configuration, "fontScale", "F")?.f()?;
-        let settings = env.call_method(webview, "getSettings", "()Landroid/webkit/WebSettings;", &[])?.l()?;
-        let percent = JValue::Int((scale * 100.0).round() as i32);
-        env.call_method(&settings, "setTextZoom", "(I)V", &[percent])?.v()?;
-        controller().view.change_look(|look| look.text = scale);
-        Ok(())
-    });
-}
-
 fn match_system_bars(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
     // Configuration.UI_MODE_NIGHT_MASK, UI_MODE_NIGHT_YES
     const NIGHT_MASK: i32 = 0x30;
@@ -441,47 +351,11 @@ pub fn feel(haptic: Haptic) {
     });
 }
 
-/// 앱을 끝내지 않고 홈 화면으로 나간다.
-pub fn leave() {
-    on_ui_thread(|env, activity| {
-        env.call_method(activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)])?;
-        Ok(())
-    });
-}
-
 /// 프로세스를 바로 끝낸다. 끝낼 때 실행하는 정리 코드를 부르면, 아직 돌고 있는 시스템의 그리기 스레드가 이미 없어진 것을 써서
 /// 비정상 종료로 남는다.
 fn exit() -> ! {
     // SAFETY: 돌아오지 않고, 프로세스의 메모리를 더 쓰지 않는다.
     unsafe { libc::_exit(0) }
-}
-
-/// WebView 없이 그리는 화면을 쓰기로 했는지 여부. 음성 키보드가 프로세스를 시작했으면 어느 화면도 열려 있지 않으므로, 열린 화면이
-/// 아니라 정해 둔 값을 본다.
-pub fn new_screen() -> bool {
-    screens::wanted(&dirs().files)
-}
-
-/// 이번에 앱을 열면서 새 화면을 열지 못해 WebView의 화면으로 바꿨는지 여부. 한 번만 `true`다.
-pub fn gave_up_new_screen() -> bool {
-    screen::take_gave_up()
-}
-
-/// 다음에 열 때 쓸 화면을 정하고 앱을 끝낸다. 음성 키보드를 골라 두면 앱을 닫아도 프로세스가 남아 화면이 바뀌지 않으므로 직접
-/// 끝낸다.
-pub fn use_new_screen(on: bool) -> io::Result<()> {
-    /// 스위치가 바뀐 것이 보일 시간.
-    const SWITCHING: Duration = Duration::from_millis(200);
-    /// 앱이 닫히는 것이 보일 시간.
-    const CLOSING: Duration = Duration::from_millis(300);
-    screens::choose(&dirs().files, on)?;
-    thread::spawn(|| {
-        thread::sleep(SWITCHING);
-        on_ui_thread(|env, activity| env.call_method(activity, "finish", "()V", &[]).map(drop));
-        thread::sleep(CLOSING);
-        exit();
-    });
-    Ok(())
 }
 
 fn permission_name(permission: Permission) -> &'static str {

@@ -343,12 +343,6 @@ impl Screen {
     pub fn apply(&mut self, event: Event, now: Time) {
         self.data.apply(&event);
         match &event {
-            Event::Back => {
-                if !self.back(now) {
-                    self.orders.push(Order::Leave);
-                }
-                return;
-            }
             Event::Notice(text) => self.notify(Notice { text: text.clone(), undo: None }, now),
             // 비슷한 곳을 고르는 창이 열려 있으면 알림이 버튼을 가린다. 닫힌 뒤에 알린다.
             Event::Fixed { more } => {
@@ -809,7 +803,7 @@ impl Screen {
         }
     }
 
-    /// 뒤로 간다. 닫거나 돌아갈 것이 없으면 `false`이고, 부른 쪽이 앱을 나간다. [`Event::Back`]으로 받으면 [`Order::Leave`]를 낸다.
+    /// 뒤로 간다. 닫거나 돌아갈 것이 없으면 `false`이고, 부른 쪽이 앱을 나간다.
     pub fn back(&mut self, now: Time) -> bool {
         if self.selecting.is_some() {
             self.unselect(now);

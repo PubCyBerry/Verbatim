@@ -94,7 +94,7 @@ fn open(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
     env.call_method(activity, "startActivityForResult", "(Landroid/content/Intent;I)V", &arguments)?.v()
 }
 
-#[unsafe(export_name = "Java_dev_verbatim_demo_WryActivity_onActivityResult")]
+#[unsafe(export_name = "Java_dev_verbatim_demo_MainActivity_onActivityResult")]
 extern "system" fn on_activity_result(mut env: JNIEnv, activity: JObject, request: jint, result: jint, data: JObject) {
     let arguments = [JValue::Int(request), JValue::Int(result), (&data).into()];
     let form = "(IILandroid/content/Intent;)V";

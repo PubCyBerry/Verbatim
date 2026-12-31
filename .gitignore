@@ -1,7 +1,5 @@
 # 빌드 산출물
 target/
-ui/dist/
-app/gen/
 *.apk
 
 # cargo xtask가 내려받는 것. worktree에서는 링크일 수 있고, /로 끝나는 규칙은 symlink를 무시하지 않는다.

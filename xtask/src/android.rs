@@ -1,6 +1,6 @@
 //! APK 빌드.
 //!
-//! Gradle과 `cargo tauri android`를 쓰지 않고, cargo로 만든 라이브러리와 Android SDK의 aapt2가 만든 리소스, dex.rs가 만든 클래스를
+//! Gradle을 쓰지 않고, cargo로 만든 라이브러리와 Android SDK의 aapt2가 만든 리소스, dex.rs가 만든 클래스를
 //! 바로 묶는다.
 
 use std::{
@@ -19,7 +19,6 @@ use crate::{
     class::{CLASSES, Class, TRIAL},
     dex, qairt,
     tool::{output, root, run, sha256},
-    ui,
 };
 
 /// 앱이 맞춰 동작하는 Android 버전과 설치할 수 있는 가장 낮은 버전. 가장 낮은 버전은 engine/build.rs에도 있다.
@@ -48,7 +47,6 @@ pub fn apk(abis: &[&str]) -> Result<()> {
     let wanted = if abis.is_empty() { &[ABIS[0].0] } else { abis };
 
     let version = fs::read_to_string(root().join("version.txt"))?.trim().to_owned();
-    ui::build()?;
     let trial = is_trial(env::var(LABEL).ok().as_deref());
     let mut parts = vec![("classes.dex".to_owned(), Source::Bytes(dex::write(&classes(trial))))];
     // Apache License 2.0은 받는 사람에게 전문을 함께 주라고 한다.
@@ -115,9 +113,8 @@ fn library(arch: &str) -> Result<PathBuf> {
     let hidden = [(cargo_home()?, "cargo"), (root().to_owned(), "verbatim")];
     let flags = hidden.map(|(folder, name)| format!("--remap-path-prefix={}={name}", folder.display()));
     run(Command::new(env!("CARGO"))
-        // custom-protocol이 없으면 Tauri는 개발용 서버에서 화면을 읽는다.
         .args(["build", "--locked", "--release", "--package", "verbatim-app", "--lib"])
-        .args(["--features", "tauri/custom-protocol", "--target", &target])
+        .args(["--target", &target])
         .env(format!("CARGO_TARGET_{}_LINKER", name.to_uppercase()), &compiler)
         // 옵션을 공백이 아니라 이 문자로 나누므로 경로에 공백이 있어도 된다.
         .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))

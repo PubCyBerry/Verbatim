@@ -18,7 +18,6 @@ const THRESHOLD: u64 = 4;
 const SILENCE: u64 = 5;
 const THREADS: u64 = 6;
 const NPU: u64 = 7;
-const NEW_SCREEN: u64 = 8;
 
 /// 음성 판정 임계값은 0.05 단위로 고른다.
 const THRESHOLD_STEPS: f32 = 20.0;
@@ -91,8 +90,6 @@ impl Page for Tuning {
             rows.push(row.button("다시 찾기", ask(Command::UnblockNpu)));
         }
         stack.group("실행", rows, living, room);
-        let row = Row::new(NEW_SCREEN, "새 화면").detail("바꾸면 앱이 닫힙니다");
-        stack.group("", vec![row.switch(state.new_screen)], living, room);
 
         stack.space(24.0, room);
         // 묶음의 제목보다 조금 안쪽에서 시작한다.
@@ -116,7 +113,6 @@ impl Page for Tuning {
         let (on, change): (bool, fn(bool) -> Change) = match number {
             PARTIALS => (settings.partials, Change::Partials),
             WORD_TIMES => (settings.word_timestamps, Change::WordTimestamps),
-            NEW_SCREEN => return flip(!data.state.new_screen, Command::UseNewScreen(!data.state.new_screen)),
             _ => return Vec::new(),
         };
         flip(!on, Command::Change(change(!on)))

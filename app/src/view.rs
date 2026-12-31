@@ -6,7 +6,7 @@ use std::{
 };
 
 use verbatim_core::{
-    ipc::{Event, Level, Look},
+    ipc::{Event, Level},
     record::Source,
     settings::Settings,
     state::{Segment, State},
@@ -35,7 +35,6 @@ struct Data {
     lists: Vec<Event>,
     /// 화면이 가려진 동안 나온 답. 종류마다 마지막 것만 둔다.
     answers: Vec<Event>,
-    look: Look,
     /// 보여 줄 화면이 없는 동안 생긴 알림.
     notices: Vec<String>,
     screen: Option<Listener>,
@@ -76,7 +75,6 @@ impl Data {
         if self.shown().is_none() {
             return;
         }
-        self.send_to_screen(Event::Look(self.look));
         self.send_to_screen(Event::State(Box::new(self.state.clone())));
         self.send_to_screen(Event::Segments(self.segments.clone()));
         self.lists.iter().for_each(|list| self.send_to_screen(list.clone()));
@@ -98,10 +96,9 @@ impl Data {
 
 impl View {
     pub fn new(state: State) -> Self {
-        let (segments, typed, levels, lists, answers, look, notices, work) = Default::default();
+        let (segments, typed, levels, lists, answers, notices, work) = Default::default();
         let (screen, keyboard, visible) = (None, None, false);
-        let data =
-            Data { state, segments, typed, levels, lists, answers, look, notices, screen, keyboard, visible, work };
+        let data = Data { state, segments, typed, levels, lists, answers, notices, screen, keyboard, visible, work };
         Self { data: Mutex::new(data), changed: Condvar::new() }
     }
 
@@ -120,14 +117,6 @@ impl View {
         data.screen = Some(screen);
         data.send_all();
         platform::keep_screen_on(data.state.needs_screen());
-    }
-
-    /// 화면이 없어졌다.
-    pub fn detach(&self) {
-        let mut data = self.lock();
-        data.screen = None;
-        // 물어본 화면이 없어졌다.
-        data.answers.clear();
     }
 
     pub fn set_visible(&self, visible: bool) {
@@ -326,11 +315,6 @@ impl View {
         }
     }
 
-    /// 뒤로 가기를 화면에 넘긴다. 넘길 화면이 없으면 `false`.
-    pub fn back(&self) -> bool {
-        self.lock().shown().map(|screen| screen(Event::Back)).is_some()
-    }
-
     pub fn segments(&self) -> Vec<Segment> {
         self.lock().segments.clone()
     }
@@ -373,16 +357,6 @@ impl View {
             data.notices.push(text);
         }
     }
-
-    pub fn change_look(&self, change: impl FnOnce(&mut Look)) {
-        let mut data = self.lock();
-        let mut look = data.look;
-        change(&mut look);
-        if data.look != look {
-            data.look = look;
-            data.send(Event::Look(look));
-        }
-    }
 }
 
 #[cfg(test)]
@@ -414,7 +388,7 @@ mod tests {
         let (listener, events) = screen();
         view.attach(listener);
         let events = std::mem::take(&mut *events.lock().unwrap());
-        assert!(matches!(&events[..], [Event::Look(_), Event::State(_), Event::Segments(s), Event::Notice(n)]
+        assert!(matches!(&events[..], [Event::State(_), Event::Segments(s), Event::Notice(n)]
             if s.len() == 1 && n == "early"));
     }
 
@@ -449,7 +423,7 @@ mod tests {
         let (listener, events) = screen();
         view.attach(listener);
         let events = events.lock().unwrap();
-        assert!(matches!(&events[3..], [Event::Usage(_), Event::Records(r)] if r[0].id == 5));
+        assert!(matches!(&events[2..], [Event::Usage(_), Event::Records(r)] if r[0].id == 5));
     }
 
     #[test]
@@ -512,7 +486,7 @@ mod tests {
         view.set_visible(true);
         view.set_visible(true);
         let events = events.lock().unwrap();
-        assert!(matches!(&events[..], [Event::Look(_), Event::State(s), Event::Segments(all), Event::Notice(n)]
+        assert!(matches!(&events[..], [Event::State(s), Event::Segments(all), Event::Notice(n)]
             if s.pending_finals == 1 && all.len() == 1 && n == "while hidden"));
     }
 

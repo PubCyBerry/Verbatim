@@ -1,4 +1,4 @@
-<!-- 색은 ui/style.css의 토큰과 같다. -->
+<!-- 색은 앱의 색(core/src/paint.rs)과 같다. -->
 <resources>
     <color name="canvas">#FFFFFFFF</color>
     <color name="accent">#FF3556F2</color>
