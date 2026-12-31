@@ -6,6 +6,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::say::common;
+
 /// 부르는 말의 가장 짧은 길이. 한 글자는 "네"나 "음"처럼 그냥 하는 말일 때가 많다.
 const SHORTEST: usize = 2;
 
@@ -40,8 +42,8 @@ impl Problem {
 
     pub fn note(self) -> &'static str {
         match self {
-            Self::Short => "두 글자부터 쓸 수 있습니다",
-            Self::Taken => "이미 있는 말입니다",
+            Self::Short => common::trigger_short(),
+            Self::Taken => common::trigger_taken(),
         }
     }
 }

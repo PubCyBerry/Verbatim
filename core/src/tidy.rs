@@ -6,6 +6,7 @@ use crate::{
     dictionary::{Entry, correct, correct_refined},
     refine::Rules,
     rewrite::diff::diff,
+    say::fixing,
     speaker::Word,
     state::{Said, Segment, SegmentState, refine_all},
 };
@@ -64,10 +65,10 @@ impl Undone {
     /// 화면에 알리는 말.
     pub fn notice(&self) -> String {
         match (self.changed.len() - self.left, self.left) {
-            (0, 0) => "되돌릴 것이 없습니다".to_owned(),
-            (0, _) => "정리한 뒤에 모두 직접 바꾸어 되돌릴 것이 없습니다".to_owned(),
-            (_, 0) => "정리하기 전으로 되돌렸습니다".to_owned(),
-            (_, left) => format!("되돌렸습니다. 직접 바꾼 {left}곳은 그대로 두었습니다"),
+            (0, 0) => fixing::nothing_to_undo().to_owned(),
+            (0, _) => fixing::all_changed_by_hand().to_owned(),
+            (_, 0) => fixing::tidying_undone().to_owned(),
+            (_, left) => fixing::tidying_undone_but(left),
         }
     }
 }

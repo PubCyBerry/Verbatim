@@ -1,5 +1,7 @@
 //! 화면과 로그에 적는 값의 형식.
 
+use crate::say::common;
+
 /// 파일 크기와 메모리. Hugging Face의 표기와 같게 10진 단위로 적는다.
 pub fn bytes(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
@@ -12,9 +14,9 @@ pub fn bytes(bytes: u64) -> String {
 /// 받는 속도. 느려도 0으로 보이지 않게 1 MB/초보다 느리면 KB로 적는다.
 pub fn transfer_speed(bytes_per_sec: u64) -> String {
     if bytes_per_sec < 1_000_000 {
-        format!("{} KB/초", bytes_per_sec.div_ceil(1000))
+        common::each_second(&format!("{} KB", bytes_per_sec.div_ceil(1000)))
     } else {
-        format!("{}/초", bytes(bytes_per_sec))
+        common::each_second(&bytes(bytes_per_sec))
     }
 }
 
@@ -28,18 +30,18 @@ pub fn params(params: u64) -> String {
 }
 
 pub fn seconds(ms: u64) -> String {
-    format!("{:.1}초", secs(ms))
+    common::decimal_seconds(secs(ms))
 }
 
 /// 사람이 읽는 시간의 길이. 1분이 넘으면 초를, 1시간이 넘으면 분을 함께 적는다.
 pub fn duration(ms: u64) -> String {
     let seconds = (ms + 500) / 1000;
     match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
-        (0, 0, seconds) => format!("{seconds}초"),
-        (0, minutes, 0) => format!("{minutes}분"),
-        (0, minutes, seconds) => format!("{minutes}분 {seconds}초"),
-        (hours, 0, _) => format!("{hours}시간"),
-        (hours, minutes, _) => format!("{hours}시간 {minutes}분"),
+        (0, 0, seconds) => common::seconds(seconds),
+        (0, minutes, 0) => common::minutes(minutes),
+        (0, minutes, seconds) => common::minutes_seconds(minutes, seconds),
+        (hours, 0, _) => common::hours(hours),
+        (hours, minutes, _) => common::hours_minutes(hours, minutes),
     }
 }
 
@@ -105,6 +107,20 @@ mod tests {
         assert_eq!(written, ["0초", "4초", "1분", "1분 12초", "1시간", "1시간 3분"]);
         assert_eq!([24_900, 3_723_000].map(clock), ["0:24", "1:02:03"]);
         assert_eq!([0, 999, 1_000, 11_240, 1_234_567].map(count), ["0", "999", "1,000", "11,240", "1,234,567"]);
+    }
+
+    #[test]
+    fn lengths_of_time_follow_the_language() {
+        use crate::say::{Locale, within};
+        let lengths = [4_400, 60_000, 72_000, 3_600_000, 3_780_000];
+        let written = |locale| within(locale, || lengths.map(duration));
+        assert_eq!(written(Locale::English), ["4 s", "1 min", "1 min 12 s", "1 h", "1 h 3 min"]);
+        assert_eq!(written(Locale::Japanese), ["4秒", "1分", "1分12秒", "1時間", "1時間3分"]);
+        assert_eq!(written(Locale::Chinese), ["4秒", "1分钟", "1分12秒", "1小时", "1小时3分"]);
+        within(Locale::English, || {
+            assert_eq!([transfer_speed(120_400), transfer_speed(12_345_678)], ["121 KB/s", "12 MB/s"]);
+            assert_eq!(seconds(5432), "5.4 s");
+        });
     }
 
     #[test]

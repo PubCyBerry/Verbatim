@@ -8,7 +8,17 @@ use std::{fs, path::Path};
 type Done = (&'static str, &'static [&'static str]);
 
 /// 공통 글과 고치기.
-const COMMON: &[Done] = &[];
+const COMMON: &[Done] = &[
+    ("core/src/download.rs", &[]),
+    ("core/src/ending.rs", &[]),
+    ("core/src/fmt.rs", &[]),
+    ("core/src/phrases.rs", &[]),
+    ("core/src/record.rs", &[]),
+    ("core/src/screenshot.rs", &[]),
+    ("core/src/send.rs", &[]),
+    ("core/src/tidy.rs", &[]),
+    ("core/src/work.rs", &[]),
+];
 
 /// 홈, 모델, 설정.
 const SETTINGS: &[Done] = &[];

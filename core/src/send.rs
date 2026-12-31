@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::say::common;
+
 /// 공유 창으로 보낼 것. `name`은 파일로 보낼 때의 이름이고 확장자는 적지 않는다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -30,7 +32,7 @@ pub fn file_name(name: &str) -> String {
     name.truncate(end);
     // 점으로 시작하면 숨은 파일이 되고, 점으로 끝나는 이름은 Windows가 고친다.
     let name = name.trim_matches(['.', ' ']);
-    if name.is_empty() { "기록".to_owned() } else { name.to_owned() }
+    if name.is_empty() { common::transcript().to_owned() } else { name.to_owned() }
 }
 
 #[cfg(test)]
