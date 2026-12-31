@@ -17,7 +17,9 @@ pub enum Field<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Keep,
-    /// 커서 앞의 `over`를 골라 `text`로 덮는다. `over`가 비어 있으면 커서에 더한다.
+    /// 이미 적은 글을 바꿔야 하지만 칸을 읽지 못해 바꾸지 않았다. 나중에 다시 해 본다.
+    Wait,
+    /// 다 했으면 [`Typist::wrote`]를 부른다. 커서 앞의 `over`를 골라 `text`로 덮는다. `over`가 비어 있으면 커서에 더한다.
     Write {
         over: String,
         text: String,
@@ -41,6 +43,14 @@ impl Typist {
 
     pub fn is_stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// `step`을 칸에 했다. 하지 못했으면 부르지 않는다. 적지 않은 글을 적었다고 알면 그 글이 어디에도 남지 않는다.
+    pub fn wrote(&mut self, step: &Step) {
+        if let Step::Write { over, text } = step {
+            self.typed.truncate(self.typed.len() - over.len());
+            self.typed.push_str(text);
+        }
     }
 
     pub fn typed(&self) -> &str {
@@ -79,9 +89,8 @@ impl Typist {
         let same = common(&self.typed, whole);
         let (over, text) = (self.typed[same..].to_owned(), whole[same..].to_owned());
         if !over.is_empty() && field == Field::Unreadable {
-            return Step::Keep;
+            return Step::Wait;
         }
-        self.typed = whole.to_owned();
         Step::Write { over, text }
     }
 }
@@ -105,21 +114,18 @@ fn common(a: &str, b: &str) -> usize {
 
 /// `before`가 `text`로 끝나는지 여부. 줄바꿈과 빈칸은 앱마다 다른 글자로 알려 준다.
 pub fn ends_with(before: &str, text: &str) -> bool {
-    let plain = |text: &str| -> String {
-        let one = text.replace("\r\n", "\n");
-        one.chars()
-            .map(|c| {
-                if matches!(c, '\r' | '\u{b}') {
-                    '\n'
-                } else if c == '\u{a0}' {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .collect()
-    };
     plain(before).ends_with(&plain(text))
+}
+
+/// 앱마다 다르게 알려 주는 줄바꿈과 빈칸을 하나로 맞춘 글.
+pub fn plain(text: &str) -> String {
+    let one = text.replace("\r\n", "\n");
+    let same = |c| match c {
+        '\r' | '\u{b}' => '\n',
+        '\u{a0}' => ' ',
+        c => c,
+    };
+    one.chars().map(same).collect()
 }
 
 #[cfg(test)]
@@ -130,7 +136,8 @@ mod tests {
     struct Box(String);
 
     impl Box {
-        fn take(&mut self, step: Step) {
+        fn take(&mut self, typist: &mut Typist, step: Step) {
+            typist.wrote(&step);
             if let Step::Write { over, text } = step {
                 let kept = self.0.strip_suffix(&over).expect("only the text in the box is replaced").len();
                 self.0.truncate(kept);
@@ -140,12 +147,14 @@ mod tests {
 
         fn hear(&mut self, typist: &mut Typist, settled: &str, partial: &str) {
             let before = self.0.clone();
-            self.take(typist.hear(settled, partial, Field::Before(&before)));
+            let step = typist.hear(settled, partial, Field::Before(&before));
+            self.take(typist, step);
         }
 
         fn settle(&mut self, typist: &mut Typist, whole: &str) {
             let before = self.0.clone();
-            self.take(typist.settle(whole, Field::Before(&before)));
+            let step = typist.settle(whole, Field::Before(&before));
+            self.take(typist, step);
         }
     }
 
@@ -223,10 +232,26 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(typist.hear("", "내일 모임은 세", Field::Unreadable), Step::Keep);
         }
-        assert_eq!(typist.settle("내일 모임은 3시예요.", Field::Unreadable), add("내일 모임은 3시예요."));
-        assert_eq!(typist.settle("내일 모임은 3시예요. 네.", Field::Unreadable), add(" 네."));
-        assert_eq!(typist.settle("내일 모임은 세 시예요. 네.", Field::Unreadable), Step::Keep);
+        for (whole, added) in [("내일 모임은 3시예요.", "내일 모임은 3시예요."), ("내일 모임은 3시예요. 네.", " 네.")]
+        {
+            let step = typist.settle(whole, Field::Unreadable);
+            assert_eq!(step, add(added));
+            typist.wrote(&step);
+        }
+        // 바꾸지 못한 것을 부르는 쪽이 알아야 다시 해 보거나 작은 창에 남긴다.
+        assert_eq!(typist.settle("내일 모임은 세 시예요. 네.", Field::Unreadable), Step::Wait);
+        assert!(!typist.is_stopped());
         assert_eq!(typist.typed(), "내일 모임은 3시예요. 네.");
+    }
+
+    #[test]
+    fn text_that_could_not_be_written_is_not_forgotten() {
+        let mut typist = Typist::default();
+        let step = typist.settle("안녕하세요.", Field::Before(""));
+        assert_ne!(step, Step::Keep);
+        // 적기 직전에 창이 바뀌었다.
+        typist.stop();
+        assert_eq!((typist.typed(), typist.rest("안녕하세요.")), ("", "안녕하세요."));
     }
 
     #[test]
