@@ -11,6 +11,9 @@ use crate::refine::words::is_hangul;
 const TRUST: f64 = 0.5;
 /// 둘을 합친 점수가 이만큼은 되어야 바꾼다.
 const LEAST: f64 = 3.0;
+/// 헷갈린 낱말이 [`MANY`]개부터면 이만큼 더 되어야 바꾼다. 앞뒤의 말도 틀렸을 수 있어 문맥을 믿기 어렵다.
+const CAREFUL: f64 = 2.0;
+const MANY: usize = 3;
 /// 소리가 이보다 다른 말은 후보로 보지 않는다. 0이면 같고 1이면 모두 다르다.
 const APART: f64 = 0.5;
 
@@ -27,11 +30,14 @@ pub struct Try {
     range: Range<usize>,
     word: String,
     gap: f32,
+    /// 바꾸는 데 필요한 점수.
+    least: f64,
 }
 
 /// 언어 모델로 견줘 볼 글. 표기만 다른 것, 소리가 많이 다른 것, 글자 수가 둘 넘게 다른 것은 뺀다. `dictionary`에 있는 말은 사용자가 바르다고 한 것이므로
 /// 바꾸지 않는다.
 pub fn tries(said: &str, doubts: &[Doubt], dictionary: &[String]) -> Vec<Try> {
+    let least = if doubts.len() < MANY { LEAST } else { LEAST + CAREFUL };
     let mut found: Vec<Try> = Vec::new();
     for Doubt { range, others } in doubts {
         let Some(word) = said.get(range.clone()) else { continue };
@@ -50,7 +56,7 @@ pub fn tries(said: &str, doubts: &[Doubt], dictionary: &[String]) -> Vec<Try> {
             let text = [&said[..range.start], other, &said[range.end..]].concat();
             match found.iter_mut().find(|found| found.text == text) {
                 Some(same) => same.gap = same.gap.min(*gap),
-                None => found.push(Try { text, range: range.clone(), word: other.to_owned(), gap: *gap }),
+                None => found.push(Try { text, range: range.clone(), word: other.to_owned(), gap: *gap, least }),
             }
         }
     }
@@ -62,8 +68,12 @@ pub fn tries(said: &str, doubts: &[Doubt], dictionary: &[String]) -> Vec<Try> {
 /// `weights`는 `tries`의 글마다 언어 모델의 로그 확률에서 `said`의 것을 뺀 값이다.
 pub fn pick(said: &str, tries: &[Try], weights: &[f64]) -> Option<String> {
     let score = |(tried, weight): (&Try, &f64)| TRUST * weight - f64::from(tried.gap);
-    let mut good: Vec<(f64, &Try)> =
-        tries.iter().zip(weights).map(|pair| (score(pair), pair.0)).filter(|(score, _)| *score >= LEAST).collect();
+    let mut good: Vec<(f64, &Try)> = tries
+        .iter()
+        .zip(weights)
+        .map(|pair| (score(pair), pair.0))
+        .filter(|(score, tried)| *score >= tried.least)
+        .collect();
     good.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut chosen: Vec<&Try> = Vec::new();
     for (_, tried) in good {
@@ -169,6 +179,19 @@ mod tests {
         assert_eq!(pick(said, &found, &[20.0, 8.0, 7.9]).as_deref(), Some("나는 소띠라서 운세가 궁굼해."));
         assert_eq!(pick(said, &found, &[9.9, 6.9, 7.9]), None);
         assert_eq!(pick(said, &[], &[]), None);
+    }
+
+    #[test]
+    fn a_text_with_many_doubts_is_changed_less() {
+        let said = "나는 소티라서 운세가 궁굼해.";
+        let change = |doubts: &[Doubt]| {
+            let found = tries(said, doubts, &[]);
+            pick(said, &found, &vec![9.0; found.len()])
+        };
+        let first = || doubt(said, "소티라서", &[("소띠라서", 1.0)]);
+        let others = || [doubt(said, "나는", &[]), doubt(said, "운세가", &[])];
+        assert_eq!(change(&[first()]).as_deref(), Some("나는 소띠라서 운세가 궁굼해."));
+        assert_eq!(change(&others().into_iter().chain([first()]).collect::<Vec<_>>()), None);
     }
 
     #[test]
