@@ -1,6 +1,6 @@
 //! 실행하는 CPU에 맞는 커널의 표.
 
-use std::sync::OnceLock;
+use std::{num::NonZero, sync::OnceLock, thread::available_parallelism};
 
 /// 원소별 함수: 값 16개 묶음의 수, 입력, 출력. 입력과 출력이 같아도 된다.
 pub(super) type Unary = unsafe extern "C" fn(usize, *const f32, *mut f32);
@@ -48,6 +48,23 @@ pub struct Cpu {
     pub(super) f32_to_f16: unsafe extern "C" fn(usize, *const f32, *mut u16),
 }
 
+/// 계산을 나눠 맡길 수 있는 코어의 수.
+///
+/// x86에서는 코어 하나가 논리 코어 둘로 보이기도 한다. 둘은 계산하는 부분을 함께 쓰므로 하나로 센다. 두 가지 코어가 섞인 CPU에서는 부른
+/// 스레드가 있는 코어를 기준으로 세어 실제보다 적을 수 있다.
+pub fn cores() -> usize {
+    let logical = available_parallelism().map_or(1, NonZero::get);
+    #[cfg(target_arch = "x86_64")]
+    let logical = {
+        use std::arch::x86_64::{__cpuid, __cpuid_count};
+        // 0x0b번은 코어 하나에 있는 논리 코어의 수를 알려 준다.
+        let known = __cpuid(0).eax >= 0x0b;
+        let each = if known { __cpuid_count(0x0b, 0).ebx & 0xffff } else { 1 };
+        logical.div_ceil(each.max(1) as usize)
+    };
+    logical
+}
+
 /// 이 기기에서 쓰는 커널.
 pub fn cpu() -> &'static Cpu {
     static CPU: OnceLock<&Cpu> = OnceLock::new();
@@ -89,6 +106,13 @@ pub(super) fn available() -> Vec<&'static Cpu> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_core_is_counted_once() {
+        let logical = std::thread::available_parallelism().unwrap().get();
+        println!("{} cores, {logical} logical", super::cores());
+        assert!((logical.div_ceil(2)..=logical).contains(&super::cores()));
+    }
+
     #[test]
     fn list() {
         let names: Vec<_> = super::available().iter().map(|cpu| cpu.name).collect();
