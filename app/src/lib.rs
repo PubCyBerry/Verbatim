@@ -13,6 +13,7 @@ mod driver;
 #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
 mod export;
 mod files;
+mod key;
 mod learned;
 mod panics;
 mod platform;

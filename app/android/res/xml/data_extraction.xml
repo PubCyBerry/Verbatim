@@ -12,6 +12,8 @@
         <exclude domain="file" path="driver-call.json" />
         <exclude domain="file" path="driver-interrupted.json" />
         <exclude domain="file" path="notification-requests.json" />
+        <!-- 한 번만 쓴 낱말의 해시에 섞는 값. 통계와 함께 옮기면 해시를 거꾸로 알아낼 수 있다. -->
+        <exclude domain="file" path="habits.key" />
         <!-- 옮길 수 있는 크기에 한도가 있어, 녹음 파일이 쌓이면 글까지 옮겨지지 않을 수 있다. -->
         <exclude domain="file" path="audio" />
         <!-- 처음 저장할 때 새 휴대폰에서도 한 번 알린다. -->
