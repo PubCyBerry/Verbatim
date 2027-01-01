@@ -16,7 +16,7 @@ use crate::{
     item::{Act, Id, Item, Keys, Look, Order, Press, Role},
     page::{Page, Plan, Room, Window},
     stage::Time,
-    widgets::{Button, CAPTION, Input, Kind, LABEL, Living, OUT, Side, Stack, Words, icon_button, pair, text},
+    widgets::{Button, CAPTION, Input, Kind, LABEL, OUT, Side, Stack, Words, icon_button, pair, text},
 };
 
 const HEAD: Face = Face::new(Style::Head);
@@ -25,29 +25,23 @@ const HEAD: Face = Face::new(Style::Head);
 const PAD: f32 = S4;
 
 #[derive(Default)]
-pub struct Dictionary {
-    living: Living,
-}
+pub struct Dictionary;
 
 impl Page for Dictionary {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
-        let (top, button) = (stack.y, room.dp(REACH));
         stack.title(terms::dictionary(), room);
-        let at = (stack.left + stack.width - button, top + ((stack.y - top - button) / 2.0).round());
+        stack.space(S2, room);
         let add = Act::Show(Window::Word(None));
-        stack.items.push(icon_button(Id::one("add"), Icon::Plus, say::records::add_word(), at, true, add, room));
+        section("words", terms::added_words(), Some((say::records::add_word(), add)), &mut stack, room);
         if data.dictionary.is_empty() {
-            let text = say::records::no_words();
-            note(Id::one("no-words"), text, &mut stack, room);
-        } else {
-            stack.space(12.0, room);
+            note(Id::one("no-words"), say::records::no_words(), &mut stack, room);
         }
         let last = data.dictionary.len().saturating_sub(1);
         for (i, Entry { word, heard }) in data.dictionary.iter().enumerate() {
             row("word", word, &heard.join(", "), Window::Word(Some(word.clone())), i < last, &mut stack, room);
         }
-        lessons::lay(data, &mut self.living, &mut stack, room);
+        lessons::lay(data, &mut stack, room);
         phrases::lay(data, &mut stack, room);
         Plan { name: terms::dictionary().to_owned(), ..stack.finish(room) }
     }
@@ -55,6 +49,21 @@ impl Page for Dictionary {
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
         lessons::act(name, number, data)
     }
+}
+
+/// 묶음의 제목. `add`가 있으면 오른쪽 끝에 더하는 버튼을 둔다.
+pub fn section(kind: &'static str, title: &str, add: Option<(&str, Act)>, stack: &mut Stack, room: &mut Room) {
+    let (button, line) = (room.dp(REACH), room.metrics(HEAD).line);
+    stack.space(S4, room);
+    let height = button.max(line);
+    let at = (stack.left, stack.y + ((height - line) / 2.0).round());
+    stack.items.push(text(Id(kind, 0), title, at, HEAD, room.colors.ink, room).node(Role::Heading, title));
+    if let Some((name, act)) = add {
+        let at = (stack.left + stack.width - button, stack.y + ((height - button) / 2.0).round());
+        stack.items.push(icon_button(Id(kind, 1), Icon::Plus, name, at, true, act, room));
+    }
+    stack.y += height;
+    stack.space(8.0, room);
 }
 
 /// 묶음이 비어 있을 때의 안내.

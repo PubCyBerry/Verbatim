@@ -16,7 +16,7 @@ use crate::{
     page::{Page, PageName, Plan, Room, Window},
     pages::compare,
     sheet::model::{in_use, seconds, specs},
-    widgets::{CAPTION, Facts, Living, OUT, Row, Side, Stack, Words, ending, link, text},
+    widgets::{CAPTION, Facts, Living, OUT, Row, Side, Stack, Words, ending, text},
 };
 
 /// 줄의 위와 아래, 이름에서 값 칸과 진행 막대까지, 이름과 표지 사이의 폭(dp).
@@ -32,62 +32,24 @@ const ICON: f32 = ICON_L;
 const COMPARE: u64 = 100;
 const NPU: u64 = 101;
 
-/// 언어 모델의 묶음이 시작하는 곳.
-pub const WRITERS: Id = Id("section", 2);
-
-#[derive(Default)]
+/// 음성 모델이나 언어 모델의 목록.
 pub struct Models {
+    writers: bool,
     living: Living,
 }
 
 impl Page for Models {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
-        stack.back(terms::models(), room);
-        let mut rows = notices(&data.state);
-        // 견줄 것이 있어야 한다.
-        if compare::models(data).nth(1).is_some() {
-            rows.push(Row::new(COMPARE, terms::compare_models()).opens(Act::Open(PageName::Compare)));
-        }
-        if !rows.is_empty() {
+        if self.writers {
+            stack.back(say::home::language_models(), room);
             stack.space(16.0, room);
-            stack.block(rows, &mut self.living, room);
+            stack.words(Id::one("use"), say::models::writers_use(), CAPTION, room.colors.ink_2, room);
+            self.rows(&catalog::WRITERS, 0, data, &mut stack, room);
+        } else {
+            stack.back(terms::speech_recognition(), room);
+            self.speech_rows(data, &mut stack, room);
         }
-        let mut number = 0;
-        let groups = [
-            (terms::speech_recognition(), &catalog::ALL[..]),
-            (terms::diarization(), &[catalog::DIARIZER]),
-            (say::home::language_models(), &catalog::WRITERS),
-        ];
-        for (group, (title, models)) in (0..).zip(groups) {
-            stack.space(32.0, room);
-            let (at, color) = ((stack.left, stack.y), room.colors.ink_2);
-            let item = text(Id("section", group), title, at, CAPTION, color, room).node(Role::Heading, title);
-            stack.y += item.rect.h + room.dp(S2);
-            stack.items.push(item);
-            // 받아쓰는 도중에 모델을 바꾸면 앞뒤의 글이 달라지므로 앱이 끝날 때까지 미룬다.
-            if group == 0 && data.state.importing.is_some() {
-                stack.words(Id::one("later"), say::home::model_later(), CAPTION, room.colors.ink_2, room);
-            }
-            for (i, &model) in models.iter().enumerate() {
-                self.row(model, number, i + 1 < models.len(), data, &mut stack, room);
-                number += 1;
-            }
-        }
-        stack.space(16.0, room);
-        let color = room.colors.ink_3;
-        if seconds(&data.state, catalog::DEFAULT, Device::Cpu).is_some() {
-            stack.words(Id::one("note"), say::home::measured_on(), CAPTION, color, room);
-        }
-        if let Some(npu) = &data.state.npu {
-            stack.words(Id::one("npu"), npu, CAPTION, color, room);
-        }
-        stack.words(Id::one("lexicon"), say::models::lexicon_credit(), CAPTION, color, room);
-        // 눌리는 곳이 보이는 글보다 위아래로 넓으므로 그만큼 떼어 놓는다.
-        stack.space(12.0, room);
-        let (at, open) = ((stack.left, stack.y), Act::Show(Window::License));
-        stack.items.push(link(Id::one("license"), say::settings::full_license(), at, CAPTION, open, room));
-        stack.y += room.metrics(CAPTION).line;
         stack.space(12.0, room);
         stack.finish(room)
     }
@@ -105,6 +67,55 @@ fn notices(state: &State) -> Vec<Row> {
 }
 
 impl Models {
+    pub fn speech() -> Self {
+        Self { writers: false, living: Living::default() }
+    }
+
+    pub fn writers() -> Self {
+        Self { writers: true, living: Living::default() }
+    }
+
+    fn speech_rows(&mut self, data: &Data, stack: &mut Stack, room: &mut Room) {
+        let state = &data.state;
+        let notices = notices(state);
+        if !notices.is_empty() {
+            stack.space(16.0, room);
+            stack.block(notices, &mut self.living, room);
+        }
+        // 받아쓰는 도중에 모델을 바꾸면 앞뒤의 글이 달라지므로 앱이 끝날 때까지 미룬다.
+        if state.importing.is_some() {
+            stack.space(16.0, room);
+            stack.words(Id::one("later"), say::home::model_later(), CAPTION, room.colors.ink_2, room);
+        }
+        self.rows(&catalog::ALL, 0, data, stack, room);
+
+        stack.space(32.0, room);
+        let title = terms::diarization();
+        let item = text(Id::one("speakers"), title, (stack.left, stack.y), CAPTION, room.colors.ink_2, room);
+        stack.y += item.rect.h;
+        stack.items.push(item.node(Role::Heading, title));
+        self.rows(&[catalog::DIARIZER], catalog::ALL.len() as u64, data, stack, room);
+
+        // 견줄 것이 있어야 한다.
+        if compare::models(data).nth(1).is_some() {
+            let row = Row::new(COMPARE, terms::compare_models()).opens(Act::Open(PageName::Compare));
+            stack.group("", vec![row], &mut self.living, room);
+        }
+        stack.space(16.0, room);
+        let color = room.colors.ink_3;
+        if seconds(state, catalog::DEFAULT, Device::Cpu).is_some() {
+            stack.words(Id::one("note"), say::home::measured_on(), CAPTION, color, room);
+        }
+    }
+
+    /// 모델들의 줄. 번호는 `first`부터 센다.
+    fn rows(&mut self, models: &[Model], first: u64, data: &Data, stack: &mut Stack, room: &mut Room) {
+        stack.space(S2, room);
+        for (i, &model) in models.iter().enumerate() {
+            self.row(model, first + i as u64, i + 1 < models.len(), data, stack, room);
+        }
+    }
+
     /// 모델 하나의 줄. `lined`면 아래에 선을 긋는다.
     fn row(&mut self, model: Model, number: u64, lined: bool, data: &Data, stack: &mut Stack, room: &mut Room) {
         let (state, width) = (&data.state, stack.width);
@@ -113,19 +124,14 @@ impl Models {
         let (out, pad, thin, colors) = (room.dp(OUT), room.dp(PAD), room.dp(HAIR).max(1.0), room.colors);
         let (glyph, between, inset) = (room.dp(ICON), room.dp(BETWEEN), room.dp(TIGHT));
 
-        let mut tags = vec![(Words::single(model.quant, CAPTION, room), colors.fill, colors.ink_2)];
-        let recommended =
-            if model == catalog::DEFAULT_WRITER { format!(", {}", say::home::recommended()) } else { String::new() };
-        if !recommended.is_empty() {
-            tags.push((Words::single(say::home::recommended(), CAPTION, room), colors.accent_soft, colors.accent));
-        }
-        // 표지를 모두 나란히 놓은 크기.
-        let wide: f32 = tags.iter().map(|(words, ..)| words.width() + between * 2.0).sum();
-        let badge = (wide + between * (tags.len() - 1) as f32, tags[0].0.height() + inset * 2.0);
+        let recommended = model == catalog::DEFAULT_WRITER;
+        let tag = recommended.then(|| Words::single(say::home::recommended(), CAPTION, room));
+        let badge =
+            tag.as_ref().map_or((0.0, 0.0), |words| (words.width() + between * 2.0, words.height() + inset * 2.0));
         let room_for_name = width - glyph - between;
         let name = Words::new(model.label(), Face::new(Style::Head), room_for_name, room);
         // 이름 옆에 자리가 없으면 표지를 다음 줄에 둔다.
-        let beside = name.width() + between + badge.0 <= room_for_name;
+        let beside = tag.is_none() || name.width() + between + badge.0 <= room_for_name;
         let line = if beside { name.height().max(badge.1) } else { name.height() + inset * 2.0 + badge.1 };
         let below = pad + line + room.dp(if file.transfer.is_some() { ABOVE_BAR } else { APART });
         let facts = Facts::new(specs(state, model), width, room);
@@ -141,16 +147,14 @@ impl Models {
         let look = Look::paint(|painter| {
             let top = if beside { pad + (line - name.height()) / 2.0 } else { pad };
             name.draw(painter, (out, top), room_for_name, Side::Start, colors.ink);
-            let mut at = if beside {
-                (out + name.width() + between, pad + (line - badge.1) / 2.0)
-            } else {
-                (out, pad + name.height() + inset * 2.0)
-            };
-            for (words, back, ink) in &tags {
-                let width = words.width() + between * 2.0;
-                painter.fill(Rect::new(at.0, at.1, width, badge.1), badge.1 / 2.0, *back);
-                words.draw(painter, (at.0 + between, at.1 + inset), words.width(), Side::Start, *ink);
-                at.0 += width + between;
+            if let Some(words) = &tag {
+                let at = if beside {
+                    (out + name.width() + between, pad + (line - badge.1) / 2.0)
+                } else {
+                    (out, pad + name.height() + inset * 2.0)
+                };
+                painter.fill(Rect::new(at.0, at.1, badge.0, badge.1), badge.1 / 2.0, colors.accent_soft);
+                words.draw(painter, (at.0 + between, at.1 + inset), words.width(), Side::Start, colors.accent);
             }
             if let Some((icon, color)) = icon {
                 let center = (ending(icon, glyph, out + width), pad + name.height().min(line) / 2.0);
@@ -169,10 +173,11 @@ impl Models {
             _ if file.installed => say::home::downloaded(),
             _ => say::home::not_downloaded(),
         };
+        let recommended = if recommended { format!(", {}", say::home::recommended()) } else { String::new() };
         let rect = Rect::new(stack.left - out, stack.y, width + out * 2.0, height);
         let item = Item::new(Id("model", number), rect, look)
             .act(Act::Show(Window::Model(model)), Press::Wide)
-            .node(Role::Button, format!("{}{recommended}, {status}, {}", model.title(), facts.read()));
+            .node(Role::Button, format!("{}{recommended}, {status}, {}", model.label(), facts.read()));
         stack.items.push(item);
         if let Some(transfer) = file.transfer {
             let bar = self.living.progress(number, transfer, (stack.left, stack.y + below), width, room);
@@ -192,7 +197,7 @@ mod tests {
         fake::{FakeCalendar, FakeStage},
     };
 
-    fn shown(state: State, width: f32) -> Screen {
+    fn shown(page: PageName, state: State, width: f32) -> Screen {
         let shape = Shape {
             width,
             height: 4_000.0,
@@ -204,7 +209,7 @@ mod tests {
         };
         let (mut screen, mut stage) = (Screen::new(Box::new(FakeCalendar), shape), FakeStage::new());
         screen.apply(Event::State(Box::new(state)), Time::ZERO);
-        screen.go(Act::Open(PageName::Models), Time::ZERO);
+        screen.go(Act::Open(page), Time::ZERO);
         screen.frame(Time::ZERO, &mut stage);
         screen
     }
@@ -216,8 +221,9 @@ mod tests {
         for model in [catalog::ALL[0], catalog::DIARIZER, catalog::WRITERS[0]] {
             state.model_mut(model).file.installed = true;
         }
-        let offers =
-            |state: &State| shown(state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == "모델 비교");
+        let offers = |state: &State| {
+            shown(PageName::Models, state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == "모델 비교")
+        };
         assert!(!offers(&state));
         state.model_mut(catalog::ALL[1]).file.installed = true;
         assert!(offers(&state));
@@ -227,7 +233,10 @@ mod tests {
     fn a_file_being_transcribed_puts_off_the_change() {
         let mut state = State::new(Settings::default());
         let told = |state: &State| {
-            shown(state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == say::home::model_later())
+            shown(PageName::Models, state.clone(), 360.0)
+                .nodes()
+                .iter()
+                .any(|placed| placed.node.name == say::home::model_later())
         };
         assert!(!told(&state));
         state.importing = Some(Importing::default());
@@ -245,19 +254,21 @@ mod tests {
         state.model_mut(moving).file.transfer = Some(transfer);
         // 좁으면 표지가 이름의 아래로 내려간다.
         for width in [360.0, 200.0] {
-            let screen = shown(state.clone(), width);
-            let nodes = screen.nodes();
+            let [speech, writers] = [PageName::Models, PageName::Writers].map(|page| shown(page, state.clone(), width));
+            // 두 목록에 같은 모델이 없다.
+            assert!(!speech.nodes().iter().any(|placed| placed.node.name.starts_with(writer.label())));
+            let nodes = [speech.nodes(), writers.nodes()].concat();
             let named = |start: String| {
                 let found = nodes.iter().find(|placed| placed.node.name.starts_with(&start));
                 found.unwrap_or_else(|| panic!("{start}"))
             };
             for model in catalog::every() {
-                assert!(named(model.title()).clicks, "{}", model.title());
+                assert!(named(model.label().to_owned()).clicks, "{}", model.label());
             }
-            named(format!("{}, 사용 중", writer.title()));
-            named(format!("{}, 다운로드 중", moving.title()));
-            named(format!("{}, 추천, 다운로드 안 됨", catalog::DEFAULT_WRITER.title()));
-            named(format!("{}, 다운로드 안 됨", catalog::DIARIZER.title()));
+            named(format!("{}, 사용 중", writer.label()));
+            named(format!("{}, 다운로드 중", moving.label()));
+            named(format!("{}, 추천, 다운로드 안 됨", catalog::DEFAULT_WRITER.label()));
+            named(format!("{}, 다운로드 안 됨", catalog::DIARIZER.label()));
             assert_eq!(nodes.iter().filter(|placed| placed.node.role == Role::Progress).count(), 1);
         }
     }

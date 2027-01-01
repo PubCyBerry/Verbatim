@@ -58,23 +58,19 @@ impl Body for More {
         // 음성 키보드의 글은 입력란에 이미 넣은 글과 같아야 하므로 다시 정리하지 않는다.
         let written = !data.source(self.record).0.is_empty();
         if !self.listed && written && data.kind(self.record) == Source::App {
-            let note = if data.state.settings.rules() == Rules::NONE {
-                say::sheets::tidy_by_dictionary()
-            } else {
-                say::sheets::tidy_by_both()
-            };
+            let note = if data.state.settings.rules() == Rules::NONE { say::sheets::tidy_by_dictionary() } else { "" };
             lines.push(("tidy", Icon::Tidy, terms::tidy_again(), note));
         }
         // 글을 보면서 할 일은 기록을 연 뒤에 한다.
         if !self.listed && written {
-            lines.push(("same", Icon::Search, terms::find_same(), say::sheets::find_same_note()));
+            lines.push(("same", Icon::Search, terms::find_same(), ""));
         }
         if !self.listed && tidy::can_undo(data.source(self.record).0) {
             lines.push(("untidy", Icon::Undo, say::sheets::untidy(), say::sheets::untidy_note()));
         }
         if !self.listed && again::possible(self.record, data) {
             let note = match written {
-                true => say::sheets::transcribe_recording_note(),
+                true => "",
                 false => say::sheets::transcribe_recording_fills(),
             };
             lines.push(("again", Icon::Mic, say::sheets::transcribe_recording(), note));
@@ -204,7 +200,7 @@ fn letter(record: u64, data: &Data) -> String {
     prose::letter(&data.heading(record).1, segments, &Cast::of(segments), |speaker| speaker_name(names, speaker))
 }
 
-/// 누르면 바로 하는 일. 이름의 아래에 무엇을 하는지 적는다.
+/// 누르면 바로 하는 일. 이름만으로 알 수 없는 것은 아래에 적는다.
 fn line(key: &'static str, icon: Icon, (name, note): (&str, &str), lined: bool, stack: &mut Stack, room: &mut Room) {
     let (glyph, gap, out, colors) = (room.dp(ICON_M), room.dp(S3), room.dp(OUT), room.colors);
     let (width, left) = (stack.width, glyph + gap);

@@ -125,7 +125,7 @@ impl Body for Naming {
         // 화자가 한 명이면 말풍선이 아니라 글로 보이고, 합칠 사람도 없다.
         if speakers.len() > 1 && speakers.contains(&self.speaker) {
             let own = data.me(self.record) == Some(self.speaker);
-            let own = Row::new(OWN, say::sheets::mark_as_me()).detail(say::sheets::mark_as_me_note()).switch(own);
+            let own = Row::new(OWN, say::sheets::mark_as_me()).switch(own);
             let merge = Row::new(MERGE, say::sheets::merge()).opens(Act::Own("merge", 0));
             stack.space(16.0, room);
             stack.block(vec![own, merge], &mut self.living, room);

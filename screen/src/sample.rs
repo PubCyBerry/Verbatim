@@ -86,17 +86,19 @@ const SPOKEN: [&str; 4] = [
 const WORD_MS: u64 = 280;
 
 /// 모든 페이지의 이름과 제목. `record`는 열어 볼 기록이다.
-pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 12] {
+pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 14] {
     [
         ("home", "홈", PageName::Home),
         ("history", "기록", PageName::History),
         ("dictionary", "사전", PageName::Dictionary),
         ("settings", "설정", PageName::Settings),
-        ("models", "모델", PageName::Models),
+        ("models", "음성 모델", PageName::Models),
+        ("writers", "언어 모델", PageName::Writers),
+        ("about", "앱 정보", PageName::About),
         ("compare", "모델 비교", PageName::Compare),
         ("gestures", "제스처 및 피드백", PageName::Gestures),
         ("typing", "레이아웃 및 입력", PageName::Typing),
-        ("autofill", "자동 완성", PageName::Autofill),
+        ("autofill", "비밀번호 자동 완성", PageName::Autofill),
         ("shortcut", "단축키", PageName::Shortcut),
         ("dictation", "받아쓰기", PageName::Dictation),
         ("record", "기록 하나", PageName::Record(record)),
@@ -123,7 +125,7 @@ pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 35] {
         ("locale", "앱 언어", Window::Locale),
         ("split", "분할 키보드", Window::Split),
         ("keep", "기록을 남겨 둘 기간", Window::Keep),
-        ("ending", "자동 종료", Window::Ending),
+        ("ending", "무음 시 자동 종료", Window::Ending),
         ("appearance", "테마", Window::Appearance),
         ("ended", "녹음을 끝낼지 묻기", Window::Ended),
         ("trim", "뒷부분을 자를지 묻기", Window::Trim(record)),
@@ -441,7 +443,8 @@ impl App {
             text: "여러 줄로 적은 긴 글입니다.\n".repeat(i + 1),
         };
         self.phrases.extend((0..12).map(phrase));
-        self.state.settings.model = catalog::ALL.into_iter().max_by_key(|model| model.label().chars().count()).unwrap();
+        // 이름이 긴 것. 화면 언어마다 다른 모델을 고르지 않게 id로 견준다.
+        self.state.settings.model = catalog::ALL.into_iter().max_by_key(|model| model.id.len()).unwrap();
         self.state.memory_bytes = 3_456_789_012;
     }
 

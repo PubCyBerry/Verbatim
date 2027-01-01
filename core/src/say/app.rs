@@ -487,7 +487,7 @@ words! {
     }
     the_dictionary { ko: "사전", en: "the dictionary", ja: "辞書", zh: "词典" }
     /// 고친 낱말에서 배운 것. 기능의 이름은 [`lessons`](super::terms::lessons)다.
-    the_lessons { ko: "학습한 표현", en: "your learned phrases", ja: "自分の言葉づかい", zh: "我的用语" }
+    the_lessons { ko: "자동 학습된 단어", en: "your learned words", ja: "自動で学習した単語", zh: "自动学习的词语" }
     the_phrases { ko: "단축어", en: "your text shortcuts", ja: "定型文", zh: "常用语" }
     the_settings { ko: "설정", en: "your settings", ja: "設定", zh: "设置" }
     then_save {

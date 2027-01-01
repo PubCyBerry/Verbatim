@@ -95,7 +95,7 @@ impl Confirm {
             }
             Window::DeleteModel(model) => {
                 let text = data.state.delete_note(model);
-                (say::sheets::delete_model_title(&model.title()), text, terms::delete(), Command::Delete(model))
+                (say::sheets::delete_model_title(model.label()), text, terms::delete(), Command::Delete(model))
             }
             Window::DeleteNpu(model) => {
                 let text = data.state.delete_npu_note(model);

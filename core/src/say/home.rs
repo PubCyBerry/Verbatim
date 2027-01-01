@@ -158,6 +158,8 @@ words! {
     }
     not_measured { ko: "측정 안 됨", en: "Not measured", ja: "未計測", zh: "未测量" }
     error_rate { ko: "글자 오류율", en: "Character error rate", ja: "文字誤り率", zh: "字错误率" }
+    /// 같은 모델이 둘일 때 작은 쪽의 이름.
+    cohere_light { ko: "Cohere Transcribe 2 경량", en: "Cohere Transcribe 2 Light", ja: "Cohere Transcribe 2 軽量", zh: "Cohere Transcribe 2 轻量" }
     /// 한국어만 받아쓰는 TinyASR의 이름.
     tiny_korean { ko: "TinyASR 한국어", en: "TinyASR Korean", ja: "TinyASR 韓国語", zh: "TinyASR 韩语" }
     /// TinyASR을 고를 때 알아야 할 것.

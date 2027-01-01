@@ -109,7 +109,7 @@ impl Body for Again {
             let place = (0.0, stack.y, width);
             let item = choice(
                 id,
-                &model.title(),
+                model.label(),
                 &facts.join(", "),
                 chosen == Some(model),
                 i + 1 < models.len(),

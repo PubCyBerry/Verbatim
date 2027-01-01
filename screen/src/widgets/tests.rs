@@ -464,38 +464,25 @@ fn gestures_are_changed_one_at_a_time() {
 }
 
 #[test]
-fn auto_format_leads_to_the_language_model_it_needs() {
-    const FORMAT: &str = "자동 정리";
-    const MORE: &str = "언어 모델로 자동 정리";
+fn settings_tell_which_language_model_is_used_or_how_to_get_one() {
     let tidier = verbatim_core::catalog::DEFAULT_WRITER;
     let mut state = full();
-    let rows = |state: &State| {
+    let value = |state: &State| {
         let rig = Rig::new(PageName::Settings, state.clone(), SHAPE, 1.0);
-        let more = rig.screen.nodes().iter().find(|placed| placed.node.name.starts_with(MORE));
-        // 받기 전에 어디에 쓰이는지 알 수 있다.
-        assert!(more.is_none_or(|placed| placed.node.name.contains("음성 키보드")));
-        (rig.named(FORMAT).node.on, more.and_then(|placed| placed.node.value.clone()))
+        rig.named("언어 모델").node.value.clone().unwrap()
     };
-    // 모델이 없어도 규칙으로는 정리하므로 켜고 끌 수 있다.
-    assert_eq!(rows(&state), (Some(true), Some("다운로드".to_owned())));
-    state.model_mut(tidier).file.transfer = Some(Transfer { done_bytes: 42, total_bytes: 100, ..Transfer::default() });
-    assert_eq!(rows(&state), (Some(true), Some("42%".to_owned())));
-    state.model_mut(tidier).file.transfer = None;
-    // 화면이 낮아도 언어 모델의 묶음과 받을 모델의 줄이 보인다.
-    let mut rig = Rig::new(PageName::Settings, state.clone(), SHAPE, 1.0);
-    let row = rig.named(MORE).clone();
-    assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
-    assert_eq!(rig.screen.page_name(), PageName::Models);
-    rig.settle();
-    for name in ["언어 모델", &tidier.title()] {
-        let shown = rig.named(name).rect;
-        assert!(shown.y > SHAPE.insets[0] && shown.y + shown.h < SHAPE.height - 100.0, "{name} {shown:?}");
-    }
-
-    // 껐으면 받으라고 하지 않는다.
+    assert_eq!(value(&state), "다운로드");
+    // 자동 정리를 꺼도 음성으로 수정할 때 쓰므로 그대로 보인다.
     state.settings.clean = false;
-    assert_eq!(rows(&state), (Some(false), None));
-    state.settings.clean = true;
+    assert_eq!(value(&state), "다운로드");
+    state.model_mut(tidier).file.transfer = Some(Transfer { done_bytes: 42, total_bytes: 100, ..Transfer::default() });
+    assert_eq!(value(&state), "42%");
+    state.model_mut(tidier).file.transfer = None;
     state.model_mut(tidier).file.installed = true;
-    assert_eq!(rows(&state), (Some(true), None));
+    assert_eq!(value(&state), tidier.label());
+
+    let mut rig = Rig::new(PageName::Settings, state, SHAPE, 1.0);
+    let row = rig.named("언어 모델").clone();
+    assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
+    assert_eq!(rig.screen.page_name(), PageName::Writers);
 }

@@ -373,7 +373,7 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
 static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     id: "2b-q4_k_m",
     name: "Cohere Transcribe 2",
-    label: None,
+    label: Some(say::home::cohere_light),
     params: 2_147_302_279,
     quant: "Q4_K_M",
     repo: "handy-computer/cohere-transcribe-2.0-gguf",

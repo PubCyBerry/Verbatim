@@ -3,16 +3,9 @@
 //! 기기의 사진 목록에는 카메라로 찍은 사진과 받은 그림도 함께 있다. 파일의 이름은 받은 그림도 같을 수 있으므로 폴더만 본다. 그림은
 //! 고른 것을 버튼에 작게 보여 줄 때만 연다.
 
-use crate::say::common;
-
 /// 이보다 오래된 화면은 넣지 않는다. 키보드의 프로세스가 끝나 있던 동안 찍은 것도 키보드를 열면 넣지만, 찍은 것을 잊을 만큼 지나면
 /// 클립보드를 바꾸지 않는다.
 pub const RECENT_SECONDS: u64 = 300;
-
-/// 스크린샷을 넣는 설정의 설명. `sees`는 사진을 볼 수 있는지 여부다.
-pub fn describe(sees: bool) -> &'static str {
-    if sees { common::screenshots_ready() } else { common::screenshots_blocked() }
-}
 
 /// 기기의 사진 목록에 있는 그림 하나.
 #[derive(Clone, Debug, PartialEq, Eq)]

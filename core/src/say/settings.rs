@@ -4,19 +4,20 @@ use super::words;
 
 words! {
     // 설정. 다른 화면에도 나오는 이름은 용어표에 있다.
-    /// 화면에 관한 것을 모은 묶음.
-    display { ko: "화면", en: "Display", ja: "画面", zh: "显示" }
+    general { ko: "일반", en: "General", ja: "一般", zh: "通用" }
+    about { ko: "앱 정보", en: "About", ja: "アプリ情報", zh: "关于" }
+    version { ko: "버전", en: "Version", ja: "バージョン", zh: "版本" }
+    licenses { ko: "오픈소스 라이선스", en: "Open-source licenses", ja: "オープンソースライセンス", zh: "开源许可" }
+    clean_note {
+        ko: "'음', '어' 같은 말과 반복을 빼고 문장 부호를 정리합니다",
+        en: "Removes filler words and repeats, and fixes punctuation",
+        ja: "不要な言葉や繰り返しを省き、句読点を整えます",
+        zh: "去除语气词和重复内容，并整理标点",
+    }
     /// 지금 고른 음성 모델 하나. 페이지의 이름은 [`models`](super::terms::models)다.
     model { ko: "음성 모델", en: "Speech model", ja: "音声モデル", zh: "语音模型" }
-    drop_stop_note {
-        ko: "음성 키보드에서 문장 끝의 마침표와 느낌표를 생략합니다",
-        en: "Leaves out the final period or exclamation point in the voice keyboard",
-        ja: "音声キーボードで話した文章の最後に句点と感嘆符を入れません",
-        zh: "用语音键盘说的文字末尾不加句号和感叹号",
-    }
     keyboard { ko: "키보드", en: "Keyboard", ja: "キーボード", zh: "键盘" }
     keyboard_setup { ko: "기본 키보드", en: "Default keyboard", ja: "既定のキーボードの設定", zh: "默认键盘设置" }
-    keyboard_on { ko: "사용 중", en: "In use", ja: "オン", zh: "已开启" }
     keyboard_off { ko: "사용 안 함", en: "Not in use", ja: "オフ", zh: "已关闭" }
     delete_all { ko: "모든 기록 삭제", en: "Delete all transcripts", ja: "すべて削除", zh: "全部删除" }
 
@@ -33,44 +34,14 @@ words! {
 
     // 자판 및 입력 옵션
     number_row { ko: "숫자 키", en: "Number row", ja: "数字の行", zh: "数字行" }
-    number_row_note {
-        ko: "쿼티 맨 위에 숫자 키를 표시합니다. 천지인에서는 키를 길게 눌러 입력합니다",
-        en: "Shows number keys above QWERTY. On Cheonjiin, touch and hold a key for its number",
-        ja: "QWERTYの一番上に数字を置きます。天地人では文字を長押しして入力します",
-        zh: "在 QWERTY 最上方显示数字。天地人可长按按键输入数字",
-    }
     emoji_button { ko: "이모지 버튼", en: "Emoji button", ja: "絵文字ボタン", zh: "表情符号按钮" }
-    emoji_button_note {
-        ko: "키보드 상단에 표시합니다",
-        en: "Shown at the top of the keyboard",
-        ja: "キーボードの上の行に置きます",
-        zh: "显示在键盘上方的一行",
-    }
     split { ko: "분할 키보드", en: "Split keyboard", ja: "キーボードを分割", zh: "拆分键盘" }
     split_never { ko: "사용 안 함", en: "Off", ja: "しない", zh: "不拆分" }
     split_tall { ko: "세로 모드", en: "Portrait", ja: "縦向き", zh: "竖屏" }
     split_wide { ko: "가로 모드", en: "Landscape", ja: "横向き", zh: "横屏" }
     split_both { ko: "항상", en: "Always", ja: "両方", zh: "两者" }
-    split_note {
-        ko: "키보드를 양쪽으로 나눕니다",
-        en: "Splits the keyboard in two",
-        ja: "キーボードを2つに分けて画面の両端に置きます",
-        zh: "将键盘分成两半，放在屏幕两侧",
-    }
     capitals { ko: "자동 대문자 전환", en: "Auto-capitalization", ja: "自動で大文字にする", zh: "自动大写" }
-    capitals_note {
-        ko: "영어 문장의 첫 글자를 대문자로 입력합니다",
-        en: "Capitalizes the first letter of English sentences",
-        ja: "英語の文の最初の文字を大文字にします",
-        zh: "将英语句子的首字母大写",
-    }
-    double_space { ko: "스페이스 키를 두 번 눌러 마침표 입력", en: "Double-space period", ja: "スペース2回でピリオド", zh: "双击空格输入句号" }
-    double_space_note {
-        ko: "스페이스 키를 두 번 누르면 마침표가 입력됩니다",
-        en: "Tap the space bar twice to type a period",
-        ja: "スペースキーを2回押すとピリオドを入力します",
-        zh: "按两次空格键即可输入句号",
-    }
+    double_space { ko: "스페이스 두 번 눌러 마침표", en: "Double-space period", ja: "スペース2回でピリオド", zh: "双击空格输入句号" }
     save_screenshots {
         ko: "스크린샷을 클립보드에 저장",
         en: "Save screenshots to clipboard",
@@ -90,12 +61,6 @@ words! {
     }
     hold_delay { ko: "길게 누르기 반응 시간", en: "Touch and hold delay", ja: "長押しの反応時間", zh: "长按响应时间" }
     keys { ko: "키", en: "Keys", ja: "キーボードのキー", zh: "键盘按键" }
-    hold_floor {
-        ko: "스페이스 키와 언어 키는 0.3초보다 짧게 설정되지 않습니다",
-        en: "The space bar and language key always need at least 0.3\u{a0}s",
-        ja: "スペースキーと韓/英キーは0.3秒より短くなりません",
-        zh: "空格键和韩/英键不会短于0.3秒",
-    }
     /// 위쪽 줄의 빈 곳을 두 번 누르면 버튼이 그쪽으로 간다.
     move_buttons {
         ko: "두 번 눌러 버튼 이동",
@@ -111,12 +76,6 @@ words! {
         zh: "韩/英键和滑动空格键",
     }
     switch_swipe { ko: "스페이스 키 살짝 밀기", en: "Space bar swipe", ja: "スペースキーのスワイプ", zh: "滑动空格键" }
-    switch_swipe_note {
-        ko: "언어 키를 길게 눌러 다른 키보드로 전환할 수 없습니다",
-        en: "You can't hold the language key to switch to another keyboard",
-        ja: "韓/英キーを長押しして別のキーボードを選ぶことはできません",
-        zh: "将无法长按韩/英键选择其他键盘",
-    }
     slow { ko: "느림", en: "Slow", ja: "遅い", zh: "慢" }
     normal { ko: "보통", en: "Normal", ja: "標準", zh: "正常" }
     fast { ko: "빠름", en: "Fast", ja: "速い", zh: "快" }

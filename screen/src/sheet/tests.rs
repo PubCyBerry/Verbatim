@@ -1,6 +1,6 @@
 use verbatim_core::{
     alike,
-    catalog::{self, LANGUAGES, Model},
+    catalog::{self, LANGUAGES},
     check::DeviceCheck,
     dictionary::Entry,
     ending::{Question, stops_note},
@@ -416,19 +416,6 @@ fn a_question_taller_than_the_screen_keeps_its_buttons_and_scrolls_its_words() {
 }
 
 #[test]
-fn the_name_of_a_model_to_delete_takes_the_right_particle() {
-    let asked = |model: Model| Rig::new(Window::DeleteModel(model), state(), SHAPE, 1.0).names().concat();
-    let mut ends = std::collections::BTreeSet::new();
-    for model in catalog::ALL.into_iter().chain(catalog::WRITERS).chain([catalog::DIARIZER]) {
-        let particle = if model.quant == "INT4" { "를" } else { "을" };
-        let title = format!("{}{particle} 삭제할까요?", model.title());
-        assert!(asked(model).contains(&title), "{title}");
-        ends.insert(model.quant);
-    }
-    assert!(ends.contains("INT4") && ends.contains("Q4_K_M"), "{ends:?}");
-}
-
-#[test]
 fn an_npu_file_that_is_not_used_can_be_deleted() {
     let model = catalog::DEFAULT;
     let file = |state: &mut State| {
@@ -730,7 +717,7 @@ fn a_model_offers_what_can_be_done_with_its_file() {
     assert!(!rig.named("사용 중").clicks);
     rig.tap("삭제");
     rig.settle();
-    assert_eq!(rig.screen.title(), format!("{}을 삭제할까요?", model.title()));
+    assert_eq!(rig.screen.title(), format!("{} 모델을 삭제할까요?", model.label()));
 }
 
 #[test]
@@ -1424,7 +1411,7 @@ fn more_lists_what_can_be_done_to_the_record() {
         ["다시 정리", "정리 전으로 되돌리기", "기록 삭제"].map(named)
     };
     assert_eq!(lines(&rig), [true, false, true]);
-    assert!(rig.names().iter().any(|name| name.contains("현재 사전과 자동 정리를")));
+    assert!(rig.names().iter().any(|name| name == "다시 정리"), "{:?}", rig.names());
 
     let settings = Settings { clean: false, ..Settings::default() };
     rig.screen.apply(Event::State(Box::new(State { settings, ..state() })), rig.now);
@@ -1587,13 +1574,13 @@ fn the_model_that_transcribes_again_is_chosen_with_its_time() {
     };
     let mut rig = recorded(Window::Again(RECORD), state(), &models);
     let first = chosen(&rig);
-    assert!(first.len() == 1 && first[0].starts_with(&catalog::DEFAULT.title()), "{first:?}");
+    assert!(first.len() == 1 && first[0].starts_with(catalog::DEFAULT.label()), "{first:?}");
     assert!(first[0].contains(", 약 "), "{first:?}");
     // 재지 않은 모델에는 시간을 적지 않는다.
-    assert_eq!(rig.named(&untimed.title()).node.name, untimed.title());
-    rig.tap(&untimed.title());
+    assert_eq!(rig.named(untimed.label()).node.name, untimed.label());
+    rig.tap(untimed.label());
     rig.settle();
-    assert_eq!(chosen(&rig), [untimed.title()]);
+    assert_eq!(chosen(&rig), [untimed.label()]);
     rig.tap("다시 받아쓰기");
     assert_eq!(asked(&mut rig), [Command::TranscribeAgain { record: RECORD, model: untimed }]);
 
@@ -1604,7 +1591,7 @@ fn the_model_that_transcribes_again_is_chosen_with_its_time() {
     let written = Record { tape_ms: 3_600_000, model: Some(untimed), ..record() };
     rig.screen.apply(Event::Record(Box::new(written)), rig.now);
     rig.settle();
-    assert_eq!(marked(&rig), [format!("{}, 현재 기록에 사용한 모델", untimed.title())]);
+    assert_eq!(marked(&rig), [format!("{}, 현재 기록에 사용한 모델", untimed.label())]);
 }
 
 /// 시간은 Galaxy S25에서 쟀다.

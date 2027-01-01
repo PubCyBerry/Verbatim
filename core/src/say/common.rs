@@ -81,13 +81,7 @@ words! {
     keep_week { ko: "7일", en: "7 days", ja: "7日", zh: "7天" }
     keep_day { ko: "24시간", en: "24 hours", ja: "24時間", zh: "24小时" }
     keep_never { ko: "저장 안 함", en: "Don't save", ja: "残さない", zh: "不保留" }
-    // "녹음도 저장"의 설명. 기록을 남길 때와 남기지 않을 때다.
-    tape_kept {
-        ko: "앱에서 녹음한 음성을 이 기기에 저장합니다",
-        en: "Saves audio recorded in the app on this device",
-        ja: "アプリで録音した音声を保存します。ほかの人の声もこの端末に残ります",
-        zh: "保存在应用中录下的声音。其他人的声音也会留在本机",
-    }
+    /// 기록을 남기지 않을 때 "녹음도 저장"의 설명.
     tape_not_kept {
         ko: "기록을 저장하지 않으면 녹음도 저장되지 않습니다",
         en: "Recordings aren't saved unless you keep transcripts",
@@ -260,20 +254,6 @@ words! {
         en: "This shortcut already exists",
         ja: "すでに使われている言葉です",
         zh: "该词已被使用",
-    }
-
-    // 스크린샷
-    screenshots_ready {
-        ko: "캡처한 화면을 바로 붙여넣을 수 있습니다",
-        en: "Take a screenshot and paste it right away",
-        ja: "スクリーンショットを撮ってすぐに貼り付けられます",
-        zh: "截图后可以立即粘贴",
-    }
-    screenshots_blocked {
-        ko: "모든 사진 접근 권한이 필요합니다",
-        en: "Needs access to all photos",
-        ja: "すべての写真へのアクセスが必要です",
-        zh: "需要允许访问所有照片",
     }
 }
 

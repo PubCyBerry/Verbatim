@@ -3,7 +3,6 @@
 use verbatim_core::{
     ipc::Command,
     say::{self, terms},
-    screenshot,
     settings::Change,
 };
 
@@ -38,18 +37,13 @@ impl Page for Typing {
 
         let mut rows = vec![
             Row::new(HANGUL, terms::korean_layout()).value(settings.hangul.label()).opens(Act::Show(Window::Hangul)),
-            Row::new(NUMBER_ROW, say::settings::number_row())
-                .detail(say::settings::number_row_note())
-                .switch(settings.number_row),
-            Row::new(EMOJIS, say::settings::emoji_button())
-                .detail(say::settings::emoji_button_note())
-                .switch(settings.emojis),
+            Row::new(NUMBER_ROW, say::settings::number_row()).switch(settings.number_row),
+            Row::new(EMOJIS, say::settings::emoji_button()).switch(settings.emojis),
         ];
         // 앱을 좁은 창으로 띄워도 자판은 화면의 폭을 쓰므로, 켜 두었으면 끌 수 있게 늘 보인다.
         if room.large() || settings.splits() != [false; 2] {
             rows.push(
                 Row::new(SPLIT, say::settings::split())
-                    .detail(say::settings::split_note())
                     .value(split_label(settings.splits()))
                     .opens(Act::Show(Window::Split)),
             );
@@ -57,15 +51,9 @@ impl Page for Typing {
         stack.group(terms::key_layout(), rows, living, room);
 
         let mut rows = vec![
-            Row::new(CAPITALS, say::settings::capitals())
-                .detail(say::settings::capitals_note())
-                .switch(settings.capitals),
-            Row::new(DOUBLE_SPACE, say::settings::double_space())
-                .detail(say::settings::double_space_note())
-                .switch(settings.double_space),
-            Row::new(SCREENSHOTS, say::settings::save_screenshots())
-                .detail(screenshot::describe(state.sees_images))
-                .switch(settings.screenshots && state.sees_images),
+            Row::new(CAPITALS, say::settings::capitals()).switch(settings.capitals),
+            Row::new(DOUBLE_SPACE, say::settings::double_space()).switch(settings.double_space),
+            Row::new(SCREENSHOTS, say::settings::save_screenshots()).switch(settings.screenshots && state.sees_images),
         ];
         if state.learned {
             rows.push(Row::new(LEARNED, say::settings::delete_learned()).opens(Act::Show(Window::ForgetWords)));

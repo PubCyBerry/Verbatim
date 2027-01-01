@@ -207,12 +207,12 @@ words! {
 
     // 내가 쓰는 말
     /// 고친 낱말과 메신저의 말투를 함께 배운다.
-    learn_fixes { ko: "내 표현 학습", en: "Learn my wording", ja: "自分の言葉づかいを学習", zh: "学习我的用语" }
+    learn_fixes { ko: "자동 학습", en: "Auto-learn", ja: "自動学習", zh: "自动学习" }
     learn_fixes_note {
-        ko: "두 번 이상 수정한 단어와 메신저에서 자주 쓰는 말끝을 받아쓰기에 적용합니다",
-        en: "Applies words you've corrected twice and the way you end chat messages",
-        ja: "2回直した単語と、メッセージでよく使う語尾を、話した文章にも使います",
-        zh: "您更正过两次的词语和聊天中常用的句尾，也会用于听写的文字",
+        ko: "자주 쓰는 단어와 말투를 학습해 받아쓰기에 적용합니다",
+        en: "Learns the words and tone you often use and applies them to dictation",
+        ja: "よく使う単語や話し方を学習し、音声入力に反映します",
+        zh: "学习您常用的词语和语气，并应用于听写",
     }
     forget(word: &str) {
         ko: format!("{word} 삭제"),
@@ -220,12 +220,7 @@ words! {
         ja: format!("{word}を忘れる"),
         zh: format!("忘记 {word}"),
     }
-    lesson_forgotten {
-        ko: "학습한 표현에서 삭제했습니다",
-        en: "Deleted from learned phrases",
-        ja: "自分の言葉づかいから外しました",
-        zh: "已从我的用语中移除",
-    }
+    lesson_forgotten { ko: "단어를 삭제했습니다", en: "Word deleted", ja: "単語を削除しました", zh: "已删除该词" }
 }
 
 #[cfg(test)]
