@@ -28,10 +28,10 @@ words! {
 
     // 처음 쓰는 사람에게 다음에 누를 것을 짚어 줄 때
     guide_model {
-        ko: "받는 동안 음성 키보드를 켤 수 있습니다",
-        en: "You can turn on the voice keyboard meanwhile",
-        ja: "その間に音声キーボードをオンにできます",
-        zh: "下载时可以启用语音键盘",
+        ko: "받는 동안 다른 일을 해도 됩니다",
+        en: "You can do other things meanwhile",
+        ja: "その間にほかの操作もできます",
+        zh: "下载时可以做其他事",
     }
     guide_microphone {
         ko: "누르고 말해 보세요",
@@ -109,7 +109,7 @@ words! {
         ja: format!("メモリ {size}"),
         zh: format!("内存 {size}"),
     }
-    checking_npu { ko: "NPU 검증 중", en: "Checking NPU", ja: "NPUを検証中", zh: "正在验证 NPU" }
+    checking { ko: "검증 중", en: "Checking", ja: "検証中", zh: "正在验证" }
     opening { ko: "여는 중", en: "Loading", ja: "読み込み中", zh: "正在加载" }
     model_failed {
         ko: "모델을 열지 못했습니다",

@@ -10,7 +10,7 @@ use verbatim_core::{
     state::State,
 };
 
-use super::Body;
+use super::{Body, model::seconds};
 use crate::{
     data::Data,
     item::{Act, Id, Item, Order},
@@ -18,9 +18,6 @@ use crate::{
     stage::Time,
     widgets::{Button, CAPTION, Kind, LABEL, Stack, choice},
 };
-
-/// 모델의 전사 시간을 잰 Galaxy S25의 칩. [`State::npu`]에 이 글이 있다.
-const MEASURED_ON: &str = "SoC 69";
 
 /// 받아쓴 글을 어디에 둘지 적는 글.
 fn place(record: u64, data: &Data) -> &'static str {
@@ -71,10 +68,9 @@ fn usual(state: &State) -> Option<Model> {
 
 /// `length_ms`의 녹음을 받아쓰는 데 걸리는 시간의 어림. 시간을 잰 기기와 칩이 다르거나 재지 않은 모델이면 `None`.
 pub fn about(state: &State, model: Model, length_ms: u64) -> Option<String> {
-    state.npu.as_ref()?.split(", ").find(|part| *part == MEASURED_ON)?;
     // 앱은 지금 쓰는 모델이 아니면 CPU로 하나 더 연다.
     let device = state.ready().filter(|ready| ready.model == model).map_or(Device::Cpu, |ready| ready.device);
-    let each = f64::from(model.seconds_per_minute?.on(device));
+    let each = f64::from(seconds(state, model, device)?);
     let minutes = (length_ms as f64 / 60_000.0 * each / 60.0).ceil().max(1.0);
     Some(fmt::duration(minutes as u64 * 60_000))
 }

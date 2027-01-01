@@ -39,6 +39,15 @@ pub fn in_use(state: &State, model: Model) -> bool {
     chosen && state.model(model).file.installed
 }
 
+/// 음성 1분을 받아쓰는 시간을 잰 기기(Galaxy S25)의 칩.
+const MEASURED_ON: &str = "SoC 69";
+
+/// 음성 1분을 이 기기의 `device`에서 받아쓰는 시간(초). 시간을 잰 기기와 칩이 다르거나 재지 않은 모델이면 `None`.
+pub fn seconds(state: &State, model: Model, device: Device) -> Option<f32> {
+    state.npu.as_ref()?.split(", ").find(|part| *part == MEASURED_ON)?;
+    Some(model.seconds_per_minute?.on(device))
+}
+
 /// 고를 때 비교하는 값.
 pub fn specs(state: &State, model: Model) -> Vec<Fact> {
     let size = Fact::new(say::home::size(), state.storage_text(model));
@@ -49,14 +58,13 @@ pub fn specs(state: &State, model: Model) -> Vec<Fact> {
         return vec![Fact::new(say::home::told_apart(), say::home::up_to(DIARIZER_MAX_SPEAKERS)), size];
     }
     let device = device_of(state, model);
-    let seconds = model.seconds_per_minute.map(|seconds| say::common::decimal_seconds(seconds.on(device).into()));
-    let errors = (model.error_rate > 0.0).then(|| format!("{:.2}%", model.error_rate));
-    let or_unknown = |value: Option<String>| value.unwrap_or_else(|| say::home::not_measured().to_owned());
-    vec![
-        Fact::new(say::home::time_on(device.label()), or_unknown(seconds)),
-        Fact::new(say::home::error_rate(), or_unknown(errors)),
-        size,
-    ]
+    let time = seconds(state, model, device)
+        .map(|seconds| Fact::new(say::home::time_on(device.label()), say::common::decimal_seconds(seconds.into())));
+    let errors = match model.error_rate {
+        rate if rate > 0.0 => format!("{rate:.2}%"),
+        _ => say::home::not_measured().to_owned(),
+    };
+    time.into_iter().chain([Fact::new(say::home::error_rate(), errors), size]).collect()
 }
 
 /// 파일을 받는 버튼에 적는 글. 받다 만 파일이 있으면 남은 크기를 적는다.

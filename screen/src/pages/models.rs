@@ -3,6 +3,7 @@
 use verbatim_core::tokens::{HAIR, ICON_L, S2, S4, S5, TIGHT};
 use verbatim_core::{
     catalog::{self, ALIGNER, Model},
+    device::Device,
     ipc::Command,
     paint::{Face, Icon, Rect, Style},
     say::{self, terms},
@@ -14,7 +15,7 @@ use crate::{
     item::{Act, Id, Item, Look, Order, Press, Role},
     page::{Page, PageName, Plan, Room, Window},
     pages::compare,
-    sheet::model::{download_label, in_use, specs},
+    sheet::model::{download_label, in_use, seconds, specs},
     widgets::{CAPTION, Facts, Living, OUT, Row, Side, Stack, Words, ending, link, text},
 };
 
@@ -75,11 +76,13 @@ impl Page for Models {
             }
         }
         stack.space(16.0, room);
-        let note = say::home::measured_on();
         let color = room.colors.ink_3;
-        stack.words(Id::one("note"), note, CAPTION, color, room);
-        let npu = data.state.npu.as_deref().unwrap_or(say::settings::no_npu());
-        stack.words(Id::one("npu"), npu, CAPTION, color, room);
+        if seconds(&data.state, catalog::DEFAULT, Device::Cpu).is_some() {
+            stack.words(Id::one("note"), say::home::measured_on(), CAPTION, color, room);
+        }
+        if let Some(npu) = &data.state.npu {
+            stack.words(Id::one("npu"), npu, CAPTION, color, room);
+        }
         stack.words(Id::one("lexicon"), say::models::lexicon_credit(), CAPTION, color, room);
         // 눌리는 곳이 보이는 글보다 위아래로 넓으므로 그만큼 떼어 놓는다.
         stack.space(12.0, room);
