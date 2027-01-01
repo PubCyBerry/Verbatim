@@ -460,6 +460,14 @@ impl Sheet {
         self.pending.clear();
     }
 
+    /// 앱이 글이나 고른 곳을 바꾸게 했다. 커서 앞의 글도, 고른 글이 있는지도 알 수 없다. 앱이 알려 주지 않아도, 다음에 지울 때는 고른 글까지
+    /// 지우는 [`Action::Erase`]를 쓴다.
+    pub fn unknow(&mut self) {
+        self.lose();
+        self.before.clear();
+        self.typed = false;
+    }
+
     fn reach(&mut self, moved: i32) {
         let Some(at) = &mut self.at else { return };
         *at = (*at + moved).max(0);

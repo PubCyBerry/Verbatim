@@ -191,6 +191,12 @@ words! {
     shift_locked { ko: "shift, 고정됨", en: "Shift, locked", ja: "shift、固定", zh: "shift，已锁定" }
     to_next_letter { ko: "다음 글자로", en: "Next letter", ja: "次の文字へ", zh: "下一个字" }
     dot_com { ko: "닷컴", en: "Dot com", ja: "ドットコム", zh: "点 com" }
+    delete_next { ko: "오른쪽 글자 삭제", en: "Delete next character", ja: "右の文字を削除", zh: "删除右侧字符" }
+    control { ko: "컨트롤", en: "Control", ja: "コントロール", zh: "Control" }
+    select_all { ko: "모두 선택", en: "Select all", ja: "すべて選択", zh: "全选" }
+    copy { ko: "복사", en: "Copy", ja: "コピー", zh: "复制" }
+    cut { ko: "잘라내기", en: "Cut", ja: "切り取り", zh: "剪切" }
+    redo { ko: "다시 실행", en: "Redo", ja: "やり直す", zh: "重做" }
     cursor_left { ko: "커서를 왼쪽으로", en: "Move cursor left", ja: "カーソルを左へ", zh: "光标左移" }
     cursor_right { ko: "커서를 오른쪽으로", en: "Move cursor right", ja: "カーソルを右へ", zh: "光标右移" }
     space { ko: "스페이스", en: "Space", ja: "スペース", zh: "空格" }

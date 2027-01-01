@@ -220,11 +220,11 @@ fn a_split_board_is_read_row_by_row() {
     let keys: Vec<_> = entries.iter().filter(|entry| entry.types).collect();
     assert!(keys.is_sorted_by_key(|entry| (entry.rect.y, entry.rect.x)));
     let row: Vec<_> =
-        keys.iter().skip_while(|entry| entry.name != "shift").map(|entry| &*entry.name).take(12).collect();
-    assert_eq!(row, ["shift", "ㅋ", "ㅌ", "ㅊ", "ㅍ", "ㅠ", "ㅠ", "ㅜ", "ㅡ", "쉼표", "마침표", "shift"]);
+        keys.iter().skip_while(|entry| entry.name != "shift").map(|entry| &*entry.name).take(11).collect();
+    assert_eq!(row, ["shift", "ㅋ", "ㅌ", "ㅊ", "ㅍ", "ㅠ", "ㅜ", "ㅡ", "쉼표", "마침표", "shift"]);
     let ends = entries.iter().filter(|entry| entry.name == "받아쓰기 시작").map(|entry| entry.rect.center().0);
     let ends: Vec<_> = ends.collect();
-    assert!(ends[0] < 100.0 && ends[1] > 1218.0, "{ends:?}");
+    assert!(ends[0] < 160.0 && ends[1] > 1158.0, "{ends:?}");
 }
 
 #[test]

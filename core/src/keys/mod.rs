@@ -29,7 +29,7 @@ pub use editor::{Caps, Editor, Kind};
 pub use gesture::{Gestures, Pace, Switch};
 #[cfg(test)]
 pub(crate) use hangul::strokes;
-pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, Side, Split, shifted};
+pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, Shortcut, Side, Wide, shifted};
 pub use memory::{Memory, Shared};
 pub use sheet::{Carried, Standing};
 pub use words::Own;
@@ -194,7 +194,6 @@ enum Press {
     },
     /// 커서를 옮기는 키를 누르고 있다. `next`에 한 번 더 옮긴다.
     Move {
-        right: bool,
         next: u64,
     },
     Erase {
@@ -243,8 +242,8 @@ pub struct Keys {
     number_row: bool,
     /// 한글을 천지인으로 적는지 여부.
     cheonjiin: bool,
-    /// 판을 둘로 나누는 방법. 나누지 않으면 `None`이다.
-    split: Option<Split>,
+    /// 넓은 화면에 놓는 방법. 휴대폰이면 `None`이다.
+    wide: Option<Wide>,
     gestures: Gestures,
     /// 영문의 문장 첫 글자에서 shift를 저절로 켤지 여부.
     capitals: bool,
@@ -289,7 +288,7 @@ impl Keys {
             editor: Editor::default(),
             number_row: false,
             cheonjiin: false,
-            split: None,
+            wide: None,
             gestures: Gestures::default(),
             capitals: false,
             double_space: false,
@@ -331,10 +330,10 @@ impl Keys {
         }
     }
 
-    /// 판을 둘로 나눌지 정한다. 화면의 크기가 바뀔 때마다 부른다.
-    pub fn set_split(&mut self, split: Option<Split>) {
-        if self.split != split {
-            self.split = split;
+    /// 넓은 화면의 판을 놓는 방법을 정한다. 화면의 크기가 바뀔 때마다 부른다.
+    pub fn set_wide(&mut self, wide: Option<Wide>) {
+        if self.wide != wide {
+            self.wide = wide;
             self.set_layer(self.board.layer);
         }
     }
@@ -503,15 +502,20 @@ impl Keys {
                 Press::Held { back: None, used: false, slid: false }
             }
             Code::Layer(layer) => self.hold_layer(layer),
+            // 켜진 Ctrl을 다시 누르고 있는 동안에도 Ctrl이다. 떼면 꺼진다.
+            Code::Letters if self.board.layer == Layer::Control => {
+                Press::Held { back: Some(Layer::Letters(self.language)), used: true, slid: false }
+            }
             Code::Letters => self.hold_layer(Layer::Letters(self.language)),
             Code::Delete => {
+                self.end_control();
                 self.erase(false);
                 Press::Erase { count: 1, next: now + self.gestures.erase.repeat().after }
             }
-            Code::Left | Code::Right => {
-                let right = key.code == Code::Right;
-                self.step(right);
-                Press::Move { right, next: now + self.gestures.erase.repeat().after }
+            Code::Left | Code::Right | Code::DeleteNext => {
+                self.end_control();
+                self.step(key.code);
+                Press::Move { next: now + self.gestures.erase.repeat().after }
             }
             Code::Voice => {
                 self.end_word();
@@ -525,7 +529,8 @@ impl Keys {
             | Code::Space
             | Code::Enter
             | Code::Language
-            | Code::Domain => Press::Tap { hold: self.hold(&key, now) },
+            | Code::Domain
+            | Code::Shortcut(_) => Press::Tap { hold: self.hold(&key, now) },
         };
         let (width, height) = self.size;
         self.touches.push(Touch { finger, key, sample, x: x * width, y: y * height, since: now, state });
@@ -661,11 +666,14 @@ impl Keys {
                 self.fire(i, now)
             }
             Press::Held { back, used, slid } => {
+                let Touch { key, since, .. } = self.touches[i];
                 if slid {
-                    self.type_key(self.touches[i].key.code, None, now);
+                    self.type_key(key.code, None, now);
                 }
                 self.touches[i].state = Press::Done;
-                if used || slid {
+                // Ctrl은 톡 눌렀을 때만 다음 키까지 남는다. 누르고 있다가 그만둔 사람은 꺼진 것으로 안다.
+                let quit = key.code == Code::Layer(Layer::Control) && now.saturating_sub(since) >= SURE;
+                if used || slid || quit {
                     self.release(back);
                 }
             }
@@ -713,15 +721,17 @@ impl Keys {
         self.touches.iter().filter_map(due).min()
     }
 
-    /// 지우기를 누르고 있으면 다음에 지울 것과 그 시각. 더 지울 글이 없으면 `None`.
+    /// 지우는 키를 누르고 있으면 다음에 지울 것과 그 시각. 더 지울 글이 없으면 `None`. 커서의 뒤에 글이 있는지는 모른다.
     fn next_erase(&self) -> Option<(Erasing, u64)> {
         let next = |touch: &Touch| match touch.state {
+            Press::Move { next } if touch.key.code == Code::DeleteNext => Some((Erasing::Letter, next)),
+            Press::Erase { .. } if self.sheet.is_empty() => None,
             Press::Erase { count, next } => {
                 Some((if count >= LETTERS { Erasing::Word } else { Erasing::Letter }, next))
             }
             _ => None,
         };
-        self.touches.iter().find_map(next).filter(|_| !self.sheet.is_empty())
+        self.touches.iter().find_map(next)
     }
 
     /// `now`에 [`Self::tick`]을 부르면 지울 것. 아직 지울 차례가 아니면 `None`.
@@ -756,9 +766,9 @@ impl Keys {
                     // 늦게 불렸어도 밀린 만큼 한꺼번에 지우지 않는다.
                     Press::Erase { count: count + 1, next: now + if words { repeat.word } else { faster } }
                 }
-                Press::Move { right, next } if next <= now => {
-                    self.step(right);
-                    Press::Move { right, next: now + MOVE }
+                Press::Move { next } if next <= now => {
+                    self.step(touch.key.code);
+                    Press::Move { next: now + MOVE }
                 }
                 state => state,
             };
@@ -766,10 +776,14 @@ impl Keys {
         &self.sheet.out
     }
 
-    /// 커서를 글자 하나만큼 옮긴다.
-    fn step(&mut self, right: bool) {
+    /// 커서를 글자 하나만큼 옮기거나, 커서 뒤의 글자를 지운다.
+    fn step(&mut self, code: Code) {
         self.start_steering();
-        self.sheet.out.push(Action::Cursor(if right { 1 } else { -1 }));
+        self.sheet.out.push(match code {
+            Code::DeleteNext => Action::EraseNext,
+            Code::Left => Action::Cursor(-1),
+            _ => Action::Cursor(1),
+        });
         self.sheet.lose();
         (self.fresh, self.piece) = (false, Piece::Foreign);
     }
@@ -861,12 +875,20 @@ impl Keys {
         self.sheet.leave_aside();
         self.sheet.out.clear();
         self.flush();
-        self.end_word();
-        (self.just, self.sample, self.piece) = (Just::default(), None, Piece::Foreign);
-        self.sheet.out.push(Action::Paste);
-        self.sheet.lose();
+        self.order(Action::Paste);
         self.settle();
         &self.sheet.out
+    }
+
+    /// 입력란의 글이나 고른 곳을 앱이 바꾸게 한다.
+    fn order(&mut self, action: Action) {
+        self.end_word();
+        (self.just, self.sample, self.piece) = (Just::default(), None, Piece::Foreign);
+        self.sheet.out.push(action);
+        // 복사는 글도 고른 곳도 바꾸지 않아 앱이 알리지 않는다.
+        if action != Action::Shortcut(Shortcut::Copy) {
+            self.sheet.unknow();
+        }
     }
 
     /// 이 키보드로 낱말을 적는 중인지 여부.
@@ -1009,17 +1031,20 @@ impl Keys {
         }
         let numbers = self.number_row || self.editor.kind == Kind::Password;
         let kind = self.editor.kind;
-        self.board = if self.cheonjiin && layer == Layer::Letters(Language::Hangul) {
-            self.split.map_or_else(|| Board::cheonjiin(kind), |split| Board::split_cheonjiin(kind, split))
+        // 나누지 않은 천지인과 거기에서 연 판은 좁으므로 휴대폰의 판을 쓴다.
+        let narrow = self.cheonjiin && self.language == Language::Hangul;
+        let wide = self.wide.filter(|wide| wide.split || !narrow);
+        self.board = if narrow && matches!(layer, Layer::Letters(_)) {
+            wide.map_or_else(|| Board::cheonjiin(kind), |wide| Board::split_cheonjiin(kind, wide))
         } else {
-            let board = match self.split {
-                Some(split) => Board::split(layer, kind, numbers, split),
+            let board = match wide {
+                Some(wide) => Board::wide(layer, kind, numbers, wide),
                 None => Board::new(layer, kind, numbers),
             };
             let symbols = matches!(layer, Layer::Symbols | Layer::More);
             if symbols && self.language == Language::Latin { board.with_dollar() } else { board }
         };
-        self.board.narrow = self.cheonjiin && self.language == Language::Hangul;
+        self.board.narrow = narrow;
         if !self.gestures.switch.has_key() {
             self.board = self.board.clone().without_language();
         }
@@ -1093,7 +1118,18 @@ impl Keys {
             }
         }
         let just = std::mem::take(&mut self.just);
+        let control = self.board.layer == Layer::Control;
+        self.end_control();
         match (code, chosen) {
+            (Code::Shortcut(shortcut), _) => {
+                self.order(match shortcut {
+                    Shortcut::Paste => Action::Paste,
+                    Shortcut::Undo if self.shifts() => Action::Shortcut(Shortcut::Redo),
+                    _ => Action::Shortcut(shortcut),
+                });
+                self.spend_shift();
+            }
+            (Code::Char(_), _) if control => {}
             (Code::Char(_) | Code::Stroke(_), Some(text)) => {
                 let mut chars = text.chars();
                 match (chars.next(), chars.next()) {
@@ -1155,6 +1191,22 @@ impl Keys {
             _ => {}
         }
         self.settle();
+    }
+
+    /// 키 하나를 눌렀다. Ctrl은 누르고 있는 동안이나 다음 키 하나까지만 켜져 있다.
+    fn end_control(&mut self) {
+        if self.board.layer != Layer::Control {
+            return;
+        }
+        let mut held = false;
+        for touch in &mut self.touches {
+            if let Press::Held { back: Some(_), used, .. } = &mut touch.state {
+                (*used, held) = (true, true);
+            }
+        }
+        if !held {
+            self.set_layer(Layer::Letters(self.language));
+        }
     }
 
     fn letter(&mut self, c: char, just: Just) {

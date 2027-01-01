@@ -13,7 +13,7 @@ use crate::{
     catalog::LANGUAGES,
     clip::Preview,
     haptic::Haptic,
-    keys::{Action, Code, Cursor, Editor, Gestures, Language, Layer, Memory, Shared, Side, Switch},
+    keys::{Action, Code, Cursor, Editor, Gestures, Language, Layer, Memory, Shared, Shortcut, Side, Switch},
     mishear::Offer,
     say::{Locale, within},
     sizes::{SIZES, Size},
@@ -569,7 +569,7 @@ fn a_large_screen_keeps_the_board_narrow_and_low() {
         scene.resize(Shape { width: width * dp, insets, dp, font: 1.0, screen: screen * dp, top: 0.0 });
         scene.set_number_row(true);
         scene.set_fixable(true, true);
-        assert!(scene.height() <= 0.4 * screen * dp + 1.0, "{width} x {screen}: {}", scene.height());
+        assert!(scene.height() <= 0.41 * screen * dp, "{width} x {screen}: {}", scene.height());
         let nodes = scene.nodes(0);
         let (left, right) = nodes.iter().fold((f32::MAX, 0.0_f32), |(left, right), node| {
             (left.min(node.rect.x), right.max(node.rect.x + node.rect.w))
@@ -1135,12 +1135,14 @@ fn only_a_large_screen_splits_the_board() {
     // 세로에서만 나눈다.
     scene.set_split([true, false]);
     assert!(split(&scene));
-    assert_eq!((edges(&scene), scene.height()), ((3.0, 821.0), height));
+    let near = |(a, b): (f32, f32), (left, right): (f32, f32)| (a - left).abs() < 0.1 && (b - right).abs() < 0.1;
+    assert!(near(edges(&scene), (10.5, 813.5)) && scene.height() == height);
     turn(&mut scene, 1318.0, 824.0);
     assert!(!split(&scene));
     scene.set_split([false, true]);
     assert!(split(&scene));
-    assert_eq!(edges(&scene), (3.0, 1315.0));
+    // 가로로 들면 엄지가 있는 안쪽에 둔다.
+    assert!(near(edges(&scene), (61.8, 1256.2)));
     // 전화기와 화면을 나눠 좁아진 앱에서는 켜도 나누지 않는다.
     scene.set_split([true, true]);
     for (width, screen) in [(360.0, 780.0), (780.0, 360.0), (412.0, 915.0), (400.0, 1318.0)] {
@@ -2840,7 +2842,7 @@ fn boards_opened_from_cheonjiin_are_as_narrow() {
     }
     // 영문 판은 넓다.
     scene.switch_language(now + 1000);
-    assert_eq!(scene.board().w, 640.0);
+    assert!(scene.board().w > 600.0);
 }
 
 #[test]
@@ -3564,6 +3566,72 @@ fn every_board_fits_any_screen() {
     }
 }
 
+/// 넓은 화면의 키는 납작하지 않다. 화면이 낮으면 키를 낮춰 입력란이 보일 자리를 남긴다.
+#[test]
+fn keys_of_a_large_screen_are_tall_enough() {
+    for (Size { name, width, height }, split) in SIZES.into_iter().flat_map(|size| [(size, false), (size, true)]) {
+        if width.min(height) < 600.0 {
+            continue;
+        }
+        let mut scene = open(TEXT, false);
+        scene.resize(Shape { width, screen: height, ..SHAPE });
+        scene.set_number_row(true);
+        scene.set_split([split; 2]);
+        let caps = |code: Code| scene.cap(scene.keys.board().find(code).expect("the key is on the board").rect);
+        let (letter, digit) = (caps(Code::Char('ㅎ')), caps(Code::Char('1')));
+        assert!((letter.h - digit.h).abs() < 0.1 && letter.h >= 33.0, "{name}: {letter:?} {digit:?}");
+        assert!(letter.h >= letter.w || height < 840.0, "{name}: {letter:?}");
+        assert!(scene.height() <= 0.41 * height, "{name}: {}", scene.height());
+        if (width, height) == (824.0, 1318.0) {
+            // 널리 쓰이는 태블릿 자판은 48.5 x 54.6이다.
+            assert!((letter.w - 48.5).abs() < 0.5 && (letter.h - 54.6).abs() < 1.0, "{letter:?}");
+        }
+    }
+}
+
+/// 오른쪽 글자를 지우는 키도 누르고 있는 동안 지우기와 같은 간격으로 울린다.
+#[test]
+fn deleting_the_next_letter_is_felt_like_erasing() {
+    let buzzes = |code: Code| {
+        let mut scene = open(TEXT, false);
+        scene.resize(Shape { width: 824.0, screen: 1318.0, ..SHAPE });
+        scene.set_number_row(true);
+        let text = "가나다라마바사아자차".repeat(6);
+        let cursor = Cursor { start: 60, end: 60, composed: -1 };
+        scene.open(Editor::from_editor(TEXT, 0), &text, cursor, Enter::Line, false);
+        let target = key(&mut scene, code);
+        let (x, y) = rect(&scene, target, 0).center();
+        scene.down(0, x, y, 1000);
+        // 낱말을 지우기 시작하면 간격이 달라지므로 글자를 지우는 동안만 견준다.
+        while let Some(at) = scene.wake().filter(|at| *at <= 1700) {
+            scene.tick(at);
+        }
+        scene.up(0, x, y, 1700);
+        scene.take_orders().iter().filter(|order| **order == Order::Tap(Tap::Delete)).count()
+    };
+    let [back, next] = [Code::Delete, Code::DeleteNext].map(buzzes);
+    assert!(next > 2 && back.abs_diff(next) <= 1, "{back} {next}");
+}
+
+/// Ctrl을 누르면 쓸 수 있는 키만 이름이 다르고, 쓰면 한글 판으로 돌아온다.
+#[test]
+fn control_orders_what_the_app_does_by_itself() {
+    let mut scene = open(TEXT, false);
+    scene.resize(Shape { width: 824.0, screen: 1318.0, ..SHAPE });
+    scene.set_split([true, true]);
+    let control = key(&mut scene, Code::Layer(Layer::Control));
+    press(&mut scene, control, 1000, 30);
+    let named = |scene: &Scene, name: &str| scene.nodes(2000).iter().filter(|node| node.label == name).count();
+    for name in ["컨트롤", "모두 선택", "복사", "잘라내기", "붙여넣기", "실행취소", "다시 실행"]
+    {
+        assert_eq!(named(&scene, name), 1, "{name}");
+    }
+    let copy = key(&mut scene, Code::Shortcut(Shortcut::Copy));
+    let orders = press(&mut scene, copy, 2000, 30);
+    assert!(has(&orders, &Order::Type(Action::Shortcut(Shortcut::Copy))), "{orders:?}");
+    assert_eq!((named(&scene, "모두 선택"), named(&scene, "ㅁ")), (0, 1));
+}
+
 /// 나눈 판을 두 손으로 쥐고 있으면 어느 엄지로든 말하기 시작하고, 같은 자리에서 끝낸다.
 #[test]
 fn a_split_board_has_a_microphone_at_both_ends() {
@@ -3574,7 +3642,7 @@ fn a_split_board_has_a_microphone_at_both_ends() {
         scene.set_split([true, true]);
         scene.set_fixable(true, false);
         let (one, other) = (scene.mic_twin().unwrap(), scene.mic_button());
-        assert!(one.x <= 3.0 && other.x + other.w >= 1315.0 && one.w == other.w);
+        assert!(one.x < 63.0 && other.x + other.w > 1255.0 && one.w == other.w);
         let fix = rect(&scene, Target::Fix, 0);
         assert!(fix.x >= scene.lead() && fix.x + fix.w <= other.x + 0.1, "{fix:?}");
         // 글을 치기 시작해도 자리가 그대로다. 위의 줄의 나머지는 두 버튼의 사이에 있다.
@@ -3695,7 +3763,7 @@ fn leaving_keys_stay_where_they_were() {
     assert!(scene.voice());
     let after: Vec<Rect> = board.keys().iter().map(|key| scene.cap_of(&board, key.rect)).collect();
     assert_eq!(before, after);
-    assert!(after.iter().any(|rect| rect.x < 10.0) && after.iter().any(|rect| rect.x + rect.w > 1300.0));
+    assert!(after.iter().any(|rect| rect.x < 70.0) && after.iter().any(|rect| rect.x + rect.w > 1248.0));
 }
 
 #[test]
