@@ -104,10 +104,10 @@ words! {
         zh: "屏幕已变化，指令已放弃",
     }
     needs_writer {
-        ko: "이런 지시는 앱에서 모델을 받으면 됩니다",
+        ko: "이런 지시는 앱에서 언어 모델을 받으면 됩니다",
         en: "Download a language model in the app for edits like this",
-        ja: "このような指示には、アプリでモデルをダウンロードしてください",
-        zh: "在应用中下载模型后即可使用这类指令",
+        ja: "このような指示には、アプリで言語モデルをダウンロードしてください",
+        zh: "在应用中下载语言模型后即可使用这类指令",
     }
     too_long(most: usize) {
         ko: format!("{most}자까지 고칠 수 있습니다"),

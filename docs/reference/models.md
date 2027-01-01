@@ -35,7 +35,7 @@ description: 음성 모델과 언어 모델의 목록, 용량, 오류율, 메모
 
 ### 언어 모델
 
-말로 시킨 대로 글을 고치고 받아쓴 글을 자동 포맷으로 다듬는 데 쓸 언어 모델을 모델 목록의 "언어 모델"에서 받고 고릅니다. 고른 모델은 [음성 키보드](../guides/voice-keyboard.md)의 고치기 버튼이 규칙으로 처리하지 못한 지시와 자동 포맷에 씁니다. 자동 포맷에서 네 모델을 견준 결과는 [받아쓴 글을 정리하는 데 사용자가 고른 언어 모델을 씀](../decisions/0022-tidy-with-any-chosen-language-model.md#근거가-된-측정값)에 있습니다. 키보드 없이 실행할 때는 [자동 시험](../development/autotest.md)의 `--es rewrite`를 씁니다. 언어 모델에 맡기는 일과 답을 받아들이는 조건은 [받아쓴 글을 저절로 다듬는 일을 규칙과 언어 모델에 함께 맡김](../decisions/0013-tidy-dictation-with-language-model.md)에, 네 모델을 견준 결과는 [말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함](../decisions/0012-choose-language-model-from-list.md)에 있습니다.
+말로 시킨 대로 글을 고치고 받아쓴 글을 자동 포맷으로 정리하는 데 쓸 언어 모델을 모델 목록의 "언어 모델"에서 받고 고릅니다. 고른 모델은 [음성 키보드](../guides/voice-keyboard.md)의 고치기 버튼이 규칙으로 처리하지 못한 지시와 자동 포맷에 씁니다. 자동 포맷에서 네 모델을 견준 결과는 [받아쓴 글을 정리하는 데 사용자가 고른 언어 모델을 씀](../decisions/0022-tidy-with-any-chosen-language-model.md#근거가-된-측정값)에 있습니다. 키보드 없이 실행할 때는 [자동 시험](../development/autotest.md)의 `--es rewrite`를 씁니다. 언어 모델에 맡기는 일과 답을 받아들이는 조건은 [받아쓴 글을 저절로 정리하는 일을 규칙과 언어 모델에 함께 맡김](../decisions/0013-tidy-dictation-with-language-model.md)에, 네 모델을 견준 결과는 [말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함](../decisions/0012-choose-language-model-from-list.md)에 있습니다.
 
 | 모델 | 모델 크기 | 양자화 수준 | 받는 용량 | 쓰는 저장 공간 | 답하기 전에 생각하기 | 모델 카드 |
 |---|---|---|---|---|---|---|

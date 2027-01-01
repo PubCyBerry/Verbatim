@@ -15,7 +15,7 @@ words! {
     /// [`welcome_top`]의 다음 줄.
     welcome_bottom { ko: "글로 받아씁니다", en: "right on this device", ja: "文字にします", zh: "转成文字" }
     welcome_note(model: &str) {
-        ko: format!("먼저 받아쓰기 모델 {model}를 받습니다. 말한 내용은 기기 밖으로 나가지 않습니다."),
+        ko: format!("먼저 음성 모델 {model}를 받습니다. 말한 내용은 기기 밖으로 나가지 않습니다."),
         en: format!("First, download the {model} speech model. What you say never leaves this device."),
         ja: format!("まず音声モデル{model}をダウンロードします。話した内容が端末の外に出ることはありません。"),
         zh: format!("首先下载语音模型 {model}。说话内容不会离开本机。"),
@@ -185,7 +185,7 @@ words! {
         zh: "仅在定稿时使用此模型",
     }
     settle_note {
-        ko: "말하는 동안에는 지금 모델로 보여 주고, 말이 끊기면 이 모델로 다시 받아써 바꿉니다",
+        ko: "말하는 동안에는 지금 모델로 보여 주고, 말이 끊기면 이 모델로 한 번 더 받아써 바꿉니다",
         en: "The current model shows text as you speak. When you pause, this one rewrites it",
         ja: "話している間は今のモデルで表示し、話が途切れるとこのモデルで書き直します",
         zh: "说话时用当前模型显示，停顿后用此模型重新转写并替换",

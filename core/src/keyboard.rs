@@ -3912,7 +3912,7 @@ mod tests {
             Face::Blocked { reason, fix } => (reason, fix),
             face => panic!("{face:?}"),
         };
-        assert_eq!(reason(&state, true), ("받아쓰기 모델이 필요합니다", true));
+        assert_eq!(reason(&state, true), ("음성 모델이 필요합니다", true));
         assert_eq!(reason(&state, false), ("마이크 권한이 필요합니다", true));
         state.engine = Engine::Loading { model: crate::catalog::DEFAULT, checking: false };
         assert_eq!(Face::of(&state, true), Face::Ready);

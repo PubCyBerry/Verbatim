@@ -27,7 +27,7 @@ words! {
 
     // 말이 끝나면 다시 받아쓰는 모델
     second_ready {
-        ko: "쉬지 않고 이어 말한 문장은 다시 받아쓰지 않을 수 있습니다",
+        ko: "쉬지 않고 이어 말한 문장은 바꾸지 않을 수 있습니다",
         en: "Sentences spoken without a pause may not be transcribed again",
         ja: "間を空けずに話した文は、もう一度文字起こしされないことがあります",
         zh: "连续说出的句子可能不会重新转写",
@@ -58,16 +58,16 @@ words! {
 
     // 언어 모델이 답하지 못한 까닭
     writer_missing {
-        ko: "글을 고치는 모델이 없습니다. 모델 화면에서 받아 주세요",
+        ko: "언어 모델이 없습니다. 모델 화면에서 받아 주세요",
         en: "Editing needs a language model. Download one in Models",
-        ja: "文章を直すモデルがありません。モデル画面でダウンロードしてください",
-        zh: "没有用于修改文字的模型。请在模型页面下载",
+        ja: "言語モデルがありません。モデル画面でダウンロードしてください",
+        zh: "没有语言模型。请在模型页面下载",
     }
     writer_damaged {
-        ko: "모델 파일이 깨져 지웠습니다. 모델 화면에서 다시 받아 주세요",
-        en: "The model file was damaged and deleted. Download it again in Models",
-        ja: "モデルファイルが破損していたため削除しました。モデル画面でもう一度ダウンロードしてください",
-        zh: "模型文件已损坏并被删除。请在模型页面重新下载",
+        ko: "언어 모델 파일이 깨져 지웠습니다. 모델 화면에서 다시 받아 주세요",
+        en: "The language model file was damaged and deleted. Download it again in Models",
+        ja: "言語モデルのファイルが破損していたため削除しました。モデル画面でもう一度ダウンロードしてください",
+        zh: "语言模型文件已损坏并被删除。请在模型页面重新下载",
     }
     writer_suspect {
         ko: "언어 모델 파일이 상한 것 같습니다. 지우고 다시 받아 주세요",
@@ -76,16 +76,16 @@ words! {
         zh: "语言模型文件可能已损坏。请删除后重新下载",
     }
     writer_newer {
-        ko: "모델 파일이 이 앱보다 새로운 앱에서 만든 것입니다. 앱을 업데이트해 주세요",
-        en: "This model file is from a newer version of the app. Update the app",
-        ja: "このモデルファイルは新しいバージョンのアプリで作られています。アプリを更新してください",
-        zh: "该模型文件由更新版本的应用创建。请更新应用",
+        ko: "언어 모델 파일이 이 앱보다 새로운 앱에서 만든 것입니다. 앱을 업데이트해 주세요",
+        en: "This language model file is from a newer version of the app. Update the app",
+        ja: "この言語モデルのファイルは新しいバージョンのアプリで作られています。アプリを更新してください",
+        zh: "该语言模型文件由更新版本的应用创建。请更新应用",
     }
     writer_outdated {
-        ko: "이 앱에서 쓸 수 없는 모델 파일입니다. 모델 화면에서 지우고 다시 받아 주세요",
-        en: "This model file doesn't work with the app. Delete it in Models and download it again",
-        ja: "このアプリでは使えないモデルファイルです。モデル画面で削除し、もう一度ダウンロードしてください",
-        zh: "此应用无法使用该模型文件。请在模型页面删除后重新下载",
+        ko: "언어 모델 파일이 이 앱과 맞지 않습니다. 지우고 다시 받아 주세요",
+        en: "This language model file doesn't work with the app. Delete it and download it again",
+        ja: "このアプリでは使えない言語モデルのファイルです。モデル画面で削除し、もう一度ダウンロードしてください",
+        zh: "此应用无法使用该语言模型文件。请在模型页面删除后重新下载",
     }
     writer_no_memory {
         ko: "메모리가 모자랍니다. 최근 앱에서 쓰지 않는 앱을 닫고 다시 해 주세요",

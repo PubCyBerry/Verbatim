@@ -487,7 +487,7 @@ words! {
     }
     the_dictionary { ko: "사전", en: "the dictionary", ja: "辞書", zh: "词典" }
     /// 고친 낱말에서 배운 것. 기능의 이름은 [`lessons`](super::terms::lessons)다.
-    the_lessons { ko: "배운 말", en: "your learned corrections", ja: "学習した修正", zh: "已学更正" }
+    the_lessons { ko: "자주 고친 말", en: "your common fixes", ja: "よく直す言葉", zh: "经常更正的词语" }
     the_phrases { ko: "자주 쓰는 글", en: "your saved phrases", ja: "定型文", zh: "常用语" }
     the_settings { ko: "설정", en: "your settings", ja: "設定", zh: "设置" }
     then_save {
@@ -566,10 +566,10 @@ words! {
         zh: "无法恢复记录",
     }
     not_forgotten {
-        ko: "배운 낱말을 지우지 못했습니다. 다시 지워 주세요",
-        en: "Couldn't delete the learned words. Delete them again",
-        ja: "学習した単語を削除できませんでした。もう一度削除してください",
-        zh: "无法删除已学词语。请重新删除",
+        ko: "제안하는 낱말을 지우지 못했습니다. 다시 지워 주세요",
+        en: "Couldn't delete the suggested words. Delete them again",
+        ja: "候補に出す単語を削除できませんでした。もう一度削除してください",
+        zh: "无法删除建议的词语。请重新删除",
     }
     ending_left {
         ko: "지운 뒷부분을 녹음에서 빼지 못했습니다",

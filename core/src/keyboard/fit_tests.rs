@@ -242,7 +242,7 @@ fn states() -> Vec<(String, Act)> {
             scene.set_tidied(true, 0);
         }),
         ("정리하는 중", |scene| scene.set_arranging(true, 0)),
-        ("다시 받아쓰는 중", |scene| scene.show_rehearing(0)),
+        ("언어를 바꾸는 중", |scene| scene.show_rehearing(0)),
         ("천지인", |scene| scene.set_cheonjiin(true, 0)),
     ];
     all.extend(plain.map(|(name, act)| (name.to_owned(), Box::new(act) as Act)));
