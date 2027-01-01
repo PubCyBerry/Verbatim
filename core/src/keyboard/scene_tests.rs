@@ -733,15 +733,16 @@ fn listening_ends_where_it_was_started() {
         let mut scene = open(TEXT, false);
         scene.set_cheonjiin(cheonjiin, 0);
         scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
-        let (board, mic) = (rect(&scene, Target::Board, 1000), scene.mic_button().center());
+        let mic = scene.mic_button().center();
         scene.set_face(Face::Listening { since: 1000, unheard: None }, 1000);
-        let mut ends = [Target::Done, Target::Discard, Target::Expand].map(|target| rect(&scene, target, 3000));
-        // 맨 끝까지 완료다. 버리기를 잘못 누르지 않는다.
-        let mut wanted = vec![(board.center(), true)];
+        let mut ends = [Target::Discard, Target::Done, Target::Expand].map(|target| rect(&scene, target, 3000));
+        let mut wanted = vec![(ends[1].center(), true), (ends[0].center(), false)];
         if !cheonjiin {
             wanted.push((mic, true));
         }
-        wanted.push((ends[1].center(), false));
+        // 버리기와 완료의 그림은 버튼 하나의 폭이고, 나머지는 줄의 끝까지 파형이다.
+        let (strip, mark, wave) = (scene.strip(), scene.done_mark(), scene.wave_of(scene.strip_side()));
+        assert!(mark.w == 44.0 && ends[0].w == 44.0 && (strip.w - wave.w - 88.0).abs() < 3.0, "{mark:?} {wave:?}");
         for ((x, y), done) in wanted {
             scene.down(0, x, y, 3000);
             scene.up(0, x, y, 3030);
