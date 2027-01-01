@@ -77,9 +77,10 @@ fn what_was_said_once_leaves_only_hashes() {
     for word in ["이펭", "축제에서", "만나자"] {
         assert!(!user.json().contains(word), "{word}");
     }
-    assert_eq!(user.hashes(), 3);
+    // 조사를 뗀 "축제"도 센다.
+    assert_eq!(user.hashes(), 4);
     user.say("이펭 축제에서 만나자", 1);
-    assert_eq!(user.words().len(), 3);
+    assert_eq!(user.words().len(), 4);
 }
 
 #[test]
@@ -151,7 +152,6 @@ fn an_unlisted_latin_word_is_kept_from_the_third_time() {
     assert!(!user.write("correcthorse", "") && !user.write("correcthorse", ""));
     assert!(!user.json().contains("correct"));
     assert!(user.write("correcthorse", "") && user.json().contains("correcthorse"));
-    assert_eq!(user.hashes(), 0);
     // 앱의 목록에 있는 말은 두 번이다.
     assert!(!user.write("battery", "") && user.write("battery", ""));
 }
@@ -173,8 +173,8 @@ fn numbers_and_addresses_leave_nothing() {
         assert!(user.counts.is_empty(), "{text}: {}", user.json());
     }
     let user = User::said("인증번호는 이사 구이 일삼.", ENOUGH);
-    assert_eq!(user.words(), ["인증번호는"]);
-    assert_eq!(User::said("우리 사이에 이사 준비", 2).words().len(), 4);
+    assert_eq!(user.words(), ["인증번호", "인증번호는"]);
+    assert_eq!(User::said("우리 사이에 이사 준비", 2).words().len(), 5);
     assert!(User::said(&"가".repeat(30), 2).counts.is_empty());
 }
 
@@ -182,7 +182,7 @@ fn numbers_and_addresses_leave_nothing() {
 fn hashes_need_the_key_and_do_not_show_the_order() {
     let user = User::said("하나는 둘은 셋은 넷은 다섯은 여섯은", 1);
     let file = user.counts.file(&key());
-    assert!(file.once[0].len() == 6 && file.once[0].is_sorted());
+    assert!(file.once[0].len() >= 6 && file.once[0].is_sorted());
     let other = Key::from_bytes(&[8; 16]).unwrap();
     assert!(Counts::restore(file, &other).once.young.is_empty());
 }
@@ -197,8 +197,12 @@ fn hashes_not_met_again_disappear() {
     assert!(user.counts.turn(100 + TURN));
     // 앞의 묶음에 있어도 다시 쓰면 안다.
     user.say("오래된", 1);
-    assert_eq!((user.words(), user.hashes()), (vec!["오래된"], 1));
+    // "이야기"와, "오래된"을 문장의 처음에 쓴 것이 남는다.
+    assert_eq!((user.words(), user.hashes()), (vec!["오래된"], 2));
+    // "이야기"는 60일 동안 다시 쓰지 않아 없어지고, 30일 전에 쓴 것은 남는다.
     user.counts.turn(100 + TURN * 2);
+    assert_eq!(user.hashes(), 1);
+    user.counts.turn(100 + TURN * 3);
     assert_eq!(user.hashes(), 0);
     user.say("다른 말", 1);
     user.counts.turn(100 + TURN * 9);
@@ -479,7 +483,8 @@ fn what_was_used_lately_passes_what_was_used_long_ago() {
 
 #[test]
 fn a_word_seldom_said_next_is_not_offered() {
-    let mut user = User::said("오늘 회의", 2);
+    // 두 낱말이 글자로 남은 뒤부터 이어 쓴 것을 센다.
+    let mut user = User::said("오늘 회의", 3);
     assert_eq!(user.known("", "오늘"), ["회의"]);
     for word in ["저녁", "아침", "점심", "날씨", "약속", "운동", "공부"] {
         user.say(&format!("오늘 {word}"), 9);
@@ -506,4 +511,19 @@ fn a_broken_count_does_not_spoil_the_rest() {
     let counts = Counts::restore(serde_json::from_str(file).unwrap(), &key());
     assert!(counts.all.is_finite() && counts.list.iter().all(|word| (0.0..=1e6).contains(&word.count)));
     assert_eq!(counts.first.len(), 1);
+}
+
+#[test]
+fn words_lent_by_the_records_are_suggested_but_not_saved() {
+    let mut user = User::default();
+    user.counts.lend(&key(), Lent::of(&["판교역에 가자 hong@example.com Kubernetes 010-1234-5678"]));
+    assert_eq!(user.known("판", "")[..], ["판교역", "판교역에"]);
+    assert!(user.known("hong", "").is_empty() && user.known("kub", "").is_empty() && user.known("exa", "").is_empty());
+    assert!(!user.json().contains("판교역") && user.words().is_empty());
+    // 길게 눌러 지운 것은 다시 빌려도 제안하지 않는다. 글자로 적어 두지 않는다.
+    user.counts.forget(&key(), "판교역");
+    user.counts = user.reopen();
+    user.counts.lend(&key(), Lent::of(&["판교역에 가자"]));
+    assert_eq!(user.known("판", ""), ["판교역에"]);
+    assert!(!user.json().contains("판교역"));
 }

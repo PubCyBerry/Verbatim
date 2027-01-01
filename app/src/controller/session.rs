@@ -23,7 +23,7 @@ use verbatim_core::{
     choose,
     dictionary::{self, Entry},
     fix,
-    habits::{Permit, own_words},
+    habits::{Lent, Permit, own_words},
     import::{Origin, Step},
     ipc::Event,
     record::{Keep, Record, Source},
@@ -43,7 +43,7 @@ use verbatim_engine::{
 use super::{Controller, engine::Engine, playing::Ask, spawn};
 use crate::{
     export,
-    records::{Reader, set_name},
+    records::{Reader, Records, set_name},
     sent,
 };
 
@@ -1122,8 +1122,20 @@ impl Controller {
         let records = self.records.lock().unwrap();
         if !records.is_reading() {
             self.view.set_list(Event::Records(records.summaries()));
+            self.lend_words(&records);
         }
         self.view.set_list(Event::Usage(records.usage.clone()));
+    }
+
+    /// 자판이 최근의 기록에 있는 낱말을 제안하게 한다. 기록을 지우면 제안에서도 없어진다.
+    ///
+    /// 기록은 이미 메모리에 있어 파일을 읽지 않는다. 낱말로 나누는 일은 다른 스레드에서 하고, 그사이에 기록이 또 바뀌었으면 버린다.
+    fn lend_words(&self, records: &Records) {
+        let habits = self.learned.memory.habits.clone();
+        let texts = records.recent_texts(habits.since());
+        let turn = habits.take_back();
+        let lend = move || habits.lend(turn, Lent::of(&texts));
+        if cfg!(test) { lend() } else { drop(spawn("verbatim-lend", lend)) }
     }
 
     pub(super) fn show_dictionary(&self) {
@@ -1943,6 +1955,7 @@ pub(super) mod tests {
     use verbatim_core::{
         import::Importing,
         ipc::Command,
+        keys::Own,
         lessons,
         moves::Reach,
         refine::{Edit, Kind, Rules, refine as refine_text},
@@ -3749,6 +3762,32 @@ pub(super) mod tests {
             assert_eq!(saved(controller).len(), kept);
             assert!(!learned(&dir).contains("지우는") && !controller.view.read(|s| s.learned));
         }
+    }
+
+    /// 자판에 두 글쇠를 적었을 때 제안하는 낱말.
+    fn suggested(controller: &Controller, typed: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        controller.learned.memory.habits.suggest(&Own::default(), typed, "", &mut out);
+        out.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn words_in_the_records_are_suggested_only_while_the_records_are_there() {
+        let (controller, dir) = controller();
+        let has = |word: &str| suggested(controller, "판").contains(&word.to_owned());
+        let record = dictate(controller, Source::App, 0, "판교역에 가자");
+        assert!(has("판교역") && !learned(&dir).contains("판교역"));
+        controller.act(Command::DeleteRecord(record));
+        assert!(!has("판교역"));
+        controller.act(Command::RestoreRecord);
+        assert!(has("판교역"));
+        // 배운 낱말을 지우면 남은 기록에서도 더 제안하지 않는다.
+        controller.act(Command::ForgetWords);
+        assert!(!has("판교역"));
+        dictate(controller, Source::Keyboard, 1, "판교역은 멀어");
+        assert!(has("판교역"));
+        controller.act(Command::ClearRecords);
+        assert!(!has("판교역"));
     }
 
     #[test]
