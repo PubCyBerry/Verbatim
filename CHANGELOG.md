@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.21.1](https://github.com/PubCyBerry/Verbatim/compare/v0.21.0...v0.21.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **keyboard:** Android 13 휴대폰에서 내비게이션 막대에 가려지던 자판의 맨 아랫줄 ([5bf0b64](https://github.com/PubCyBerry/Verbatim/commit/5bf0b64caa49f429e133357f86b7572d24233e14)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+* **keyboard:** 고리의 둘레에 나오는 알림과 알약이 입력란을 덮지 않는 자리 ([b23c928](https://github.com/PubCyBerry/Verbatim/commit/b23c928bddb947a12a7893398d08abedab00afcf)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+* **keyboard:** 다시 받아쓴 뒤 화면을 돌리고 실행취소하면 말한 글이 모두 지워지던 문제 수정 ([49391f8](https://github.com/PubCyBerry/Verbatim/commit/49391f801199114d0e035f4f1e6b4c0c734ab070)), refs [#1050](https://github.com/PubCyBerry/Verbatim/issues/1050)
+
 ## [0.21.0](https://github.com/PubCyBerry/Verbatim/compare/v0.20.0...v0.21.0) (2027-01-01)
 
 
