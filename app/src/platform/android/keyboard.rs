@@ -4104,7 +4104,9 @@ fn is_lost(env: &mut JNIEnv) -> bool {
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onUpdateCursorAnchorInfo")]
 extern "system" fn on_update_cursor_anchor_info(mut env: JNIEnv, _: JObject, info: JObject) {
     with_keyboard(&mut env, |keyboard, env| {
+        // 닫힌 뒤에도 온다. 그때 `follow`를 부르면 붙들어 둔 글자를 입력란을 확인하지 않고 쓸 수 있다.
         if keyboard.floats
+            && !keyboard.closed
             && let Some((top, bottom)) = read_editor(env, &info)?
         {
             let base = keyboard.view.top_on_screen(env)? + keyboard.scene.headroom();
