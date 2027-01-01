@@ -3537,6 +3537,19 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_fixed_ending_is_never_learned_as_a_word() {
+        let (controller, _dir) = controller();
+        for (from, to) in [("갈거야", "갈거양"), ("수고했어", "수고했오"), ("예쁘네요", "예쁘네용")]
+        {
+            for next in ["내일", "모레", "회의"] {
+                let said = format!("그럼 {from} {next} 봐");
+                controller.learn_fixes(&lessons::changes(&said, &said.replace(from, to)), None);
+            }
+            assert!(controller.learned.lessons(lessons::Lessons::is_empty), "{from}");
+        }
+    }
+
+    #[test]
     fn a_word_fixed_twice_by_hand_is_written_right_and_can_be_forgotten() {
         let (controller, dir) = controller();
         let file = || fs::read_to_string(dir.path().join("files/lessons.json")).unwrap_or_default();

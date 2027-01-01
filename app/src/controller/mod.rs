@@ -40,6 +40,7 @@ use verbatim_core::{
     keyboard::{Field, Setup},
     keys::Shared,
     lessons::{self, Lessons},
+    manner::is_ending,
     record::{Keep, Record, Source},
     say,
     settings::{Change, Settings},
@@ -792,7 +793,8 @@ impl Controller {
         let mut noted = 0;
         let saved = self.learned.change_lessons(|lessons| {
             let mut rejected = false;
-            for change in changes {
+            // 말끝의 표기만 바꾼 것을 낱말로 배우면 메일에도 그렇게 적는다.
+            for change in changes.iter().filter(|change| !is_ending(&change.wrong, &change.right)) {
                 // 사전의 단어나 배운 말로 적힌 것을 고쳤다. 앱이 그 단어로 바꿨던 것일 수 있다.
                 let listed = known.iter().map(|entry| &entry.word);
                 let learned = lessons.list().iter().map(|lesson| &lesson.right);
