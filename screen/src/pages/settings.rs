@@ -1,6 +1,7 @@
 //! 설정.
 
 use verbatim_core::{
+    appearance::Appearance,
     catalog,
     ipc::Command,
     keyboard::Setup,
@@ -46,7 +47,7 @@ impl Page for Settings {
         stack.title(terms::settings(), room);
 
         // 모르는 언어로 바뀌어도 되돌릴 곳을 찾을 수 있게 맨 앞에 둔다.
-        let locale = settings.locale.map_or_else(say::settings::follow_phone, Locale::name);
+        let locale = settings.locale.map_or_else(|| Appearance::System.label(), Locale::name);
         let appearance = Row::new(APPEARANCE, terms::appearance()).value(settings.appearance.label());
         let rows = vec![
             Row::new(LOCALE, terms::locale()).value(locale).opens(Act::Show(Window::Locale)),

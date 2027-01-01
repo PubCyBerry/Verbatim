@@ -56,7 +56,7 @@ pub fn language() -> Choices<Option<String>> {
 
 /// 화면 언어. 확인한 번역만 고를 수 있다.
 pub fn locale() -> Choices<Option<Locale>> {
-    let phone = (None, say::settings::follow_phone().to_owned());
+    let phone = (None, Appearance::System.label().to_owned());
     Choices {
         title: terms::locale(),
         options: [phone].into_iter().chain(OFFERED.iter().map(|&one| (Some(one), one.name().to_owned()))).collect(),
