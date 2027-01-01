@@ -6,6 +6,7 @@
 //! 커서의 자리를 부탁하는 것([`ask_caret`]) 말고는 메인 스레드에서만 다룬다.
 
 mod buzz;
+mod inline;
 mod pen;
 mod revive;
 mod view;
@@ -3199,6 +3200,8 @@ impl Keyboard {
         if self.scene.take_dirty() {
             self.view.invalidate(env)?;
         }
+        // 제안은 따로 있는 View라 위의 줄이 바뀔 때마다 자리를 맞춘다.
+        inline::place(env, &self.view.view, self.scene.offer_area(uptime()), self.scene.headroom())?;
         // 비밀번호 칸에서는 띄어쓰기를 눌렀다는 것도 남기지 않는다.
         if let Some(swiped) = self.scene.keys().take_swiped().filter(|_| !self.field.secret) {
             let Swiped { dx, dy, ms, switched, rolled } = swiped;
@@ -4661,6 +4664,7 @@ fn show_again() {
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onFinishInputView")]
 extern "system" fn on_finish_input_view(mut env: JNIEnv, service: JObject, finishing: jboolean) {
     close(&mut env, if finishing == 0 { Closing::View } else { Closing::Field });
+    inline::forget(&mut env);
     let arguments = [JValue::Bool(finishing)];
     run_parent(&mut env, &service, "onFinishInputView", "(Z)V", &arguments);
 }

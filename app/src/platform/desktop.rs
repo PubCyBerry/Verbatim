@@ -138,6 +138,12 @@ pub fn keyboard_setup() -> Setup {
 
 pub fn set_up_keyboard() {}
 
+pub fn open_autofill() {}
+
+pub fn autofill_name() -> Option<String> {
+    None
+}
+
 pub fn play_on_keyboard(_playback: Playback) {}
 
 pub fn fix_on_keyboard(_playback: &mut Option<Playback>, _order: &str, _answer: Option<&str>, _near: bool) -> bool {

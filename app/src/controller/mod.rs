@@ -511,8 +511,8 @@ impl Controller {
 
     /// 시스템에서 음성 키보드를 켜고 골랐는지 다시 읽는다.
     pub fn refresh_keyboard(&self) {
-        let setup = platform::keyboard_setup();
-        self.view.update(|s| s.keyboard = setup);
+        let (setup, autofill) = (platform::keyboard_setup(), platform::autofill_name());
+        self.view.update(|s| (s.keyboard, s.autofill) = (setup, autofill));
         self.refresh_images();
     }
 
@@ -660,6 +660,7 @@ impl Controller {
             Command::RecheckNpu(model) => self.recheck_npu(model),
             Command::UnblockNpu => self.unblock_npu(),
             Command::SetUpKeyboard => platform::set_up_keyboard(),
+            Command::OpenAutofill => platform::open_autofill(),
             Command::ExplainedImages => {
                 self.prefs.explain_images();
                 self.refresh_images();

@@ -201,6 +201,23 @@ words! {
         zh: format!("{level} 级"),
     }
 
+    // 인증번호와 비밀번호 제안
+    autofill_show { ko: "키보드에 보이기", en: "Show on the keyboard", ja: "キーボードに表示", zh: "在键盘上显示" }
+    autofill_service { ko: "자동 완성 서비스", en: "Autofill service", ja: "自動入力サービス", zh: "自动填充服务" }
+    autofill_none { ko: "없음", en: "None", ja: "なし", zh: "无" }
+    autofill_code {
+        ko: "Google을 고르면 문자로 온 인증번호가 키보드에 나올 수 있습니다.",
+        en: "With Google, codes sent by text message may appear on the keyboard.",
+        ja: "Googleを選ぶと、SMSで届いた確認コードがキーボードに表示されることがあります。",
+        zh: "选择 Google 后，短信中的验证码可能会显示在键盘上。",
+    }
+    autofill_passwords {
+        ko: "바꾸면 비밀번호도 그 서비스에서 가져옵니다.",
+        en: "Changing the service also changes where passwords come from.",
+        ja: "変更すると、パスワードもそのサービスから取得します。",
+        zh: "更改后，密码也会从该服务获取。",
+    }
+
     // 고르는 창
     keep_records { ko: "기록을 두는 기간", en: "Keep transcripts", ja: "記録を残す期間", zh: "记录保留时间" }
 }

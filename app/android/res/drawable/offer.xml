@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 자동 완성 서비스의 제안의 바탕. 색은 inline.rs가 테마에 맞춰 입힌다. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#ffffffff" />
+    <corners android:radius="18dp" />
+</shape>

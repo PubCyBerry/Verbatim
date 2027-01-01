@@ -498,6 +498,8 @@ pub struct Scene {
     /// 복사한 것을 붙여넣기 전에 보여 주는 글.
     preview: Option<Preview>,
     pub(super) clip: Clip,
+    /// 자동 완성 서비스의 제안이 있는지 여부.
+    pub(super) has_offers: bool,
     /// 복사한 그림이 클립보드에 들어간 시각(epoch ms). 그림이 아니면 `None`이다.
     image: Option<u64>,
     /// 찍은 화면을 아직 붙여넣지 않았고, 찍은 뒤에 글자를 치지 않았는지 여부. 그동안에는 낱말의 제안보다 먼저 보인다.
@@ -702,6 +704,7 @@ impl Scene {
             pastes: false,
             preview: None,
             clip: Clip::default(),
+            has_offers: false,
             image: None,
             fresh: false,
             pictured: false,
@@ -1063,6 +1066,7 @@ impl Scene {
                 None if self.listening() => self.wave_pill(),
                 // 고리의 바깥에 있는 붙여넣기도 눌린다.
                 None if self.paste_shown() => self.paste_button(),
+                None if self.offered() => self.clip_of_ring(),
                 None => ring,
             };
             [ring, wave, Rect::new(0.0, foot, self.shape.width, self.height() - foot)]
@@ -1677,7 +1681,7 @@ impl Scene {
             && self.suggested.is_empty()
             && self.fixing.is_none()
             && self.notice_shown().is_none()
-            && (self.voice() || self.previewed().is_none())
+            && (self.voice() || self.previewed().is_none() && !self.offered())
     }
 
     /// 마이크 버튼이 가운데에 있을 때 오른쪽 끝의 자리. 앱 버튼과 좌우가 맞게 버튼 하나만 둔다. 되돌리기, 고른 글 고치기, 붙여넣기의 차례로
@@ -1789,6 +1793,9 @@ impl Scene {
         if self.mic_centered() {
             return self.slot();
         }
+        if self.offered() {
+            return Rect { x: self.tail() - self.named(), w: self.named(), ..self.strip() };
+        }
         let paste = self.paste_button();
         Rect { x: paste.x + paste.w, w: self.named(), ..paste }
     }
@@ -1800,12 +1807,7 @@ impl Scene {
             return if self.previewed().is_some() { self.clip_of_ring() } else { self.moon() };
         }
         if self.previewed().is_some() {
-            let taken = match () {
-                () if self.undo_placed() => self.named(),
-                () if self.chosen && self.fixable => self.dp(SEAT),
-                () => 0.0,
-            };
-            return self.clip_in_row(self.tail() - taken);
+            return self.clip_in_row(self.tail() - self.reserved());
         }
         if self.mic_centered() {
             let slot = self.slot();
@@ -1837,6 +1839,43 @@ impl Scene {
         self.clip_afloat(self.fan().area(), self.moon(), self.leaning.get())
     }
 
+    /// 알약이나 제안의 오른쪽에 다른 버튼을 두려고 남기는 폭.
+    pub(super) fn reserved(&self) -> f32 {
+        match () {
+            () if self.undo_placed() => self.named(),
+            () if self.chosen && self.fixable => self.dp(SEAT),
+            () => 0.0,
+        }
+    }
+
+    /// 자리를 다 움직인 뒤의 모습으로 셈한다.
+    pub(super) fn settled<T>(&self, now: u64, run: impl FnOnce(&Self) -> T) -> T {
+        self.arrive(now);
+        let found = run(self);
+        self.sway(now);
+        found
+    }
+
+    /// 위의 줄이나 고리의 옆을 다른 것이 쓰지 않는지 여부.
+    pub(super) fn is_plain(&self) -> bool {
+        self.fixing.is_none()
+            && self.notice_shown().is_none()
+            && self.card_shown().is_none()
+            && !self.picking
+            && !self.emojis_open()
+    }
+
+    /// 입력란을 열고 아직 글을 치지 않았는지 여부.
+    pub(super) fn is_untouched(&self) -> bool {
+        !self.typing && self.suggested.is_empty()
+    }
+
+    /// 위의 줄에 보일 것이 바뀌었다.
+    pub(super) fn renew(&mut self) {
+        (self.dirty, self.renamed) = (true, true);
+        self.suggest();
+    }
+
     /// 가장 긴 언어의 이름이 들어가는 폭.
     fn speech_width(&self) -> f32 {
         self.dp(SPEECH_END) + self.sp(87.0)
@@ -1849,7 +1888,8 @@ impl Scene {
 
     /// 적는 중인 낱말이 있으면 제안이 나올 자리이므로 비워 둔다.
     pub(super) fn paste_shown(&self) -> bool {
-        self.copied
+        !self.offered()
+            && self.copied
             && self.pastes
             && self.clear.is_none()
             && self.undone.is_none()
@@ -1872,7 +1912,7 @@ impl Scene {
     /// 낱말의 제안을 보일지 여부. 찍은 화면을 붙여넣는 버튼이나 되돌리기 버튼이 있으면 그 자리를 내어 준다.
     pub(super) fn suggestions_shown(&self) -> bool {
         // 정리한 글을 확인하는 동안에는 다른 알림이 떠도 되돌리기 버튼의 자리를 비워 둔다.
-        !self.paste_shown() && !self.undo_placed() && !self.landing && self.undone.is_none()
+        !self.offered() && !self.paste_shown() && !self.undo_placed() && !self.landing && self.undone.is_none()
     }
 
     /// 눌러서 앱을 여는 알림의 자리.
@@ -2393,7 +2433,8 @@ impl Scene {
 
     /// 지금 보여 줄 미리 보기.
     pub(super) fn previewed(&self) -> Option<&Preview> {
-        let there = self.copied
+        let there = !self.offered()
+            && self.copied
             && self.pastes
             && self.clear.is_none()
             && self.undone.is_none()

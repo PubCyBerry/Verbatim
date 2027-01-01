@@ -72,6 +72,7 @@ const ENGLISH: &[&str] = &[
     "settings",
     "gestures",
     "typing",
+    "autofill",
     "tuning",
     "language",
     "second",
@@ -859,6 +860,7 @@ fn every_page_and_window_is_listed() {
         PageName::Gestures => 8,
         PageName::Compare => 9,
         PageName::Typing => 10,
+        PageName::Autofill => 11,
     };
     let window = |window: &Window| match window {
         Window::Segment { .. } => 0,
@@ -893,7 +895,7 @@ fn every_page_and_window_is_listed() {
         Window::Trim(_) => 29,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
-    assert_eq!(listed, (0..11).collect());
+    assert_eq!(listed, (0..12).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
     assert_eq!(listed, (0..30).collect());
     let case = |case: &Case| match case {

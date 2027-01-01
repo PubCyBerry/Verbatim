@@ -29,6 +29,7 @@ const COMMON: &[Done] = &[
 const SETTINGS: &[Done] = &[
     ("core/src/keys/gesture.rs", &[]),
     ("screen/src/dock.rs", &[]),
+    ("screen/src/pages/autofill.rs", &[]),
     ("screen/src/pages/compare.rs", &[]),
     ("screen/src/pages/gestures.rs", &[]),
     ("screen/src/pages/home.rs", &[]),
@@ -88,6 +89,7 @@ const KEYBOARD: &[Done] = &[
     ("app/src/sound.rs", &[]),
     ("app/src/platform/android.rs", &[]),
     ("app/src/platform/desktop.rs", &[]),
+    ("app/src/platform/android/autofill.rs", &[]),
     ("app/src/platform/android/picking.rs", &[]),
     ("app/src/platform/android/screenshots.rs", &[]),
     ("app/src/platform/android/service.rs", &[]),
