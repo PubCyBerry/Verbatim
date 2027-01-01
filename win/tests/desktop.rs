@@ -30,15 +30,16 @@ use windows::{
         System::{DataExchange::GetClipboardSequenceNumber, LibraryLoader::LoadLibraryW},
         UI::{
             Input::KeyboardAndMouse::{
-                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-                SendInput, SetFocus, VIRTUAL_KEY, VK_A, VK_LEFT, VK_MENU, VK_RMENU, VK_TAB, VK_V,
+                GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+                KEYEVENTF_KEYUP, SendInput, SetFocus, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_F9, VK_LEFT, VK_MENU, VK_RMENU,
+                VK_SHIFT, VK_TAB, VK_V,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD,
                 FindWindowW, GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowRect,
                 GetWindowThreadProcessId, IsWindowVisible, MSG, PostMessageW, SendMessageW, SetForegroundWindow,
                 TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH,
-                WM_SETTEXT, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
+                WM_KEYDOWN, WM_SETTEXT, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
             },
         },
     },
@@ -52,6 +53,9 @@ fn here() -> Aim {
 
 /// 창의 스레드를 멈추라는 메시지.
 const FREEZE: u32 = WM_APP;
+
+/// 시험용 입력란이 받은, 누른 글쇠의 번호.
+static DOWNS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 
 /// 한 번에 하나만 입력을 받을 수 있다.
 static ONE: Mutex<()> = Mutex::new(());
@@ -95,6 +99,9 @@ impl Page {
                     if message.message == FREEZE {
                         thread::sleep(Duration::from_millis(message.wParam.0 as u64));
                         continue;
+                    }
+                    if message.message == WM_KEYDOWN {
+                        DOWNS.lock().unwrap().push(message.wParam.0 as u16);
                     }
                     _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
@@ -268,8 +275,12 @@ struct Ear {
 
 impl Ear {
     fn new(way: Way) -> Self {
+        Self::with(Keys::RightAlt, way)
+    }
+
+    fn with(keys: Keys, way: Way) -> Self {
         let (tell, seen) = mpsc::channel();
-        let watch = Watch::start(Keys::RightAlt, way, move |one| _ = tell.send(one)).unwrap();
+        let watch = Watch::start(keys, way, move |one| _ = tell.send(one)).unwrap();
         Self { watch, seen, acts: Vec::new(), touched: false }
     }
 
@@ -327,6 +338,59 @@ fn the_shortcut_starts_and_the_app_goes_on() {
     assert_eq!(ear.listen().acts.last(), Some(&Act::Again));
     tap(VK_A);
     page.shows("a말한 글a다시a");
+}
+
+/// F9은 시스템에 등록하고, Caps Lock은 hook으로 받는다. 어느 쪽도 쓰던 앱에 누른 것이 가지 않는다.
+#[test]
+#[ignore = "types into the window in front"]
+fn a_key_that_works_alone_is_kept_from_the_app() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("EDIT");
+    // SAFETY: 키의 상태를 묻기만 한다. 켜짐은 이 스레드가 메시지를 받을 때 바뀌므로 창의 스레드가 아니어도 된다.
+    let capitals = || unsafe { GetKeyState(VK_CAPITAL.0.into()) } & 1;
+    let before = capitals();
+    for (keys, key) in [(Keys::Function(9), VK_F9), (Keys::CapsLock, VK_CAPITAL)] {
+        DOWNS.lock().unwrap().clear();
+        page.set("");
+        let mut ear = Ear::with(keys, Way::Press);
+        tap(key);
+        assert_eq!(ear.listen().acts, [Act::Start], "{keys:?}");
+        tap(key);
+        assert_eq!(ear.listen().acts, [Act::Start, Act::Finish], "{keys:?}");
+        assert!(!ear.touched);
+        // 누른 채 V를 누르면 마지막 글이다. V도 적히지 않는다.
+        user(key, true);
+        tap(VK_V);
+        user(key, false);
+        assert_eq!(ear.listen().acts[2..], [Act::Again], "{keys:?}");
+        assert!(DOWNS.lock().unwrap().is_empty(), "{keys:?}");
+        // 다른 키와 함께 누른 것은 쓰던 앱의 것이다.
+        user(VK_SHIFT, true);
+        tap(key);
+        user(VK_SHIFT, false);
+        assert_eq!(ear.listen().acts.len(), 3, "{keys:?}");
+        assert!(DOWNS.lock().unwrap().contains(&key.0), "{keys:?}");
+        if keys == Keys::CapsLock {
+            tap_caps_back(&mut ear);
+        }
+        tap(VK_A);
+        page.shows("a");
+        drop(ear);
+        let mut held = Ear::with(keys, Way::Hold);
+        user(key, true);
+        assert_eq!(held.listen().acts, [Act::Start], "{keys:?}");
+        user(key, false);
+        assert_eq!(held.listen().acts, [Act::Start, Act::Finish], "{keys:?}");
+    }
+    assert_eq!(capitals(), before, "the capital letters are on");
+}
+
+/// Shift+Caps Lock으로 바뀐 대문자를 되돌린다.
+fn tap_caps_back(ear: &mut Ear) {
+    user(VK_SHIFT, true);
+    tap(VK_CAPITAL);
+    user(VK_SHIFT, false);
+    ear.listen();
 }
 
 #[test]
