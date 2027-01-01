@@ -49,7 +49,7 @@ impl Writer {
         matches!(self, Self::Gemma4)
     }
 
-    /// 문장의 수를 지키지 않으면 한 번 더 물을지 여부. Gemma 4는 답이 빨라 기다릴 만하다. 다른 모델은 한 번에 수십 초가 걸린다.
+    /// 말투를 바꾸거나 지시를 그대로 적었으면 한 번 더 물을지 여부. Gemma 4는 답이 빨라 기다릴 만하다. 다른 모델은 한 번에 수십 초가 걸린다.
     pub(super) fn asks_again(self) -> bool {
         matches!(self, Self::Gemma4)
     }
