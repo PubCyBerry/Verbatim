@@ -27,6 +27,7 @@ use verbatim_core::{
 use verbatim_screen::{
     Act, Calendar, Field, Local, Next, Order, Placed, Screen, Shape, Time, Touch, TouchKind, Widths,
     fake::FakeCalendar,
+    most_text,
     sample::{App, Case, pages, windows},
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, convert::FromWasmAbi, prelude::wasm_bindgen};
@@ -188,6 +189,11 @@ impl Options {
         if self.english { Locale::English } else { Locale::Korean }
     }
 
+    /// 글자의 배율. 좁은 화면에서는 기기에서처럼 덜 키운다.
+    fn text(self) -> f32 {
+        self.text.min(most_text(self.size().0))
+    }
+
     /// 화면의 폭과 높이(dp).
     fn size(self) -> (f32, f32) {
         let (short, long) = self.device.size;
@@ -292,7 +298,7 @@ impl Preview {
 
     fn resize(&mut self) {
         let shape = self.options.shape(self.typing);
-        self.canvas.resize(shape.width, shape.height, self.options.text);
+        self.canvas.resize(shape.width, shape.height, self.options.text());
         let now = self.now();
         self.screen.resize(shape, now);
     }
@@ -544,7 +550,7 @@ fn edit(field: Option<Field>) {
     let style = input.style();
     let kind = face.style.value();
     let options = Options::read();
-    let (size, density) = (kind.size * options.text, options.device.density);
+    let (size, density) = (kind.size * options.text(), options.device.density);
     for (name, value) in [
         ("left", rect.x / density),
         ("top", rect.y / density),

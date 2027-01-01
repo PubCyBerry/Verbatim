@@ -63,19 +63,26 @@ impl Page for Guide {
             Step::Keyboard => Self::of_home(home::TURN_ON, data, room),
             Step::Writer => Self::of_home(home::TIDY, data, room),
         };
-        // 글자가 커서 버튼이 줄의 아래로 내려가면 줄의 자리보다 높다.
-        let Some(around) = lit.iter().map(|item| item.rect).reduce(Rect::around) else { return Plan::default() };
         let bar = dock::place(room);
+        let stop = Button::new(Id::one("stop"), say::home::guide_stop(), Act::Own("stop", 0)).small().kind(Kind::Plain);
+        let (stop_width, stop_height) = stop.size(room);
+        // 글자가 커서 버튼이 줄의 아래로 내려가면 줄의 자리보다 높다.
+        let whole = |lit: &[Item]| lit.iter().map(|item| item.rect).reduce(Rect::around);
+        // 낮은 화면에서 줄이 다 들어가지 않으면 그 안의 버튼만 짚는다.
+        let room_for_lit = bar.y - room.insets[0] - stop_height - room.dp(S2) * 4.0;
+        let only_button = !speaks && whole(&lit).is_some_and(|whole| whole.h > room_for_lit);
+        if only_button {
+            lit.retain(|item| item.act.is_some());
+        }
+        let Some(around) = whole(&lit) else { return Plan::default() };
         let target = if speaks { bar } else { around };
 
         // 줄과 막대는 면의 폭을 다 쓰고, 버튼의 둘레에는 면이 보이게 한다.
         let (pad, gap, colors) = (room.dp(S4), room.dp(S2), room.colors);
-        let around = if step == Step::Model { gap } else { 0.0 };
+        let around = if step == Step::Model || only_button { gap } else { 0.0 };
         let text = text(step);
         let most = target.w - pad * 2.0;
         let words = Words::new(&text, LABEL, most, room);
-        let stop = Button::new(Id::one("stop"), say::home::guide_stop(), Act::Own("stop", 0)).small().kind(Kind::Plain);
-        let (stop_width, stop_height) = stop.size(room);
         let floor = bar.y - gap;
         // 가로 화면에서 글자를 키우면 다 들어가지 않는다. 무엇을 누를지는 밝은 면으로 알 수 있으므로 설명을 뺀다.
         let free = if speaks { floor } else { floor - target.h } - room.insets[0];

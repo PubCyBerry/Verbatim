@@ -17,6 +17,7 @@ use verbatim_core::{
     paint::{Bounds, Color, Face, Han, Letter, Letters, Metrics, Rect, Run, Spot, Tint},
     tokens,
 };
+use verbatim_screen::most_text;
 
 const VOID: ReturnType = ReturnType::Primitive(Primitive::Void);
 const FLOAT: ReturnType = ReturnType::Primitive(Primitive::Float);
@@ -30,6 +31,8 @@ const UNUSED: u64 = 240;
 struct Setup {
     scale: f32,
     density: f32,
+    /// 좁은 화면에서 글자를 키울 수 있는 한도.
+    most: f32,
     /// 시스템의 "굵은 글꼴"이 더하는 굵기. TextView에만 저절로 적용된다.
     heavier: i32,
     languages: String,
@@ -158,6 +161,7 @@ impl Fonts {
         let setup = Setup {
             scale: env.get_field(&configuration, "fontScale", "F")?.f()?,
             density: env.get_field(&display, "density", "F")?.f()?,
+            most: most_text(env.get_field(&configuration, "screenWidthDp", "I")?.i()? as f32),
             // Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED
             heavier: if heavier == i32::MAX { 0 } else { heavier },
             languages: super::super::to_text(env, &languages)?,
@@ -209,6 +213,7 @@ impl Fonts {
         let arguments = [JValue::Int(SP), JValue::Float(kind.size), display.as_obj().into()];
         let form = "(IFLandroid/util/DisplayMetrics;)F";
         let em = env.call_static_method("android/util/TypedValue", "applyDimension", form, &arguments)?.f()?;
+        let em = em.min(kind.size * self.setup.density * self.setup.most);
         env.call_method(&paint, "setTextSize", "(F)V", &[JValue::Float(em)])?;
 
         let usual = env.get_static_field(TYPEFACE, "DEFAULT", "Landroid/graphics/Typeface;")?.l()?;

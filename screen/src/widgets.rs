@@ -139,7 +139,7 @@ pub fn shortened(text: &str, face: Face, width: f32, room: &mut Room) -> Line {
 }
 
 /// 가장 긴 낱말의 폭. 이보다 좁으면 낱말의 가운데에서 줄이 나뉜다.
-fn narrowest(text: &str, face: Face, room: &mut Room) -> f32 {
+pub(crate) fn narrowest(text: &str, face: Face, room: &mut Room) -> f32 {
     text.split_whitespace().map(|word| room.line(word, face).width).fold(0.0, f32::max)
 }
 
@@ -194,6 +194,13 @@ impl Button {
         let (height, spare) = if self.small { (36.0, 8.0) } else { (48.0, 16.0) };
         let (line, metrics) = (room.line(&self.text, self.face()), room.metrics(self.face()));
         ((line.width + room.dp(self.pad) * 2.0).ceil(), room.dp(height).max(metrics.line + room.dp(spare)))
+    }
+
+    /// 폭이 `most`인 자리에 놓을 때의 폭과 보이는 높이. 오른쪽 끝이 자리의 끝과 조금만 다르면 어긋나 보이므로 끝까지 넓힌다.
+    pub fn within(&self, most: f32, room: &mut Room) -> (f32, f32) {
+        let own = self.size(room).0;
+        let width = if own + room.dp(S2) > most { most } else { own };
+        (width, self.height(width, room))
     }
 
     /// 폭이 `width`일 때의 글. 글자를 키워 한 줄에 들어가지 않으면 줄을 나눈다.
@@ -524,10 +531,15 @@ impl Stack {
 
     /// 묶음의 제목.
     pub fn section(&mut self, number: u64, title: &str, room: &mut Room) {
-        let (at, color) = ((self.left, self.y), room.colors.ink_2);
-        let item = text(Id("section", number), title, at, CAPTION, color, room).node(Role::Heading, title);
-        self.y += item.rect.h;
-        self.items.push(item);
+        self.words(Id("section", number), title, CAPTION, room.colors.ink_2, room);
+        self.last_is_heading();
+    }
+
+    /// 방금 놓은 글을 화면 낭독기에 제목으로 알린다.
+    pub fn last_is_heading(&mut self) {
+        if let Some(node) = self.items.last_mut().and_then(|item| item.node.as_mut()) {
+            node.role = Role::Heading;
+        }
     }
 
     /// 제목과 위의 여백이 없는 묶음.

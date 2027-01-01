@@ -270,6 +270,11 @@ pub const MARGIN: f32 = S5;
 /// 화면의 짧은 변이 이보다 길면 큰 화면으로 본다(dp). Android가 태블릿을 나누는 기준과 같다.
 pub(crate) const LARGE: f32 = 600.0;
 
+/// 폭이 `width`(dp)인 화면에서 글자를 키울 수 있는 한도. 글자를 가장 크게 해도 맞는 360 dp보다 좁으면, 한 줄에 드는 글자가 그보다 줄지 않게 덜 키운다.
+pub fn most_text(width: f32) -> f32 {
+    (width / 180.0).clamp(1.0, 2.0)
+}
+
 /// 큰 화면에서 내용의 가장 넓은 폭. 받아쓴 글의 글자 크기에 대한 비율이고, 한 줄에 한글이 40자쯤 들어간다.
 const MEASURE: f32 = 31.0;
 
@@ -296,6 +301,12 @@ impl Room<'_> {
     /// 태블릿처럼 큰 화면인지 여부.
     pub fn large(&self) -> bool {
         self.width.min(self.height) >= self.dp(LARGE)
+    }
+
+    /// 폭이 `width`인 창을 가운데에 놓을 때의 왼쪽 끝. 왼쪽에 막대가 있으면 막대를 뺀 나머지의 가운데라, 뒤에 있는 내용과 가운데가 같다.
+    pub fn centered(&self, width: f32) -> f32 {
+        let from = if self.rail.is_empty() { 0.0 } else { self.rail.end };
+        ((from + self.width - width) / 2.0).round()
     }
 
     /// 페이지의 내용이 놓이는 왼쪽 끝과 폭. 태블릿처럼 큰 화면에서는 읽기 좋은 폭으로 줄여 가운데에 둔다.
