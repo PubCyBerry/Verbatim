@@ -1,7 +1,7 @@
 //! 복사한 것을 붙여넣기 전에 보여 주는 알약의 자리와 모양.
 //!
 //! 자판에서는 위의 줄에서 왼쪽의 버튼과 마이크 버튼의 사이를 모두 쓴다. 그동안 마이크 버튼은 글을 칠 때처럼 오른쪽 끝에 작게 있다. 음성
-//! 판에서는 고리의 위에 있고, 고리가 옆면에 붙으면 빈 쪽으로 간다. 왼손으로 치면 위의 줄의 좌우를 바꿔 마이크 버튼을 왼쪽에 둔다.
+//! 판에서는 고리의 위에 있고, 고리가 옆면에 붙으면 빈 쪽으로 간다.
 
 use std::cell::{Cell, RefCell};
 
@@ -10,7 +10,7 @@ use super::{
     fading::Part,
     moving::Moving,
     paint::{Align, Canvas, Color, Icon, Rect},
-    scene::{Row, SHADE, Scene, Target},
+    scene::{MIC, Row, SHADE, Scene, Target},
 };
 use crate::tokens::{ICON_S, S1, S2, S4, S5, S10};
 use crate::{
@@ -50,19 +50,12 @@ pub(super) struct Clip {
     shown: Cell<Moving>,
     /// 마이크 버튼이 가운데의 자리에서 줄의 끝으로 비킨 정도.
     aside: Cell<Moving>,
-    /// 위의 줄의 좌우를 바꾼 정도와, 지금 그리거나 누르는 자리를 셈할 때 쓰는 값.
-    flip: Cell<Moving>,
-    flipping: Cell<f32>,
-    /// 마이크 버튼이 비켜 가는 끝이 왼쪽인지 여부.
-    left: Cell<bool>,
-    /// 마이크 버튼이 끝에 있는 채로 반대쪽 끝으로 간 횟수. 줄을 가로지르지 않고 옅어졌다가 나타난다.
-    turns: Cell<u32>,
     /// 마지막으로 그린 알약. 사라지는 동안에도 그린다. 음성 판에서 그렸는지를 함께 적는다.
     last: RefCell<Option<(Preview, Rect, bool)>>,
     /// 보여 준 내용의 번호. 내용이 바뀌었는지 가리는 열쇠에 복사한 글 대신 쓴다.
     count: Cell<u32>,
-    /// 위의 줄에서 알약의 왼쪽과 폭. 옆에 버튼이 생기거나 없어지면 이어서 바뀐다.
-    room: Cell<Option<[Moving; 2]>>,
+    /// 위의 줄에서 버튼을 모은 쪽의 이름과, 알약의 왼쪽과 폭. 옆에 버튼이 생기거나 없어지면 이어서 바뀐다.
+    room: Cell<Option<(&'static str, [Moving; 2])>>,
 }
 
 impl Default for Clip {
@@ -73,10 +66,6 @@ impl Default for Clip {
             row: Cell::new(false),
             shown: Cell::new(none),
             aside: Cell::new(none),
-            flip: Cell::new(none),
-            flipping: Cell::new(0.0),
-            left: Cell::new(false),
-            turns: Cell::new(0),
             last: RefCell::new(None),
             count: Cell::new(0),
             room: Cell::new(None),
@@ -95,28 +84,18 @@ impl Clip {
     }
 
     pub fn moves(&self, now: u64) -> bool {
-        let room = self.room.get().into_iter().flatten().any(|value| value.moves(now));
-        room || [&self.shown, &self.aside, &self.flip].iter().any(|value| value.get().moves(now))
-    }
-
-    /// 자리를 다 움직인 뒤의 것으로 셈하게 한다.
-    pub fn arrive(&self) {
-        self.flipping.set(self.flip.get().target());
+        let room = self.room.get().into_iter().flat_map(|(_, room)| room).any(|value| value.moves(now));
+        room || [&self.shown, &self.aside].iter().any(|value| value.get().moves(now))
     }
 
     /// 위의 줄에 있는 알약의 오른쪽 끝.
     pub fn end(&self, now: u64) -> Option<f32> {
-        self.room.get().filter(|_| self.shown.get().target() > 0.0).map(|[x, w]| x.at(now) + w.at(now))
+        self.room.get().filter(|_| self.shown.get().target() > 0.0).map(|(_, [x, w])| x.at(now) + w.at(now))
     }
 
     /// 알약이 펼쳐진 정도.
     pub fn grown(&self, now: u64) -> f32 {
         self.shown.get().at(now).clamp(0.0, 1.0)
-    }
-
-    /// 마이크 버튼이 지금의 끝에 있는 동안의 이름.
-    pub fn turned(&self) -> String {
-        self.turns.get().to_string()
     }
 
     /// 마이크 버튼이 줄의 끝에서 떨어져 있는 정도.
@@ -128,17 +107,6 @@ impl Clip {
     pub fn vacated(&self, now: u64) -> f32 {
         let aside = self.aside.get();
         if aside.target() > 0.5 { 1.0 } else { part(1.0 - aside.at(now), 0.35, 0.9) }
-    }
-
-    /// 위의 줄의 좌우를 바꾸는지 여부.
-    pub fn flips(&self) -> bool {
-        self.flip.get().target() > 0.5
-    }
-
-    /// 왼쪽 끝의 버튼을 지금 오른쪽 끝에 그리거나 누르는지 여부와, 그 버튼이 보이는 정도.
-    pub fn first(&self) -> (bool, f32) {
-        let flipping = self.flipping.get().clamp(0.0, 1.0);
-        (flipping > 0.5, (1.0 - 2.0 * flipping).abs())
     }
 }
 
@@ -196,14 +164,6 @@ impl Scene {
         // 막대가 위의 줄에 있다가 마이크 버튼으로 돌아오는 것은 이어서 움직인다.
         let there = row || !self.voice() && self.docked();
         let shown = self.strip_row() == Row::Clip;
-        let flips = match () {
-            // 나눈 판에는 마이크 버튼이 양쪽에 있다.
-            () if !row || self.paired() => false,
-            () if shown || self.offered() => self.toward() == Some(Side::Left),
-            () if self.mic_centered() => false,
-            // 글을 치기 시작해도 버튼이 손가락 밑에서 자리를 바꾸지 않는다.
-            () => clip.flips(),
-        };
         // 음성 판이나 이모지 판에서 돌아오면 그 자리에 있던 것으로 본다.
         let still = self.is_still() || clip.unseen.get() || row && !clip.row.get();
         // 이모지 판의 위의 줄에는 마이크 버튼이 없다. 돌아가기를 기다리면 묶음의 줄이 나온 뒤에 옮겨 간다.
@@ -218,32 +178,25 @@ impl Scene {
             }
             cell.set(value);
         };
-        // 가는 길과 돌아오는 길에는 끝을 바꾸지 않는다. 그래야 줄을 가로지르지 않는다.
-        let (aside, stays) = (clip.aside.get(), row && !self.mic_centered());
-        let settled = still || aside.at(now) < 0.01 || stays && !aside.moves(now);
-        if settled && clip.left.replace(flips) != flips && aside.at(now) > 0.01 {
-            clip.turns.set(clip.turns.get().wrapping_add(1));
-        }
         go(&clip.shown, shown, if shown { MORPH } else { LEAVE });
-        go(&clip.aside, stays, MORPH);
-        go(&clip.flip, flips, MORPH);
-        clip.flipping.set(clip.flip.get().at(now));
+        go(&clip.aside, row && !self.mic_centered(), MORPH);
     }
 
-    /// [`Clip::vacated`]와 같다. 나눈 판의 마이크 버튼은 옮겨 가지 않는다.
+    /// [`Clip::vacated`]와 같다. 마이크 버튼이 옮겨 가지 않으면 늘 보인다.
     pub(super) fn vacated(&self, now: u64) -> f32 {
-        if self.paired() { 1.0 } else { self.clip.vacated(now) }
+        if self.mic_roams() { self.clip.vacated(now) } else { 1.0 }
     }
 
     /// 위의 줄에 그리는 마이크 버튼. 가운데의 자리와 줄의 끝 사이를 옮겨 간다.
     pub(super) fn mic_drawn(&self, now: u64) -> Rect {
-        if self.paired() {
-            return self.mic_button();
-        }
-        let (home, aside) = (self.mic_home(), self.clip.aside.get().at(now));
-        let (strip, w) = (self.strip(), self.mic_narrow());
-        let x = if self.clip.left.get() { strip.x } else { strip.x + strip.w - w };
-        Rect { x: mix(home.x, x, aside), w: mix(home.w, w, aside), ..strip }
+        if self.mic_roams() { self.mic_roaming(now) } else { self.mic_button() }
+    }
+
+    /// 손이 정해지지 않았을 때 마이크 버튼이 지금 있는 자리.
+    pub(super) fn mic_roaming(&self, now: u64) -> Rect {
+        let (home, aside) = (self.mic_home_of(None), self.clip.aside.get().at(now));
+        let (strip, w) = (self.strip(), self.dp(MIC));
+        Rect { x: mix(home.x, strip.x + strip.w - w, aside), w: mix(home.w, w, aside), ..strip }
     }
 
     /// 자판의 위의 줄에서 알약의 자리. `end`는 오른쪽 끝이다.
@@ -301,24 +254,21 @@ impl Scene {
         // 고리나 버튼이 있는 쪽에서 펼쳐진다. 고리의 위에 있으면 양옆으로 펼쳐진다.
         let from = match () {
             () if voice => (self.leans() + 1.0) / 2.0,
-            () => f32::from(self.clip.left.get()),
+            () => f32::from(self.strip_side() == Some(Side::Left)),
         };
         let w = mix(whole.h.min(whole.w), whole.w, grown);
         let mut rect = Rect { x: whole.x + (whole.w - w) * from, w, ..whole };
-        if !voice && self.mic_above() {
+        if !voice && self.mic_roams() {
             // 마이크 버튼이 비킨 만큼만 펼친다.
             let (mic, gap) = (self.mic_drawn(now), self.dp(S1));
-            let (start, end) = match self.clip.left.get() {
-                true => (rect.x.max(mic.x + mic.w - gap), rect.x + rect.w),
-                false => (rect.x, (rect.x + rect.w).min(mic.x + gap)),
-            };
-            if end - start < rect.h {
+            let end = (rect.x + rect.w).min(mic.x + gap);
+            if end - rect.x < rect.h {
                 return;
             }
-            rect = Rect { x: start, w: end - start, ..rect };
+            rect.w = end - rect.x;
         }
         let rect = rect.scaled(mix(1.0, PRESSED_WIDE, pressed)).shifted(self.refusal(Target::Paste, now).1, 0.0);
-        let place = if voice { "고리" } else { "위의 줄" };
+        let place = if voice { "고리" } else { self.strip_name() };
         self.show(canvas, (Part::Clip, place), None, now, &mut |canvas| {
             for (grow, alpha) in super::draw::SHADOW.into_iter().filter(|_| shade > 0.0) {
                 let shadow = rect.inset(-self.dp(grow));
@@ -360,13 +310,16 @@ impl Scene {
 
     /// 위의 줄에서 알약을 지금 그리는 자리.
     fn clip_moved(&self, to: Rect, now: u64) -> Rect {
-        let mut at = self.clip.room.get().unwrap_or([to.x, to.w].map(Moving::rest));
+        // 반대쪽으로 옮기면 줄을 가로지르지 않고 새 자리에 나타난다.
+        let name = self.strip_name();
+        let known = self.clip.room.get().filter(|(last, _)| *last == name);
+        let mut at = known.map_or([to.x, to.w].map(Moving::rest), |(_, at)| at);
         let narrows = to.w < at[1].at(now) - 1.0;
         for (value, to) in at.iter_mut().zip([to.x, to.w]) {
             // 줄어들 때는 그 자리에 나오는 버튼과 겹치지 않게 빨리 비켜 준다.
             if self.is_still() { value.jump(to) } else { value.go(to, if narrows { TOUCH } else { GLIDE }, now) }
         }
-        self.clip.room.set(Some(at));
+        self.clip.room.set(Some((name, at)));
         Rect { x: at[0].at(now), w: at[1].at(now), ..to }
     }
 }

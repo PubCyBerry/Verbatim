@@ -180,8 +180,8 @@ fn spent(since: i64, whole: Duration, now: u64) -> f32 {
 pub struct Fades {
     slots: Vec<Slot>,
     leaving: Vec<Leaving>,
-    /// 이모지 판을 열며 위의 줄을 치웠는지 여부.
-    cleared: bool,
+    /// 이모지 판을 열며 위의 줄을 치웠으면, 그때 버튼을 모은 쪽의 이름.
+    cleared: Option<&'static str>,
     /// 한 번이라도 다 그렸는지 여부. 처음 보이는 것은 키보드가 열리는 것이라 하나씩 나타나지 않는다.
     begun: bool,
     /// 움직임이 끝나는 때.
@@ -202,8 +202,8 @@ impl Fades {
     }
 
     /// 이모지 판을 열 때 위의 줄에 있던 것을 옅어지는 것 없이 없앤다.
-    pub fn clear_row(&mut self, open: bool) {
-        if open && !self.cleared {
+    pub fn clear_row(&mut self, open: Option<&'static str>) {
+        if open.is_some() && self.cleared != open {
             let row = |part| is_in_row(part) || matches!(part, Part::Mic | Part::Words | Part::Note);
             self.slots.retain(|slot| !row(slot.part));
             self.leaving.retain(|old| !row(old.part));

@@ -321,15 +321,6 @@ fn words_that_are_cut_or_covered_are_found() {
     assert_eq!(drawn(&covered), 3);
 }
 
-#[test]
-fn the_short_word_is_not_longer() {
-    for locale in [Locale::Korean, Locale::English, Locale::Japanese, Locale::Chinese] {
-        let wide = |text: &str| text.chars().map(advance).sum::<f32>();
-        let (short, whole) = within(locale, || (keyboard::arranging_short(), keyboard::arranging()));
-        assert!(wide(short) <= wide(whole), "{locale:?}: {short} / {whole}");
-    }
-}
-
 /// 자판의 위쪽 줄에 정리하는 동안 보이는 것. 자리가 모자라도 아무것도 보이지 않는 일은 없다.
 #[test]
 fn arranging_is_always_shown_above_the_letters() {
@@ -337,7 +328,7 @@ fn arranging_is_always_shown_above_the_letters() {
     let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for locale in [Locale::Korean, Locale::English] {
         within(locale, || {
-            let words = [keyboard::arranging(), keyboard::rehearing(), keyboard::arranging_short()];
+            let words = [keyboard::arranging(), keyboard::rehearing()];
             for (name, shape) in shapes {
                 for font in [1.0, 1.3] {
                     for grip in [Grip::Off, Grip::Left, Grip::Right] {
@@ -374,8 +365,8 @@ fn arranging_is_always_shown_above_the_letters() {
             }
         });
     }
-    // 세 가지가 모두 나와야 자리가 모자라는 때까지 본 것이다.
-    for wanted in ["정리하는 중", "정리 중", "그림 Tidy"] {
+    // 둘이 모두 나와야 자리가 모자라는 때까지 본 것이다.
+    for wanted in ["정리하는 중", "그림 Tidy"] {
         assert!(seen.contains_key(wanted), "{wanted}: {:?}", seen.keys());
     }
 }
