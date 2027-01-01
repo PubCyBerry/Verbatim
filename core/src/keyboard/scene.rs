@@ -68,17 +68,14 @@ const NOTICE: u64 = 4000;
 /// 그 자리에 있던 것이 다른 것으로 바뀐 뒤 누른 것을 받지 않는 시간(ms). 앞의 것을 누르려던 손가락이다.
 const SETTLE: u64 = 500;
 
-/// 글을 보내는 것처럼 되돌릴 수 없는 것과, 두 번 두드려 누르므로 손가락보다 늦게 오는 화면 낭독기에서의 [`SETTLE`].
+/// 글을 보내거나 지우거나 복사한 것을 넣는 것처럼 되돌리기 어려운 것과, 두 번 두드려 누르므로 손가락보다 늦게 오는 화면 낭독기에서의 [`SETTLE`].
+/// 복사한 것은 비밀번호일 수도 있다.
 const SETTLE_LONG: u64 = 1000;
 
 /// 손을 뗀 뒤 버튼을 다른 손 쪽으로 옮기기까지 기다리는 시간(ms). 거듭 누르거나 이어서 누르는 동안에는 옮기지 않는다.
 const REACH_AGAIN: u64 = 400;
 /// 손을 떼고 이만큼(ms) 안에 끝난 것은 휴대폰을 돌린 것이 아니라 누를 때 밀린 것이 되돌아온 것이다.
 const SETTLES: u64 = 300;
-
-/// 붙여넣기 버튼의 자리에 있던 것이 사라지거나 그것을 누른 뒤, 붙여넣기 버튼을 내놓지 않는 시간(ms). 거듭 누르는 손가락이 복사한
-/// 글을 넣으면 되돌릴 버튼이 없고, 복사한 것이 비밀번호일 수도 있다.
-const CLEAR: u64 = 1000;
 
 /// 할 수 없는 일을 시킨 버튼을 어둡게 두는 시간(ms)과, 그 처음에 좌우로 흔드는 시간.
 const REFUSE: u64 = 1000;
@@ -565,10 +562,6 @@ pub struct Scene {
     pub(super) pictured: bool,
     /// 보이고 있는 알림이 누를 수 있는 것인지 여부. 누르면 앱을 연다.
     asks: bool,
-    /// 붙여넣기 버튼을 다시 내놓을 시각.
-    clear: Option<u64>,
-    /// 자판에서 되돌리기를 누른 뒤 그 자리에 제안과 붙여넣기를 내놓지 않는 때의 끝. 거듭 누른 손가락이 그것을 누르지 않게 한다.
-    undone: Option<u64>,
     /// 붙여넣기 버튼이 보였는지 여부.
     offered: bool,
     /// 말로 시켜 고칠 수 있는 입력란인지 여부. 고칠 글이 없으면 버튼을 누를 때 알린다.
@@ -587,8 +580,6 @@ pub struct Scene {
     landing: bool,
     /// 말이 들어갈 때까지 보내기를 미루고 있는지 여부. 그동안 엔터가 눌린 모양으로 있다.
     sending: bool,
-    /// 다듬은 글을 되돌린 뒤 이때까지는 같은 자리에 지우기 버튼을 내놓지 않는다.
-    held_back: Option<u64>,
     /// 말한 글을 정리하고 있음을 보여 주기 시작할 시각과, 보이는 정도.
     arranging: Option<u64>,
     /// 정리하는 것이 아니라 바꾼 언어로 다시 받아쓰는 중인지 여부. 표시가 사라지는 동안에도 글이 바뀌지 않게 끝나도 그대로 둔다.
@@ -610,8 +601,6 @@ pub struct Scene {
     /// 판이 바뀐 정도와 바뀌기 전의 판.
     pub(super) turn: Moving,
     pub(super) was: Option<Board>,
-    /// 마지막으로 지우거나 되돌린 시각.
-    wiped: Option<u64>,
     /// 듣기를 시키고 이때까지 답을 기다린다.
     asked: Option<u64>,
     /// 자판에서 듣다가 음성 판을 열었는지 여부. 다 들으면 자판으로 돌아간다.
@@ -672,6 +661,8 @@ pub struct Scene {
     known: Vec<(Target, Rect)>,
     /// 그때 받아쓰기를 듣고 있었는지 여부.
     heard: bool,
+    /// 잠시 내놓지 않는 것과 다시 내놓을 시각. 그 자리에 있던 것을 거듭 누르는 손가락이 누르지 않게 한다.
+    held: Vec<(Target, u64)>,
     /// 지시를 다 말한 것으로 보고 듣기를 끝낼 시각.
     quiet: Option<u64>,
     /// 지우기를 누르고 있는 동안 다음에 울릴 시각.
@@ -767,8 +758,6 @@ impl Scene {
             fresh: false,
             pictured: false,
             asks: false,
-            clear: None,
-            undone: None,
             offered: false,
             fixable: false,
             chosen: false,
@@ -778,7 +767,6 @@ impl Scene {
             paused: false,
             landing: false,
             sending: false,
-            held_back: None,
             arranging: None,
             rehears: false,
             typing: false,
@@ -790,7 +778,6 @@ impl Scene {
             lands: None,
             turn: Moving::rest(1.0),
             was: None,
-            wiped: None,
             asked: None,
             visits: false,
             roomy: Moving::rest(0.0),
@@ -825,6 +812,7 @@ impl Scene {
             left: Vec::new(),
             known: Vec::new(),
             heard: false,
+            held: Vec::new(),
             quiet: None,
             ordered: false,
             rewriting: false,
@@ -1863,16 +1851,12 @@ impl Scene {
     /// 복사한 것을 지금 내놓을 수 있는지 여부. 적는 중인 낱말이 있으면 제안이 나올 자리이므로 비워 둔다. 음성 판에는 낱말의 제안이 나오지 않는다.
     fn can_paste(&self) -> bool {
         let free = self.suggested.is_empty() && (self.image.is_some() || !self.keys.in_word());
-        self.copied
-            && self.pastes
-            && self.clear.is_none()
-            && self.undone.is_none()
-            && (self.voice() || self.fresh || free)
+        self.copied && self.pastes && !self.holds(Target::Paste) && (self.voice() || self.fresh || free)
     }
 
     /// 바꿀 말을 지금 내놓을 수 있는지 여부. 방금 누른 버튼의 자리를 비워 두는 동안에는 기다린다.
     fn can_hint(&self) -> bool {
-        let held = self.clear.is_some() || self.undone.is_some() || self.arranging.is_some();
+        let held = self.holds(Target::Paste) || self.arranging.is_some();
         self.face == Face::Ready && !held && (self.voice() || self.suggested.is_empty() && !self.keys.in_word())
     }
 
@@ -1903,12 +1887,7 @@ impl Scene {
     /// 오른쪽 끝의 자리를 비워 둘지 여부. 방금 누른 버튼이 없어진 자리에 다른 버튼이 바로 나오면 거듭 누른 손가락이 그것을 누른다.
     fn slot_held(&self) -> bool {
         let arranging = self.arranging.is_some() || self.arranged.target() > 0.0;
-        arranging
-            || self.clear.is_some()
-            || self.undone.is_some()
-            || self.held_back.is_some()
-            || self.refuses(Target::Paste)
-            || self.refuses(Target::Undo)
+        arranging || !self.held.is_empty() || self.refuses(Target::Paste) || self.refuses(Target::Undo)
     }
 
     /// 자판의 마이크 버튼으로 받아쓸 수 없는지 여부. 비밀번호는 말로 적지 않는다.
@@ -2115,7 +2094,7 @@ impl Scene {
             && !self.paste_shown()
             && !self.undo_placed()
             && !self.landing
-            && self.undone.is_none()
+            && !self.holds(Target::Suggestion(0))
     }
 
     /// 눌러서 앱을 여는 알림의 자리.
@@ -2215,7 +2194,7 @@ impl Scene {
 
     /// 지우기나 되돌리기 버튼이 보이는지 여부.
     pub(super) fn undo_shown(&self) -> bool {
-        self.undo_placed() && !self.landing && self.held_back.is_none()
+        self.undo_placed() && !self.landing && !self.holds(Target::Undo)
     }
 
     /// 지우기나 되돌리기 버튼이 있거나, 되돌리기 버튼이 나올 자리를 비워 두었는지 여부.
@@ -2224,7 +2203,7 @@ impl Scene {
     /// 정리했으면 다시 말하기 전까지 되돌리기 버튼만 보인다. 자판에서는 듣는 동안의 막대가 그 줄을 모두 쓴다.
     pub(super) fn undo_placed(&self) -> bool {
         // 되돌리기 버튼을 잠시 내놓지 않을 때도 자리는 그대로 둔다. 그 자리에서 낱말의 제안이 눌리지 않는다.
-        let kept = self.held_back.is_none() || self.untidies();
+        let kept = !self.holds(Target::Undo) || self.untidies();
         match self.strip_row() {
             Row::Bar if self.listening() => self.voice() && self.paused && self.tidied && self.fixing.is_none(),
             _ if self.face == Face::Transcribing => false,
@@ -2491,7 +2470,7 @@ impl Scene {
         // 키보드가 열릴 때는 이미 떠 있거나 바탕이 있어야 한다. 바탕이 보였다가 없어지면 깜박인다.
         self.lift.set(Moving::rest(f32::from(self.lifts())));
         self.under.set(Moving::rest(self.wanted_clearance()));
-        // `held_back`은 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
+        // `held`는 그대로 둔다. 되돌린 글을 넣자마자 앱이 입력란을 다시 열어도 거듭 누른 손가락이 글을 지우지 않는다.
         (self.card, self.tidied, self.landing, self.sending) = (None, false, false, false);
         self.arranging = None;
         self.arranged.jump(0.0);
@@ -2518,7 +2497,7 @@ impl Scene {
 
     /// 화면이 바뀌어 새로 만든 키보드가 앞의 키보드에서 잠시 내놓지 않던 버튼을 이어서 내놓지 않는다.
     pub fn take_after(&mut self, last: &Self, now: u64) {
-        (self.clear, self.held_back, self.undone) = (last.clear, last.held_back, last.undone);
+        self.held = last.held.clone();
         (self.copied, self.image, self.fresh) = (last.copied, last.image, last.fresh);
         (self.preview, self.hint) = (last.preview.clone(), last.hint.clone());
         (self.later, self.after) = (last.later.clone(), last.after.clone());
@@ -2536,9 +2515,7 @@ impl Scene {
     /// 잠시 내놓지 않는 버튼이 있으면 그 시간을 지금부터 다시 센다. 입력란이 다시 열리는 동안에는 거듭 누른 것이 키보드에 닿지 않아, 열린
     /// 뒤에 처음 닿은 손가락이 새로 나온 버튼을 누를 수 있다.
     pub fn wait_again(&mut self, now: u64) {
-        for until in [&mut self.clear, &mut self.held_back, &mut self.undone].into_iter().flatten() {
-            *until = now + CLEAR;
-        }
+        self.held.iter_mut().for_each(|(_, until)| *until = now + SETTLE_LONG);
         // 입력란이 열린 뒤에 어두워져야 바뀐 것이 보인다.
         self.mute(now);
     }
@@ -2580,7 +2557,8 @@ impl Scene {
             self.wave.clear();
             self.typing = false;
             (self.undo, self.fixed, self.card) = (false, None, None);
-            (self.tidied, self.paused, self.landing, self.held_back) = (false, false, false, None);
+            (self.tidied, self.paused, self.landing) = (false, false, false);
+            self.held.retain(|(target, _)| *target != Target::Undo);
             self.set_arranging(false, now);
         } else {
             self.quiet = None;
@@ -2665,7 +2643,7 @@ impl Scene {
             return;
         }
         if !tidied {
-            self.hold_back(now);
+            self.hold(&[Target::Undo], now);
         }
         self.tidied = tidied;
         (self.dirty, self.renamed) = (true, true);
@@ -2688,9 +2666,9 @@ impl Scene {
             return;
         }
         if !landing && !self.tidied {
-            self.hold_back(now);
+            self.hold(&[Target::Undo], now);
             if !self.voice() {
-                self.undone = Some(now + CLEAR);
+                self.hold(&[Target::Suggestion(0), Target::Paste], now);
             }
         }
         self.landing = landing;
@@ -2728,11 +2706,6 @@ impl Scene {
         self.dirty |= !self.rehears;
         self.set_arranging(true, now);
         self.rehears = true;
-    }
-
-    fn hold_back(&mut self, now: u64) {
-        self.held_back = self.held_back.max(Some(now + CLEAR));
-        (self.dirty, self.renamed) = (true, true);
     }
 
     /// 누르면 다듬기 전의 글로 돌아가는지 여부. 연필로 고친 것이 있으면 그것부터 되돌린다.
@@ -2773,11 +2746,21 @@ impl Scene {
         }
     }
 
-    /// 붙여넣기 버튼을 지금부터 잠시 내놓지 않는다.
+    /// `targets`를 지금부터 잠시 내놓지 않는다.
+    fn hold(&mut self, targets: &[Target], now: u64) {
+        self.held.retain(|(target, _)| !targets.contains(target));
+        self.held.extend(targets.iter().map(|target| (*target, now + SETTLE_LONG)));
+        (self.dirty, self.renamed) = (true, true);
+    }
+
+    fn holds(&self, target: Target) -> bool {
+        self.held.iter().any(|(held, _)| *held == target)
+    }
+
+    /// 붙여넣기 버튼이 나올 자리에 있던 것이 없어졌다.
     fn keep_clear(&mut self, now: u64) {
         if self.copied && self.pastes {
-            self.clear = self.clear.max(Some(now + CLEAR));
-            (self.dirty, self.renamed) = (true, true);
+            self.hold(&[Target::Paste], now);
         }
     }
 
@@ -3169,9 +3152,7 @@ impl Scene {
             self.wave.wake(),
             self.busy_next,
             self.quiet,
-            self.clear,
-            self.undone,
-            self.held_back,
+            self.held.iter().map(|(_, until)| *until).min(),
             self.arranging,
             self.asked,
             self.lands,
@@ -3224,8 +3205,9 @@ impl Scene {
         if let Some((text, _)) = self.after.take_if(|(_, at)| *at <= now) {
             self.tell(text, now);
         }
-        if due(self.held_back) {
-            self.held_back = None;
+        let held = self.held.len();
+        self.held.retain(|(_, until)| *until > now);
+        if self.held.len() != held {
             (self.dirty, self.renamed) = (true, true);
         }
         if due(self.arranging) {
@@ -3256,14 +3238,6 @@ impl Scene {
             };
             self.refused = stays.then_some((target, since));
             send(&mut self.dimmed, 0.0, GLIDE, self.still, now);
-            (self.dirty, self.renamed) = (true, true);
-        }
-        if due(self.undone) {
-            self.undone = None;
-            (self.dirty, self.renamed) = (true, true);
-        }
-        if due(self.clear) {
-            self.clear = None;
             (self.dirty, self.renamed) = (true, true);
         }
         if due(self.quiet.take_if(|at| *at <= now)) && !self.fingers.iter().any(|f| f.target == Some(Target::Fix)) {
@@ -3690,15 +3664,8 @@ impl Scene {
             true => self.fan().at(x, y) == Some(UNDO),
             false => y < self.strip().h,
         };
-        if self.held_back.is_some() && near {
-            self.hold_back(now);
-        }
-        if self.undone.is_some() && near {
-            self.undone = Some(now + CLEAR);
-        }
-        if self.clear.is_some() && near {
-            // 아직 거듭 누르고 있다.
-            self.keep_clear(now);
+        if near {
+            self.held.iter_mut().for_each(|(_, until)| *until = now + SETTLE_LONG);
         }
         // 지우기는 누르고 있으면 되풀이해 지우므로 거기에서는 끌지 않는다.
         let fan = self.fan();
@@ -3883,8 +3850,7 @@ impl Scene {
         }
         if target == Target::Hint {
             // 같은 자리에 다음 제안이나 붙여넣기가 나온다. 거듭 누른 손가락이 그것을 누르지 않게 잠시 비워 둔다.
-            self.clear = self.clear.max(Some(now + CLEAR));
-            (self.dirty, self.renamed) = (true, true);
+            self.hold(&[Target::Paste], now);
         }
         match target {
             // 위에서 바꿨다.
@@ -3921,8 +3887,8 @@ impl Scene {
             Target::Speech => self.pick_language(!self.picking, now),
             Target::Undo if !self.undo_shown() => {
                 // 되돌린 직후에 거듭 누른 것은 받지 않는다.
-                let again = self.wiped.is_some_and(|wiped| now < wiped + CLEAR);
-                if !self.undo_placed() && self.held_back.is_none() && !again {
+                let again = self.left.iter().any(|left| left.target == Target::Undo && now < left.at + SETTLE_LONG);
+                if !self.undo_placed() && !self.holds(Target::Undo) && !again {
                     self.refuse(Target::Undo, now);
                 }
             }
@@ -3933,9 +3899,8 @@ impl Scene {
                     None => Order::Undo,
                 };
                 self.orders.extend([Order::Feel(Haptic::Discard), order]);
-                self.wiped = Some(now);
                 if !self.voice() {
-                    self.undone = Some(now + CLEAR);
+                    self.hold(&[Target::Suggestion(0), Target::Paste], now);
                 }
             }
             Target::Hint => self.orders.extend([Order::Feel(Haptic::Start), Order::Take]),
