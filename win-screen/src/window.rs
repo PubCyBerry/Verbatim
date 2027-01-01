@@ -35,7 +35,7 @@ use windows::{
                 DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice1,
                 IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
             },
-            Gdi::{HDC, ValidateRect},
+            Gdi::{GetMonitorInfoW, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ValidateRect},
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -259,7 +259,7 @@ enum Later {
     Copy(String),
     Edit(Option<(Field, Metrics)>),
     Carry(f32, f32),
-    /// 안쪽의 높이를 이만큼으로 바꾼다(px).
+    /// 안쪽의 높이를 이만큼으로 바꾼다(px). 화면을 넘으면 넘지 않게 줄이고 위로 옮긴다.
     Fit(i32),
     Show,
     Close,
@@ -494,9 +494,11 @@ impl State {
                 let (key, now) = (key_of(first, second), self.now());
                 // SAFETY: 키의 상태를 묻기만 한다.
                 let ctrl = unsafe { GetKeyState(VK_CONTROL.0.into()) } < 0;
+                // Alt+F4처럼 Alt와 함께 누른 것은 Windows의 것이다. 오른쪽 Alt를 누른 것도 Alt와 함께 누른 것으로 온다.
+                let with_alt = second.0 >> 29 & 1 == 1 && key != VK_RMENU.0;
                 match key {
+                    _ if with_alt => return None,
                     _ if self.screen.key(key, ctrl, now) => {}
-                    _ if message == WM_SYSKEYDOWN => return None,
                     _ if key == VK_ESCAPE.0 => drop(self.screen.back(now)),
                     _ if key == VK_PRIOR.0 || key == VK_NEXT.0 => drop(self.screen.scroll(key == VK_NEXT.0, now)),
                     _ => return None,
@@ -541,8 +543,13 @@ fn with<T>(work: impl FnOnce(&mut State, &mut Vec<Later>) -> T) -> Option<T> {
                     let (mut whole, mut inside) = (RECT::default(), RECT::default());
                     let _ = GetWindowRect(window, &mut whole).and_then(|()| GetClientRect(window, &mut inside));
                     let (width, frame) = (whole.right - whole.left, whole.bottom - whole.top - inside.bottom);
-                    let still = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
-                    let _ = SetWindowPos(window, None, 0, 0, width, height + frame, still);
+                    let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let _ = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut monitor);
+                    let room = monitor.rcWork;
+                    let height = (height + frame).min(room.bottom - room.top);
+                    let top = whole.top.min(room.bottom - height);
+                    let still = SWP_NOZORDER | SWP_NOACTIVATE;
+                    let _ = SetWindowPos(window, None, whole.left, top, width, height, still);
                 }
                 Later::Show => {
                     let _ = ShowWindow(window, if IsIconic(window).as_bool() { SW_RESTORE } else { SW_SHOW });
