@@ -37,4 +37,4 @@ windows-core = "0.62.2"
 windows-numerics = "0.3.1"
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { workspace = true, features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows = { workspace = true, features = ["Win32_Storage_Xps", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

@@ -234,6 +234,8 @@ struct State {
     /// 그릴 수 없으면 `None`. 다음에 그릴 때 다시 만든다.
     surface: Option<Surface>,
     taste: Taste,
+    /// 제목 줄이 어두운 모드인지 여부.
+    dark_title: bool,
     family: String,
     since: Instant,
     next: Next,
@@ -293,14 +295,30 @@ impl State {
         self.next = Next::Vsync;
     }
 
-    /// 창의 제목 줄도 어두운 모드를 따른다.
-    fn tint_title(&self) {
-        let dark = i32::from(self.taste.dark);
+    fn is_seen(&self) -> bool {
+        // SAFETY: 창은 이 스레드가 만들어 아직 열려 있다.
+        unsafe { IsWindowVisible(self.window).as_bool() && !IsIconic(self.window).as_bool() }
+    }
+
+    /// 밝은 모드와 어두운 모드가 바뀌었을 수 있다. 제목 줄의 색을 맞추고, 창이 보이지 않으면 안의 색도 바로 바꾼다.
+    fn recolor(&mut self) {
+        if !self.is_seen() {
+            self.screen.skip_tint();
+        }
+        let dark = self.screen.is_dark();
+        if std::mem::replace(&mut self.dark_title, dark) == dark {
+            return;
+        }
+        let (value, size) = (i32::from(dark), size_of::<i32>() as u32);
         // SAFETY: 이 설정은 `BOOL` 하나를 읽는다. 모르는 Windows에서는 오류를 돌려줄 뿐이다.
-        let _ = unsafe {
-            let size = size_of::<i32>() as u32;
-            DwmSetWindowAttribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), size)
-        };
+        unsafe {
+            let _ = DwmSetWindowAttribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const value).cast(), size);
+            // Windows 11보다 앞의 것은 창이 앞으로 오거나 물러날 때만 제목 줄을 다시 그린다.
+            let front = GetForegroundWindow() == self.window;
+            for active in [!front, front] {
+                DefWindowProcW(self.window, WM_NCACTIVATE, WPARAM(active.into()), LPARAM(0));
+            }
+        }
     }
 
     fn frame(&mut self, later: &mut Vec<Later>) {
@@ -387,6 +405,7 @@ impl State {
             }
             self.next = Next::Vsync;
         }
+        self.recolor();
     }
 
     fn touch(&mut self, kind: TouchKind, (x, y): (i32, i32)) {
@@ -416,8 +435,8 @@ impl State {
                 let taste = Taste::read();
                 if taste != self.taste {
                     self.taste = taste;
-                    self.tint_title();
                     self.reshape();
+                    self.recolor();
                 }
                 return None;
             }
@@ -583,13 +602,13 @@ fn run(title: &HSTRING, host: Rc<dyn Host>, notes: &Notes, receiver: mpsc::Recei
         screen: Screen::new(Box::new(WindowsCalendar), shape),
         surface: None,
         taste,
+        dark_title: false,
         family: family()?.to_owned(),
         since: Instant::now(),
         next: Next::Vsync,
         hidden: false,
         measuring: None,
     };
-    state.tint_title();
     state.reshape();
     STATE.set(Some(state));
     HOST.set(Some(host));
@@ -617,9 +636,7 @@ fn pump() {
             }
         }
         let wait = with(|state, later| {
-            // SAFETY: 창은 이 스레드가 만들어 아직 열려 있다.
-            let seen = unsafe { IsWindowVisible(state.window).as_bool() && !IsIconic(state.window).as_bool() };
-            if !seen {
+            if !state.is_seen() {
                 return u32::MAX;
             }
             let due = match state.next {

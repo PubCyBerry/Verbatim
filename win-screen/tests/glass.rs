@@ -184,7 +184,8 @@ fn text_sits_in_the_middle_of_its_line() {
         let sheet = sketch.gpu().sheet(1200, 400).unwrap();
         let face = Face::new(Style::Label);
         let metrics = sketch.fonts().metrics(face);
-        for text in ["계속", "다시 받아쓰기", "OK 128"] {
+        for text in ["계속", "다시 받아쓰기", "OK 128", "Verbatim 열기", "Wi-Fi로 받기", "여기에 적기"]
+        {
             let letters = Letters::from(text);
             let range = 0..letters.units().len();
             let draw = |pen: &mut Pen| pen.glyphs(&letters, range, 8.0, metrics.baseline, face, Color(0xff00_0000));
