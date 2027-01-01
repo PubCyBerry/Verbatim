@@ -35,8 +35,6 @@ pub enum PageName {
     Typing,
     /// 설정의 "인증번호와 비밀번호 제안".
     Autofill,
-    /// 설정의 "고급".
-    Tuning,
     /// 받아쓰고 있거나 방금 받아쓴 글.
     Dictation,
     /// 목록에서 연 기록.
@@ -91,8 +89,8 @@ pub enum Window {
     Language,
     /// 화면의 글을 적는 언어.
     Locale,
-    /// 말이 끝나면 다시 받아쓸 모델.
-    Second,
+    /// 넓은 화면에서 자판을 나누는 때.
+    Split,
     /// 기록을 남겨 둘 기간.
     Keep,
     /// 말이 얼마나 없으면 녹음을 끝낼지 묻는지.

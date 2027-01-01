@@ -17,7 +17,7 @@ use super::{
 use crate::{
     catalog::LANGUAGES,
     clip::Preview,
-    keys::{Code, Cursor, Editor, Gestures, Grip, Layer, Memory, Side},
+    keys::{Code, Cursor, Editor, Gestures, Grip, Layer, Memory},
     rewrite::Part,
     say::{Locale, fixing, keyboard, locale, within},
     state::Unheard,
@@ -465,7 +465,7 @@ impl Phone {
     fn new(voice: bool, floats: bool, wide: bool) -> Self {
         let mut scene = Scene::new(Memory::default());
         scene.resize(if wide { WIDE } else { SHAPE });
-        scene.set_split([wide; 2], Side::Left);
+        scene.set_split([wide; 2]);
         scene.set_emojis(true);
         scene.set_grounded(!floats);
         scene.open(Editor::from_editor(0x1, 0), "", START, Enter::Line, voice);

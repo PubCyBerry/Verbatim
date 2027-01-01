@@ -75,7 +75,6 @@ const ENGLISH: &[&str] = &[
     "gestures",
     "typing",
     "autofill",
-    "tuning",
     "language",
     "second",
     "keep",
@@ -820,7 +819,7 @@ fn everything_lines_up() {
 #[test]
 fn the_back_button_never_moves() {
     for size in SIZES {
-        let places: Vec<_> = ["models", "compare", "gestures", "typing", "tuning", "record", "dictation"]
+        let places: Vec<_> = ["models", "compare", "gestures", "typing", "record", "dictation"]
             .map(|key| {
                 let mut phone = Phone::new(Case::Usual, 1.0, size);
                 open(&mut phone, key);
@@ -887,14 +886,13 @@ fn only_large_screens_offer_to_split_the_keyboard() {
     for size in SIZES {
         let mut phone = Phone::new(Case::Usual, 1.0, size);
         open(&mut phone, "typing");
-        let count = phone.inks().0.iter().filter(|ink| ink.text.ends_with("에서 자판 나누기")).count();
-        let expected = if size.width.min(size.height) < 600.0 { 0 } else { 2 };
+        let count = phone.inks().0.iter().filter(|ink| ink.text == "자판 나누기").count();
+        let expected = if size.width.min(size.height) < 600.0 { 0 } else { 1 };
         assert_eq!(count, expected, "{}", size.name);
         // 켜 둔 채 앱을 좁은 창으로 띄워도 끌 수 있다.
-        phone.ask(Command::Change(Change::SplitTall(true)));
+        phone.ask(Command::Change(Change::Split([true, false])));
         phone.wait(Time::from_secs(1), false);
-        // 낮은 화면에서는 둘째 줄이 아래에 있다.
-        assert!(phone.inks().0.iter().any(|ink| ink.text == "세로에서 자판 나누기"), "{}", size.name);
+        assert!(phone.inks().0.iter().any(|ink| ink.text == "자판 나누기"), "{}", size.name);
     }
 }
 
@@ -919,13 +917,12 @@ fn every_page_and_window_is_listed() {
         PageName::Dictionary => 2,
         PageName::Settings => 3,
         PageName::Models => 4,
-        PageName::Tuning => 5,
         PageName::Dictation => 6,
         PageName::Record(_) => 7,
         PageName::Gestures => 8,
         PageName::Compare => 9,
         PageName::Typing => 10,
-        PageName::Autofill => 11,
+        PageName::Autofill => 5,
     };
     let window = |window: &Window| match window {
         Window::Segment { .. } => 0,
@@ -949,7 +946,7 @@ fn every_page_and_window_is_listed() {
         Window::Fix(_) => 21,
         Window::Alike(_) => 22,
         Window::Shorten(_) => 18,
-        Window::Second => 19,
+        Window::Split => 19,
         Window::Speaker { .. } => 20,
         Window::More(_) | Window::Listed(_) => 23,
         Window::Again(_) => 24,
@@ -963,7 +960,7 @@ fn every_page_and_window_is_listed() {
         Window::Appearance => 32,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
-    assert_eq!(listed, (0..12).collect());
+    assert_eq!(listed, (0..11).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
     assert_eq!(listed, (0..33).collect());
     let case = |case: &Case| match case {

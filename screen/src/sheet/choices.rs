@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use verbatim_core::{
     appearance::Appearance,
-    catalog::{LANGUAGES, Model},
+    catalog::LANGUAGES,
     ending::Ending,
     haptic::Haptic,
     ipc::Command,
@@ -68,17 +68,27 @@ pub fn locale() -> Choices<Option<Locale>> {
     }
 }
 
-/// 말이 끝나면 다시 받아쓸 모델. 고른 뒤에 모델을 지웠으면 아무것도 고르지 않은 것과 같다.
-pub fn second(state: &State) -> Choices<Option<Model>> {
-    let models = state.second_choices().into_iter().map(|model| (Some(model), model.title()));
+/// 넓은 화면을 세로와 가로로 들었을 때 가운데 자판을 나누는 때.
+pub fn split() -> Choices<[bool; 2]> {
     Choices {
-        title: terms::second_pass(),
-        options: [(None, say::settings::no_second().to_owned())].into_iter().chain(models).collect(),
-        read: State::second_model,
-        change: |_, value| Change::Second(value),
+        title: say::settings::split(),
+        options: SPLITS.map(|splits| (splits, split_label(splits).to_owned())).to_vec(),
+        read: |state| state.settings.splits(),
+        change: |_, value| Change::Split(value),
         asks: |_, _| None,
         picked: None,
         closes: None,
+    }
+}
+
+const SPLITS: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [true, true]];
+
+pub fn split_label(splits: [bool; 2]) -> &'static str {
+    match splits {
+        [false, false] => say::settings::split_never(),
+        [true, false] => say::settings::split_tall(),
+        [false, true] => say::settings::split_wide(),
+        [true, true] => say::settings::split_both(),
     }
 }
 

@@ -21,15 +21,12 @@ use crate::{
 const MODEL: u64 = 1;
 const LANGUAGE: u64 = 2;
 const CLEAN: u64 = 3;
-const DIARIZE: u64 = 4;
 const KEYBOARD: u64 = 5;
 const DROP_STOP: u64 = 6;
 const KEEP: u64 = 7;
 const CLEAR: u64 = 8;
-const TUNING: u64 = 9;
 const GESTURES: u64 = 10;
 const TIDY: u64 = 11;
-const SECOND: u64 = 12;
 const TAPE: u64 = 13;
 const TYPING: u64 = 14;
 const ENDING: u64 = 15;
@@ -58,21 +55,10 @@ impl Page for Settings {
         stack.group(say::settings::display(), rows, living, room);
 
         let language = catalog::language_label(settings.language.as_deref());
-        let mut rows = vec![
+        let rows = vec![
             Row::new(MODEL, say::settings::model()).value(settings.model.label()).opens(Act::Open(PageName::Models)),
-        ];
-        // 고를 모델이 없으면 두지 않는다.
-        if !state.second_choices().is_empty() {
-            let second =
-                state.second_model().map_or(say::settings::no_second().to_owned(), |model| model.label().to_owned());
-            let row = Row::new(SECOND, terms::second_pass()).value(second).opens(Act::Show(Window::Second));
-            let note = state.second.note();
-            rows.push(if note.is_empty() { row } else { row.detail(note) });
-        }
-        rows.extend([
             Row::new(LANGUAGE, terms::language()).value(language).opens(Act::Show(Window::Language)),
-            Row::new(DIARIZE, terms::diarization()).detail(say::settings::diarization_note()).switch(settings.diarize),
-        ]);
+        ];
         stack.group(terms::dictation(), rows, living, room);
 
         let mut rows = vec![Row::new(CLEAN, terms::auto_format()).switch(settings.clean)];
@@ -126,7 +112,6 @@ impl Page for Settings {
             Row::new(CLEAR, say::settings::delete_all()).opens(Act::Show(Window::ClearRecords)),
         ];
         stack.group(terms::records(), rows, living, room);
-        stack.group("", vec![Row::new(TUNING, terms::advanced()).opens(Act::Open(PageName::Tuning))], living, room);
         stack.finish(room)
     }
 
@@ -134,7 +119,6 @@ impl Page for Settings {
         let settings = &data.state.settings;
         let (on, change): (bool, fn(bool) -> Change) = match number {
             CLEAN => (settings.clean, Change::Clean),
-            DIARIZE => (settings.diarize, Change::Diarize),
             DROP_STOP => (settings.drop_stop, Change::DropStop),
             TAPE => (settings.tape, Change::Tape),
             _ => return Vec::new(),

@@ -735,7 +735,7 @@ fn on_a_split_board_it_sits_between_the_two_microphones() {
             let mut scene = open(TEXT, false);
             scene.set_emojis(emojis);
             scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
-            scene.set_split([true; 2], Side::default());
+            scene.set_split([true; 2]);
             scene.resize(Shape { width, screen, ..SHAPE });
             let mics = |scene: &Scene| (scene.mic_twin().unwrap(), scene.mic_button());
             let before = mics(&scene);
@@ -784,7 +784,7 @@ fn offers_of_the_autofill_service_come_first() {
     // 나눈 판에서는 두 마이크 버튼의 가운데에 놓이고 마이크 버튼은 그대로 있다.
     for (width, screen) in [(673.0, 841.0), (640.0, 1024.0), (1318.0, 824.0)] {
         let mut scene = open(TEXT, false);
-        scene.set_split([true; 2], Side::default());
+        scene.set_split([true; 2]);
         scene.resize(Shape { width, screen, ..SHAPE });
         let mics = |scene: &Scene| (scene.mic_twin().unwrap(), scene.mic_button());
         let (one, other) = mics(&scene);
@@ -846,16 +846,16 @@ fn only_a_large_screen_splits_the_board() {
     let height = scene.height();
     assert!(!split(&scene));
     // 세로에서만 나눈다.
-    scene.set_split([true, false], Side::Right);
+    scene.set_split([true, false]);
     assert!(split(&scene));
     assert_eq!((edges(&scene), scene.height()), ((3.0, 821.0), height));
     turn(&mut scene, 1318.0, 824.0);
     assert!(!split(&scene));
-    scene.set_split([false, true], Side::Right);
+    scene.set_split([false, true]);
     assert!(split(&scene));
     assert_eq!(edges(&scene), (3.0, 1315.0));
     // 전화기와 화면을 나눠 좁아진 앱에서는 켜도 나누지 않는다.
-    scene.set_split([true, true], Side::Right);
+    scene.set_split([true, true]);
     for (width, screen) in [(360.0, 780.0), (780.0, 360.0), (412.0, 915.0), (400.0, 1318.0)] {
         turn(&mut scene, width, screen);
         assert!(!split(&scene), "{width} x {screen}");
@@ -868,7 +868,7 @@ fn a_split_board_answers_at_both_ends_and_not_in_the_middle() {
         let mut scene = open(TEXT, false);
         scene.resize(Shape { width: 1318.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 824.0 });
         scene.set_cheonjiin(cheonjiin, 0);
-        scene.set_split([true, true], Side::Right);
+        scene.set_split([true, true]);
         let y = scene.board().y + scene.board().h * 0.5;
         scene.take_orders();
         scene.down(0, 659.0, y, 1000);
@@ -3452,7 +3452,7 @@ fn every_board_fits_any_screen() {
         let shape = Shape { width, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen };
         let large = width.min(screen) >= 600.0;
         let (mut letter, mut narrow, mut low, mut tall) = (f32::MAX, f32::MAX, f32::MAX, 0.0_f32);
-        for (cheonjiin, side) in [(false, Side::Right), (true, Side::Left), (true, Side::Right)] {
+        for cheonjiin in [false, true] {
             for (layer, numbers) in [
                 Layer::Letters(Language::Hangul),
                 Layer::Letters(Language::Latin),
@@ -3468,7 +3468,7 @@ fn every_board_fits_any_screen() {
                 scene.resize(shape);
                 scene.set_number_row(numbers);
                 scene.set_cheonjiin(cheonjiin, 0);
-                scene.set_split([wanted; 2], side);
+                scene.set_split([wanted; 2]);
                 scene.keys.show(layer);
                 let case = format!("{name} {width}x{screen} {layer:?} {cheonjiin} {numbers} {wanted}");
                 let board = scene.keys().board().clone();
@@ -3520,7 +3520,7 @@ fn only_the_ring_goes_to_the_hand_on_a_split_board() {
     let build = |side: Option<Side>, voice| {
         let mut scene = open(TEXT, voice);
         scene.resize(Shape { width: 1280.0, screen: 800.0, ..SHAPE });
-        scene.set_split([true, true], Side::Right);
+        scene.set_split([true, true]);
         scene.set_fixable(true, false);
         if let Some(side) = side {
             let grip = if side == Side::Left { Grip::Left } else { Grip::Right };
@@ -3550,7 +3550,7 @@ fn a_split_board_has_a_microphone_at_both_ends() {
         let mut scene = open(TEXT, false);
         scene.resize(Shape { width: 1318.0, screen: 824.0, ..SHAPE });
         assert_eq!(scene.mic_twin(), None);
-        scene.set_split([true, true], Side::Right);
+        scene.set_split([true, true]);
         scene.set_fixable(true, false);
         let (one, other) = (scene.mic_twin().unwrap(), scene.mic_button());
         assert!(one.x <= 3.0 && other.x + other.w >= 1315.0 && one.w == other.w);
@@ -3575,7 +3575,7 @@ fn a_split_board_has_a_microphone_at_both_ends() {
         for (x, y) in [one.center(), other.center()] {
             let mut scene = open(TEXT, false);
             scene.resize(Shape { width: 1318.0, screen: 824.0, ..SHAPE });
-            scene.set_split([true, true], Side::Right);
+            scene.set_split([true, true]);
             scene.set_face(LISTENING, 1050);
             scene.nodes(5000);
             scene.take_orders();
@@ -3590,7 +3590,7 @@ fn split_scene(cheonjiin: bool) -> Scene {
     let mut scene = open(TEXT, false);
     scene.resize(Shape { width: 1318.0, screen: 824.0, ..SHAPE });
     scene.set_cheonjiin(cheonjiin, 0);
-    scene.set_split([true, true], Side::Right);
+    scene.set_split([true, true]);
     scene
 }
 

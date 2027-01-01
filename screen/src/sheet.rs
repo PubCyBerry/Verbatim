@@ -1,7 +1,7 @@
 //! 페이지 위에 여는 창. 아래에서 올라오는 패널과, 되돌릴 수 없는 일을 묻는 대화 상자가 있다.
 
 pub mod again;
-mod choices;
+pub mod choices;
 mod confirm;
 mod fixing;
 mod license;
@@ -73,7 +73,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Phrase(call) => Box::new(PhraseForm::new(call, data)),
         Window::Language => Box::new(choices::language()),
         Window::Locale => Box::new(choices::locale()),
-        Window::Second => Box::new(choices::second(&data.state)),
+        Window::Split => Box::new(choices::split()),
         Window::Keep => Box::new(choices::keep()),
         Window::Ending => Box::new(choices::ending()),
         Window::Appearance => Box::new(choices::appearance()),

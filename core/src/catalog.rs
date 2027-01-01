@@ -85,8 +85,6 @@ pub struct ZipEntry {
 pub struct WriterSpec {
     /// 지시문의 종류.
     pub kind: Writer,
-    /// 생각을 켜고 세 문장짜리 글을 고치는 데 걸린 시간(초)의 최솟값과 최댓값. Galaxy S25에서 6스레드로 쟀다.
-    thinking_seconds: (u32, u32),
     /// 답하는 동안 메모리에 올라와 있어야 하는 가중치와 계산에 쓰는 메모리. Galaxy S25에서 잰 값을 썼다. 파일에서 조금씩만 읽는
     /// 부분은 넣지 않는다. 다시 놓아 저장하는 가중치의 크기보다 작지 않다.
     pub working_bytes: u64,
@@ -106,12 +104,6 @@ impl WriterSpec {
     /// 가중치를 메모리에 다시 놓으므로 모두 센다.
     pub fn needed_bytes(&self, bundled: bool) -> u64 {
         if bundled { self.working_bytes / 2 } else { self.working_bytes }
-    }
-
-    /// 답하기 전에 생각하게 할지 고를 때 보여 줄 글.
-    pub fn thinking_note(&self) -> String {
-        let (least, most) = self.thinking_seconds;
-        models::thinking_note(least, most)
     }
 }
 
@@ -702,7 +694,6 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
     npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Gemma4,
-        thinking_seconds: (9, 14),
         working_bytes: 1666 * MIB,
         bundle_bytes: 2_627_290_681,
         rough_bytes: 0,
@@ -739,7 +730,6 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
     npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Lfm3,
-        thinking_seconds: (5, 16),
         working_bytes: 1194 * MIB,
         bundle_bytes: 1_113_122_695,
         rough_bytes: 0,
@@ -776,7 +766,6 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
     npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Qwen3,
-        thinking_seconds: (7, 31),
         working_bytes: 1339 * MIB,
         bundle_bytes: 1_346_333_534,
         rough_bytes: 0,
@@ -813,7 +802,6 @@ static RAON1_NANO: ModelSpec = ModelSpec {
     npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Raon1,
-        thinking_seconds: (3, 8),
         working_bytes: 1182 * MIB,
         bundle_bytes: 2_305_225_582,
         rough_bytes: 225_541_312,
@@ -1025,12 +1013,6 @@ mod tests {
             assert_eq!(writer.needed_bytes(false), writer.working_bytes);
             assert_eq!(writer.needed_bytes(true), writer.working_bytes / 2);
         }
-    }
-
-    #[test]
-    fn a_writer_tells_how_long_it_takes_to_think() {
-        let note = DEFAULT_WRITER.writer.unwrap().thinking_note();
-        assert!(note.ends_with("보통 9~14초 걸립니다"), "{note}");
     }
 
     #[test]

@@ -101,12 +101,6 @@ words! {
         zh: "文字过长，无法修改。请分段修改",
     }
     writer_broken { ko: "모델을 실행하지 못했습니다", en: "Couldn't run the model", ja: "モデルを実行できませんでした", zh: "无法运行模型" }
-    thinking_note(least: u32, most: u32) {
-        ko: format!("까다로운 지시를 더 잘 따릅니다. 세 문장을 고치는 데 보통 {least}~{most}초 걸립니다"),
-        en: format!("Follows tricky instructions better. Editing three sentences usually takes {least} to {most} s"),
-        ja: format!("難しい指示にもよく従います。3つの文を直すのに通常{least}~{most}秒かかります"),
-        zh: format!("能更好地遵循复杂的指示。修改三句话通常需要{least}~{most}秒"),
-    }
 
     // 파일
     no_npu_file {
@@ -264,7 +258,6 @@ mod tests {
     #[test]
     fn every_value_is_written_in_every_language() {
         every_value_is_written(&[
-            (&["4", "9"], || thinking_note(4, 9)),
             (&["1 GB", "2 GB"], || delete_file("1 GB", "2 GB")),
             (&["Nano"], || encoder_stays("Nano")),
             (&["1 GB", "2 GB", "3 GB"], || delete_file_and_encoder("1 GB", "2 GB", "3 GB")),

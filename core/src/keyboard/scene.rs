@@ -496,8 +496,6 @@ pub struct Scene {
     number_row: bool,
     /// 넓은 화면을 세로와 가로로 들었을 때 판을 둘로 나눌지 여부.
     splits: [bool; 2],
-    /// 나눈 판에서 천지인을 두는 쪽.
-    side: Side,
     /// 나눈 판에서 왼쪽의 마이크 버튼이나 마이크 키를 눌러 받아쓰기를 시작했는지 여부.
     pub(super) from_left: bool,
     /// 위의 줄에 막대가 있는 동안에도 양쪽 끝의 마이크 버튼이 보이는 정도.
@@ -713,7 +711,6 @@ impl Scene {
             kind: Kind::Text,
             number_row: false,
             splits: [false; 2],
-            side: Side::default(),
             from_left: false,
             offers: Moving::rest(0.0),
             emojis: true,
@@ -2217,7 +2214,7 @@ impl Scene {
     /// 판의 크기에 맞춘다.
     fn fit(&mut self) {
         let width = self.extent().1 / self.shape.dp;
-        self.keys.set_split(self.splitting().then(|| Split::new(width, self.side)));
+        self.keys.set_split(self.splitting().then(|| Split::new(width)));
         let Rect { w, h, .. } = self.board();
         // 화면에서 제자리에 있는 것은 키보드의 아래 끝이다. 움직이던 것과 옅어지던 것이 높이가 바뀐 만큼 뛰지 않게 한다.
         let (tall, last) = (self.height(), self.tall);
@@ -2288,10 +2285,10 @@ impl Scene {
         }
     }
 
-    /// 넓은 화면을 세로와 가로로 들었을 때 판을 둘로 나눌지 정한다. `side`는 천지인을 두는 쪽이다.
-    pub fn set_split(&mut self, splits: [bool; 2], side: Side) {
-        if (self.splits, self.side) != (splits, side) {
-            (self.splits, self.side) = (splits, side);
+    /// 넓은 화면을 세로와 가로로 들었을 때 판을 둘로 나눌지 정한다.
+    pub fn set_split(&mut self, splits: [bool; 2]) {
+        if self.splits != splits {
+            self.splits = splits;
             self.pressed = [Moving::rest(0.0); KEYS];
             self.fit();
             self.place_bar(true, 0);

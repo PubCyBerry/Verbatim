@@ -9,13 +9,6 @@ words! {
     follow_phone { ko: "휴대폰 설정 따르기", en: "Match phone", ja: "端末の設定に合わせる", zh: "跟随手机设置" }
     /// 지금 고른 음성 모델 하나. 페이지의 이름은 [`models`](super::terms::models)다.
     model { ko: "모델", en: "Model", ja: "モデル", zh: "模型" }
-    no_second { ko: "하지 않음", en: "Off", ja: "しない", zh: "不使用" }
-    diarization_note {
-        ko: "두 명 이상 말하면 화자를 표시합니다",
-        en: "Shows who is speaking when two or more people talk",
-        ja: "2人以上が話すと話者を表示します",
-        zh: "两人以上说话时显示说话人",
-    }
     drop_stop_note {
         ko: "음성 키보드로 말한 글의 끝에 마침표와 느낌표를 넣지 않습니다",
         en: "Voice keyboard text ends without a period or exclamation point",
@@ -28,43 +21,13 @@ words! {
     keyboard_off { ko: "꺼짐", en: "Off", ja: "オフ", zh: "已关闭" }
     delete_all { ko: "모두 지우기", en: "Delete all", ja: "すべて削除", zh: "全部删除" }
 
-    // 고급
-    text { ko: "글", en: "Text", ja: "文章", zh: "文字" }
-    partials { ko: "말하는 동안 보여 주기", en: "Show text while you speak", ja: "話している間に表示", zh: "说话时显示文字" }
-    partials_note {
-        ko: "끄면 말이 끊길 때마다 한 번에 보여 줍니다",
-        en: "When off, text appears each time you pause",
-        ja: "オフにすると、話が途切れるたびにまとめて表示します",
-        zh: "关闭后，每次停顿时一起显示",
-    }
-    word_times { ko: "단어 타임스탬프", en: "Word timestamps", ja: "単語のタイムスタンプ", zh: "单词时间戳" }
-    word_times_note {
-        ko: "글을 누르면 단어마다 말한 시각이 보입니다",
-        en: "Tap text to see when each word was said",
-        ja: "文章をタップすると、単語ごとに話した時刻が見えます",
-        zh: "点按文字可查看每个词的说话时间",
-    }
+    // 모델 화면의 안내
     needs_aligner {
         ko: "지금 모델은 정렬 모델이 필요합니다",
         en: "The current model needs an alignment model",
         ja: "現在のモデルにはアラインメントモデルが必要です",
         zh: "当前模型需要对齐模型",
     }
-    speech_detection { ko: "음성 판정", en: "Speech detection", ja: "音声の判定", zh: "语音判定" }
-    speech_threshold {
-        ko: "음성 판정 임계값",
-        en: "Speech detection threshold",
-        ja: "音声判定のしきい値",
-        zh: "语音判定阈值",
-    }
-    closing_silence {
-        ko: "구간을 닫는 침묵 길이",
-        en: "Pause that ends a segment",
-        ja: "区間を閉じる無音の長さ",
-        zh: "结束片段的静音时长",
-    }
-    performance { ko: "실행", en: "Performance", ja: "実行", zh: "运行" }
-    cpu_threads { ko: "CPU 스레드 수", en: "CPU threads", ja: "CPUスレッド数", zh: "CPU 线程数" }
     npu_blocked { ko: "NPU를 쓰지 않는 중", en: "NPU not in use", ja: "NPUを使っていません", zh: "未使用 NPU" }
     npu_blocked_note {
         ko: "NPU를 찾던 중 앱이 종료된 적이 있습니다",
@@ -96,35 +59,16 @@ words! {
         ja: "キーボードの上の行に置きます",
         zh: "显示在键盘上方的一行",
     }
-    split_tall {
-        ko: "세로에서 자판 나누기",
-        en: "Split keyboard in portrait",
-        ja: "縦向きでキーボードを分割",
-        zh: "竖屏时拆分键盘",
-    }
-    split_wide {
-        ko: "가로에서 자판 나누기",
-        en: "Split keyboard in landscape",
-        ja: "横向きでキーボードを分割",
-        zh: "横屏时拆分键盘",
-    }
+    split { ko: "자판 나누기", en: "Split keyboard", ja: "キーボードを分割", zh: "拆分键盘" }
+    split_never { ko: "안 함", en: "Off", ja: "しない", zh: "不拆分" }
+    split_tall { ko: "세로", en: "Portrait", ja: "縦向き", zh: "竖屏" }
+    split_wide { ko: "가로", en: "Landscape", ja: "横向き", zh: "横屏" }
+    split_both { ko: "둘 다", en: "Both", ja: "両方", zh: "两者" }
     split_note {
         ko: "자판을 둘로 나눠 화면의 양쪽 끝에 둡니다",
         en: "Puts half the keys on each side of the screen",
         ja: "キーボードを2つに分けて画面の両端に置きます",
         zh: "将键盘分成两半，放在屏幕两侧",
-    }
-    cheonjiin_left {
-        ko: "나눈 천지인을 왼쪽에 두기",
-        en: "Cheonjiin on the left when split",
-        ja: "分割した天地人を左に置く",
-        zh: "拆分时将天地人放在左侧",
-    }
-    cheonjiin_left_note {
-        ko: "다른 쪽에는 숫자와 자주 쓰는 부호를 둡니다",
-        en: "Numbers and common symbols go on the other side",
-        ja: "反対側には数字とよく使う記号を置きます",
-        zh: "另一侧放置数字和常用符号",
     }
     capitals { ko: "자동 대문자", en: "Auto-capitalization", ja: "自動で大文字にする", zh: "自动大写" }
     capitals_note {
