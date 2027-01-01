@@ -604,6 +604,24 @@ words! {
 
     // 권한과 마이크
     open_settings { ko: "설정 열기", en: "Open settings", ja: "設定を開く", zh: "打开设置" }
+    ask_notifications {
+        ko: "알림을 허용할까요?",
+        en: "Allow notifications?",
+        ja: "通知を許可しますか？",
+        zh: "要允许通知吗？",
+    }
+    notify_received {
+        ko: "앱을 닫아도 다 받으면 알려 줍니다",
+        en: "You'll be told when the download finishes, even if the app is closed",
+        ja: "アプリを閉じていても、ダウンロードが終わるとお知らせします",
+        zh: "即使关闭应用，下载完成后也会通知",
+    }
+    notify_hidden {
+        ko: "앱을 가려도 듣는 중인지 보고 멈출 수 있습니다",
+        en: "See when the app is listening and stop it from any screen",
+        ja: "ほかの画面でも、聞き取り中かどうかを確認して停止できます",
+        zh: "在其他界面也能看到是否正在聆听并随时停止",
+    }
     allow_all_photos {
         ko: "모든 사진을 허용해야 스크린샷을 넣을 수 있습니다",
         en: "Allow access to all photos to insert screenshots",

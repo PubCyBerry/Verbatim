@@ -78,11 +78,11 @@ impl Confirm {
                     data.asking(keep).unwrap_or_else(|| (say::common::delete_older_title().to_owned(), String::new()));
                 (title, text, terms::delete(), Command::Change(Change::Keep(keep)))
             }
-            Window::AllowImages => (
-                say::sheets::images_title().to_owned(),
-                say::common::ask_for_images().to_owned(),
+            Window::AllowNotifications(why) => (
+                say::app::ask_notifications().to_owned(),
+                why.text().to_owned(),
                 say::sheets::allow(),
-                Command::AllowImages,
+                Command::AllowNotifications,
             ),
             Window::CostsData(fetch) => {
                 other = Some((say::common::download_now(), Command::DownloadOver { fetch, free_only: false }));

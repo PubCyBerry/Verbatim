@@ -257,6 +257,7 @@ impl Data {
             | Event::Tidied { .. }
             | Event::Divided { .. }
             | Event::CostsData(_)
+            | Event::AsksToNotify(_)
             | Event::Notice(_)
             | Event::Denied(_)
             | Event::Reopen

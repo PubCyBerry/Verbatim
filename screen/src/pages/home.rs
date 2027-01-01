@@ -9,6 +9,7 @@ use verbatim_core::{
     fmt,
     import::Step,
     ipc::Command,
+    keyboard::Setup,
     paint::{Color, Face, Icon, Pose, Rect, Style},
     record::{DAYS, Week},
     say::{self, terms},
@@ -35,9 +36,10 @@ const TITLE: Face = Face::new(Style::Title);
 const RECENT: usize = 5;
 
 /// 줄의 번호.
-const DIARIZER: u64 = 1;
-const WELCOME: u64 = 2;
-const FACTS: u64 = 3;
+const WELCOME: u64 = 1;
+const FACTS: u64 = 2;
+const KEYBOARD: u64 = 3;
+const WRITER: u64 = 4;
 
 /// 지난번에 보여 준 값. 홈은 다른 페이지를 보는 동안에도 남아 있어, 돌아왔을 때 달라진 것만 움직인다.
 /// 모델 카드의 바탕.
@@ -66,6 +68,7 @@ impl Page for Home {
         stack.y += height;
         if fresh {
             self.welcome(&data.state, &mut stack, room);
+            self.missing(&data.state, &mut stack, room);
         } else {
             stack.space(20.0, room);
             if data.usage.is_empty() {
@@ -75,7 +78,7 @@ impl Page for Home {
             }
             stack.space(32.0, room);
             model(&data.state, &mut stack, room);
-            self.diarizer(&data.state, &mut stack, room);
+            self.missing(&data.state, &mut stack, room);
             unlisted(&data.state, &mut stack, room);
             recent(data, &mut stack, room);
         }
@@ -136,18 +139,27 @@ impl Home {
         stack.facts(FACTS, facts, room);
     }
 
-    /// 화자 구분에 쓸 모델이 없으면 받게 한다.
-    fn diarizer(&mut self, state: &State, stack: &mut Stack, room: &mut Room) {
-        let (model, file) = (catalog::DIARIZER, state.model(catalog::DIARIZER).file);
-        if !state.suggests_diarizer() {
-            return;
+    /// 더 쓰려면 할 일. 다 했으면 아무것도 두지 않는다.
+    fn missing(&mut self, state: &State, stack: &mut Stack, room: &mut Room) {
+        let mut rows = Vec::new();
+        if matches!(state.keyboard, Setup::Off | Setup::On) {
+            let set_up = Act::Do(Order::Ask(Command::SetUpKeyboard));
+            rows.push(Row::new(KEYBOARD, say::home::turn_on_keyboard()).opens(set_up));
         }
-        let row = Row::new(DIARIZER, say::home::needs_diarizer());
-        let row = match file.transfer {
-            Some(transfer) => row.progress(transfer),
-            None => row.button(download_label(file, model.size_bytes), Act::Do(Order::Ask(Command::Download(model)))),
-        };
-        stack.group("", vec![row], &mut self.living, room);
+        // 받아쓸 수 있게 된 뒤에 권한다.
+        if let Some(model) = state.suggests_writer().filter(|_| !matches!(state.engine, Engine::NoModel)) {
+            let file = state.model(model).file;
+            let row = Row::new(WRITER, say::models::tidy_title());
+            rows.push(match file.transfer {
+                Some(transfer) => row.progress(transfer),
+                None => {
+                    row.button(download_label(file, model.size_bytes), Act::Do(Order::Ask(Command::Download(model))))
+                }
+            });
+        }
+        if !rows.is_empty() {
+            stack.group("", rows, &mut self.living, room);
+        }
     }
 
     /// 받은 모델이 없을 때 처음 쓸 모델을 받게 한다.

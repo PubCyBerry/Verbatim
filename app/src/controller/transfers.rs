@@ -1,6 +1,7 @@
 //! 모델 파일을 받고 지운다.
 
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,7 +14,7 @@ use verbatim_core::{
     catalog::{self, Model, NpuSpec},
     download::{Reason, Watch},
     fmt,
-    ipc::{Event, Fetch},
+    ipc::{Event, Fetch, Notify},
     say::{self, common, terms},
     settings::Change,
     state::{Engine, FileState, State, Transfer, WordSource},
@@ -21,13 +22,16 @@ use verbatim_core::{
 use verbatim_engine::error;
 
 use super::{Controller, Job, spawn};
-use crate::platform::{self, Permission};
+use crate::platform;
 
 /// 파일을 받은 뒤에도 남아 있어야 하는 공간.
 pub(super) const FREE_SPACE_MARGIN: u64 = 64 << 20;
 
 /// 앱을 열어 첫 화면을 그린 뒤 이어 받기를 시작할 때까지의 시간.
 const AFTER_OPENING: Duration = Duration::from_secs(2);
+
+/// 이보다 크면 받는 동안 앱을 떠나기 쉬우므로, 다 받은 것을 알릴 수 있게 받기 시작할 때 알림 권한을 묻는다.
+const LONG_BYTES: u64 = 1_000_000_000;
 
 /// 받는 파일. NPU용 encoder는 양자화 수준만 다른 모델이 함께 쓴다.
 #[derive(Clone, Copy)]
@@ -114,9 +118,13 @@ impl Controller {
         }
     }
 
-    /// 모델을 받는다. 화자 구분은 처음부터 켜져 있으므로 전사 모델이면 거기에 필요한 모델도 함께 받는다. 모두 받을 공간이 없으면
-    /// 하나도 받지 않는다. 이미 받았거나 받고 있는 것은 그대로 둔다. `free_only`는 [`Self::connection`]의 `answer`다.
+    /// 모델을 받는다. 화자 구분은 처음부터 켜져 있으므로 전사 모델이면 거기에 필요한 모델도 이어서 받는다. 받아쓰기를 먼저 시작할 수 있게
+    /// 전사 모델을 다 받은 뒤에 받는다. 모두 받을 공간이 없으면 하나도 받지 않는다. 이미 받았거나 받고 있는 것은 그대로 둔다.
+    /// `free_only`는 [`Self::connection`]의 `answer`다.
     pub(super) fn download(&'static self, model: Model, free_only: Option<bool>) {
+        if self.is_moving(model.id) {
+            return;
+        }
         let joined = Model::transcriber_by_id(model.id).is_some() && self.view.read(State::suggests_diarizer);
         let models = [Some(model), joined.then_some(catalog::DIARIZER)].into_iter().flatten();
         let wanted = models.filter(|&model| !self.is_moving(model.id) && !self.files.installed(model));
@@ -131,10 +139,19 @@ impl Controller {
         let bytes = wanted.iter().map(|(model, done)| model.size_bytes.saturating_sub(*done)).sum();
         let Some(free_only) = self.connection(Fetch { model, npu: false, bytes }, free_only) else { return };
         self.drop_model(model, false);
-        self.ask_to_notify();
-        for (wanted, done) in wanted {
-            self.transfer(Item::Model(wanted), done, wanted.size_bytes, wanted != model, free_only);
+        if bytes >= LONG_BYTES {
+            self.ask_to_notify(Notify::Received);
         }
+        // 뒤에 받을 것은 적어 두기만 한다. 앞의 것을 다 받으면 [`Self::start_waiting`]가 받는다.
+        let (now, later) = wanted.split_first().expect("something is wanted");
+        for (model, _) in later {
+            let _transfers = self.transfers.lock().unwrap();
+            self.prefs.change_downloads(|wanted| {
+                wanted.insert(model.id.to_owned(), free_only);
+            });
+        }
+        let &(first, done) = now;
+        self.transfer(Item::Model(first), done, first.size_bytes, first != model, free_only);
     }
 
     /// 데이터 요금이 들지 않는 연결로만 받을지 여부. 사용자가 이미 답했으면 `answer`를 따른다. 묻지 않았고 지금 요금이 드는 연결이면
@@ -147,14 +164,8 @@ impl Controller {
         Some(answer.unwrap_or(true))
     }
 
-    /// 앱을 가린 동안의 진행 상황을 알림으로 보일 수 있게 한다.
-    fn ask_to_notify(&self) {
-        if self.wants_notifications() {
-            platform::ask_for(vec![Permission::Notifications]);
-        }
-    }
-
-    /// 앱이 끝났거나 연결이 오래 끊겨 받다 만 파일을 이어 받는다. 사용자가 취소한 것은 받지 않는다. 파일을 읽으므로 기다리지 않는다.
+    /// 받기로 했지만 받고 있지 않은 파일을 받는다. 앱이 끝났거나 연결이 오래 끊겨 받다 만 것과, 전사 모델 뒤로 미룬 화자 구분 모델이다.
+    /// 사용자가 취소한 것은 받지 않는다. 파일을 읽으므로 기다리지 않는다.
     pub fn resume_downloads(&'static self) {
         spawn("verbatim-resume", move || {
             // 앱을 여는 동안에는 화면을 그리고 모델을 여는 일이 먼저다.
@@ -170,13 +181,15 @@ impl Controller {
     /// [`Self::resume_downloads`]가 받을 파일을 받기 시작한다.
     fn start_waiting(&'static self) {
         let wanted = self.prefs.downloads();
-        let transcribes = wanted.keys().any(|key| Model::transcriber_by_id(key).is_some());
+        let transcribes = |key: &String| Model::transcriber_by_id(key).is_some_and(|m| !self.files.installed(m));
+        let waits = wanted.keys().any(transcribes);
         for (key, free_only) in wanted {
             let Some(item) = Item::find(&key) else {
                 self.forget_download(&key);
                 continue;
             };
-            if self.is_moving(&key) {
+            let joined = key == catalog::DIARIZER.id;
+            if self.is_moving(&key) || joined && waits {
                 continue;
             }
             let (state, total, more) = match item {
@@ -193,9 +206,22 @@ impl Controller {
             let done = state.partial_bytes;
             // 공간이 모자라면 두었다가 다음에 다시 본다. 누른 것이 아니므로 알리지 않는다.
             if shortage(total.saturating_sub(done) + more, self.spare_space()).is_none() {
-                self.transfer(item, done, total, transcribes && key == catalog::DIARIZER.id, free_only);
+                self.transfer(item, done, total, joined, free_only);
             }
         }
+    }
+
+    /// 받지 못한 `failed`가 전사 모델이면 그 뒤로 미룬 화자 구분 모델도 받지 않는다. 화자 구분 모델이나 다른 파일을 받지 못했으면 남겨
+    /// 두었다가 이어 받는다. `moving`은 화자 구분 모델을 이미 받고 있는지 여부다.
+    fn forget_follower(&self, failed: &str, moving: bool) {
+        if Model::transcriber_by_id(failed).is_none() {
+            return;
+        }
+        self.prefs.change_downloads(|wanted| {
+            if !moving && !wanted.keys().any(|key| Model::transcriber_by_id(key).is_some()) {
+                wanted.remove(catalog::DIARIZER.id);
+            }
+        });
     }
 
     fn forget_download(&self, key: &str) {
@@ -216,7 +242,9 @@ impl Controller {
             return;
         }
         let Some(free_only) = self.connection(Fetch { model, npu: true, bytes }, free_only) else { return };
-        self.ask_to_notify();
+        if bytes >= LONG_BYTES {
+            self.ask_to_notify(Notify::Received);
+        }
         self.transfer(Item::Npu(npu), done, total, false, free_only);
     }
 
@@ -227,12 +255,16 @@ impl Controller {
         moving.stop();
         self.prefs.forget_download(model.id);
         let transcribes = |key: &str| Model::transcriber_by_id(key).is_some();
-        if transcribes(model.id)
-            && let Some(diarizer) = transfers.get(catalog::DIARIZER.id).filter(|moving| moving.joined)
-            && !transfers.iter().any(|(key, moving)| transcribes(key) && !moving.stopped())
-        {
-            diarizer.stop();
-            self.prefs.forget_download(catalog::DIARIZER.id);
+        if !transcribes(model.id) || transfers.iter().any(|(key, moving)| transcribes(key) && !moving.stopped()) {
+            return;
+        }
+        match transfers.get(catalog::DIARIZER.id) {
+            // 화자 구분 모델만 따로 받기 시작했다.
+            Some(diarizer) if !diarizer.joined => {}
+            diarizer => {
+                diarizer.into_iter().for_each(Moving::stop);
+                self.prefs.forget_download(catalog::DIARIZER.id);
+            }
         }
     }
 
@@ -249,7 +281,7 @@ impl Controller {
     pub fn cancel_transfers(&self) {
         let transfers = self.transfers.lock().unwrap();
         transfers.values().for_each(Moving::stop);
-        self.prefs.change_downloads(|wanted| wanted.retain(|key, _| !transfers.contains_key(key.as_str())));
+        self.prefs.change_downloads(BTreeMap::clear);
     }
 
     /// 시스템이 더 받지 못하게 해서 모두 멈춘다. 앱을 다시 열면 저절로 이어 받는다.
@@ -316,9 +348,16 @@ impl Controller {
                 if result.as_ref().map_or_else(|e| !goes_on(&**e), |()| true) {
                     self.prefs.forget_download(item.key());
                 }
+                if result.is_err() {
+                    self.forget_follower(item.key(), transfers.contains_key(catalog::DIARIZER.id));
+                }
             }
             if let Item::Npu(npu) = item {
                 self.forget_checks(npu);
+            }
+            // 다음 것을 먼저 시작한다. 받는 것이 하나도 없는 순간이 있으면 서비스가 멈추고, 앱이 가려져 있으면 다시 시작할 수 없다.
+            if result.is_ok() {
+                self.start_waiting();
             }
             self.view.update(|s| {
                 item.show(s, None);
@@ -592,6 +631,33 @@ mod tests {
         start();
         controller.cancel_transfers();
         assert!(left().is_empty());
+        // 전사 모델 뒤로 미룬 화자 구분 모델도 함께 취소한다. 받고 있는 다른 전사 모델이 있으면 남긴다.
+        let wait = |models: &[Model]| {
+            *controller.transfers.lock().unwrap() = models.iter().map(|m| (m.id, Moving::default())).collect();
+            let keys = models.iter().chain([&catalog::DIARIZER]).map(|m| (m.id.to_owned(), true));
+            controller.prefs.change_downloads(|wanted| *wanted = keys.collect());
+        };
+        wait(&[first]);
+        controller.cancel_download(first);
+        assert!(left().is_empty());
+        wait(&[first, second]);
+        controller.cancel_download(first);
+        assert_eq!(left().len(), 2);
+        // 전사 모델을 받지 못하면 화자 구분 모델만 남아 혼자 받지 않는다. 이미 받고 있으면 둔다.
+        // 화자 구분 모델 자신이나 언어 모델을 받지 못했을 때에도 둔다.
+        let (voice, diarizer, writer) = (second.id, catalog::DIARIZER.id, catalog::DEFAULT_WRITER.id);
+        for (failed, keys, moving, kept) in [
+            (voice, vec![], false, 0),
+            (voice, vec![], true, 1),
+            (voice, vec![first.id], false, 2),
+            (diarizer, vec![], false, 1),
+            (writer, vec![], false, 1),
+        ] {
+            let keys = keys.into_iter().chain([catalog::DIARIZER.id]).map(|key| (key.to_owned(), true));
+            controller.prefs.change_downloads(|wanted| *wanted = keys.collect());
+            controller.forget_follower(failed, moving);
+            assert_eq!(left().len(), kept);
+        }
         // 시스템이 멈추게 한 것은 다음에 이어 받는다.
         start();
         controller.pause_transfers();
