@@ -196,6 +196,7 @@ pub struct Shape {
     /// 화면의 높이(px).
     pub screen: f32,
     /// 화면의 위에서 상태 막대나 파인 곳이 가리는 높이(px). 시스템은 키보드의 창에 그 아래만 내준다.
+    /// 시스템이 창의 일부를 쓰면 그 높이도 든다.
     pub top: f32,
 }
 
@@ -1137,6 +1138,10 @@ impl Scene {
     /// 창을 필요한 만큼만 둔다. 그러면 [`Self::headroom`]은 [`Self::lay`]로 배치할 때만 바뀐다.
     pub fn set_snug(&mut self, snug: bool) {
         self.snug = snug;
+    }
+
+    pub fn is_snug(&self) -> bool {
+        self.snug
     }
 
     /// 지금 필요한 만큼 위를 비우고 배치한다.
