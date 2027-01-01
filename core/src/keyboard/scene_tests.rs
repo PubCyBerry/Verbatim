@@ -3347,7 +3347,7 @@ fn flicked_by(grip: Grip, flick: bool) -> Scene {
 }
 
 #[test]
-fn a_flick_sends_the_ring_to_that_hand() {
+fn a_flick_sends_the_ring_across() {
     let place = |scene: &Scene, now| scene.footprint(now).expect("it floats")[0].center().0;
     let mut scene = flicked_by(Grip::Auto, true);
     scene.flick(Side::Left, 1000);
@@ -3363,12 +3363,11 @@ fn a_flick_sends_the_ring_to_that_hand() {
     // 듣는 동안에도 옮기지만 마이크에 들어가지 않게 울리지 않고, 듣기는 이어진다.
     scene.set_face(LISTENING, 4000);
     scene.take_orders();
-    scene.flick(Side::Right, 5000);
+    scene.flick(Side::Left, 5000);
     assert_eq!(scene.take_orders(), []);
     assert!(place(&scene, 7000) > 300.0);
     // 다음에 열 때도 기억하고, 시간이 지나도 저절로 돌아가지 않는다.
     scene.tick(9000);
-    assert_eq!(scene.seat().hand(), Some(Side::Right));
     let mut again = open(TEXT, true);
     again.recall_seat(scene.seat());
     assert!(place(&again, 0) > 300.0);
@@ -3379,23 +3378,29 @@ fn a_flick_moves_the_buttons_above_the_keys_too() {
     let mut scene = gripped(Grip::Auto, false);
     assert!(!scene.watches_flicks(), "it starts turned off");
     scene.set_gestures(Gestures { flick: true, ..Gestures::default() }, 0);
-    for (side, leans) in [(Side::Right, 1.0), (Side::Left, -1.0)] {
-        scene.flick(side, 1000);
+    // 처음에는 쥔 손 쪽으로, 그 뒤로는 반대쪽으로 간다. 왼손에 쥔 채로 어느 쪽에나 둘 수 있다.
+    for (side, leans) in [(Side::Left, -1.0), (Side::Right, 1.0), (Side::Left, -1.0)] {
+        scene.flick(Side::Left, 1000);
         assert!(has(&scene.take_orders(), &Order::Feel(Haptic::Threshold)));
         scene.sway(3000);
         assert_eq!((scene.toward(), scene.leaning()), (Some(side), leans));
     }
-    // 치는 도중에도 그 손으로 바뀌고, 다른 손으로 치면 그 손을 따른다.
+    // 왼손으로 치면서 오른쪽으로 보내도 되돌아가지 않고, 손을 바꾸면 그 손을 따른다.
     let mut now = 4000;
-    type_word(&mut scene, &mut now, 0.0);
-    scene.flick(Side::Right, now);
+    type_word(&mut scene, &mut now, -1.0);
+    scene.flick(Side::Left, now);
+    type_with(&mut scene, &mut now, -1.0);
     assert_eq!(scene.toward(), Some(Side::Right));
+    scene.flick(Side::Left, now);
     type_with(&mut scene, &mut now, -1.0);
     assert_eq!(scene.toward(), Some(Side::Left));
+    type_with(&mut scene, &mut now, 1.0);
+    assert_eq!(scene.toward(), Some(Side::Right));
+    scene.flick(Side::Left, now);
     // 누르고 있는 동안에는 누르려던 버튼이 달아나지 않는다.
     let (x, y) = rect(&scene, Target::Board, now).center();
     scene.down(0, x, y, now);
-    scene.flick(Side::Right, now);
+    scene.flick(Side::Left, now);
     assert_eq!(scene.toward(), Some(Side::Left));
     scene.cancel(now);
     // 이모지 판의 위의 줄에는 옮길 것이 없다.

@@ -1,25 +1,26 @@
-//! 휴대폰을 옆으로 빠르게 한 번 돌렸다가 되돌린 것을 자이로로 알아낸다.
+//! 휴대폰을 쥔 손목을 빠르게 한 번 돌렸다가 되돌린 것을 자이로로 알아낸다.
 //!
-//! 중력의 방향은 보지 않는다. 앉아서든 누워서든 화면의 세로축을 중심으로 도는 모양은 같다. 오른쪽으로 돌리면 화면이 오른쪽을 향하고, 화면을
-//! 위로 두었으면 오른쪽 끝이 내려간다.
+//! 아래팔은 휴대폰과 비스듬히 만나므로 도는 축은 쥔 모양마다 다르다. 축을 정하지 않고, 돌았던 축으로 되돌아왔는지를 본다. 중력의 방향은 보지
+//! 않으므로 누워서도 같다.
 //!
-//! 누르거나 고쳐 쥘 때도 돌지만 느리고, 집어 들거나 내려놓을 때는 빠르지만 다른 축으로도 돌거나 되돌아오지 않는다.
+//! 누르거나 고쳐 쥘 때는 느리거나 되돌아오지 않는다.
 
 use crate::keys::Side;
 
-/// 돌린 것으로 보는 가장 느린 빠르기(rad/s). 1초에 한 바퀴가 조금 넘는다. 누를 때는 3, 손을 바꿔 쥘 때는 5.5를 넘지 않는다. 놓치면 다시
-/// 돌리면 되지만 잘못 옮기면 누르려던 버튼이 달아나므로 높게 둔다.
-const FAST: f32 = 7.0;
+/// 돌린 것으로 보는 가장 느린 빠르기(rad/s).
+const FAST: f32 = 3.0;
 /// 돌린 각도(rad). 이보다 적게 돌면 부딪힌 것이고, 많이 돌면 고쳐 쥔 것이다.
-const LEAST: f32 = 0.6;
+const LEAST: f32 = 0.35;
 const MOST: f32 = 3.2;
 /// 한쪽으로 도는 데 걸리는 가장 긴 시간과, 되돌아오기를 기다리는 시간(ms). 손목만이 아니라 팔이 함께 돌아 길다.
 const SWING: u64 = 600;
 const RETURN: u64 = 600;
 /// 되돌아온 것으로 보는 빠르기와 각도. 돌린 것에 대한 비율이다.
 const BACK: f32 = 0.4;
-/// 다른 축으로 돈 빠르기가 이보다 크면 옆으로 돌린 것이 아니다. 세로축으로 돈 것에 대한 비율이다.
-const ACROSS: f32 = 0.6;
+/// 되돌아온 축이 돌린 축과 얼마나 반대여야 하는지. 똑바로 반대면 1이다.
+const OPPOSITE: f32 = 0.8;
+/// 화면의 세로축으로 돈 몫이 이보다 작으면 눕히거나 앞뒤로 젖힌 것이다.
+const UPRIGHT: f32 = 0.5;
 /// 돌리기 바로 앞의 이만큼(ms)은 조용해야 한다. 반대쪽으로 살짝 젖혔다가 돌리는 것은 받는다.
 const BEFORE: u64 = 300;
 const WINDUP: f32 = 0.5;
@@ -34,32 +35,40 @@ const LATE: u64 = 60;
 const QUIET: f32 = 1.5;
 const REST: u64 = 250;
 
-/// 세로축으로 한쪽으로 이어서 돈 것.
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn length(a: [f32; 3]) -> f32 {
+    dot(a, a).sqrt()
+}
+
+/// 한 방향으로 이어서 돈 것.
 #[derive(Clone, Copy, Debug, Default)]
 struct Turn {
     from: u64,
     to: u64,
-    /// 가장 빠른 값과 돈 각도. 오른쪽이면 양수다.
+    /// 가장 빠른 값.
     peak: f32,
-    angle: f32,
-    /// 그동안 다른 축으로 가장 빠르게 돈 값.
-    across: f32,
+    /// 축마다 돈 각도.
+    angle: [f32; 3],
 }
 
 impl Turn {
-    /// 돌린 것이면 그쪽.
-    fn side(&self, before: &Self) -> Option<Side> {
-        let (peak, angle) = (self.peak.abs(), self.angle.abs());
-        let calm = before.to + BEFORE < self.from || before.peak.abs().max(before.across) < WINDUP * peak;
-        let swings = peak >= FAST && (LEAST..=MOST).contains(&angle) && self.to - self.from <= SWING;
-        let level = self.across <= ACROSS * peak;
-        (swings && level && calm).then_some(if self.peak > 0.0 { Side::Right } else { Side::Left })
+    /// 돌린 것이면 휴대폰을 쥔 손. 아래팔은 손바닥이 몸의 안쪽을 보는 쪽으로만 편하게 돈다. 왼손이면 화면이 오른쪽을 향한다.
+    fn hand(&self, before: &Self) -> Option<Side> {
+        let angle = length(self.angle);
+        let calm = before.to + BEFORE < self.from || before.peak < WINDUP * self.peak;
+        let swings = self.peak >= FAST && (LEAST..=MOST).contains(&angle) && self.to - self.from <= SWING;
+        let upright = self.angle[1].abs() >= UPRIGHT * angle;
+        (swings && upright && calm).then_some(if self.angle[1] > 0.0 { Side::Left } else { Side::Right })
     }
 
     fn returns(&self, swing: &Self) -> bool {
-        self.peak * swing.peak < 0.0
-            && self.peak.abs() >= BACK * swing.peak.abs()
-            && self.angle.abs() >= BACK * swing.angle.abs()
+        let (back, out) = (length(self.angle), length(swing.angle));
+        self.peak >= BACK * swing.peak
+            && back >= BACK * out
+            && dot(self.angle, swing.angle) <= -OPPOSITE * back * out
             && self.to - swing.to <= RETURN
     }
 }
@@ -78,12 +87,11 @@ pub struct Flicks {
 }
 
 impl Flicks {
-    /// `at`은 잰 때(ms), `turning`은 [`upright`]로 화면에 맞춘 값(rad/s)이다. 돌렸다가 되돌아온 순간에 돌린 쪽을 돌려준다.
+    /// `at`은 잰 때(ms), `turning`은 [`upright`]로 화면에 맞춘 값(rad/s)이다. 돌렸다가 되돌아온 순간에 휴대폰을 쥔 손을 돌려준다.
     pub fn feed(&mut self, at: u64, turning: [f32; 3]) -> Option<Side> {
-        let [x, y, z] = turning;
-        let across = x.hypot(z);
+        let speed = length(turning);
         if let Some(moved) = &mut self.moved {
-            if across.max(y.abs()) > QUIET {
+            if speed > QUIET {
                 *moved = at;
             } else if at.saturating_sub(*moved) >= REST {
                 *self = Self::default();
@@ -91,25 +99,24 @@ impl Flicks {
             return None;
         }
         // 가만히 있던 시간은 도는 데 걸린 시간에 넣지 않는다.
-        if y.abs() <= NOISE {
+        if speed <= NOISE {
             self.still.get_or_insert(at);
             return None;
         }
         let rested = self.still.take().is_some_and(|since| at.saturating_sub(since) >= STILL);
         let lost = at.saturating_sub(self.now.to) > LOST;
-        if y * self.now.peak <= 0.0 || rested || lost {
+        if dot(turning, self.now.angle) <= 0.0 || rested || lost {
             (self.before, self.last) = (self.last, self.now);
             self.now = Turn { from: at, to: at, ..Turn::default() };
         }
         let now = &mut self.now;
-        if y.abs() > now.peak.abs() {
-            now.peak = y;
-        }
-        now.angle += y * at.saturating_sub(now.to).min(LATE) as f32 / 1000.0;
-        (now.to, now.across) = (at, now.across.max(across));
-        let side = self.last.side(&self.before).filter(|_| self.now.returns(&self.last))?;
+        // 처음 받은 값으로도 어느 쪽으로 도는지 정해야 다음 값과 견줄 수 있다.
+        let seconds = at.saturating_sub(now.to).clamp(1, LATE) as f32 / 1000.0;
+        now.angle = std::array::from_fn(|i| now.angle[i] + turning[i] * seconds);
+        (now.to, now.peak) = (at, now.peak.max(speed));
+        let hand = self.last.hand(&self.before).filter(|_| self.now.returns(&self.last))?;
         self.moved = Some(at);
-        Some(side)
+        Some(hand)
     }
 }
 
@@ -156,17 +163,23 @@ mod tests {
 
         /// `ms` 동안 부드럽게 돈다. `tilt`는 다른 축으로도 도는 비율이다.
         fn turn(&mut self, peak: f32, ms: u64, tilt: f32) {
+            self.spin([tilt, 1.0, 0.0], peak, ms);
+        }
+
+        /// `axis`로 돈다.
+        fn spin(&mut self, axis: [f32; 3], peak: f32, ms: u64) {
             for i in 0..ms / 10 {
-                let y = peak * ((i as f32 + 0.5) / (ms / 10) as f32 * PI).sin();
-                self.feed([y * tilt, y, 0.0]);
+                let speed = peak * ((i as f32 + 0.5) / (ms / 10) as f32 * PI).sin();
+                self.feed(axis.map(|part| part * speed));
             }
         }
     }
 
     #[test]
-    fn a_quick_turn_and_back_tells_the_side() {
-        for (peak, side) in [(9.0, Side::Right), (-9.0, Side::Left)] {
-            for (ms, tilt) in [(120, 0.0), (200, 0.3), (500, 0.5)] {
+    fn a_quick_turn_and_back_tells_the_hand() {
+        for (peak, side) in [(5.0, Side::Left), (-5.0, Side::Right)] {
+            // 아래팔은 휴대폰과 45도까지 비스듬하다.
+            for (ms, tilt) in [(150, 0.0), (200, 0.6), (400, 1.0)] {
                 let mut hand = Hand::new();
                 hand.turn(peak, ms, tilt);
                 assert_eq!(hand.found, [], "it has not come back yet");
@@ -190,7 +203,7 @@ mod tests {
                 };
                 found.extend(flicks.feed(at as u64, [0.1, y, 0.0]));
             }
-            assert_eq!(found, [Side::Right], "{every}");
+            assert_eq!(found, [Side::Left], "{every}");
         }
     }
 
@@ -200,7 +213,7 @@ mod tests {
         hand.turn(-3.0, 120, 0.2);
         hand.turn(10.0, 120, 0.2);
         hand.turn(-7.0, 150, 0.2);
-        assert_eq!(hand.found, [Side::Right]);
+        assert_eq!(hand.found, [Side::Left]);
     }
 
     #[test]
@@ -210,11 +223,11 @@ mod tests {
             hand.turn(9.0, 120, 0.0);
             hand.turn(-9.0, 120, 0.0);
         }
-        assert_eq!(hand.found, [Side::Right]);
+        assert_eq!(hand.found, [Side::Left]);
         hand.rest(500);
         hand.turn(-9.0, 120, 0.0);
         hand.turn(9.0, 120, 0.0);
-        assert_eq!(hand.found, [Side::Right, Side::Left]);
+        assert_eq!(hand.found, [Side::Left, Side::Right]);
     }
 
     /// 이름과 움직임.
@@ -222,14 +235,20 @@ mod tests {
 
     #[test]
     fn everyday_movements_are_not_turns() {
-        let cases: [Case; 6] = [
+        let cases: [Case; 8] = [
             ("누르기", |hand| (hand.turn(2.7, 250, 0.3), hand.turn(-2.0, 300, 0.3)).1),
-            ("손 바꾸기", |hand| (hand.turn(5.4, 110, 0.4), hand.turn(-4.0, 250, 0.4)).1),
-            ("집어 들기", |hand| (hand.turn(9.0, 250, 0.9), hand.turn(-7.0, 260, 1.0)).1),
+            ("손 바꾸기", |hand| (hand.turn(5.4, 250, 0.4), hand.rest(100), hand.turn(1.0, 300, 0.4)).2),
+            ("집어 들기", |hand| (hand.turn(9.0, 250, 0.9), hand.turn(-7.0, 260, -1.0)).1),
+            ("눕혔다가 세우기", |hand| {
+                (hand.spin([0.2, 0.3, 1.0], 6.0, 200), hand.spin([0.2, 0.3, 1.0], -5.0, 240)).1
+            }),
+            ("앞뒤로 젖히기", |hand| {
+                (hand.spin([1.0, 0.3, 0.1], 6.0, 200), hand.spin([1.0, 0.3, 0.1], -5.0, 240)).1
+            }),
             ("돌린 채로 두기", |hand| (hand.turn(9.0, 200, 0.1), hand.rest(600)).1),
             ("천천히 돌렸다가 되돌리기", |hand| {
-                hand.turn(6.0, 500, 0.1);
-                hand.turn(-6.0, 500, 0.1);
+                hand.turn(2.5, 500, 0.1);
+                hand.turn(-2.5, 500, 0.1);
             }),
             ("걷기", |hand| {
                 for _ in 0..20 {

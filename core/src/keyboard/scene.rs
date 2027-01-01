@@ -1461,13 +1461,20 @@ impl Scene {
         moves && gestures.flick && gestures.grip == Grip::Auto
     }
 
-    /// 휴대폰을 옆으로 빠르게 돌렸다. 버튼을 던진 것처럼 그쪽으로 보낸다. 이미 그쪽에 있어도 알아들은 것을 알 수 있게 울린다.
-    pub fn flick(&mut self, side: Side, now: u64) {
+    /// 휴대폰을 `hand`에 쥐고 빠르게 돌렸다. 버튼을 던진 것처럼 반대쪽으로 보낸다. 어느 쪽에도 있지 않으면 쥔 손 쪽으로 보낸다. 손목은 한쪽으로만
+    /// 편하게 돌므로 돌린 방향으로 갈 곳을 고르게 하지 않는다.
+    pub fn flick(&mut self, hand: Side, now: u64) {
         if !self.watches_flicks() || !self.fingers.is_empty() || self.carry.is_some() {
             return;
         }
-        self.seat.tell(side);
-        self.hands.recall(Some(side));
+        let side = match self.toward() {
+            Some(Side::Left) => Side::Right,
+            Some(Side::Right) => Side::Left,
+            None => hand,
+        };
+        self.seat.place(Some(side));
+        // 놓은 자리와 짝지을 손을 지금부터 새로 알아낸다.
+        self.hands.recall(None);
         let mut lean = self.lean.get();
         send(&mut lean, self.leans_to(), SLIDE, self.still, now);
         self.lean.set(lean);

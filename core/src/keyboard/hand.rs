@@ -35,14 +35,9 @@ impl Seat {
         self.placed
     }
 
-    /// 사용자가 버튼을 끌어 `side`에 두었다.
+    /// 사용자가 버튼을 끌거나 휴대폰을 돌려 `side`에 두었다.
     pub fn place(&mut self, side: Option<Side>) {
         *self = Self { hand: None, placed: Some(Placed { side, hand: None }) };
-    }
-
-    /// 사용자가 휴대폰을 돌려 `side`의 손으로 쓴다고 알렸다. 누르는 모양으로 다른 손을 알아낼 때까지 그대로 둔다.
-    pub fn tell(&mut self, side: Side) {
-        *self = Self { hand: Some(side), placed: Some(Placed { side: Some(side), hand: Some(side) }) };
     }
 
     /// 끌어다 둔 자리를 버린다.
