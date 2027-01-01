@@ -67,11 +67,12 @@ pub fn open(at: u64) {
             if copied_at(env, &clipboard)? != at { Ok(None) } else { shrink(env, context, &uri).map(Some) }
         });
         match opened {
-            Ok(Some(picture)) => {
+            // 여는 사이에 다른 그림을 복사했으면 그 그림의 자리를 덮지 않는다.
+            Ok(Some(picture)) if OPENED.load(Ordering::SeqCst) == at => {
                 *PICTURE.lock().unwrap() = Some((at, picture));
                 keyboard::look_again();
             }
-            Ok(None) => {}
+            Ok(_) => {}
             // 오류의 글에는 그림의 주소가 있을 수 있어 적지 않는다.
             Err(_) => error!("Verbatim", "clipboard: no small picture"),
         }
