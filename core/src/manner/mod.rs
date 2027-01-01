@@ -1,10 +1,11 @@
-//! 메신저에 손으로 적은 글에서 말끝의 표기와 글 끝의 부호를 센다.
+//! 메신저에 손으로 적은 글에서 말끝의 표기와 글 끝의 부호를 세고, 메신저에 말로 쓴 글도 그렇게 적는다.
 //!
 //! 세는 말끝은 [`Spot`]의 표에 있는 것뿐이다. 같은 높임 안에서 표기만 다른 것을 모았다. 센 수만 남고 사용자가 쓴 글자는 남지 않는다.
 //! 어느 앱의 글인지, 손으로 적은 글인지는 부르는 쪽이 본다.
 
 mod place;
 mod spot;
+mod write;
 
 use std::collections::BTreeMap;
 
@@ -12,7 +13,7 @@ pub use place::Place;
 use serde::{Deserialize, Serialize};
 use spot::{Spot, find};
 
-use crate::{habits::is_plain, rewrite::tone::is_casual};
+use crate::{habits::is_plain, polish::is_question, rewrite::tone::is_casual};
 
 /// 이만큼 세면 반으로 줄인다. 버릇이 바뀌면 따라간다.
 const FULL: u32 = 200;
@@ -123,19 +124,19 @@ fn sentences(text: &str) -> impl DoubleEndedIterator<Item = Sentence<'_>> {
     for part in text.split_inclusive(['.', '!', '?', '…', '~', '\n']) {
         // "3.5"와 "보고서.hwp"의 점은 문장의 끝이 아니다.
         let ended = text[at + part.len()..].chars().next().is_none_or(|next| !next.is_alphanumeric());
-        found.push((Sentence { text: part, at, asks: part.ends_with('?') }, ended));
+        found.push((Sentence { text: part, at, asks: part.ends_with('?') || is_question(part) }, ended));
         at += part.len();
     }
     found.into_iter().filter(|(_, ended)| *ended).map(|(sentence, _)| sentence)
 }
 
-/// 끝의 부호를 세는 자리와, [`MARKS`]에서 끝에 붙은 것의 차례. 자리는 마지막 말끝과, 글이 짧은지 긴지로 정한다. 글자가 없거나 물음표로 끝나면
+/// 끝의 부호를 세는 자리와, [`MARKS`]에서 끝에 붙은 것의 차례. 자리는 마지막 말끝과, 글이 짧은지 긴지로 정한다. 글자가 없거나 묻는 글이면
 /// `None`이다.
 fn closing(text: &str) -> Option<(String, usize)> {
     let text = text.trim();
     let body = text.trim_end_matches(is_tail);
     let tail: String = text[body.len()..].chars().filter(|c| !c.is_whitespace()).collect();
-    if body.is_empty() || tail.contains('?') {
+    if body.is_empty() || tail.contains('?') || sentences(text).next_back().is_some_and(|last| last.asks) {
         return None;
     }
     let length = if body.chars().filter(|c| !c.is_whitespace()).count() > SHORT { "긴 글" } else { "짧은 글" };

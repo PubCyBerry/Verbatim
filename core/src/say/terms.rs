@@ -82,7 +82,7 @@ words! {
     /// 자판이 제안하려고 배운 것.
     learned_words { ko: "제안하는 낱말", en: "Suggested words", ja: "候補に出す単語", zh: "建议的词语" }
     /// 사용자가 고친 낱말에서 배워 받아쓴 글을 고치는 데 쓰는 것.
-    lessons { ko: "자주 고친 말", en: "Common fixes", ja: "よく直す言葉", zh: "经常更正的词语" }
+    lessons { ko: "내가 쓰는 말", en: "Your wording", ja: "自分の言葉づかい", zh: "我的用语" }
 
     // 모델과 기기
     speech_recognition { ko: "음성 모델", en: "Speech models", ja: "音声モデル", zh: "语音模型" }

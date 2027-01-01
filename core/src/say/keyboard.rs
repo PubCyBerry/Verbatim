@@ -248,6 +248,13 @@ words! {
         ja: "話し終わると送信します",
         zh: "说完后发送",
     }
+    /// 말한 글을 사용자의 말투로 바꿨다.
+    in_my_manner {
+        ko: "평소 말투로 적었습니다",
+        en: "Written the way you type",
+        ja: "いつもの書き方で入力しました",
+        zh: "已按您的习惯书写",
+    }
     tidied { ko: "정리했습니다", en: "Cleaned up", ja: "整理しました", zh: "已整理" }
     fixed { ko: "고쳤습니다", en: "Edited", ja: "修正しました", zh: "已修改" }
     answer_cut {

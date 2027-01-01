@@ -32,6 +32,7 @@ pub(crate) use facts::relink;
 #[cfg(test)]
 pub(crate) use facts::same_letters;
 pub use facts::{Kept, Unsure, accept, finished, weigh};
+pub(crate) use marks::is_question;
 pub use mend::mend;
 pub use notation::{keep_open, keep_short, respell};
 use parts::{Atom, Part, parts};

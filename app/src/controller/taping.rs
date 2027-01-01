@@ -687,7 +687,7 @@ mod tests {
     fn a_discarded_take_that_was_transcribed_again_stays_there() {
         let (controller, _dir) = controller();
         // 처음 저장할 때 한 번 나오는 알림은 보지 않는다.
-        let _ = controller.prefs.first_tape_notice();
+        let _ = controller.prefs.is_first(crate::prefs::TOLD_TAPE);
         let first = listen(controller, Source::App, false, 0);
         hear(controller, 0.125);
         say(controller, 0, 0);
@@ -746,7 +746,7 @@ mod tests {
     fn a_sound_used_by_another_record_is_not_added_to() {
         let (controller, dir) = controller();
         // 처음 저장할 때 한 번 나오는 알림은 보지 않는다.
-        let _ = controller.prefs.first_tape_notice();
+        let _ = controller.prefs.is_first(crate::prefs::TOLD_TAPE);
         let first = listen(controller, Source::App, false, 0);
         hear(controller, 0.125);
         say(controller, 0, 0);
