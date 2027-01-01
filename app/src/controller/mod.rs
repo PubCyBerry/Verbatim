@@ -8,6 +8,7 @@ mod dividing;
 mod editing;
 mod ending;
 mod engine;
+mod english;
 mod gpu;
 mod import;
 mod picked;
@@ -15,7 +16,6 @@ mod playing;
 mod recording;
 mod redivide;
 mod rehear;
-mod rescue;
 mod sending;
 mod session;
 mod taping;
@@ -98,8 +98,6 @@ pub struct Controller {
     reload_queued: AtomicBool,
     /// 쓰는 동안에는 닫히지 않는다. 쓰기 lock은 바꿔 넣을 때만 잡고, 모델을 정리하는 동안에는 잡지 않는다.
     engine: RwLock<Option<Engine>>,
-    /// 글이 나오지 않은 구간을 받아쓰려고 모델을 하나 더 여는 동안 잡는다.
-    rescuing: Mutex<()>,
     /// 처음 모델의 글을 얻고 다시 받아쓰기 시작한 마지막 구간의 번호.
     rewriting: AtomicI32,
     /// 번호가 이보다 작은 구간은 다시 받아쓰지 않는다. 모델이 열리기 전에 정한 것을 연 뒤에 넘긴다.
@@ -245,7 +243,6 @@ impl Controller {
             jobs,
             reload_queued: AtomicBool::new(false),
             engine: RwLock::new(None),
-            rescuing: Mutex::default(),
             rewriting: AtomicI32::new(-1),
             plain_before: AtomicI32::new(0),
             labeler: RwLock::new(None),
@@ -420,7 +417,6 @@ impl Controller {
             || self.records.is_poisoned()
             || self.sessions.is_poisoned()
             || self.engine.is_poisoned()
-            || self.rescuing.is_poisoned()
             || self.importer.chosen.is_broken()
             || self.redividing.is_poisoned()
             || self.labeler.is_poisoned()

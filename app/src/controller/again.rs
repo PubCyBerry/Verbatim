@@ -25,7 +25,7 @@ use verbatim_engine::{
     error, info,
 };
 
-use super::{Controller, engine::millis, rescue::ROOM_TO_OPEN, turn::Turn, writer::SPARE_MEMORY};
+use super::{Controller, engine::millis, turn::Turn, writer::SPARE_MEMORY};
 use crate::{
     platform,
     sound::{Ended, SoundSource, Step as Read},
@@ -73,6 +73,10 @@ impl SoundSource for Recorded {
         Read::Done(Ended::Whole)
     }
 }
+
+/// 다른 앱이 쓸 수 있는 메모리가 이보다 적으면 모델을 하나 더 열지 않는다. 가중치는 파일에서 읽은 것이라 시스템이 비울 수 있지만, 비우면 다시
+/// 읽느라 느려진다.
+const ROOM_TO_OPEN: u64 = 1 << 30;
 
 /// 녹음을 다시 받아쓰는 동안만 열어 두는 음성 모델.
 ///
@@ -192,7 +196,6 @@ impl Controller {
     pub(super) fn open_chosen(&'static self, model: Model) -> Result<(), &'static str> {
         self.show_import(Step::Opening);
         self.importer.chosen.held.store(true, Ordering::SeqCst);
-        self.finish_rescue();
         if !self.files.installed(model) {
             return Err(say::app::chosen_missing());
         }

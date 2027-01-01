@@ -452,7 +452,6 @@ impl Controller {
             self.delete_file(model);
             return self.view.update(|s| self.refresh_models(s));
         }
-        self.finish_rescue();
         // 이 모델만 쓰던 NPU용 파일은 남겨 두면 지울 곳을 찾기 어렵다.
         let npu = self.view.read(|s| s.npu_left_by(model)).map(|(npu, _)| npu);
         self.delete_and_reopen(self.transcribes_with(model), || {

@@ -30,7 +30,7 @@ use verbatim_engine::{
     worker::AsrWorker,
 };
 
-use super::{Controller, recording::Recording, rescue::Transcriber, spawn};
+use super::{Controller, english::Transcriber, recording::Recording, spawn};
 use crate::{
     driver::{self, DriverCall, Verdict},
     files, platform,
@@ -608,7 +608,6 @@ impl Controller {
         self.view.update(|s| s.engine = state::Engine::Loading { model: s.settings.model, checking: false });
         drop(recording);
         drop(engine);
-        self.finish_rescue();
     }
 
     pub(super) fn sync_labeler(&'static self, reopen: bool) {

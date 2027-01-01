@@ -81,13 +81,11 @@ impl Session {
     pub fn transcribe(&mut self, pcm: &[f32], stop: &AtomicBool) -> Result<Transcript> {
         let mut out = Transcript::default();
         let mut texts = Vec::new();
-        let mut spoken = 0;
         for range in chunk::split(pcm) {
             let started = Instant::now();
             let voiced = self.voiced(&pcm[range.clone()])?;
             let kept = kept(&voiced);
             let voiced = voiced.iter().filter(|voiced| **voiced).count();
-            spoken += voiced;
             let mut heard: Vec<f32> = Vec::with_capacity(range.len() + TAIL);
             for frame in &kept {
                 heard.extend_from_slice(
@@ -128,7 +126,6 @@ impl Session {
         }
         texts.retain(|text| !text.is_empty());
         out.text = texts.join(" ");
-        out.unwritten = out.text.is_empty() && spoken >= HEARD && out.stop == Stop::End;
         Ok(out)
     }
 
