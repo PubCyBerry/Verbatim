@@ -32,17 +32,13 @@ use verbatim_core::{
     clip::{self, Paste, Preview},
     guard::guard,
     habits::TalkPermit,
-    haptic::Haptic,
     ipc::Event,
     keyboard::{
         ASKED, BEFORE, Face, Field, HELD, Parting, Reading, Setup, Site, Turn, Typing, Watch,
         arranging::Room,
-        asking::{Asking, Model, Proposal},
-        card::Card,
-        caret::{Caret, PLACING, Spot},
+        caret::{self, Caret, PLACING, Spot},
         caution::Caution,
         completion::Completion,
-        fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         hinting::Hinting,
         leaving::Leaving,
         left_out::LeftOut,
@@ -51,13 +47,14 @@ use verbatim_core::{
         nearest,
         pen::{Line, SLOW, Tidied, Written},
         returning::Pressed,
-        scene::{Caption, Enter, Order, Scene, Shape, Tap, Target},
+        scene::{Enter, Order, Scene, Shape, Tap, Target},
         sending::{self, Sending, is_enter},
         session::{Acted, Heard, Host, Opening, Session, Swapped, Unsure, Way},
         spacing::{AFTER, Around, LIST, Style},
-        swap::{Paper, Place, Put, Seen, Swap, pick_behind, reach_end, underline_behind, underline_last_line},
+        swap::{Paper, Put, Seen, Swap, pick_behind, reach_end, underline_behind, underline_last_line},
         tidying::{Answer, Ear, Step as TidyStep, Tidying},
         trail::{self, Sent, Trail},
+        undoing::{Miss, Undo},
         watching::Watching,
     },
     keys::{Action, Carried, Cursor, Editor, Gestures, Hangul, Shortcut, Side, Standing, Swiped},
@@ -66,11 +63,9 @@ use verbatim_core::{
     phrases::{self, Phrase},
     polish,
     record::{Keep, Source},
-    rewrite, say, screenshot,
+    say, screenshot,
     settings::{Change, Settings},
     state::{Segment, SegmentState, State},
-    vad::VadConfig,
-    writer::{Reply, Status, Step},
 };
 use verbatim_engine::{error, info};
 
@@ -104,8 +99,6 @@ struct Keyboard {
     service: GlobalRef,
     /// 넣은 글의 뒤를 앱이 채웠는지 여부.
     completion: Completion,
-    /// 줄 전체를 고치려고 커서를 옮겼으면 옮기기 전과 뒤의 자리.
-    came_from: Option<(i32, i32)>,
     view: View,
     /// 진동 장치를 쓸 수 없으면 `None`.
     buzzer: Option<Buzzer>,
@@ -170,12 +163,6 @@ struct Keyboard {
     leaving: Leaving,
     /// 입력란에 넣은 `- ` 목록.
     listing: Listing,
-    /// 지시를 듣고 있는, 글을 고치는 일.
-    fixing: Option<Fixing>,
-    /// 언어 모델의 답을 기다리는 지시.
-    asking: Option<Asking>,
-    /// 언어 모델에 맡긴 물음의 번호.
-    question: Option<u64>,
     /// 말이 끝난 글을 저절로 다듬는 일.
     tidying: Tidying,
     /// 뒤가 빠졌거나 틀렸을 수 있는 구간이 있었다고 알리는 안내.
@@ -204,8 +191,6 @@ struct Keyboard {
     warmed: Option<bool>,
     /// 사전의 단어.
     words: Vec<String>,
-    /// 자동 시험에서 언어 모델의 답 대신 쓰는 글.
-    answer: Option<String>,
     again: Again,
     /// 지금 칸에 있는 말한 글을 받아쓸 때의 "인식 언어". 구간에 적힌 언어는 들은 글을 보고 정한 것이라 이것과 다를 수 있다.
     tongue: Option<String>,
@@ -213,8 +198,8 @@ struct Keyboard {
     agains: u64,
     /// 소리를 지우기로 한 횟수. 마지막으로 정한 것만 지운다.
     fades: u64,
-    /// 이어서 고친 글. 먼저 고친 것부터 있고, 되돌릴 수 있는 동안만 있다.
-    fixed: Vec<Reversible>,
+    /// 다른 언어로 다시 받아쓴 글. 되돌릴 수 있는 동안만 있다.
+    reheard: Option<Reheard>,
     /// 받아쓴 말을 사전의 단어로 바꾸는 제안.
     hinting: Hinting,
     /// 글을 바꾸는 사이에 앱이 칸을 비워 없어진 글. 보낸 것일 수 있으므로 사용자가 되돌리기를 눌러야 다시 넣는다.
@@ -230,10 +215,8 @@ struct Keyboard {
     turn: Turn,
     /// 화면을 돌린 뒤 키보드를 다시 보여 달라고 한 때와, 그때 받아쓰던 칸.
     asked: Option<(u64, Site)>,
-    /// 화면을 돌려 닫힐 때 받아쓰거나 고치는 중이었는지 여부. 그때만 키보드를 다시 보여 달라고 한다.
+    /// 화면을 돌려 닫힐 때 받아쓰는 중이었는지 여부. 그때만 키보드를 다시 보여 달라고 한다.
     busy: bool,
-    /// 화면을 돌려 입력란이 닫힐 때 듣던 지시를 버렸고, 아직 알리지 않았는지 여부.
-    dropped: bool,
     /// 녹음을 허용하지 않은 채 누른 마이크. 듣기 시작하면 비운다.
     pressed: Option<Pressed>,
     watch: Watch,
@@ -249,19 +232,19 @@ struct Keyboard {
     armed: Option<u64>,
 }
 
-struct Reversible {
+/// 다른 언어로 다시 받아쓴 글과, 되돌릴 때 쓰는 것.
+struct Reheard {
     undo: Undo,
-    /// 다음 지시에 이어서 넘길 것.
-    turn: rewrite::Turn,
+    /// 판에 짧게 적는 글.
     summary: String,
-    /// 이번에 받아쓴 글을 고쳤는지 여부.
-    dictated: bool,
-    /// 고치기 전에 그 글의 뒤에 넣지 않은 마침표.
+    /// 그 전에 글의 뒤에 넣지 않은 마침표.
     held: Option<char>,
-    /// 고친 글이 입력란에 들어간 것을 읽어서 확인했는지 여부.
+    /// 입력란에 들어간 것을 읽어서 확인했는지 여부.
     sure: bool,
-    /// 다른 언어로 다시 받아쓴 것이면, 첫 구간의 번호와 그 전의 구간들과 [`Keyboard::tongue`].
-    again: Option<(i32, Vec<Segment>, Option<String>)>,
+    /// 첫 구간의 번호와 그 전의 구간들과 [`Keyboard::tongue`].
+    first: i32,
+    segments: Vec<Segment>,
+    tongue: Option<String>,
 }
 
 /// 언어를 바꿔 방금 한 말을 다시 받아쓰는 일.
@@ -646,10 +629,6 @@ impl Host for Keyboard {
         found.filter(|_| !self.field.password).map(|phrase| phrase.text.clone())
     }
 
-    fn is_fixing(&self) -> bool {
-        self.fixing.is_some()
-    }
-
     fn phrase_put(&mut self, from: &str, put: &Swapped) {
         // 글의 내용은 로그에 적지 않는다.
         info!("Verbatim", "phrase put: sure={}", put.sure);
@@ -746,7 +725,7 @@ impl Host for Keyboard {
     /// 모델이 열리기 전에 한 말이 있으면, 이제부터 손으로 치는 글이 그 뒤에 들어가게 한다.
     fn hold_words(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         let free = |typing: &Typing| !typing.speaks() && !typing.withholds() && !typing.has_ended();
-        let free = self.session.typing.as_ref().is_some_and(free) && self.fixing.is_none() && self.placing.is_none();
+        let free = self.session.typing.as_ref().is_some_and(free) && self.placing.is_none();
         if !free || !controller().is_catching_up() {
             return Ok(());
         }
@@ -758,7 +737,7 @@ impl Host for Keyboard {
 
     /// 고친 글을 되돌리거나 받아쓴 글을 지우는 버튼을 상태에 맞춘다.
     fn show_undo(&mut self) {
-        self.scene.set_fixed(self.fixed.last().map(|fixed| fixed.summary.clone()), uptime());
+        self.scene.set_fixed(self.reheard.as_ref().map(|reheard| reheard.summary.clone()), uptime());
         let typed = self.session.typing.as_ref().is_some_and(|typing| !typing.typed().is_empty());
         self.scene.set_undo(typed && !self.session.stale && !self.ours);
         let tidied = self.session.typing.as_ref().is_some_and(|typing| typing.untidy().is_some());
@@ -800,7 +779,6 @@ impl Keyboard {
         Ok(Self {
             service: env.new_global_ref(service)?,
             completion: Completion::default(),
-            came_from: None,
             view: View::new(env, service)?,
             buzzer,
             scene,
@@ -835,9 +813,6 @@ impl Keyboard {
             session: Session::default(),
             leaving: Leaving::default(),
             listing: Listing::default(),
-            fixing: None,
-            asking: None,
-            question: None,
             tidying: Tidying::default(),
             caution: Caution::default(),
             learns: false,
@@ -852,12 +827,11 @@ impl Keyboard {
             tidy_question: None,
             warmed: None,
             words: Vec::new(),
-            answer: None,
             again: Again::None,
             tongue: None,
             agains: 0,
             fades: 0,
-            fixed: Vec::new(),
+            reheard: None,
             hinting: Hinting::default(),
             lost: None,
             selected: None,
@@ -867,7 +841,6 @@ impl Keyboard {
             turn: Turn::default(),
             asked: None,
             busy: false,
-            dropped: false,
             pressed: None,
             watch: Watch::default(),
             missed: Vec::new(),
@@ -891,15 +864,12 @@ impl Keyboard {
         // 등록은 서비스에 남아 있다. 다시 등록하면 둘이 쌓여, 닫은 뒤에도 하나가 뒤로 가기를 받는다.
         self.catches = last.catches;
         (self.turn, self.missed, self.link, self.readable) = (last.turn, last.missed, last.link, last.readable);
-        (self.dropped, self.hint) = (last.dropped, last.hint);
+        self.hint = last.hint;
         (self.accepted, self.pasted) = (last.accepted, last.pasted);
         self.listing = last.listing;
-        (self.fixing, self.fixed, self.selected) = (last.fixing, last.fixed, last.selected);
+        (self.reheard, self.selected) = (last.reheard, last.selected);
         self.hinting = last.hinting;
         self.lost = last.lost;
-        self.came_from = last.came_from;
-        // 기다리던 답은 입력란이 열릴 때 멈추고 알린다.
-        (self.asking, self.question) = (last.asking, last.question);
         // 화면을 돌리는 사이에 온 답은 버리므로 처음부터 다시 받아쓴다.
         self.again = if last.again == Again::None { Again::None } else { Again::Wanted };
         (self.agains, self.fades, self.tongue) = (last.agains, last.fades, last.tongue);
@@ -974,7 +944,7 @@ impl Keyboard {
         self.session.typing.iter_mut().for_each(|typing| typing.moved(""));
         self.session.stale = true;
         self.show_undo();
-        let Some(connection) = connection else { return self.miss(env, &Miss::Moved) };
+        let Some(connection) = connection else { return self.miss(Miss::Moved) };
         self.put(env, &connection, "commitText", text)?;
         self.view.announce(say::keyboard::reverted());
         Ok(())
@@ -1122,9 +1092,8 @@ impl Keyboard {
             self.compare(env, before.as_deref())?;
             self.scene.refresh(uptime());
         }
-        // 고친 글을 넣은 뒤에도 알림이 온다. 커서가 그 글의 뒤에 있으면 되돌릴 수 있다.
-        self.check_fixed(env)?;
-        self.check_target(env)?;
+        // 다시 받아쓴 글을 넣은 뒤에도 알림이 온다. 커서가 그 글의 뒤에 있으면 되돌릴 수 있다.
+        self.check_reheard(env)?;
         self.follow(env)
     }
 
@@ -1321,9 +1290,8 @@ impl Keyboard {
             // 마이크를 다시 눌러 이어 말하면 앞에서 넣지 않은 마침표부터 넣는다.
             let held = self.session.typing.as_ref().and_then(|typing| typing.held(&around.before));
             let held = held.or_else(|| self.leaving.held(&self.site, &around.before));
-            // 읽을 수 없는 칸에서는 다듬은 글을 넣기 전에 확인하지 못한다. 연필의 답을 기다리는 동안에는 언어 모델을 쓰고 있다.
-            let free = self.asking.is_none();
-            let tidies = self.readable && free && controller().can_tidy();
+            // 읽을 수 없는 칸에서는 다듬은 글을 넣기 전에 확인하지 못한다.
+            let tidies = self.readable && controller().can_tidy();
             // 사전의 단어에 든 부호는 그 말의 일부다.
             self.session.typing =
                 Some(Typing::new(around, self.field, first).resume(held).tidy(tidies).spare(&self.words));
@@ -1377,7 +1345,7 @@ impl Keyboard {
                 if again || self.sent_late.take().is_some_and(|at| now - at < sending::AGAIN) {
                     return Ok(true);
                 }
-                let typing = self.session.typing.as_ref().filter(|_| self.fixing.is_none() && !self.ours);
+                let typing = self.session.typing.as_ref().filter(|_| !self.ours);
                 self.sending = typing
                     .and_then(|typing| Sending::new(action, self.field, typing, &self.session.unheard, next, now));
                 if self.sending.is_none() {
@@ -1425,7 +1393,7 @@ impl Keyboard {
         self.placed &= !hears;
         self.act(env, sending.action)?;
         self.sent_late = Some(uptime());
-        self.check_target(env)
+        Ok(())
     }
 
     /// 앞에서 적던 글을 마무리하고, 새로 말한 글이 들어갈 커서의 앞뒤를 읽는다.
@@ -1435,11 +1403,6 @@ impl Keyboard {
         // 새로 말한 글은 밑줄 친 글을 덮으므로 다듬던 글을 먼저 확정한다.
         self.confirm(env)?;
         self.catch_up(env, true)?;
-        if self.came_from.is_some() {
-            // 물어본 것에 답하지 않고 새로 말한다. 커서가 있던 자리에 적는다.
-            self.end_asking(env)?;
-            self.put_back(env)?;
-        }
         // 앞의 글이 골라진 채 남아 있으면 새로 말한 글이 그것을 덮는다. 앞의 글에 정리한 글이 들어갔는지는 더 볼 일이 없다.
         self.release(env)?;
         self.session.unsure = None;
@@ -1608,121 +1571,12 @@ impl Keyboard {
         }
     }
 
-    /// 받아썼거나, 고쳤거나, 고른 글이 있는지 여부. 고른 글은 버튼을 누를 때 읽는다.
-    fn has_target(&self) -> bool {
-        let dictated = || {
-            let typing = self.session.typing.as_ref().filter(|typing| !self.session.stale && !typing.speaks());
-            typing.is_some_and(|typing| !typing.typed().trim().is_empty())
-        };
-        let fixed = || self.fixed.last().is_some_and(|fixed| !fixed.undo.now().is_empty());
-        !self.ours && !self.field.password && (self.selected.is_some() || fixed() || dictated())
-    }
-
-    /// 고칠 글을 정하고 지시를 듣기 시작한다. `sample`은 자동 시험에서 마이크 대신 넣는 음성과, 그 말 대신 읽는 지시다.
-    fn fix(&mut self, env: &mut JNIEnv, sample: Option<(Playback, String)>) -> JniResult<()> {
-        self.finish_hand(env)?;
-        if self.closed || self.field.password {
-            return Ok(());
-        }
-        if self.ours {
-            return self.miss(env, &Miss::Unreadable);
-        }
-        // 다듬던 글을 고칠 글로 쓰려면 확정되어 있어야 한다.
-        self.give_in(env)?;
-        self.confirm(env)?;
-        let own = self.own_text();
-        self.drop_completion(env, own.as_deref())?;
-        // 글 전체를 알려 주지 않는 앱에서는 바꿀 수 없다. 지시를 다 듣기 전에 알린다.
-        let connection = self.connection(env)?;
-        let seen = connection.map(|connection| read_whole(env, &connection)).transpose()?.flatten();
-        if seen.is_none() {
-            return self.miss(env, &Miss::Unreadable);
-        }
-        let fixing = match self.selected {
-            Some(length) => {
-                let before = self.text_before(env, BEFORE)?.unwrap_or_default();
-                let text = self.selection(env)?;
-                text.ok_or(Miss::Unreadable).and_then(|text| Fixing::selected(&text, length, &before))
-            }
-            None => self.fix_behind(env, own.as_deref())?,
-        };
-        let fixing = match fixing {
-            Ok(fixing) => fixing,
-            Err(miss) => return self.miss(env, &miss),
-        };
-        // 비밀번호처럼 말한 그대로 받는다. 글을 다듬으면 지시의 말이 바뀔 수 있다.
-        controller().type_into(Field { secret: true, password: true, phrase: true, ..Field::default() });
-        let (playback, script) = sample.unzip();
-        if let Some(first) = controller().listen_for_keyboard(false, false, playback) {
-            // 지시를 말하는 동안 모델을 열어 두면 답을 기다리는 시간이 줄어든다. 모델이 없으면 아무 일도 하지 않는다.
-            controller().prepare_writer();
-            self.session.typing.iter_mut().for_each(Typing::end);
-            self.scene.set_fixing(Some(Caption::Target(fixing.target().to_owned())), uptime());
-            let silence = VadConfig::default().min_silence_ms;
-            let fixing = fixing.listen(first, silence, uptime()).scripted(script);
-            self.scene.clear_notice();
-            self.scene.set_quiet(fixing.quiet());
-            self.fixing = Some(fixing);
-            return Ok(());
-        }
-        // 모델이나 마이크가 준비되지 않아 듣지 못한다. 까닭은 키보드의 가운데에 나온다.
-        self.put_back(env)
-    }
-
-    /// 이 키보드로 방금 고쳤거나 받아쓴, 커서 앞의 글.
-    fn own_text(&self) -> Option<String> {
-        let fixed = self.fixed.last().map(|fixed| fixed.undo.now());
-        let typed =
-            || self.session.typing.as_ref().filter(|typing| !self.session.stale && !typing.speaks()).map(Typing::typed);
-        fixed.or_else(typed).filter(|text| !text.trim().is_empty()).map(str::to_owned)
-    }
-
-    /// 커서 앞의 글을 고칠 준비를 한다. `own`이 그 자리에 없으면 커서가 있는 줄을 고친다. 앱이 받아쓴 글을 바꿨을 수도 있고, 이
-    /// 키보드로 적지 않은 글일 수도 있다.
-    fn fix_behind(&mut self, env: &mut JNIEnv, own: Option<&str>) -> JniResult<Result<Fixing, Miss>> {
-        if let Some(own) = own
-            && let Some(before) = self.text_before(env, Fixing::reach(own))?
-            && let Ok(fixing) = Fixing::behind(own, &before)
-        {
-            return Ok(Ok(fixing));
-        }
-        self.fix_line(env)
-    }
-
-    /// 커서가 있는 줄을 고칠 준비를 한다. 고칠 글이 커서의 바로 앞에 오게 커서를 옮기고, 고치지 않고 끝나면 되돌려 놓는다.
-    fn fix_line(&mut self, env: &mut JNIEnv) -> JniResult<Result<Fixing, Miss>> {
-        let Some(before) = self.text_before(env, Fixing::NEAR)? else { return Ok(Err(Miss::Unreadable)) };
-        let after = self.text_near(env, "getTextAfterCursor", Fixing::NEAR)?.unwrap_or_default();
-        let Some(line) = Fixing::line(&before, &after) else { return Ok(Err(Miss::Empty)) };
-        if line.ahead != 0 {
-            let Some(connection) = self.connection(env)? else { return Ok(Err(Miss::Unreadable)) };
-            let Some(seen) = read_whole(env, &connection)? else { return Ok(Err(Miss::Unreadable)) };
-            let (from, to) = (seen.cursor(), seen.cursor() + line.ahead);
-            call(env, &connection, "setSelection", "(II)Z", &[JValue::Int(to), JValue::Int(to)])?;
-            self.came_from = Some((from, to));
-        }
-        let before = self.text_before(env, Fixing::reach(&line.target))?;
-        Ok(before.ok_or(Miss::Unreadable).and_then(|before| Fixing::behind(&line.target, &before)))
-    }
-
-    /// 고치지 않았으므로, 고치려고 옮긴 커서를 제자리로 돌려놓는다. 그 사이에 커서가 옮겨졌으면 그대로 둔다.
-    fn put_back(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        if let Some((from, to)) = self.came_from.take()
-            && self.selected.is_none()
-            && let Some(connection) = self.connection(env)?
-            && read_whole(env, &connection)?.is_some_and(|seen| seen.cursor() == to)
-        {
-            call(env, &connection, "setSelection", "(II)Z", &[JValue::Int(from), JValue::Int(from)])?;
-        }
-        Ok(())
-    }
-
     /// 고른 글이 주소창이 `own`의 뒤에 스스로 채운 글인지 여부.
     fn is_completion(&self, env: &mut JNIEnv, own: &str) -> JniResult<bool> {
         if !self.field.phrase || self.selected.is_none() {
             return Ok(false);
         }
-        let before = self.text_before(env, Fixing::reach(own))?;
+        let before = self.text_before(env, Undo::reach(own))?;
         let after = self.text_near(env, "getTextAfterCursor", 1)?;
         Ok(self.completion.is_filled(own, before.as_deref(), after.as_deref()))
     }
@@ -1739,40 +1593,35 @@ impl Keyboard {
         Ok(())
     }
 
-    fn miss(&mut self, env: &mut JNIEnv, miss: &Miss) -> JniResult<()> {
-        self.put_back(env)?;
-        let text = miss.text();
-        self.view.announce(&text);
-        if miss.is_plain() {
-            self.scene.refuse(Target::Fix, uptime());
-        } else {
-            self.scene.notify(text, uptime());
-        }
+    fn miss(&mut self, miss: Miss) -> JniResult<()> {
+        self.view.announce(miss.text());
+        self.scene.notify(miss.text().to_owned(), uptime());
         Ok(())
     }
 
-    /// 커서가 고친 글의 뒤에 없으면 더는 되돌리지 않는다. 고친 글이 들어간 것을 확인하지 못했던 것이면 알린다.
-    fn check_fixed(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        let Some(last) = self.fixed.last() else { return Ok(()) };
-        let (length, sure) = (Fixing::reach(last.undo.now()), last.sure);
+    /// 커서가 다시 받아쓴 글의 뒤에 없으면 더는 되돌리지 않는다. 그 글이 들어간 것을 확인하지 못했던 것이면 알린다.
+    fn check_reheard(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let Some(last) = &self.reheard else { return Ok(()) };
+        let (length, sure) = (Undo::reach(last.undo.now()), last.sure);
         let Some(before) = self.text_before(env, length)? else { return Ok(()) };
-        if !sure && let Some(last) = self.fixed.last_mut() {
+        if !sure && let Some(last) = &mut self.reheard {
             let was = last.undo.now().to_owned();
             last.undo.find(&before);
-            let (dictated, now) = (last.dictated, last.undo.now().to_owned());
-            if dictated && now != was {
-                let held = self.session.typing.as_ref().and_then(Typing::unsaid);
-                self.rewrite(true, &now, held);
+            if last.undo.now() != was
+                && let Some(typing) = &mut self.session.typing
+            {
+                let held = typing.unsaid();
+                typing.rewrite(last.undo.now(), held);
             }
         }
-        let Some(last) = self.fixed.last() else { return Ok(()) };
+        let Some(last) = &self.reheard else { return Ok(()) };
         // 글을 바꾸면서 선택했던 범위를 늦게 알리는 앱이 있다. 지금도 선택되어 있는지 읽는다.
         if self.selected.is_some() && self.selection(env)?.is_none_or(|text| text.is_empty()) {
             self.selected = None;
         }
         let completed = last.undo.fits(&before) && self.is_completion(env, last.undo.now())?;
         if completed || self.selected.is_none() && last.undo.fits(&before) {
-            self.fixed.iter_mut().for_each(|fixed| fixed.sure = true);
+            self.reheard.iter_mut().for_each(|last| last.sure = true);
             return Ok(());
         }
         self.keep();
@@ -1781,131 +1630,7 @@ impl Keyboard {
         }
         self.session.typing.iter_mut().for_each(|typing| typing.moved(""));
         self.session.stale = true;
-        self.miss(env, &Miss::Unsure)
-    }
-
-    /// 고칠 글이 제자리에 없으면 듣기를 멈춘다. 무엇을 말해도 고칠 수 없는데 마이크를 켜 두지 않는다.
-    fn check_target(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        if let Some(target) = self.fixing.as_ref().filter(|fixing| fixing.place() == Place::Behind).map(Fixing::target)
-        {
-            // 듣는 동안 주소창이 뒤를 채웠을 수 있다.
-            let target = target.to_owned();
-            self.drop_completion(env, Some(&target))?;
-        }
-        let waiting = self.asking.as_ref().map(Asking::unread);
-        let (place, target) = match (&self.fixing, waiting) {
-            (Some(fixing), _) => (fixing.place(), fixing.target()),
-            (_, Some(unread)) => (unread.place(), unread.target()),
-            _ => return Ok(()),
-        };
-        let there = match place {
-            Place::Behind if self.selected.is_some() => Some(false),
-            Place::Behind => {
-                self.text_before(env, Fixing::reach(target))?.map(|before| match (&self.fixing, waiting) {
-                    (Some(fixing), _) => fixing.stands(&before),
-                    (_, unread) => unread.is_some_and(|unread| unread.stands(&before)),
-                })
-            }
-            Place::Selected if self.selected.is_none() => Some(false),
-            Place::Selected => self.selection(env)?.map(|text| text == target),
-        };
-        if there != Some(false) {
-            return Ok(());
-        }
-        // 주소창처럼 글을 넣은 직후에 앱이 스스로 바꾸는 칸이 있다. 들은 것은 두고 바뀐 글을 고친다.
-        let behind = place == Place::Behind && self.selected.is_none();
-        if self.fixing.is_some() && behind && self.completion.is_fresh(uptime()) {
-            self.came_from = None;
-            if let Ok(other) = self.fix_line(env)?
-                && let Some(fixing) = &mut self.fixing
-            {
-                fixing.turn_to(other);
-                if fixing.said().is_empty() {
-                    self.scene.set_fixing(Some(Caption::Target(fixing.target().to_owned())), uptime());
-                }
-                return Ok(());
-            }
-        }
-        if self.end_fixing().is_some() {
-            controller().stop_typing();
-        }
-        self.end_asking(env)?;
-        self.miss(env, &Miss::Moved)
-    }
-
-    /// 지시를 더 듣지 않는다.
-    fn end_fixing(&mut self) -> Option<Fixing> {
-        self.scene.set_fixing(None, uptime());
-        self.scene.set_quiet(None);
-        self.fixing.take()
-    }
-
-    /// 지시를 다 들었다. 그대로 고친다.
-    fn apply(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        let Some(fixing) = self.end_fixing() else { return Ok(()) };
-        let done = match fixing.finish() {
-            Ok(Outcome::Undo) => return self.unfix(env),
-            Ok(Outcome::Fixed(done)) => *done,
-            Ok(Outcome::Unread(unread)) => return self.think(env, *unread),
-            Err(Miss::Told) => {
-                self.show_undo();
-                return self.put_back(env);
-            }
-            Err(miss) => {
-                self.show_undo();
-                return self.miss(env, &miss);
-            }
-        };
-        let (done, held) = self.trim(done);
-        self.insert(env, done, held).map(drop)
-    }
-
-    /// 이번에 받아쓴 글을 고친 것인지 여부.
-    fn is_dictated(&self, fixed: &Fixed) -> bool {
-        let typed = self.session.typing.as_ref().map(|typing| typing.typed());
-        fixed.swap.place == Place::Behind && typed == Some(fixed.swap.from.as_str())
-    }
-
-    /// 문장 부호를 넣지 않는 입력란이면 고친 글에서도 뺀다. 그 뒤에 넣지 않은 마침표도 돌려준다.
-    fn trim(&self, fixed: Fixed) -> (Fixed, Option<char>) {
-        let trims = self.is_dictated(&fixed) && !fixed.names_marks();
-        let Some(typing) = self.session.typing.as_ref().filter(|_| trims) else { return (fixed, None) };
-        let (text, stop) = typing.trimmed(fixed.undo.now());
-        (fixed.with_text(&text), stop)
-    }
-
-    /// 고친 글을 입력란에 넣는다. 넣었으면 `true`다. `held`는 그 뒤에 넣지 않은 마침표다.
-    fn insert(&mut self, env: &mut JNIEnv, done: Fixed, held: Option<char>) -> JniResult<bool> {
-        let dictated = self.is_dictated(&done);
-        if done.swap.place == Place::Behind {
-            self.drop_completion(env, Some(&done.swap.from))?;
-        }
-        let Swapped { end, text, sure } = match self.swap(env, &done.swap)? {
-            Ok(landed) => landed,
-            Err(miss) => {
-                if miss == Miss::Moved {
-                    self.keep();
-                }
-                self.show_undo();
-                return self.miss(env, &miss).map(|()| false);
-            }
-        };
-        self.came_from = None;
-        let before = self.session.typing.as_ref().and_then(Typing::unsaid);
-        self.rewrite(dictated, &text, held);
-        self.selected = None;
-        self.view.announce(&done.summary);
-        self.fixed.push(Reversible {
-            turn: done.turn(),
-            undo: done.undo.lands(text, end),
-            summary: done.summary,
-            dictated,
-            held: before,
-            sure,
-            again: None,
-        });
-        self.show_undo();
-        Ok(true)
+        self.miss(Miss::Unsure)
     }
 
     // 저절로 다듬기 --------------------------------------------------------------
@@ -2015,13 +1740,12 @@ impl Keyboard {
 
     /// 말한 글을 정리해도 되는 입력란.
     fn open_room(&mut self, env: &mut JNIEnv) -> JniResult<Option<Room>> {
-        let pencil = self.fixing.is_some() || self.asking.is_some();
         let open = !self.ours && !self.session.stale && self.selected.is_none() && !self.session.pen.rests(uptime());
         // 글자 판이 열려 있어도 정리한다. 손으로 고치기 시작하면 말한 글이 그대로가 아니므로 그만둔다.
         let spoke = self.session.typing.as_ref().is_some_and(|typing| typing.speaks() || !typing.typed().is_empty());
         // 두 번 적힌 채로 정리하면 언어 모델이 같은 글을 두 번 받는다.
         let doubled = self.session.typing.as_ref().is_some_and(Typing::is_doubled);
-        if !open || pencil || !spoke || doubled {
+        if !open || !spoke || doubled {
             return Ok(None);
         }
         let listening = matches!(self.scene.face(), Face::Listening { .. });
@@ -2077,7 +1801,7 @@ impl Keyboard {
     /// 앱이 답하지 않을 때 두 번 적힌 글에서 앞의 것을 지운다.
     fn undouble(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         let busy = self.ours || self.selected.is_some() || self.session.unsure.is_some();
-        let busy = busy || self.session.is_calling() || self.fixing.is_some() || self.asking.is_some();
+        let busy = busy || self.session.is_calling();
         if !self.session.must_undouble(busy) {
             return Ok(());
         }
@@ -2197,12 +1921,12 @@ impl Keyboard {
                     Ok(())
                 } else {
                     self.hold_on();
-                    self.miss(env, &Miss::Unsure)
+                    self.miss(Miss::Unsure)
                 }
             }
             Err(miss) => {
                 self.show_undo();
-                self.miss(env, &miss)
+                self.miss(miss)
             }
         }
     }
@@ -2212,9 +1936,8 @@ impl Keyboard {
     /// 받아쓴 말이 사전의 단어로도 들리면 누를 수 있게 보여 준다. 정리가 끝나 글이 더 바뀌지 않을 때만 한다.
     fn show_hint(&mut self) {
         let waits = self.tidying.next().is_some() || self.session.unsure.is_some() || self.again != Again::None;
-        let pencil = self.fixing.is_some() || self.asking.is_some();
         let here = !self.closed && !self.ours && !self.session.stale && self.selected.is_none();
-        let ready = here && !waits && !pencil && *self.scene.face() == Face::Ready;
+        let ready = here && !waits && *self.scene.face() == Face::Ready;
         if let Some(passed) = self.hinting.follow(&mut self.scene, self.session.typing.as_mut(), ready, uptime()) {
             controller().pass_offer(&passed);
         }
@@ -2234,14 +1957,14 @@ impl Keyboard {
                 controller().take_typed(&segments, &offer);
                 self.show_undo();
                 if !sure {
-                    return self.miss(env, &Miss::Unsure);
+                    return self.miss(Miss::Unsure);
                 }
                 self.view.announce(&say::keyboard::word_swapped(&offer.right));
                 Ok(())
             }
             Err(miss) => {
                 self.session.typing.iter_mut().for_each(Typing::forget_offers);
-                self.miss(env, &miss)
+                self.miss(miss)
             }
         }
     }
@@ -2271,8 +1994,7 @@ impl Keyboard {
 
     /// 다시 받아쓰기로 했고 말이 끝나 글을 다 넣었으면 시작한다.
     fn hear_again(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        let free = self.fixing.is_none() && self.asking.is_none() && self.sending.is_none();
-        let idle = *self.scene.face() == Face::Ready && free;
+        let idle = *self.scene.face() == Face::Ready && self.sending.is_none();
         if self.again != Again::Wanted || !idle || self.closed || self.turn.waits() || self.placing.is_some() {
             return Ok(());
         }
@@ -2328,18 +2050,37 @@ impl Keyboard {
         }
         let settings = controller().view.settings();
         let label = catalog::spoken(settings.language.as_deref()).short();
-        let Some(before) = self.text_before(env, Fixing::reach(&swap.from))? else {
-            return self.miss(env, &Miss::Unanswered);
+        let Some(before) = self.text_before(env, Undo::reach(&swap.from))? else {
+            return self.miss(Miss::Unanswered);
         };
-        let Some(fixed) = Fixed::again(swap, &before, label) else { return self.miss(env, &Miss::Moved) };
+        let Some((undo, swap)) = Undo::of(swap, &before) else { return self.miss(Miss::Moved) };
         let ids: Vec<i32> = segments.iter().map(|segment| segment.id).collect();
         let old = controller().view.typed().into_iter().filter(|segment| ids.contains(&segment.id)).collect();
-        if self.insert(env, fixed, held)? {
-            self.session.typing.iter_mut().for_each(|typing| typing.stays_whole(first));
-            if let Some(fixed) = self.fixed.last_mut() {
-                fixed.again = Some((first, old, std::mem::replace(&mut self.tongue, settings.language.clone())));
+        self.drop_completion(env, Some(&swap.from))?;
+        match self.swap(env, &swap)? {
+            Ok(Swapped { end, text, sure }) => {
+                let summary = say::undoing::transcribed_again(label);
+                self.view.announce(&summary);
+                self.selected = None;
+                let typing = self.session.typing.as_mut();
+                let before = typing.as_ref().and_then(|typing| typing.unsaid());
+                if let Some(typing) = typing {
+                    typing.rewrite(&text, held);
+                    typing.stays_whole(first);
+                }
+                let tongue = std::mem::replace(&mut self.tongue, settings.language.clone());
+                let undo = undo.lands(text, end);
+                self.reheard = Some(Reheard { undo, summary, held: before, sure, first, segments: old, tongue });
+                controller().put_typed(segments);
+                self.show_undo();
             }
-            controller().put_typed(segments);
+            Err(miss) => {
+                if miss == Miss::Moved {
+                    self.keep();
+                }
+                self.show_undo();
+                self.miss(miss)?;
+            }
         }
         self.forget_later();
         Ok(())
@@ -2367,91 +2108,6 @@ impl Keyboard {
 
     // 언어 모델 ----------------------------------------------------------------
 
-    /// 규칙이 읽지 못한 지시를 언어 모델에 맡긴다. 모델이 없으면 할 수 있는 말을 알린다.
-    fn think(&mut self, env: &mut JNIEnv, unread: Unread) -> JniResult<()> {
-        self.show_undo();
-        let chosen = controller().view.read(|state| {
-            let model = state.writer_model()?;
-            let writer = model.writer?.kind;
-            Some(Model { writer, think: state.settings.thinks(model) })
-        });
-        let script = self.answer.take();
-        let scripted = script.as_ref().map(|_| Model { writer: rewrite::Writer::Lfm3, think: false });
-        let Some(model) = scripted.or(chosen) else {
-            // 듣는 동안 깨진 모델을 지웠다고 알렸으면, 모델을 받으라는 글로 덮지 않는다.
-            return if self.scene.is_notifying() { self.put_back(env) } else { self.miss(env, &unread.miss()) };
-        };
-        let turns: Vec<rewrite::Turn> = self.fixed.iter().map(|fixed| fixed.turn.clone()).collect();
-        let since = uptime();
-        let asking = match Asking::new(unread, model, &turns, since) {
-            Ok(asking) => asking,
-            Err(miss) => return self.miss(env, &miss),
-        };
-        self.scene.clear_notice();
-        self.scene.think(asking.unread().said().to_owned(), since);
-        self.keep_screen_on(env, true)?;
-        let ask = asking.ask().clone();
-        self.asking = Some(asking);
-        // 미리 열던 중이면 그것이 끝난 뒤에 답하기 시작한다.
-        self.set_opening(controller().view.read(|state| state.writer));
-        self.watch_answer(since);
-        // 고친 글은 고리의 옆에 보인다. 이 글은 화면 낭독기가 읽는다.
-        let told = || say::keyboard::fixed().to_owned();
-        if let Some(answer) = script {
-            // 시험용 답이 오는 데 걸리는 시간.
-            const SCRIPTED: u64 = 3000;
-            Self::later(SCRIPTED, move |keyboard, env| keyboard.answered(env, since, Ok((answer, told()))));
-            return Ok(());
-        }
-        // 언어 모델의 스레드에서 불린다.
-        let question = controller().ask_writer(&ask, move |reply| {
-            let answer = match reply {
-                Reply::Step(step) => {
-                    let status = if step == Step::Opening { Status::Opening } else { Status::Busy };
-                    return Self::later(0, move |keyboard, _| {
-                        keyboard.set_opening(status);
-                        Ok(())
-                    });
-                }
-                Reply::Done(done) if done.cut => Err(Miss::Failed(say::keyboard::answer_cut().to_owned())),
-                Reply::Done(done) => Ok((done.text, told())),
-                Reply::Failed(failure) => Err(Miss::Failed(failure.text().to_owned())),
-            };
-            Self::later(0, move |keyboard, env| keyboard.answered(env, since, answer));
-        });
-        self.question = Some(question);
-        Ok(())
-    }
-
-    /// 답을 기다리는 동안 모델이 열리는 중인지 알린다.
-    fn set_opening(&mut self, status: Status) {
-        if let Some(asking) = &mut self.asking {
-            let opening = status == Status::Opening;
-            let since = asking.since();
-            let changed = asking.set_opening(opening, uptime());
-            self.scene.set_opening(opening);
-            if changed {
-                self.watch_answer(since);
-            }
-        }
-    }
-
-    /// 정해진 때까지 답이 없으면 그만둔다. 모델을 여는 동안 그때가 늦춰질 수 있다.
-    fn watch_answer(&self, since: u64) {
-        let Some(asking) = self.asking.as_ref().filter(|asking| asking.since() == since) else { return };
-        Self::later(asking.left(uptime()), move |keyboard, env| {
-            let left = keyboard.asking.as_ref().filter(|asking| asking.since() == since).map(|a| a.left(uptime()));
-            match left {
-                Some(0) => keyboard.answered(env, since, Err(Miss::Late)),
-                Some(_) => {
-                    keyboard.watch_answer(since);
-                    Ok(())
-                }
-                None => Ok(()),
-            }
-        });
-    }
-
     /// `delay_ms` 뒤에 메인 스레드에서 `run`을 부르고 화면을 맞춘다. 키보드가 닫혔으면 부르지 않는다.
     fn later(delay_ms: u64, run: impl FnOnce(&mut Self, &mut JNIEnv) -> JniResult<()> + Send + 'static) {
         post(delay_ms, move |env| {
@@ -2476,122 +2132,56 @@ impl Keyboard {
         }
     }
 
-    /// `since`에 맡긴 지시의 답이 왔다. 그 사이에 멈췄거나 다른 지시를 맡겼으면 버린다.
-    ///
-    /// `answer`는 생각을 뺀 답과, 넣은 뒤에 보여 줄 짧은 글이다.
-    fn answered(&mut self, env: &mut JNIEnv, since: u64, answer: Result<(String, String), Miss>) -> JniResult<()> {
-        let Some(asking) = self.asking.take_if(|asking| asking.since() == since) else { return Ok(()) };
-        self.end_asking(env)?;
-        let proposal = match answer.and_then(|(text, summary)| asking.answer(&text, summary)) {
-            Ok(proposal) => proposal,
-            Err(miss) => return self.miss(env, &miss),
-        };
-        self.propose(env, proposal)
-    }
-
-    /// 언어 모델의 글을 넣고, 바뀐 곳을 판에 보여 준다.
-    fn propose(&mut self, env: &mut JNIEnv, proposal: Proposal) -> JniResult<()> {
-        let note = proposal.noted;
-        let card = Card::new(&proposal.fixed.change).with_note(note.clone());
-        let dictated = self.is_dictated(&proposal.fixed);
-        let held =
-            self.session.typing.as_ref().filter(|_| dictated).and_then(|typing| typing.left(proposal.fixed.undo.now()));
-        self.scene.show_card(None, uptime());
-        if self.insert(env, proposal.fixed, held)? {
-            self.scene.show_card(Some(card), uptime());
-            if let Some(note) = &note {
-                self.view.announce(note);
-            }
-            self.buzz(env, Feel::Haptic(Haptic::Done))?;
-        }
-        Ok(())
-    }
-
-    /// 언어 모델이 답하던 것을 멈춘다. 이미 끝났으면 아무 일도 없다.
-    fn stop_asking(&mut self) {
-        self.asking = None;
-        if let Some(question) = self.question.take() {
-            controller().stop_writer(question);
-        }
-    }
-
-    /// 답을 더 기다리지 않는다.
-    fn end_asking(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        let now = uptime();
-        self.stop_asking();
-        self.scene.rest(now);
-        let listening = matches!(self.scene.face(), Face::Listening { .. });
-        self.keep_screen_on(env, listening)
-    }
-
-    /// 고친 글을 되돌린다.
-    fn unfix(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        let now = self.fixed.last().map(|fixed| fixed.undo.now().to_owned());
+    /// 다시 받아쓴 글을 되돌린다.
+    fn unhear_again(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let now = self.reheard.as_ref().map(|last| last.undo.now().to_owned());
         self.drop_completion(env, now.as_deref())?;
-        let Some(fixed) = self.fixed.last() else {
+        let Some(last) = &self.reheard else {
             self.show_undo();
-            return self.miss(env, &Miss::Nothing);
+            return self.miss(Miss::Nothing);
         };
-        let there = self.text_before(env, Fixing::reach(fixed.undo.now()))?.map(|before| fixed.undo.fits(&before));
-        let undo = fixed.undo.swap();
+        let there = self.text_before(env, Undo::reach(last.undo.now()))?.map(|before| last.undo.fits(&before));
+        let undo = last.undo.swap();
         let done = match there {
             None => Err(Miss::Unanswered),
             Some(false) => Err(Miss::Moved),
             Some(true) => self.swap(env, &undo)?,
         };
-        let Swapped { end, text, sure } = match done {
+        let Swapped { text, sure, .. } = match done {
             Ok(swapped) => swapped,
             Err(miss) => {
                 if miss == Miss::Moved {
                     self.keep();
                 }
                 self.show_undo();
-                return self.miss(env, &miss);
+                return self.miss(miss);
             }
         };
-        if let Some(fixed) = self.fixed.pop() {
-            self.rewrite(fixed.dictated, &text, fixed.held);
-            if let Some((first, segments, tongue)) = fixed.again {
-                self.tongue = tongue;
-                self.session.typing.iter_mut().for_each(|typing| typing.stays_whole(first));
-                controller().put_typed(segments);
-                self.forget_later();
+        if let Some(Reheard { held, first, segments, tongue, .. }) = self.reheard.take() {
+            self.tongue = tongue;
+            if let Some(typing) = &mut self.session.typing {
+                typing.rewrite(&text, held);
+                typing.stays_whole(first);
             }
             // 글을 모두 뺐던 동안에는 커서가 받아쓴 글의 뒤에 있는지 알 수 없었다. 지금은 읽어서 확인했다.
-            self.session.stale &= !fixed.dictated;
+            self.session.stale = false;
+            controller().put_typed(segments);
+            self.forget_later();
         }
-        if let Some(last) = self.fixed.pop() {
-            self.fixed.push(Reversible { undo: last.undo.lands(text, end), ..last });
-        }
-        self.scene.show_card(None, uptime());
         self.show_undo();
-        if self.fixed.is_empty() {
-            // 같은 자리를 거듭 눌러 받아쓴 글을 지우지 않게, 지우기는 다른 일을 한 뒤에 보여 준다.
-            self.scene.set_undo(false);
-        }
+        // 같은 자리를 거듭 눌러 받아쓴 글을 지우지 않게, 지우기는 다른 일을 한 뒤에 보여 준다.
+        self.scene.set_undo(false);
         if !sure {
-            return self.miss(env, &Miss::Unsure);
+            return self.miss(Miss::Unsure);
         }
         self.view.announce(say::keyboard::reverted());
         Ok(())
     }
 
-    /// 입력란의 글을 `text`로 바꿨다. `dictated`면 이번에 받아쓴 글을 바꾼 것이다. `held`는 그 뒤에 넣지 않은 마침표다.
-    fn rewrite(&mut self, dictated: bool, text: &str, held: Option<char>) {
-        match &mut self.session.typing {
-            Some(typing) if dictated => typing.rewrite(text, held),
-            Some(typing) => {
-                typing.moved("");
-                self.session.stale = true;
-            }
-            None => {}
-        }
-    }
-
     /// 메신저에 한 말이 끝나고 정리한 글까지 들어갔으면 한 번, 사용자가 메신저에서 쓰는 말투로 바꾼다.
     fn write_in_manner(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         let speaks = self.session.typing.as_ref().is_some_and(Typing::speaks);
-        let asks = self.fixing.is_some() || self.asking.is_some() || self.session.unsure.is_some();
+        let asks = self.session.unsure.is_some();
         if *self.scene.face() != Face::Ready || self.tidying.next().is_some() || speaks || asks {
             self.wore = false;
             return Ok(());
@@ -2616,7 +2206,7 @@ impl Keyboard {
         let said = !self.session.stale && self.session.typing.as_ref().is_some_and(|typing| !typing.is_unseen());
         self.caution.follow(said, &self.scene);
         let settled = *self.scene.face() == Face::Ready && self.tidying.next().is_none();
-        if !settled || self.fixing.is_some() || self.asking.is_some() || !self.caution.is_open() {
+        if !settled || !self.caution.is_open() {
             return Ok(());
         }
         // 손을 댄 뒤에는 어느 글이 말한 글인지 알 수 없다. 보냈거나 모두 지워 칸이 비었을 때만 없어진 것으로 본다.
@@ -2637,14 +2227,11 @@ impl Keyboard {
         Ok(true)
     }
 
-    /// 고친 글을 그대로 둔다. 더는 되돌릴 수 없다.
+    /// 다시 받아쓴 글을 그대로 둔다. 더는 되돌릴 수 없다.
     fn keep(&mut self) {
-        self.fixed.clear();
+        self.reheard = None;
         self.tidying.forget();
         self.scene.set_fixed(None, uptime());
-        if self.asking.is_none() && self.fixing.is_none() {
-            self.scene.show_card(None, uptime());
-        }
     }
 
     /// 조합하는 글이 있으면 떼어 둔다. 비밀번호처럼 남기면 안 되는 글은 두지 않는다.
@@ -2663,15 +2250,6 @@ impl Keyboard {
 
     /// 말한 글이 바뀌었다.
     fn hear(&mut self, env: &mut JNIEnv, segment: &Segment) -> JniResult<()> {
-        if let Some(fixing) = self.fixing.as_mut().filter(|fixing| fixing.owns(segment.id)) {
-            fixing.update(segment, uptime());
-            self.scene.set_quiet(fixing.quiet());
-            let said = fixing.said();
-            if !said.is_empty() {
-                self.scene.set_fixing(Some(Caption::Said(said)), uptime());
-            }
-            return Ok(());
-        }
         let silent = segment.text.trim().is_empty();
         if self.warmed.is_some()
             && segment.state != SegmentState::Listening
@@ -2708,11 +2286,6 @@ impl Keyboard {
 
     /// 말소리가 아니어서 구간이 없어졌다.
     fn unhear(&mut self, env: &mut JNIEnv, id: i32) -> JniResult<()> {
-        if let Some(fixing) = self.fixing.as_mut().filter(|fixing| fixing.owns(id)) {
-            fixing.drop(id, uptime());
-            self.scene.set_quiet(fixing.quiet());
-            return Ok(());
-        }
         Host::unhear(self, env, id)
     }
 
@@ -2766,13 +2339,11 @@ impl Keyboard {
     }
 
     /// 듣고 있으면 멈추고, 남은 글을 더 넣지 않는다.
-    fn finish(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        (self.turn, self.missed, self.dropped) = (Turn::default(), Vec::new(), false);
+    fn finish(&mut self) {
+        (self.turn, self.missed) = (Turn::default(), Vec::new());
         (self.spot, self.placing) = (None, None);
         self.session.stop_waiting();
         self.caution.withdraw(&mut self.scene);
-        // 화면이 생각하는 중인지는 `end_fixing`이 지우므로 그보다 먼저 끝낸다.
-        let ended = self.end_asking(env);
         self.stop_tidying();
         self.again = Again::None;
         controller().forget_spoken(true);
@@ -2787,10 +2358,9 @@ impl Keyboard {
             let kept = self.keeps_words();
             self.leave_words(typing, i32::MAX, kept);
         }
-        if self.end_fixing().is_some() | typing.is_some() {
+        if typing.is_some() {
             controller().stop_typing();
         }
-        self.put_back(env).and(ended)
     }
 
     /// `typing`이 칸을 떠나 번호가 `until`보다 작은 구간을 더 넣지 않는다. `kept`는 기록에 남는 말인지 여부이고, 그러면 다음에 열었을 때
@@ -2828,7 +2398,7 @@ impl Keyboard {
     /// 말하는 도중에 키보드만 닫힌다. 이미 들은 말의 결과를 기다려야 하면 `true`다.
     fn part(&mut self, env: &mut JNIEnv) -> JniResult<bool> {
         let hears = matches!(self.scene.face(), Face::Listening { .. } | Face::Transcribing);
-        if !hears || self.fixing.is_some() || self.asking.is_some() || self.ours || !self.field.waits() {
+        if !hears || self.ours || !self.field.waits() {
             return Ok(false);
         }
         self.finish_hand(env)?;
@@ -2872,10 +2442,7 @@ impl Keyboard {
             Event::Segment(segment) => self.hear(env, &segment)?,
             Event::Dropped(id) => self.unhear(env, id)?,
             Event::Level(level) => self.scene.level(level, now),
-            Event::Notice(text) => {
-                self.fixing.iter_mut().for_each(Fixing::tell);
-                self.scene.tell(text, now);
-            }
+            Event::Notice(text) => self.scene.tell(text, now),
             Event::Dictionary(entries) => {
                 self.scene.keys().set_dictionary(&entries);
                 self.words = entries.into_iter().map(|entry| entry.word).collect();
@@ -2904,7 +2471,6 @@ impl Keyboard {
         if let Some(buzzer) = &mut self.buzzer {
             buzzer.set_level(env, state.settings.gestures.buzz)?;
         }
-        self.set_opening(state.writer);
         self.scene.set_speech(catalog::language_label(state.settings.language.as_deref()));
         self.scene.set_rewriting(state.rewriting, uptime());
         let face = Face::of(state, allowed(Permission::Microphone));
@@ -2914,7 +2480,6 @@ impl Keyboard {
         }
         let listening = matches!(face, Face::Listening { .. });
         self.keep_screen_on(env, listening)?;
-        let fixed = self.fixing.is_some() && !listening && face != Face::Transcribing;
         if matches!(last, Face::Listening { .. } | Face::Transcribing) && !listening && face != Face::Transcribing {
             // 말이 끝난 뒤에도 정리한 글을 넣을 수 있다.
             Self::later(trail::LATEST, |keyboard, _| {
@@ -2923,7 +2488,6 @@ impl Keyboard {
             });
         }
         match &face {
-            Face::Ready if fixed => {}
             Face::Ready if matches!(last, Face::Listening { .. } | Face::Transcribing) => {
                 self.forget_later();
                 self.show_undo();
@@ -2935,7 +2499,7 @@ impl Keyboard {
             _ => {}
         }
         self.scene.set_face(face, uptime());
-        if fixed { self.apply(env) } else { Ok(()) }
+        Ok(())
     }
 
     // 화면 --------------------------------------------------------------------
@@ -2964,8 +2528,7 @@ impl Keyboard {
         // 기다리는 동안 글자를 쳤는지 여부. 조합하던 글자를 끝내고 마이크를 누르면 한 묶음이라, 새로 시작한 기다림은 끝내지 않는다.
         let mut moved = false;
         let hears = self.hears();
-        // 듣지 않는 동안 친 엔터는 앞의 자리를 남긴다. 멈춘 앱에서는 새 자리가 오지 않는다.
-        let moves = |action: &Action| *action != Action::Finish && (hears || !is_enter(action));
+        let moves = |action: &Action| caret::moves(action, hears);
         let letters = orders.iter().any(|order| matches!(order, Order::Type(action) if moves(action)));
         let again = self.sending.is_some()
             && orders.iter().any(|order| matches!(order, Order::Type(action) if is_enter(action)));
@@ -3017,18 +2580,10 @@ impl Keyboard {
         self.tidy(env)?;
         self.show_hint();
         self.watch_fixes(env)?;
-        if typed > 0 {
-            // 마침표를 물음표로 바꾼 것처럼 커서의 자리가 그대로면 시스템이 알리지 않는다.
-            self.check_target(env)?;
-        }
         if letters {
-            // 친 글자만큼 커서가 옮겨 갔다. 앞의 자리와 견주면 같은 칸도 다른 칸으로 보인다. 듣지 않는 동안에는 다시 묻지 않아도 새 자리가
-            // 온다.
-            self.spot = None;
-            self.placed &= !self.hears();
+            let hears = self.hears();
+            caret::forget(&mut self.spot, &mut self.placed, hears);
         }
-        // 고칠 글이 없으면 누를 때 알린다. 입력란에 따라 버튼이 있다가 없으면 까닭을 알 수 없다.
-        self.scene.set_fixable(!self.field.password, self.selected.is_some());
         if self.scene.take_dirty() {
             self.view.invalidate(env)?;
         }
@@ -3056,25 +2611,11 @@ impl Keyboard {
             }
             Order::Discard => {
                 controller().discard(Source::Keyboard);
-                // 빠르게 두 번 누르면 두 번째는 지시를 이미 버린 뒤에 온다.
-                if self.end_fixing().is_some() || self.session.typing.as_ref().is_some_and(Typing::has_ended) {
-                    // 버린 것은 지시다. 앞서 받아쓴 글은 그대로 둔다.
-                    self.put_back(env)?;
-                    self.show_undo();
-                    return Ok(());
-                }
                 self.take_back(env)
             }
-            Order::Fix => self.fix(env, None),
-            Order::Unfix => self.unfix(env),
+            Order::Unfix => self.unhear_again(env),
             Order::Untidy => self.untidy(env),
             Order::Take => self.take_hint(env),
-            Order::Cease => {
-                self.end_asking(env)?;
-                self.put_back(env)?;
-                self.show_undo();
-                Ok(())
-            }
             Order::Undo => self.take_back(env),
             Order::OpenApp(speaks) => {
                 let speaks = speaks && !self.ours && !allowed(Permission::Microphone);
@@ -3142,15 +2683,11 @@ impl Keyboard {
         self.session.pen.open(self.session.typing.as_mut());
         self.scene.keys().keep(Standing::Changed);
         self.whole = None;
-        let came_from = self.came_from.take();
         // 새 칸을 읽다가 오류가 나도 앞의 칸에 말하던 글이 여기에 들어가지 않도록 받아쓰던 글부터 뺀다.
         self.leave();
         let typing = self.session.typing.take();
         revive::stumble("open");
-        // 답을 기다리는 동안 입력란이 다시 열리면 기다리지 않는다. 글은 그대로다.
-        let waited = self.asking.is_some() || std::mem::take(&mut self.dropped);
-        let ended = self.end_asking(env);
-        let (fixing, fixed) = (self.end_fixing(), std::mem::take(&mut self.fixed));
+        let reheard = self.reheard.take();
         let missed = std::mem::take(&mut self.missed);
         // 자리가 오기 전에 또 다시 열었으면 처음의 자리와 견준다.
         let placing = self.placing.take();
@@ -3180,7 +2717,6 @@ impl Keyboard {
             self.scene.stay(uptime());
         }
         self.closed = false;
-        ended?;
         let link = self.connection(env)?;
         let same = match (&self.link, &link) {
             (Some(last), Some(link)) => env.is_same_object(last, link)?,
@@ -3247,20 +2783,12 @@ impl Keyboard {
             // 때와, 조합하는 글이 없다고 알고 있을 때는 푼다.
             self.leave_hand(env)?;
         }
-        // 입력란이 그대로이거나, 글이 바뀔 때마다 입력란을 다시 여는 앱이면 이어 간다. 다른 칸이면 지시를 버린다.
-        let goes_on = (again || untouched) && stays;
-        let dropped = fixing.is_some() && !goes_on || waited;
-        self.fixing = fixing.filter(|_| goes_on);
-        if dropped && self.fixing.is_none() {
-            controller().stop_typing();
-        }
-        let turned_away = dropped && stays;
         if let Some(typing) = typing.as_ref().filter(|_| !stays) {
             self.leave_words(typing, i32::MAX, kept);
         }
         let typing = typing.filter(|_| stays);
         let listening = typing.is_some();
-        if typing.is_none() && self.fixing.is_none() {
+        if typing.is_none() {
             // 글을 읽는 동안에도 녹음이 이어지지 않게 먼저 멈춘다.
             controller().stop_typing();
             if self.field.secret && !stays {
@@ -3373,8 +2901,6 @@ impl Keyboard {
         if !stays {
             learn_fixes(self.watching.end(), talked);
         }
-        // 다른 칸이면 고치려고 옮긴 커서가 아니다.
-        self.came_from = came_from.filter(|_| stays);
         // EditorInfo.IME_FLAG_NO_ENTER_ACTION
         const NO_ENTER_ACTION: i32 = 0x4000_0000;
         let label = env.get_field(info, "actionLabel", "Ljava/lang/CharSequence;")?.l()?;
@@ -3417,21 +2943,14 @@ impl Keyboard {
         controller().save_instruction();
         self.look_for_copied(env);
         self.tell_of_images(ask);
-        if let Some(fixing) = &self.fixing {
-            self.scene.set_fixing(Some(Caption::Target(fixing.target().to_owned())), uptime());
-            self.scene.set_quiet(fixing.quiet());
-        }
         // 글을 모두 뺐으면 다른 빈 칸과 구별할 수 없다.
-        if goes_on && fixed.last().is_some_and(|last| !last.undo.now().is_empty()) {
-            self.fixed = fixed;
-            self.check_fixed(env)?;
+        let continues = (again || untouched) && stays;
+        if continues && reheard.as_ref().is_some_and(|last| !last.undo.now().is_empty()) {
+            self.reheard = reheard;
+            self.check_reheard(env)?;
         }
         // 받아쓴 글이 커서 앞에 그대로 있으면 화면을 돌린 뒤에도 지우거나 되돌릴 수 있다.
         self.show_undo();
-        if turned_away {
-            self.miss(env, if turned || renewed { &Miss::Turned } else { &Miss::Moved })?;
-        }
-        self.check_target(env)?;
         // 화면을 돌리면 같은 칸도 자리가 달라진다.
         let unseen = web && self.session.typing.as_ref().is_some_and(Typing::is_unseen);
         // 글이 보인 뒤에는 자리를 묻지 않으므로, 비었을 때의 자리와 견준다.
@@ -3457,7 +2976,7 @@ impl Keyboard {
         // 앱의 버튼으로 이미 보냈거나 다른 칸일 수 있으면 보내지 않는다. 말한 글이 커서 앞에 그대로 있어야 누른 칸인 것을 안다. 다른 칸에 엔터를
         // 넣으면 거기에 적어 둔 글을 보낸다.
         let seen = self.session.typing.as_ref().is_some_and(|typing| !typing.is_unseen());
-        if !goes_on || self.placing.is_some() || restless && !seen || self.session.typing.is_none() {
+        if !continues || self.placing.is_some() || restless && !seen || self.session.typing.is_none() {
             self.sending = None;
         }
         self.scene.set_sending(self.sending.is_some(), uptime());
@@ -3774,32 +3293,6 @@ extern "system" fn on_create_input_view<'a>(mut env: JNIEnv<'a>, service: JObjec
     }
 }
 
-/// 고칠 글이 있으면 고치기 버튼으로 `playback`을 넣고 `true`를 돌려준다. 메인 스레드가 아닌 곳에서 부른다.
-///
-/// `answer`는 규칙이 지시를 읽지 못했을 때 언어 모델의 답 대신 쓰는 글이다. `near`면 받아쓰거나 고른 글이 없어도 커서 앞의 글을
-/// 고친다.
-pub fn fix(playback: &mut Option<Playback>, script: &str, answer: Option<&str>, near: bool) -> bool {
-    const RETRY: u64 = 500;
-    let (send, receive) = mpsc::channel();
-    let (sample, script, answer) = (playback.take(), script.to_owned(), answer.map(str::to_owned));
-    post(RETRY, move |env| {
-        let mut sample = sample;
-        with_keyboard(env, |keyboard, env| {
-            let ready = !keyboard.closed && *keyboard.scene.face() == Face::Ready && keyboard.asking.is_none();
-            if !ready || !near && !keyboard.has_target() {
-                return Ok(());
-            }
-            keyboard.answer = answer;
-            keyboard.fix(env, sample.take().map(|sample| (sample, script)))?;
-            keyboard.follow(env)
-        });
-        let _ = send.send(sample);
-        Ok(())
-    });
-    *playback = receive.recv().ok().flatten();
-    playback.is_none()
-}
-
 /// 시스템이 키보드의 서비스를 시작했다. 입력란을 누르기 전에도 스크린샷을 알아차리도록 여기서 듣기 시작한다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onCreate")]
 extern "system" fn on_create(mut env: JNIEnv, service: JObject) {
@@ -3833,7 +3326,7 @@ fn create<'a>(env: &mut JNIEnv<'a>, service: &JObject) -> JniResult<JObject<'a>>
         last.save();
         if last.parting.take().is_some() {
             // 새 키보드로 이어 가지 않는다. 닫힌 채로는 결과를 받을 곳이 없다.
-            last.finish(env).unwrap_or_else(|e| error!("Verbatim", "keyboard: {}", describe(env, e)));
+            last.finish();
         }
     }
     let mut keyboard = Keyboard::open(env, service).inspect_err(|_| controller().stop_typing())?;
@@ -4040,7 +3533,7 @@ fn enter(env: &mut JNIEnv, editor: &JObject, restarting: bool) {
         arrange(&mut keyboard.scene, &controller().view.settings());
         // 어떤 칸인지 읽지 못했으면 비밀번호 칸일 수 있으므로 앞의 칸에서 하던 받아쓰기를 이어 가지 않는다.
         keyboard.open_field(env, editor, restarting).inspect_err(|_| {
-            (keyboard.session.typing, keyboard.fixing) = (None, None);
+            keyboard.session.typing = None;
             controller().stop_typing();
             controller().abandon_typing();
             controller().settle_typing();
@@ -4270,17 +3763,12 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     with_keyboard(env, |keyboard, env| if keyboard.is_linked(env)? { keyboard.look_at_fixes(env) } else { Ok(()) });
     let (mut waits, mut seen) = (false, None);
     with_keyboard(env, |keyboard, _| {
-        // 지시를 버린 것은 다시 열린 입력란에서 알린다. 이미 알렸으면 그 알림을 이어서 보인다.
-        let tells = keyboard.fixing.is_some() || keyboard.scene.is_notifying();
-        let busy = keyboard.session.typing.is_some() || keyboard.asking.is_some() || tells;
+        // 이미 알린 것은 다시 열린 입력란에서 이어서 보인다.
+        let busy = keyboard.session.typing.is_some() || keyboard.scene.is_notifying();
         seen = keyboard.turn.seen_for(uptime());
         waits = turning && busy && keyboard.parting.is_none() && keyboard.turn.close(uptime());
         let hears = matches!(keyboard.scene.face(), Face::Listening { .. } | Face::Transcribing);
-        keyboard.busy = waits && (hears || keyboard.asking.is_some());
-        if waits && keyboard.end_fixing().is_some() {
-            keyboard.dropped = true;
-            controller().stop_typing();
-        }
+        keyboard.busy = waits && hears;
         Ok(())
     });
     let mut parting = None;
@@ -4304,8 +3792,10 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         if turning {
             keyboard.carry();
         }
-        let ended = if waits || parting.is_some() { Ok(()) } else { keyboard.finish(env) };
-        let finished = keyboard.finish_hand(env).and(ended);
+        if !waits && parting.is_none() {
+            keyboard.finish();
+        }
+        let finished = keyboard.finish_hand(env);
         keyboard.trail.open(-1);
         let finished = finished.and(keyboard.catch_back(env));
         keyboard.scene.keys().leave();

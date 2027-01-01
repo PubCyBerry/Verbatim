@@ -1,7 +1,5 @@
 //! 사용자가 바꾸는 설정.
 
-use std::collections::BTreeMap;
-
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{IntoDeserializer, value::Error},
@@ -75,7 +73,7 @@ pub struct Settings {
     pub drop_stop: bool,
     /// 음성 키보드로 받아쓴 낱말을 사용자가 자판으로 고치면 배워서 쓸지 여부.
     pub lessons: bool,
-    /// 말로 시킨 대로 글을 고칠 때 쓰는 언어 모델. 기기에 없을 수 있다.
+    /// 받아쓴 글을 정리할 때 쓰는 언어 모델. 기기에 없을 수 있다.
     #[serde(deserialize_with = "writer_or_default")]
     pub writer: Model,
     /// 음성 키보드에서 한글을 적는 자판.
@@ -105,9 +103,6 @@ pub struct Settings {
     /// VAD의 음성 확률(0~1)이 이 값 이상이면 음성으로 본다.
     #[serde(skip)]
     pub vad_threshold: f32,
-    /// 답하기 전에 생각할지 모델이 권하는 것과 다르게 정한 언어 모델. key는 모델의 id.
-    #[serde(skip)]
-    pub thinks: BTreeMap<String, bool>,
 }
 
 impl Default for Settings {
@@ -140,7 +135,6 @@ impl Default for Settings {
             drop_stop: true,
             lessons: true,
             writer: catalog::DEFAULT_WRITER,
-            thinks: BTreeMap::new(),
             hangul: Hangul::default(),
             gestures: Gestures::default(),
             locale: None,
@@ -179,8 +173,6 @@ pub enum Change {
     DropStop(bool),
     Lessons(bool),
     Writer(Model),
-    /// 이 언어 모델이 답하기 전에 생각할지 여부.
-    Thinks(Model, bool),
     Hangul(Hangul),
     Gestures(Gestures),
     Locale(Option<Locale>),
@@ -215,20 +207,11 @@ impl Settings {
             Change::DropStop(v) => self.drop_stop = v,
             Change::Lessons(v) => self.lessons = v,
             Change::Writer(v) => self.writer = v,
-            Change::Thinks(model, v) => {
-                self.thinks.insert(model.id.to_owned(), v);
-            }
             Change::Hangul(v) => self.hangul = v,
             Change::Gestures(v) => self.gestures = v.fitted(),
             Change::Locale(v) => self.locale = v,
             Change::Screenshots(v) => self.screenshots = v,
         }
-    }
-
-    /// 이 언어 모델이 답하기 전에 생각하는지 여부. 자동 시험이 정하지 않았으면 모델이 권하는 값이다.
-    pub fn thinks(&self, model: Model) -> bool {
-        let chosen = self.thinks.get(model.id).copied();
-        chosen.unwrap_or_else(|| model.writer.is_some_and(|writer| writer.kind.thinks()))
     }
 
     /// 예전에 저장한 설정을 지금의 기본값에 맞춘다.
@@ -376,13 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_writer_thinks_as_its_maker_suggests() {
-        let model = Model::writer_by_id("lfm3-1.7b-q4_0").unwrap();
-        let mut settings = Settings::default();
-        assert!(settings.thinks(model) && !settings.thinks(catalog::DEFAULT_WRITER));
-        settings.apply(Change::Thinks(model, false));
-        assert!(!settings.thinks(model));
-        // 언어 모델과 전사 모델의 자리를 바꿔 적은 설정은 처음 값으로 읽는다.
+    fn models_in_each_others_place_are_read_as_the_defaults() {
         let read: Settings = serde_json::from_str(r#"{"writer":"nano-q8_0","model":"lfm3-1.7b-q4_0"}"#).unwrap();
         assert_eq!((read.writer, read.model), (catalog::DEFAULT_WRITER, catalog::DEFAULT));
     }
@@ -452,7 +429,6 @@ mod tests {
             diarize: true,
             threads: 0,
             vad_threshold: DEFAULT_VAD_THRESHOLD,
-            thinks: BTreeMap::new(),
         };
         assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
         let unknown = saved.replace("week", "year").replace("f9", "f12");

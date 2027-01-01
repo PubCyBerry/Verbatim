@@ -9,6 +9,8 @@ tags: [language-model, keyboard, privacy]
 
 # 받아쓴 글을 저절로 다듬는 일을 규칙과 언어 모델에 함께 맡김
 
+시킨 대로 고치는 일은 [ADR-0031](0031-remove-editing-by-voice.md)에서 뺐다. 받아쓴 글을 저절로 다듬는 것은 그대로다.
+
 ## 맥락과 문제
 
 [ADR-0012](0012-choose-language-model-from-list.md)는 받아쓴 글을 자동으로 다듬는 일을 규칙에만 맡겼다. 사용자가 결과를 하나씩 보지 않는데 모델의 답은 뜻을 바꿀 때가 있기 때문이다.

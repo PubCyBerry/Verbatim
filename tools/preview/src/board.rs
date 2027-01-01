@@ -7,13 +7,11 @@ use verbatim_core::{
     ipc::Level,
     keyboard::{
         Face,
-        card::Card,
-        paint::{Canvas, Type},
+        paint::Type,
         scene::{Enter, Scene, Shape, Target},
     },
     keys::{Code, Cursor, Editor, Layer, Shared},
     record::Source,
-    rewrite::Part,
 };
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
@@ -31,7 +29,7 @@ const ABOVE: f32 = 72.0;
 /// 부품 하나. 이름, 음성 판에서 여는지, 여는 방법.
 type Piece = (&'static str, bool, fn(&mut Scene));
 
-const PIECES: [Piece; 10] = [
+const PIECES: [Piece; 9] = [
     ("말하기 전", true, |_| {}),
     ("듣는 중", true, listen),
     ("정리 중", true, |scene| {
@@ -40,14 +38,7 @@ const PIECES: [Piece; 10] = [
         scene.tick(1000);
     }),
     ("말한 뒤", true, said),
-    ("고친 글", true, |scene| {
-        let text = "내일 네 시에 본관에서 만나요";
-        let at = text.find("네 시").expect("the text has it");
-        let part = Part { was: "세 시".to_owned(), now: at..at + "네 시".len() };
-        said(scene);
-        scene.show_card(Some(Card { text: text.to_owned(), parts: vec![part], note: None }), 0);
-    }),
-    ("알림", true, |scene| scene.notify("수정할 텍스트가 없습니다".to_owned(), LATE - 500)),
+    ("알림", true, |scene| scene.notify("이 입력란에는 적용할 수 없습니다".to_owned(), LATE - 500)),
     ("키보드", false, |scene| "ㅎㅗㅣ".chars().for_each(|c| press(scene, Code::Char(c)))),
     ("자판에서 듣는 중", false, listen),
     ("기호", false, |scene| press(scene, Code::Layer(Layer::Symbols))),
@@ -57,7 +48,6 @@ const PIECES: [Piece; 10] = [
 fn said(scene: &mut Scene) {
     scene.set_undo(true);
     scene.set_copied(true);
-    scene.set_fixable(true, false);
 }
 
 fn listen(scene: &mut Scene) {
@@ -98,8 +88,6 @@ pub fn show(html: &mut String) {
             let none = Cursor { start: 0, end: 0, composed: -1 };
             scene.open(Editor::from_editor(0x1, 4), "", none, Enter::Send, voice);
             run(&mut scene);
-            // 카드의 높이는 한 번 그린 뒤에 정해진다.
-            scene.draw(&mut Svg::new(0, &wide) as &mut dyn Canvas, LATE - 1000);
             // 같은 페이지의 그림끼리 자르는 자리의 이름이 겹치지 않게 한다.
             let mut svg = Svg::new(html.len(), &wide);
             scene.draw(&mut svg, LATE);

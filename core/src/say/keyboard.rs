@@ -73,29 +73,6 @@ words! {
     /// 말하는 언어를 바꿔 앞의 말을 다시 받아쓰는 동안 적는 글.
     rehearing { ko: "언어 변경 중", en: "Switching language", ja: "言語を切り替え中", zh: "正在切换语言" }
 
-    // 말로 고치기
-    thinking { ko: "생각하는 중", en: "Thinking", ja: "考え中", zh: "正在思考" }
-    opening { ko: "모델 불러오는 중", en: "Loading model", ja: "モデルを開いています", zh: "正在打开模型" }
-    unchecked {
-        ko: "결과를 확인하지 못했습니다",
-        en: "Couldn't check the result",
-        ja: "回答を確認できませんでした",
-        zh: "无法检查回答",
-    }
-    /// 화면 낭독기가 읽는 고친 글. `note`는 함께 보이는 주의다.
-    edited(text: &str) {
-        ko: format!("수정된 텍스트, {text}"),
-        en: format!("Edited text, {text}"),
-        ja: format!("修正した文章、{text}"),
-        zh: format!("修改后的文字，{text}"),
-    }
-    edited_with_note(note: &str, text: &str) {
-        ko: format!("수정된 텍스트, {note}, {text}"),
-        en: format!("Edited text, {note}, {text}"),
-        ja: format!("修正した文章、{note}、{text}"),
-        zh: format!("修改后的文字，{note}，{text}"),
-    }
-
     // 자판
     /// 천지인에서 같은 키를 이어서 누르지 않고 다음 글자로 가는 키에 적는 글.
     next_letter { ko: "다음", en: "Next", ja: "次へ", zh: "下一个" }
@@ -141,13 +118,6 @@ words! {
     recent_emoji { ko: "최근 사용한 이모지", en: "Recent emoji", ja: "最近使った絵文字", zh: "最近使用的表情" }
     close_emoji { ko: "이모지 닫기", en: "Close emoji", ja: "絵文字を閉じる", zh: "关闭表情" }
     emoji { ko: "이모지", en: "Emoji", ja: "絵文字", zh: "表情" }
-    undo_edit { ko: "수정 전으로 되돌리기", en: "Undo edit", ja: "修正を元に戻す", zh: "撤销修改" }
-    undo_tidying {
-        ko: "정리 전으로 되돌리기",
-        en: "Undo cleanup",
-        ja: "整理する前に戻す",
-        zh: "恢复到整理前",
-    }
     delete_dictated { ko: "받아쓴 내용 삭제", en: "Delete dictated text", ja: "音声入力した文章を削除", zh: "删除听写的文字" }
     spoken_language(name: &str) {
         ko: format!("인식 언어, {name}"),
@@ -162,9 +132,7 @@ words! {
         zh: "密码不支持听写",
     }
     start_dictation { ko: "받아쓰기 시작", en: "Start dictation", ja: "音声入力を開始", zh: "开始听写" }
-    stop_thinking { ko: "생각하는 중. 중지", en: "Thinking. Stop", ja: "考え中。停止", zh: "正在思考。停止" }
     expand { ko: "펼치기", en: "Expand", ja: "拡大", zh: "放大" }
-    order_done { ko: "말하기 완료", en: "Done speaking", ja: "指示を完了", zh: "完成指令" }
     dictation_done { ko: "받아쓰기 완료", en: "Finish dictation", ja: "音声入力を完了", zh: "完成听写" }
     done_though(why: &str, name: &str) {
         ko: format!("{why}. {name}"),
@@ -275,13 +243,6 @@ words! {
         zh: "已按您的习惯书写",
     }
     tidied { ko: "정리했습니다", en: "Cleaned up", ja: "整理しました", zh: "已整理" }
-    fixed { ko: "수정했습니다", en: "Edited", ja: "修正しました", zh: "已修改" }
-    answer_cut {
-        ko: "답변이 중간에 끊겼습니다",
-        en: "The answer was cut off",
-        ja: "回答が途中で途切れました",
-        zh: "回答中途中断",
-    }
     phrase_inserted {
         ko: "단축어 문구를 입력했습니다",
         en: "Inserted the shortcut phrase",
@@ -313,8 +274,6 @@ mod tests {
                     paste_line("X1"),
                     swap_word("Y2", "X1"),
                     word_swapped("X1"),
-                    edited("X1"),
-                    edited_with_note("Y2", "X1"),
                     done_though("Y2", "X1"),
                     tap_to_open("X1"),
                     open_app("X1"),
@@ -322,10 +281,7 @@ mod tests {
                     will_rehear("X1"),
                 ];
                 assert!(one.iter().all(|text| text.contains("X1")), "{locale:?}: {one:?}");
-                assert!(
-                    [1, 4, 5].into_iter().map(|at| &one[at]).all(|text| text.contains("Y2")),
-                    "{locale:?}: {one:?}"
-                );
+                assert!([1, 3].into_iter().map(|at| &one[at]).all(|text| text.contains("Y2")), "{locale:?}: {one:?}");
             });
         }
     }

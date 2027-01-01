@@ -10,17 +10,15 @@ use std::{
 
 use super::{
     Face,
-    card::Card,
     fit_tests::advance,
     paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
-    scene::{Caption, Enter, Scene, Shape, Target},
+    scene::{Enter, SPEECH, Scene, Shape, Target},
 };
 use crate::{
     catalog::LANGUAGES,
     clip::Preview,
     keys::{Code, Cursor, Editor, Gestures, Layer, Memory, Side},
-    rewrite::Part,
-    say::{Locale, fixing, keyboard, locale, within},
+    say::{Locale, app, keyboard, locale, undoing, within},
     state::Unheard,
     tokens::S10,
 };
@@ -278,18 +276,13 @@ pub(super) fn name(mark: &Mark, scene: &Scene) -> String {
 
 pub(super) type Event = (&'static str, fn(&mut Scene, u64));
 
-fn card(note: Option<&str>) -> Card {
-    let text = "내일 네 시에 만나요".to_owned();
-    Card { parts: vec![Part { was: "세".to_owned(), now: 7..10 }], note: note.map(str::to_owned), text }
-}
-
 /// 앱이 화면에 알리는 것과 사용자가 누르는 것. 낱말을 치는 것은 뺐다. 치는 동안의 제안과 누른 키는 기다리지 않고 바뀌어야 한다.
-pub(super) const EVENTS: [Event; 55] = [
+pub(super) const EVENTS: [Event; 45] = [
     ("왼쪽을 고름", |scene, _| lean(scene, Some(Side::Left))),
     ("오른쪽을 고름", |scene, _| lean(scene, Some(Side::Right))),
     ("가운데를 고름", |scene, _| lean(scene, None)),
-    ("알림", |scene, now| scene.notify(fixing::no_text().to_owned(), now)),
-    ("긴 알림", |scene, now| scene.notify(fixing::needs_writer().to_owned(), now)),
+    ("알림", |scene, now| scene.notify(undoing::nothing_to_undo().to_owned(), now)),
+    ("긴 알림", |scene, now| scene.notify(app::low_memory().to_owned(), now)),
     ("누르는 알림", |scene, now| scene.ask(keyboard::tap_to_open(keyboard::needs_model()), now)),
     ("알림 치움", |scene, _| scene.clear_notice()),
     ("복사", |scene, _| scene.set_copied(true)),
@@ -319,20 +312,8 @@ pub(super) const EVENTS: [Event; 55] = [
     ("정리 중", |scene, now| scene.set_arranging(true, now)),
     ("정리 끝", |scene, now| scene.set_arranging(false, now)),
     ("바꾼 언어로 다시 받아쓰는 중", |scene, now| scene.show_rehearing(now)),
-    ("글을 고름", |scene, _| scene.set_fixable(true, true)),
-    ("고칠 수 있음", |scene, _| scene.set_fixable(true, false)),
-    ("고칠 수 없음", |scene, _| scene.set_fixable(false, false)),
-    ("수정할 텍스트", |scene, now| {
-        scene.set_fixing(Some(Caption::Target("내일 세 시에 만나요".to_owned())), now)
-    }),
-    ("들은 지시", |scene, now| scene.set_fixing(Some(Caption::Said("네 시로 바꿔 줘".to_owned())), now)),
-    ("생각하기", |scene, now| scene.think("네 시로 바꿔 줘".to_owned(), now)),
-    ("고치기 끝", |scene, now| scene.set_fixing(None, now)),
-    ("카드", |scene, now| scene.show_card(Some(card(None)), now)),
-    ("까닭이 있는 카드", |scene, now| scene.show_card(Some(card(Some(&fixing::value_new("네 시")))), now)),
-    ("카드 치움", |scene, now| scene.show_card(None, now)),
-    ("고친 글", |scene, now| scene.set_fixed(Some(fixing::changed_to("네 시", 1)), now)),
-    ("고친 글 치움", |scene, now| scene.set_fixed(None, now)),
+    ("다시 받아쓴 글", |scene, now| scene.set_fixed(Some(undoing::transcribed_again("영어")), now)),
+    ("다시 받아쓴 글 치움", |scene, now| scene.set_fixed(None, now)),
     ("듣기", |scene, now| scene.set_face(Face::Listening { since: 0, unheard: None }, now)),
     ("들리지 않음", |scene, now| scene.set_face(Face::Listening { since: 0, unheard: Some(Unheard::Taken) }, now)),
     ("처리 시간", |scene, now| scene.set_face(Face::Transcribing, now)),
@@ -343,7 +324,7 @@ pub(super) const EVENTS: [Event; 55] = [
     }),
     ("다시 받아쓰기 끝", |scene, now| scene.set_rewriting(false, now)),
     ("쓸 수 없음", |scene, now| scene.set_face(Face::Blocked { reason: keyboard::needs_model(), fix: true }, now)),
-    ("고치기 거절", |scene, now| scene.refuse(Target::Fix, now)),
+    ("지우기 거절", |scene, now| scene.refuse(Target::Undo, now)),
     ("붙여넣기 거절", |scene, now| scene.refuse(Target::Paste, now)),
     ("인식 언어", |scene, _| {
         let next = LANGUAGES.iter().find(|language| language.label() != scene.speech).unwrap();
@@ -735,9 +716,12 @@ fn the_buttons_work_right_after_the_ring_is_dropped() {
         }
         assert!(phone.scene.is_carried());
         phone.scene.up(0, x + across * 10.0, y, phone.now);
-        (0..10).for_each(|_| drop(phone.frame()));
-        // 말하는 언어
-        let (x, y) = phone.scene.fan().spot(2).center();
+        // 차례가 뒤집히는 동안 벽 속에 들어간 버튼은 나온 뒤에 누른다.
+        while phone.scene.fan().seen(SPEECH) <= 0.5 {
+            phone.frame();
+            assert!(phone.scene.moves(phone.now), "{across}");
+        }
+        let (x, y) = phone.scene.fan().spot(SPEECH).center();
         phone.scene.down(0, x, y, phone.now);
         phone.scene.up(0, x, y, phone.now + 30);
         assert!(phone.scene.picking(), "{across}");

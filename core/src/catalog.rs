@@ -9,8 +9,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
 use crate::{
     device::Device,
-    rewrite::Writer,
     say::{self, models, terms},
+    writer::Writer,
 };
 
 const HF: &str = "https://huggingface.co";
@@ -626,7 +626,7 @@ pub const DEFAULT: Model = Model(&COHERE_NANO_Q8_0);
 /// NVIDIA Nemotron 3 Diarization(OpenMDW License 1.1)의 변환본이다.
 pub const DIARIZER: Model = Model(&NEMOTRON_3_DIARIZATION_Q8_0);
 
-/// 말로 시킨 대로 글을 고치는 언어 모델. 엔진이 실행할 수 있는 것만 둔다.
+/// 받아쓴 글을 정리하는 언어 모델. 엔진이 실행할 수 있는 것만 둔다.
 pub static WRITERS: [Model; 4] = [DEFAULT_WRITER, Model(&LFM3_1_7B), Model(&QWEN3_1_7B), Model(&RAON1_NANO)];
 
 /// 처음 권하는 언어 모델. 네 모델 가운데 지시를 가장 잘 따르고, 생각하지 않아도 되어 답이 빠르다.

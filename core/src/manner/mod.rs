@@ -13,7 +13,7 @@ pub use place::Place;
 use serde::{Deserialize, Serialize};
 use spot::{Spot, find};
 
-use crate::{habits::is_plain, polish::is_question, rewrite::tone::is_casual};
+use crate::{habits::is_plain, polish::is_question};
 
 /// 이만큼 세면 반으로 줄인다. 버릇이 바뀌면 따라간다.
 const FULL: u32 = 200;
@@ -165,6 +165,26 @@ fn close_of(text: &str) -> &'static str {
         None if is_casual(last) => "반말",
         None => "명사",
     }
+}
+
+/// 문장의 끝 `end`가 반말이나 "~다"인지 여부.
+fn is_casual(end: &str) -> bool {
+    const POLITE: [&str; 6] = ["요", "니다", "니까", "시오", "죠", "시다"];
+    // "준비가 필요"와 "왔으니까"는 말끝이 아니다.
+    const NOUNS: [&str; 6] = ["필요", "중요", "수요", "개요", "주요", "소요"];
+    const CASUAL: [char; 30] = [
+        '어', '아', '야', '해', '지', '자', '게', '래', '대', '네', '줘', '와', '봐', '워', '냐', '니', '까', '돼',
+        '데', '걸', '마', '라', '써', '려', '놔', '춰', '겨', '쳐', '켜', '꿔',
+    ];
+    // "가"로 끝난 다른 말은 조사이거나 "휴가"다.
+    const GO: [&str; 8] = ["가", "나가", "들어가", "올라가", "내려가", "돌아가", "걸어가", "사"];
+    let Some(word) = end.split_whitespace().next_back().filter(|word| !NOUNS.contains(word)) else { return false };
+    let reason = word.strip_suffix("니까").is_some_and(|stem| {
+        // "갑니까"와 "먹습니까"의 앞 글자는 받침이 ㅂ이다. "가니까"와 "먹으니까"는 까닭이다.
+        stem.chars().next_back().is_none_or(|c| !('가'..='힣').contains(&c) || (c as u32 - 0xac00) % 28 != 17)
+    });
+    let polite = POLITE.iter().any(|tail| word.ends_with(tail)) && !reason;
+    !polite && (word.ends_with('다') || word.ends_with(CASUAL) || GO.contains(&word))
 }
 
 #[cfg(test)]

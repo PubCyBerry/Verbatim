@@ -29,7 +29,6 @@ pub enum Value {
 #[derive(Clone, Debug)]
 pub struct Fact {
     pub value: Value,
-    pub text: String,
     /// 값이 차지하는 첫 낱말과 그다음 낱말.
     pub from: usize,
     pub to: usize,
@@ -47,12 +46,6 @@ pub struct Word<'a> {
     pub range: bool,
     /// 물결표로 이어졌는지 여부. "월~수"
     pub through: bool,
-}
-
-impl Word<'_> {
-    pub fn stem(&self) -> &str {
-        split_josa(&self.core).0
-    }
 }
 
 pub fn words(text: &str) -> Vec<Word<'_>> {
@@ -224,8 +217,7 @@ pub fn facts(words: &[Word]) -> Vec<Fact> {
             if order { None } else { address(words, at).or_else(|| day(words, at)).or_else(|| number(words, at)) };
         match next {
             Some((value, to)) => {
-                let text = words[at..to].iter().map(|word| word.raw).collect::<Vec<_>>().join(" ");
-                found.push(Fact { value, text, from: at, to });
+                found.push(Fact { value, from: at, to });
                 at = to;
             }
             None => at += 1,

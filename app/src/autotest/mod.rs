@@ -2,7 +2,6 @@
 
 mod bench;
 mod power;
-mod rewrite;
 
 use std::{
     fmt::Display,
@@ -31,9 +30,6 @@ use crate::{audio::Playback, controller::Controller, platform, sound};
 
 /// 다른 앱으로 넘어가 입력란을 누를 때까지 기다리는 시간.
 const KEYBOARD_WAIT: Duration = Duration::from_secs(60);
-
-/// 받아쓰거나 고른 글이 이만큼 기다려도 없으면 커서 앞의 글을 고친다.
-const FIX_NEARBY: Duration = Duration::from_secs(10);
 
 /// 음성 키보드에 샘플을 넣고 듣기 시작할 때까지 기다리는 시간.
 const KEYBOARD_START: Duration = Duration::from_secs(5);
@@ -117,7 +113,6 @@ impl Controller {
             let result = match &request.run {
                 Run::Dictation(run) => dictation(self, &request, run, &stop),
                 Run::Bench(run) => bench::run(self, &request, run, &stop),
-                Run::Rewrite(run) => rewrite::run(self, &request, run, &stop),
             };
             if let Err(e) = result
                 && !stop.is_set()
@@ -215,13 +210,8 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
     result
 }
 
-/// 연 모델로 음성을 받아쓰거나, 그 음성으로 글을 고친다.
+/// 연 모델로 음성을 받아쓴다.
 fn speak(controller: &'static Controller, pcm: &[f32], run: &Dictation, stop: &Abort) -> Result<(), String> {
-    if !run.keyboard
-        && let Some(order) = &run.fix
-    {
-        return fix(controller, pcm, run, order, stop);
-    }
     let playback = Playback::new(pcm.to_vec(), run.realtime).until(stop);
     let words = || if run.keyboard { controller.view.typed() } else { controller.view.segments() };
     let last = words().iter().map(|s| s.id).max();
@@ -255,7 +245,7 @@ fn speak(controller: &'static Controller, pcm: &[f32], run: &Dictation, stop: &A
     );
     let texts = segments.iter().filter(|s| s.state == SegmentState::Done).map(|s| s.text.as_str());
     info!("Verbatim", "AUTOTEST_TEXT {}", text::join(texts).replace('\n', "\\n"));
-    run.fix.as_ref().map_or(Ok(()), |order| fix(controller, pcm, run, order, stop))
+    Ok(())
 }
 
 /// 받은 음성 모델마다 받아쓴 글을 적는다. 견주는 화면을 열어 두면 화면에도 나온다.
@@ -268,32 +258,6 @@ fn compare(controller: &'static Controller, playback: Playback, stop: &Abort) ->
     let comparison = controller.view.read(|s| s.comparison.clone()).ok_or("it was stopped")?;
     for Take { model, stage } in comparison.takes {
         info!("Verbatim", "AUTOTEST_COMPARE {} {stage:?}", model.id);
-    }
-    Ok(())
-}
-
-/// 음성 키보드의 고치기 버튼으로 음성을 넣고, 들은 말 대신 `order`로 글을 고친다. 고친 글은 입력란에서 확인한다.
-fn fix(
-    controller: &'static Controller,
-    pcm: &[f32],
-    run: &Dictation,
-    orders: &str,
-    stop: &Abort,
-) -> Result<(), String> {
-    let mut answers = run.answer.iter().flat_map(|answers| answers.split('|'));
-    for order in orders.split('|') {
-        let mut playback = Some(Playback::new(pcm.to_vec(), run.realtime).until(stop));
-        let answer = answers.next();
-        let started = Instant::now();
-        while !platform::fix_on_keyboard(&mut playback, order, answer, started.elapsed() > FIX_NEARBY) {
-            go_on(stop)?;
-            if started.elapsed() > KEYBOARD_WAIT {
-                return Err("there was no text to fix".to_owned());
-            }
-        }
-        let started = Instant::now();
-        wait(controller, stop, |s, _| !s.recording && !s.owes_words())?;
-        info!("Verbatim", "AUTOTEST_FIX order={order} elapsed={:.2}s", started.elapsed().as_secs_f64());
     }
     Ok(())
 }
@@ -465,8 +429,6 @@ mod tests {
             compare: false,
             import: false,
             pack: true,
-            fix: None,
-            answer: None,
             tidy: None,
         };
         // 고른 모델의 파일이 방금 생겼을 수 있으므로 설정이 그대로여도 다시 연다.

@@ -37,7 +37,6 @@ words! {
     auto_format { ko: "자동 정리", en: "Auto cleanup", ja: "自動整形", zh: "自动调整格式" }
     tidy_again { ko: "다시 정리", en: "Clean up again", ja: "もう一度整理", zh: "重新整理" }
     drop_stop { ko: "문장 끝 마침표 생략", en: "Omit final period", ja: "文末の記号を省く", zh: "省略句末标点" }
-    fix_by_voice { ko: "음성으로 수정", en: "Edit by voice", ja: "声で修正", zh: "语音修改" }
     find_same { ko: "용어 통일", en: "Make terms consistent", ja: "名前と用語をそろえる", zh: "统一名称和术语" }
 
     // 화자

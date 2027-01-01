@@ -6,17 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Face,
-    card::Card,
-    fixing::Miss,
     paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
     scene::{Enter, Scene, Shape, Target},
+    undoing::Miss,
 };
 use crate::{
     catalog,
     keys::{Code, Cursor, Editor, Shared, Side},
     latin,
-    rewrite::{Change, Refusal},
-    say::{Locale, app, fixing, keyboard, terms, within},
+    say::{Locale, app, keyboard, terms, within},
     state::Unheard,
 };
 
@@ -127,8 +125,6 @@ fn notices() -> Vec<String> {
         keyboard::no_pictures_here(),
         keyboard::may_not_take_pictures(),
         keyboard::allow_photos(),
-        keyboard::unchecked(),
-        keyboard::answer_cut(),
         keyboard::rehear_failed(),
         keyboard::rehear_same(),
         keyboard::left_out(),
@@ -142,43 +138,11 @@ fn notices() -> Vec<String> {
         app::part_failed(),
     ];
     let why = [keyboard::needs_microphone(), keyboard::needs_model(), keyboard::model_unopened()];
-    let misses = [
-        Miss::Silent,
-        Miss::Unread,
-        Miss::Missing("목요일 오후".to_owned()),
-        Miss::Repeated(12),
-        Miss::Moved,
-        Miss::Empty,
-        Miss::Unreadable,
-        Miss::Refused,
-        Miss::Cut,
-        Miss::Unanswered,
-        Miss::Unsure,
-        Miss::Turned,
-        Miss::NoWriter,
-        Miss::TooLong,
-        Miss::Unchanged,
-        Miss::Late,
-        Miss::Nothing,
-    ];
-    let refusals = [
-        Refusal::Empty,
-        Refusal::TooLong,
-        Refusal::Language("會".to_owned()),
-        Refusal::Tone,
-        Refusal::Chatter(String::new()),
-    ];
     let mut all: Vec<String> = plain.map(str::to_owned).into();
     all.extend(why.map(keyboard::tap_to_open));
-    all.extend(misses.iter().map(Miss::text));
-    all.extend(refusals.iter().map(Refusal::text));
-    all.extend([keyboard::will_rehear(both), app::model_failed(app::low_memory()), fixing::not_found("Thursday")]);
+    all.extend(Miss::ALL.map(|miss| miss.text().to_owned()));
+    all.extend([keyboard::will_rehear(both), app::model_failed(app::low_memory())]);
     all
-}
-
-/// 고친 글의 카드에 적는 주의.
-fn cautions() -> Vec<String> {
-    vec![fixing::value_new("2027년 12월 31일 오후 11시 30분"), fixing::tone().to_owned()]
 }
 
 /// 이름과, 입력란을 연 뒤에 할 일.
@@ -186,10 +150,6 @@ fn states() -> Vec<(String, Act)> {
     let mut all: Vec<(String, Act)> = Vec::new();
     for text in notices() {
         all.push(("알림".to_owned(), Box::new(move |scene| scene.notify(text.clone(), 0))));
-    }
-    for note in cautions() {
-        let card = Card::new(&Change { text: "내일 봬요.".to_owned(), parts: Vec::new() }).with_note(Some(note));
-        all.push(("고친 글".to_owned(), Box::new(move |scene| scene.show_card(Some(card.clone()), 0))));
     }
     let why = [
         keyboard::app_listens(),
@@ -213,7 +173,6 @@ fn states() -> Vec<(String, Act)> {
         }),
         ("지우기와 붙여넣기", |scene| {
             offer(scene);
-            scene.set_fixable(true, false);
         }),
         ("치는 중의 붙여넣기", |scene| {
             type_letters(scene);

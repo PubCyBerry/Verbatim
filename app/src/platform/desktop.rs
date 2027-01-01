@@ -176,10 +176,6 @@ pub fn set_appearance(_appearance: Appearance) {}
 
 pub fn play_on_keyboard(_playback: Playback) {}
 
-pub fn fix_on_keyboard(_playback: &mut Option<Playback>, _order: &str, _answer: Option<&str>, _near: bool) -> bool {
-    true
-}
-
 pub fn wait_until_drawn() {}
 
 pub fn keep_screen_on(_on: bool) {}

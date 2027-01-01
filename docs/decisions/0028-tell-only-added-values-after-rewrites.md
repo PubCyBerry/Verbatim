@@ -2,12 +2,14 @@
 type: Decision
 title: 시킨 대로 고친 답의 뜻을 추측하지 않고 새로 생긴 것만 적음
 description: 고치기 버튼으로 시켜 언어 모델이 고친 글은 글이 아닌 답만 막고, 원래 글에도 지시에도 없던 숫자, 때, 금액, 주소, 부정하는 말이 생겼을 때만 적게 한 결정과 그래서 적지 않게 된 것
-status: accepted
+status: superseded by ADR-0031
 date: 2027-01-01
 tags: [language-model, keyboard]
 ---
 
 # 시킨 대로 고친 답의 뜻을 추측하지 않고 새로 생긴 것만 적음
+
+말로 시킨 대로 글을 고치는 기능은 [ADR-0031](0031-remove-editing-by-voice.md)에서 뺐다.
 
 ## 맥락과 문제
 

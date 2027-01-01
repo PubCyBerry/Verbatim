@@ -4,14 +4,13 @@
 
 use super::{
     Face,
-    card::{Card, Ink, window},
-    fading::{Part, finish, finish_behind, finish_below, finish_buttons, finish_row, show},
+    fading::{Part, finish, finish_below, finish_buttons, finish_row, show},
     fan::{PIECES, bulb},
     moving::Moving,
     paint::{Align, Canvas, Color, Faded, Icon, Rect, Type},
-    scene::{BOARD, Caption, ERASE, Enter, FIX, Inside, Row, SPACE, SPEECH, SPEECH_END, Scene, Target, UNDO},
+    scene::{BOARD, ERASE, Enter, Inside, Row, SPACE, SPEECH, SPEECH_END, Scene, Target, UNDO},
 };
-use crate::tokens::{HAIR, ICON_L, ICON_M, ICON_S, REACH, ROUND_M, ROUND_S, S1, S2, S3, S4, S5, S6, S8, TIGHT};
+use crate::tokens::{HAIR, ICON_L, ICON_M, ICON_S, REACH, ROUND_S, S1, S2, S3, S4, S5, S8, TIGHT};
 use crate::{
     catalog::{self, LANGUAGES},
     keys::{self, Code, Key, Kind, Language, Layer, Shift, emoji},
@@ -100,8 +99,6 @@ impl Scene {
         self.draw_strip(canvas, now);
         self.draw_board(canvas, now);
         self.draw_emojis(canvas, now);
-        self.draw_card(canvas, now);
-        finish_behind(&self.fades, canvas, self.still, now);
         self.draw_fan(canvas, now);
         self.draw_status(canvas, now);
         finish_below(&self.fades, canvas, !self.voice(), self.still, now);
@@ -148,7 +145,6 @@ impl Scene {
         }
         let [voice, mic, emojis] = self.slide(now);
         let room = self.draw_strip_words(canvas, now);
-        self.draw_fix(canvas, now);
         finish_row(&self.fades, canvas, self.still, now);
         if let Some(room) = room {
             self.draw_voice_button(canvas, voice, room, now);
@@ -174,16 +170,6 @@ impl Scene {
         if self.emojis_open() {
             self.draw_groups(canvas, room, now);
             return Some(room);
-        }
-        if let Some(caption) = self.fixing.as_ref().filter(|_| !self.docked()) {
-            let x = match self.mic_twin() {
-                Some(twin) => twin.x + twin.w,
-                None if self.strip_side().is_some() => self.lead(),
-                None => self.strip().x,
-            };
-            let strip = Rect { x, w: self.tail() - x, ..self.strip() }.inset(self.dp(TIGHT));
-            self.draw_caption(canvas, caption, strip, [self.theme.ink, self.theme.ink_2], 1.0, now);
-            return None;
         }
         // 판이 바뀌면 새 판의 버튼이 뒤따라 나타난다.
         let room = if self.voices() { room * part(self.turn.at(now), 0.3, 1.0) } else { room };
@@ -343,7 +329,7 @@ impl Scene {
         let (button, wide) = (self.undo_button(), canvas.width(text, self.small()));
         if self.mic_centered() {
             // 같은 자리에 다른 버튼이 있으면 그 앞에 적는다. 그 자리도 모자라면 적지 않는다.
-            let taken = self.paste_shown() || self.fix_shown() || self.paste_lingers();
+            let taken = self.paste_shown() || self.paste_lingers();
             let end = if taken { button.x } else { button.x + button.w - self.dp(S3) };
             let mic = self.mic_button();
             let from = if self.lead() > mic.x { self.lead().max(mic.x + mic.w) } else { mic.x + mic.w };
@@ -359,13 +345,12 @@ impl Scene {
             return;
         }
         let x = button.x + self.dp(S2);
-        let fix = if self.fix_shown() && self.strip_side().is_none() { self.dp(REACH) } else { 0.0 };
-        if x + wide <= self.tail() - fix {
+        if x + wide <= self.tail() {
             let ink = self.theme.ink_2.fade(arranged * room);
             self.show(canvas, (Part::Arranging, &format!("{x:.0} {text}")), None, now, &mut |canvas| {
                 canvas.text(text, (x, button.center().1), Align::Start, self.small(), ink);
             });
-        } else if button.x + self.dp(REACH) <= self.tail() - fix {
+        } else if button.x + self.dp(REACH) <= self.tail() {
             self.draw_arranging_small(canvas, Rect { w: self.dp(REACH), ..button }, arranged * room, now);
         }
     }
@@ -392,50 +377,6 @@ impl Scene {
         });
     }
 
-    /// 글을 고치는 동안의 위의 줄. 고칠 글의 끝부분을 보여 주다가, 말하면 들은 지시를 보여 준다.
-    fn draw_caption(
-        &self,
-        canvas: &mut dyn Canvas,
-        caption: &Caption,
-        strip: Rect,
-        [strong, faint]: [Color; 2],
-        fade: f32,
-        now: u64,
-    ) {
-        let mut room = strip.inset_by(self.dp(S2), 0.0);
-        // 자판에서는 알림과 같은 자리를 쓰고, 옮겨 가는 마이크 버튼의 뒤에 있다.
-        let (place, part) =
-            if self.voice() { (self.status_place(), Part::Words) } else { (self.strip_name(), Part::Notice) };
-        let (text, note, ink, key) = match caption {
-            Caption::Said(text) => (text.clone(), None, strong, "지시"),
-            Caption::Target(text) => {
-                (text.split_whitespace().collect::<Vec<_>>().join(" "), None, faint, "수정할 텍스트")
-            }
-            Caption::Thinking { said, opening } => (
-                said.clone(),
-                Some(if *opening { say::keyboard::opening() } else { say::keyboard::thinking() }),
-                faint,
-                "지시",
-            ),
-        };
-        if let Some(note) = note {
-            let at = (room.x + room.w, room.center().1);
-            self.show(canvas, (Part::Note, &format!("{place} {note}")), None, now, &mut |canvas| {
-                canvas.text(note, at, Align::End, self.caption(), self.theme.ink_3.fade(fade));
-            });
-            room.w -= canvas.width(note, self.caption()) + self.dp(S3);
-        }
-        let wide = canvas.width(&text, self.label()) > room.w;
-        // 고칠 글과 지시는 끝부분이 중요하다.
-        let (x, align) = if wide { (room.x + room.w, Align::End) } else { (room.x, Align::Start) };
-        // 들은 지시는 말하는 대로 자라므로 이어지는 것으로 본다.
-        self.show(canvas, (part, &format!("{place} {key}")), None, now, &mut |canvas| {
-            canvas.clipped(room, &mut |canvas| {
-                canvas.text(&text, (x, room.center().1), align, self.label(), ink.fade(fade));
-            });
-        });
-    }
-
     /// 왼쪽에 맞춘 글. 한 줄에 다 들어가지 않으면 작은 글자로 두 줄에 나눠 적는다.
     fn draw_lines(&self, canvas: &mut dyn Canvas, text: &str, room: Rect, ink: Color) {
         let y = room.center().1;
@@ -450,97 +391,6 @@ impl Scene {
             canvas.text(first, (room.x, y - step), Align::Start, kind, ink);
             canvas.text(rest, (room.x, y + step), Align::Start, kind, ink);
         });
-    }
-
-    /// 언어 모델이 고친 글. 새로 넣은 말은 바탕을 칠하고, 뺀 말은 줄을 긋는다. 길면 바뀐 곳의 둘레만 보여 준다.
-    fn draw_card(&self, canvas: &mut dyn Canvas, now: u64) {
-        let Some(card) = self.card_shown() else { return };
-        // 손이 바뀌어 반대쪽으로 가면 고리를 가로지르지 않고, 옅어졌다가 새 자리에 나타난다.
-        let place = if self.lifts() { "고리의 옆" } else { "판" };
-        let key = format!("{place} {} {} {}", self.leans_to(), card.text, card.note.as_deref().unwrap_or_default());
-        self.show(canvas, (Part::Card, &key), Some(self.card_area()), now, &mut |canvas| {
-            self.draw_card_of(canvas, card, now);
-        });
-    }
-
-    fn draw_card_of(&self, canvas: &mut dyn Canvas, card: &Card, now: u64) {
-        let theme = &self.theme;
-        let fade = 1.0 - part(self.list.at(now), 0.0, 0.5);
-        let area = self.card_area();
-        let kind = Type { size: self.sp(15.0), medium: false };
-        let (side, step) = (self.dp(S4), kind.size * 1.45);
-        // 무엇이 바뀌었는지는 까닭의 끝에 있으므로 잘리지 않게 두 줄까지 적는다.
-        let wide = area.w - 2.0 * side;
-        let note = card.note.as_deref().map(|note| {
-            if canvas.width(note, self.caption()) <= wide {
-                return (self.caption(), note, "");
-            }
-            let mut width = |text: &str, size: f32| canvas.width(text, Type { size: self.sp(size), ..self.caption() });
-            let (size, first, rest) = two_lines(note, wide, &mut width);
-            (Type { size: self.sp(size), ..self.caption() }, first, rest)
-        });
-        let foot = match note {
-            None => 0.0,
-            Some((.., "")) => self.dp(S6),
-            Some((kind, ..)) => self.dp(S6) + kind.size * 1.3,
-        };
-        let room = Rect { x: area.x + side, w: area.w - 2.0 * side, h: area.h - foot, ..area };
-        let lines = card.lines(room.w, &mut |text| canvas.width(text, kind));
-        let lifted = self.lifted(now);
-        let (area, room) = if lifted > 0.0 {
-            self.fit_card(step * lines.len() as f32 + self.dp(S5) + foot);
-            let area = self.card_area();
-            (area, Rect { y: area.y, h: area.h - foot, ..room })
-        } else {
-            (area, room)
-        };
-        let round = mix(self.radius(), self.dp(ROUND_M), lifted);
-        for (grow, alpha) in SHADOW.into_iter().filter(|_| lifted > 0.0) {
-            let grow = self.dp(grow);
-            canvas.round_rect(area.inset(-grow), round + grow, theme.shadow.fade(alpha * lifted * fade));
-        }
-        canvas.round_rect(area, round, theme.key.fade(fade));
-        let count = (((room.h - self.dp(S2)) / step) as usize).max(1);
-        let shown = window(&lines, count);
-        let top = room.center().1 - step * (shown.len() as f32 - 1.0) / 2.0;
-        let row = |i: usize| top + step * i as f32;
-        for (i, line) in lines[shown.clone()].iter().enumerate() {
-            for piece in line {
-                let x = room.x + piece.x;
-                let wide = canvas.width(piece.text.trim_end(), kind);
-                let ink = match piece.ink {
-                    Ink::Gone => theme.ink_3,
-                    _ => theme.ink,
-                };
-                if piece.ink == Ink::New {
-                    let back = Rect::new(x - self.dp(1.5), row(i) - step * 0.44, wide + self.dp(3.0), step * 0.88);
-                    canvas.round_rect(back, self.dp(S1), theme.accent.fade(0.22 * fade));
-                }
-                canvas.text(&piece.text, (x, row(i)), Align::Start, kind, ink.fade(fade));
-                if piece.ink == Ink::Gone {
-                    let line = Rect::new(x, row(i), wide, self.dp(HAIR));
-                    canvas.round_rect(line, 0.0, theme.ink_3.fade(fade));
-                }
-            }
-        }
-        if let Some((kind, first, rest)) = note {
-            let y = area.y + area.h - foot / 2.0 - self.dp(TIGHT);
-            let gap = if rest.is_empty() { 0.0 } else { kind.size * 0.65 };
-            let clip = Rect { x: room.x, w: room.w, ..area };
-            canvas.clipped(clip, &mut |canvas| {
-                for (text, y) in [(first, y - gap), (rest, y + gap)] {
-                    canvas.text(text, (room.x, y), Align::Start, kind, theme.accent.fade(fade));
-                }
-            });
-        }
-        // 앞이나 뒤에 글이 더 있다.
-        let more = [
-            (shown.start > 0, 0, area.x + side / 2.0),
-            (shown.end < lines.len(), shown.len() - 1, area.x + area.w - side / 2.0),
-        ];
-        for (_, i, x) in more.into_iter().filter(|(more, ..)| *more) {
-            canvas.text("…", (x, row(i)), Align::Center, kind, theme.ink_3.fade(fade));
-        }
     }
 
     /// 마이크 버튼을 둘러싼 버튼들. 자판에서 넘어올 때는 마이크 버튼에서 차례로 펼쳐진다.
@@ -592,8 +442,8 @@ impl Scene {
         for i in 0..PIECES {
             // 되돌리기는 접힌 고리에도 쓸 수 있으면 있다.
             let hides = match i {
-                FIX | SPEECH | ERASE | SPACE => 1.0,
-                UNDO => self.ease_idle(1, !self.undo_shown(), now),
+                SPEECH | ERASE | SPACE => 1.0,
+                UNDO => self.ease_idle(!self.undo_shown(), now),
                 _ => 0.0,
             };
             let fade = come(0.08 + 0.05 * i as f32) * (1.0 - hides * part(folded, 0.0, 0.45)) * fan.seen(i);
@@ -602,12 +452,11 @@ impl Scene {
             }
             let pressed = match i {
                 BOARD => self.touched(Target::Board, now),
-                FIX => self.touched(Target::Fix, now),
                 SPEECH => self.touched(Target::Speech, now),
                 UNDO => self.touched(Target::Undo, now),
                 ERASE => key(Code::Delete),
                 SPACE => key(Code::Space),
-                _ => key(Code::Enter).max(self.touched(Target::Discard, now)).max(self.touched(Target::Cease, now)),
+                _ => key(Code::Enter).max(self.touched(Target::Discard, now)),
             };
             if pressed > 0.0 {
                 canvas.shape(&fan.part(i), round, theme.press.fade(pressed * fade));
@@ -615,7 +464,6 @@ impl Scene {
             let ((x, y), ink) = (fan.spot(i).center(), theme.ink);
             let (icon, target) = match i {
                 BOARD => (Icon::Keyboard, None),
-                FIX => (Icon::Fix, Some(Target::Fix)),
                 SPEECH => {
                     let mark = self.speech_mark();
                     let kind = Type { size: self.sp(if mark.chars().count() > 1 { 13.0 } else { 17.0 }), medium: true };
@@ -638,17 +486,8 @@ impl Scene {
                 }
             };
             let (dim, aside) = target.map_or((0.0, 0.0), |target| self.refusal(target, now));
-            let idle = match i {
-                FIX => !self.fix_shown() && self.face == Face::Ready && self.fixing.is_none(),
-                UNDO => !self.undo_shown(),
-                _ => false,
-            };
             // 쓸 수 없게 되면 서서히 어두워진다. 고리가 움직여도 그림이 함께 간다.
-            let idle = match i {
-                FIX => self.ease_idle(0, idle, now),
-                UNDO => self.ease_idle(1, idle, now),
-                _ => 0.0,
-            };
+            let idle = if i == UNDO { self.ease_idle(!self.undo_shown(), now) } else { 0.0 };
             let ink = ink.fade(fade * mix(1.0, DIM, dim.max(idle)));
             let size = self.dp(if i == BOARD { 25.0 } else { 22.0 });
             canvas.icon(icon, (x + aside, y), size, ink);
@@ -722,13 +561,6 @@ impl Scene {
             && !why.text().is_empty()
         {
             (why.text(), strong)
-        } else if let Some(caption) = &self.fixing {
-            if lifted {
-                self.draw_pill(canvas, room, room, fade, now);
-            }
-            // 알약에 담은 글은 다른 알약의 글과 같은 자리에서 시작한다.
-            let inner = if lifted { room.inset_by(side - self.dp(S2), 0.0) } else { room };
-            return self.draw_caption(canvas, caption, inner, [strong, faint], fade, now);
         } else if let Some(notice) = self.notice_shown() {
             (notice, if self.is_asking() { strong } else { faint })
         } else if let Face::Blocked { reason, .. } = self.face {
@@ -736,7 +568,7 @@ impl Scene {
         } else if !lifted && matches!(self.strip_row(), Row::Offers | Row::Hint | Row::Clip) {
             // 고리가 내려와 있으면 알약이 고리의 아래에 있어 자리가 겹친다.
             return;
-        } else if let Some(fixed) = self.fixed().filter(|_| self.card_shown().is_none()) {
+        } else if let Some(fixed) = self.fixed() {
             (fixed, strong)
         } else {
             if self.arranged.target() <= 0.0 {
@@ -804,21 +636,6 @@ impl Scene {
     /// 자판과 음성 판이 서로 바뀌는 중인지 여부. 글자 판끼리 바뀔 때는 위의 줄이 그대로다.
     pub(super) fn voices(&self) -> bool {
         self.was.as_ref().is_some_and(|was| (was.layer == Layer::Voice) != self.voice())
-    }
-
-    /// 자판의 위의 줄에 있는 고치기 버튼.
-    fn draw_fix(&self, canvas: &mut dyn Canvas, now: u64) {
-        if self.voice() || !self.fix_shown() {
-            return;
-        }
-        let (button, (dim, aside)) = (self.fix_button(), self.refusal(Target::Fix, now));
-        self.draw_touch(canvas, button, Target::Fix, now);
-        let (x, y) = button.center();
-        let come = if self.voices() { part(self.turn.at(now), 0.3, 1.0) } else { 1.0 };
-        let ink = self.theme.ink_2.fade(come * mix(1.0, DIM, dim) * self.vacated(now));
-        self.show(canvas, (Part::Fix, &format!("{:.0}", button.x)), None, now, &mut |canvas| {
-            canvas.icon(Icon::Fix, (x + aside, y), self.dp(ICON_M), ink);
-        });
     }
 
     /// 누른 자리를 나타내는 면.
@@ -1140,8 +957,8 @@ impl Scene {
             return;
         }
         let theme = &self.theme;
-        let pressed = [Target::Mic, Target::Done, Target::Cease].map(|target| self.touched(target, now));
-        let pressed = if self.voice() { pressed.into_iter().fold(0.0, f32::max) } else { pressed[0].max(pressed[2]) };
+        let pressed = [Target::Mic, Target::Done].map(|target| self.touched(target, now));
+        let pressed = if self.voice() { pressed.into_iter().fold(0.0, f32::max) } else { pressed[0] };
         let grown = 1.0 + 0.06 * self.pulse.at(now);
         let bar = self.bar(now).scaled(grown * mix(1.0, PRESSED, pressed));
         let (ready, live) = (self.ready.at(now).clamp(0.0, 1.0), self.live.at(now).clamp(0.0, 1.0));
@@ -1180,14 +997,6 @@ impl Scene {
         let busy = self.inside(Inside::Busy, now) * shown;
         if busy > 0.0 {
             self.draw_busy(canvas, (x, y), busy);
-            if self.thinks() && !self.voice() && busy > 0.5 {
-                // 자판에서는 듣는 동안의 버리기와 같은 자리에서 멈춘다.
-                let [stop, _] = self.end_zones();
-                self.draw_touch(canvas, stop, Target::Cease, now);
-                self.show(canvas, (Part::Discard, self.strip_name()), None, now, &mut |canvas| {
-                    canvas.icon(Icon::Close, stop.center(), self.dp(ICON_M), theme.ink_2.fade(self.arrived()));
-                });
-            }
         }
         let wave = part(self.inside(Inside::Wave, now), 0.35, 1.0) * shown;
         if wave > 0.0 {
@@ -1262,8 +1071,7 @@ impl Scene {
         }
     }
 
-    /// 자판에서 듣는 동안의 막대. 마이크 버튼이 옆으로 늘어난 것이고, 버리기와 완료는 위의 줄의 다른 버튼과 자리와 모양이 같다. 말로 고치는
-    /// 중이면 들은 지시를 보여 준다.
+    /// 자판에서 듣는 동안의 막대. 마이크 버튼이 옆으로 늘어난 것이고, 버리기와 완료는 위의 줄의 다른 버튼과 자리와 모양이 같다.
     fn draw_strip_wave(&self, canvas: &mut dyn Canvas, bar: Rect, fade: f32, now: u64) {
         let theme = &self.theme;
         let [discard, done] = self.end_zones();
@@ -1284,27 +1092,15 @@ impl Scene {
         }
         let room = Rect { x: bar.x + self.dp(S4), w: bar.w - self.dp(S8), ..bar };
         let (y, ink) = (bar.center().1, theme.on_ink.fade(fade));
-        let words = match (&self.face, &self.fixing) {
-            (Face::Listening { unheard: Some(why), .. }, _) if !why.text().is_empty() => Some((why.text(), false)),
-            (_, Some(Caption::Said(said))) if !said.is_empty() => Some((said.as_str(), true)),
-            _ => None,
-        };
-        if words.is_some() && !docked {
-            return;
-        }
-        if let Some((words, latest)) = words {
+        if let Face::Listening { unheard: Some(why), .. } = self.face
+            && !why.text().is_empty()
+        {
             // 막대가 늘어나는 동안에도 줄이 다시 나뉘지 않게 다 움직인 자리로 셈한다.
             let home = self.wave_of(self.strip_side());
             let settled = Rect { x: home.x + self.dp(S4), w: home.w - self.dp(S8), ..home };
-            let long = canvas.width(words, self.label()) > settled.w;
-            let key = format!("{} {}", if latest { "지시" } else { words }, self.strip_name());
+            let key = format!("{} {}", why.text(), self.strip_name());
             return self.show(canvas, (Part::Words, &key), None, now, &mut |canvas| {
-                canvas.clipped(room, &mut |canvas| match latest {
-                    // 지시는 방금 들은 끝부분이 중요하다.
-                    true if long => canvas.text(words, (settled.x + settled.w, y), Align::End, self.label(), ink),
-                    true => canvas.text(words, settled.center(), Align::Center, self.label(), ink),
-                    false => self.draw_lines(canvas, words, settled, ink),
-                });
+                canvas.clipped(room, &mut |canvas| self.draw_lines(canvas, why.text(), settled, ink));
             });
         }
         let (step, width, tall) = (self.dp(BAR_STEP), self.dp(BAR_WIDTH), bar.h * 0.5);

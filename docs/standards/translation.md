@@ -63,7 +63,7 @@ words! {
 
 ## 옮기지 않는 글
 
-- 받아쓴 글과, 말을 알아듣고 고치는 규칙의 단어(`core/src/polish/`, `core/src/refine/`, `core/src/rewrite/`)
+- 받아쓴 글과, 말을 알아듣고 고치는 규칙의 단어(`core/src/polish/`, `core/src/refine/`)
 - 자판의 글자와, 받아쓰는 언어의 이름(`日本語`처럼 그 언어로 적음)
 - 로그와 자동 시험의 출력
 

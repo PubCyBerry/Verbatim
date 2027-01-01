@@ -8,7 +8,6 @@ use std::{collections::VecDeque, convert::Infallible, ops::Range};
 use super::{
     BEFORE, Edit, Field, Reading, Site, Typing,
     arranging::Room,
-    fixing::Miss,
     listing::Listing,
     marks::Marks,
     pen::{Line, Written},
@@ -16,6 +15,7 @@ use super::{
     spacing::{Around, LIST},
     swap::{Paper, Place, Put, Seen, Swap, pick_behind, reach_end, underline_behind, underline_last_line},
     tidying::{Answer, Ear, Step, Tidying},
+    undoing::Miss,
 };
 use crate::{
     fix,
@@ -587,10 +587,6 @@ impl Host for Keyboard {
         (segment.text.trim_end_matches('.') == name && !self.field.password).then(|| text.to_owned())
     }
 
-    fn is_fixing(&self) -> bool {
-        false
-    }
-
     fn around(&mut self, (): &mut ()) -> Result<Around, Infallible> {
         Ok(self.input.around(&self.listing))
     }
@@ -854,7 +850,7 @@ impl Keyboard {
         self.input.touch(at);
     }
 
-    /// 연필로 고친다. 고친 글이 말한 글이 된다.
+    /// 다시 받아쓰는 것처럼 말한 글 전체를 바꾼다. 바꾼 글이 말한 글이 된다.
     fn fix(&mut self) -> bool {
         let typed = self.typing().typed().to_owned();
         if self.session.stale || self.typing().speaks() || !typed.contains(['나', '다']) || !self.is_before(&typed) {
@@ -1248,7 +1244,7 @@ struct Said {
     done: bool,
     /// 말하기 시작한 뒤로 사용자나 앱이 입력란을 건드렸는지 여부. 그러면 글의 일부가 남거나 빠질 수 있다.
     disturbed: bool,
-    /// 연필로 고쳤는지 여부. 그 뒤로는 저절로 바뀌지 않아야 한다.
+    /// 다시 받아쓴 글로 바꿨는지 여부. 그 뒤로는 저절로 바뀌지 않아야 한다.
     fixed: bool,
     /// 말이 끝난 시각. 그 뒤에 입력란을 건드렸으면 전사가 끝난 시각이다.
     closed: Option<u64>,
@@ -1649,7 +1645,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
                 if !keyboard.fix() {
                     continue;
                 }
-                log.push("the pencil".to_owned());
+                log.push("the whole text replaced".to_owned());
                 let text = keyboard.typing().typed().to_owned();
                 said.iter_mut().filter(|one| text.contains(&one.partial())).for_each(|one| one.fixed = true);
             }
@@ -2689,7 +2685,7 @@ fn a_long_text_after_a_list_is_arranged_by_itself() {
     }
 }
 
-/// 정리한 목록을 연필로 고치고 되돌린다. 글이 바뀌자마자 입력란을 다시 여는 앱에서도 모든 줄이 함께 바뀐다.
+/// 정리한 목록 전체를 바꾸고 되돌린다. 글이 바뀌자마자 입력란을 다시 여는 앱에서도 모든 줄이 함께 바뀐다.
 #[test]
 fn every_line_of_an_arranged_list_is_changed_together() {
     for app in [App::Plain, App::Restless] {

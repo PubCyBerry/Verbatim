@@ -5,8 +5,6 @@ mod again_tests;
 #[cfg(test)]
 mod any_screen_tests;
 pub mod arranging;
-pub mod asking;
-pub mod card;
 pub mod caret;
 pub mod caution;
 mod clipping;
@@ -18,7 +16,6 @@ pub mod fan;
 mod field_tests;
 #[cfg(test)]
 mod fit_tests;
-pub mod fixing;
 pub mod hinting;
 pub mod leaving;
 pub mod left_out;
@@ -47,6 +44,7 @@ pub mod swap;
 mod swap_field_tests;
 pub mod tidying;
 pub mod trail;
+pub mod undoing;
 pub mod watching;
 
 use std::{collections::VecDeque, ops::Range};
