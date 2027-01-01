@@ -271,6 +271,11 @@ impl Eye {
     fn hot(&mut self, held: bool) {
         // SAFETY: 시계를 읽기만 한다. 글쇠의 시각과 같은 시계다.
         let at = unsafe { GetTickCount() }.into();
+        if self.listening.load(Ordering::Relaxed) {
+            // 듣는 동안에는 hook이 이 키를 먼저 받아 여기로 오지 않는다. 왔다면 관리자 권한의 창이 앞에 있어 hook이 받지 못하는 것이고, 뗀
+            // 것도 오지 않는다. 누른 것만으로 끝낸다.
+            return (self.tell)(Seen::Act(Act::Finish));
+        }
         self.key_with(self.keys.code(), true, at, false, true);
         self.given = held;
         if !held {
@@ -470,6 +475,17 @@ mod tests {
         eye.key(ALT, true, 100, false);
         eye.key(ALT, false, 200, false);
         assert!(!touched.load(Ordering::SeqCst));
+    }
+
+    /// 관리자 권한의 창이 앞에 있으면 hook에는 오지 않고 등록한 키만 온다.
+    #[test]
+    fn a_registered_key_finishes_without_its_release() {
+        let (mut eye, seen) = eye(true);
+        (eye.keys, eye.registered) = (Keys::Function(9), true);
+        eye.shortcut = Shortcut::new(eye.keys, Way::Press);
+        eye.hot(true);
+        assert_eq!(*seen.lock().unwrap(), [Seen::Act(Act::Finish)]);
+        assert!(!eye.shortcut.is_busy());
     }
 
     #[test]
