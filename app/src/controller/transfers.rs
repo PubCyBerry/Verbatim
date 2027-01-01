@@ -94,10 +94,11 @@ impl Controller {
     pub(super) fn refresh_models(&self, state: &mut State) {
         let free = platform::free_bytes(self.files.dir()).saturating_sub(state.incoming_bytes());
         let converting = self.writer.converting.load(Ordering::Relaxed);
-        let hexagon = state.hexagon;
+        let (hexagon, dropped) = (state.hexagon, self.prefs.dropped());
         for entry in &mut state.models {
             let transfer = entry.file.transfer;
             entry.file = FileState { transfer, ..self.files.state(entry.model) };
+            entry.file.dropped = dropped.contains(entry.model.id);
             entry.file.suspect = self.prefs.writer_check(entry.model).is_some_and(|check| check.suspect);
             // 바꾸는 중이면 만들고 있는 파일이 이미 공간을 쓰고 있다.
             let waiting = !converting && self.files.received(entry.model).exists();
@@ -116,7 +117,7 @@ impl Controller {
     /// 모델을 받는다. 화자 구분은 처음부터 켜져 있으므로 전사 모델이면 거기에 필요한 모델도 함께 받는다. 모두 받을 공간이 없으면
     /// 하나도 받지 않는다. 이미 받았거나 받고 있는 것은 그대로 둔다. `free_only`는 [`Self::connection`]의 `answer`다.
     pub(super) fn download(&'static self, model: Model, free_only: Option<bool>) {
-        let joined = Model::transcriber_by_id(model.id).is_some() && self.view.settings().diarize;
+        let joined = Model::transcriber_by_id(model.id).is_some() && self.view.read(State::suggests_diarizer);
         let models = [Some(model), joined.then_some(catalog::DIARIZER)].into_iter().flatten();
         let wanted = models.filter(|&model| !self.is_moving(model.id) && !self.files.installed(model));
         let wanted: Vec<_> = wanted.map(|model| (model, self.files.state(model).partial_bytes)).collect();
@@ -129,6 +130,7 @@ impl Controller {
         }
         let bytes = wanted.iter().map(|(model, done)| model.size_bytes.saturating_sub(*done)).sum();
         let Some(free_only) = self.connection(Fetch { model, npu: false, bytes }, free_only) else { return };
+        self.drop_model(model, false);
         self.ask_to_notify();
         for (wanted, done) in wanted {
             self.transfer(Item::Model(wanted), done, wanted.size_bytes, wanted != model, free_only);
@@ -395,8 +397,15 @@ impl Controller {
         }
     }
 
+    /// 사용자가 지웠는지를 적어 둔다.
+    fn drop_model(&self, model: Model, dropped: bool) {
+        self.prefs.note_dropped(model, dropped);
+        self.view.update(|s| s.model_mut(model).file.dropped = dropped);
+    }
+
     /// 열려 있는 파일은 닫은 뒤에 지운다.
     pub(super) fn delete(&'static self, model: Model) {
+        self.drop_model(model, true);
         if model.writer.is_some() {
             return self.delete_writer(model);
         }
@@ -533,6 +542,27 @@ mod tests {
         assert!(controller.files.npu_installed(npu), "the other model uses it");
         controller.delete(models[1]);
         assert!(!folder.exists() && !controller.files.installed(models[1]));
+    }
+
+    /// 어느 모델이든 지우면 적어 두고, 직접 받으면 잊는다.
+    #[test]
+    fn a_deleted_model_is_not_suggested_until_it_is_asked_for() {
+        let (controller, _dir) = controller();
+        let suggests = || controller.view.read(State::suggests_diarizer);
+        let dropped = |model| controller.view.read(|s| s.model(model).file.dropped);
+        assert!(suggests());
+        for model in [catalog::DIARIZER, catalog::ALL[1], catalog::WRITERS[0]] {
+            File::create(controller.files.path(model)).unwrap().set_len(model.size_bytes).unwrap();
+            controller.view.update(|s| controller.refresh_models(s));
+            assert!(!dropped(model));
+            controller.delete(model);
+            controller.view.update(|s| controller.refresh_models(s));
+            assert!(dropped(model) && !controller.files.installed(model), "{}", model.id);
+        }
+        assert!(!suggests());
+        controller.drop_model(catalog::DIARIZER, false);
+        controller.view.update(|s| controller.refresh_models(s));
+        assert!(suggests() && dropped(catalog::ALL[1]));
     }
 
     #[test]

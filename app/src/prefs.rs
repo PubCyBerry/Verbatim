@@ -34,6 +34,7 @@ const EXPLAINED_IMAGES: &str = "explained-images.json";
 const TOLD_IMAGES: &str = "told-images.json";
 const TOLD_TAPE: &str = "told-recording.json";
 const DOWNLOADS: &str = "downloads.json";
+const DROPPED: &str = "dropped-models.json";
 
 /// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱을 다시 설치하거나 업데이트하면 다시 확인한다.
 #[derive(Default, Serialize, Deserialize)]
@@ -273,6 +274,20 @@ impl Prefs {
             && let Err(e) = write(&self.dir.join(DOWNLOADS), &after)
         {
             error!("Verbatim", "could not note the downloads: {e}");
+        }
+    }
+
+    /// 사용자가 지운 모델의 id. 직접 받으면 빠진다.
+    pub fn dropped(&self) -> BTreeSet<String> {
+        let path = self.dir.join(DROPPED);
+        path.exists().then(|| read(&path)).flatten().unwrap_or_default()
+    }
+
+    pub fn note_dropped(&self, model: Model, dropped: bool) {
+        let mut all = self.dropped();
+        let changed = if dropped { all.insert(model.id.to_owned()) } else { all.remove(model.id) };
+        if changed && let Err(e) = write(&self.dir.join(DROPPED), &all) {
+            error!("Verbatim", "could not note the deleted model: {e}");
         }
     }
 

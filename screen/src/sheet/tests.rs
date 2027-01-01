@@ -16,7 +16,7 @@ use verbatim_core::{
     settings::{Change, Settings},
     speaker::{SpeakerTurn, Word},
     spellings::{Spelling, Spellings},
-    state::{Said, Second, Segment, SegmentState, State, Transfer},
+    state::{Said, Segment, SegmentState, State, Transfer},
     tidy,
 };
 
@@ -540,36 +540,6 @@ fn a_writer_is_chosen() {
     let mut rig = Rig::new(Window::Model(model), state, SHAPE, 1.0);
     rig.tap("사용하기");
     assert!(rig.screen.take_orders().contains(&Order::Ask(Command::Change(Change::Writer(model)))));
-}
-
-/// 지금 쓰는 모델이 아닌, 받아 둔 음성 모델의 창에서만 확정할 때 쓸지 고른다.
-#[test]
-fn another_model_can_settle_the_text() {
-    const SETTLE: &str = "확정할 때만 이 모델로";
-    let [used, other, missing] = [catalog::ALL[0], catalog::ALL[1], catalog::ALL[3]];
-    let mut state = state();
-    state.settings.model = used;
-    for model in [used, other, catalog::DIARIZER] {
-        state.model_mut(model).file.installed = true;
-    }
-    let mut rig = Rig::new(Window::Model(other), state.clone(), SHAPE, 1.0);
-    let press = |rig: &mut Rig, second| {
-        let row = rig.named(SETTLE).clone();
-        assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
-        assert!(rig.screen.take_orders().contains(&Order::Ask(Command::Change(Change::Second(second)))));
-        row.node.on
-    };
-    assert_eq!(press(&mut rig, Some(other)), Some(false));
-    // 켰으면 끄고, 지금 쓰지 못하는 까닭이 있으면 그 줄에 적는다.
-    state.settings.second = Some(other);
-    state.second = Second::Short;
-    let mut rig = Rig::new(Window::Model(other), state.clone(), SHAPE, 1.0);
-    assert!(rig.named(SETTLE).node.name.contains("메모리가 모자라"));
-    assert_eq!(press(&mut rig, None), Some(true));
-    for model in [used, missing, catalog::DIARIZER, catalog::WRITERS[0]] {
-        let rig = Rig::new(Window::Model(model), state.clone(), SHAPE, 1.0);
-        assert!(!rig.names().iter().any(|name| name.starts_with(SETTLE)), "{}", model.title());
-    }
 }
 
 #[test]
@@ -1545,13 +1515,13 @@ fn a_recording_is_transcribed_again_only_after_asking() {
 #[test]
 fn the_model_that_transcribes_again_is_chosen_with_its_time() {
     let models = catalog::ALL;
-    let timed = models.into_iter().find(|model| model.seconds_per_minute.is_some() && *model != catalog::DEFAULT);
     let untimed = models.into_iter().find(|model| model.seconds_per_minute.is_none()).unwrap();
     let chosen = |rig: &Rig| {
         let on = rig.screen.nodes().iter().filter(|placed| placed.node.on == Some(true));
         on.map(|placed| placed.node.name.clone()).collect::<Vec<_>>()
     };
-    let mut rig = recorded(Window::Again(RECORD), state(), &models);
+    let settles = |settles| State { settings: Settings { settles, ..Settings::default() }, ..state() };
+    let mut rig = recorded(Window::Again(RECORD), settles(false), &models);
     let first = chosen(&rig);
     assert!(first.len() == 1 && first[0].starts_with(&catalog::DEFAULT.title()), "{first:?}");
     assert!(first[0].contains(", 약 "), "{first:?}");
@@ -1573,9 +1543,8 @@ fn the_model_that_transcribes_again_is_chosen_with_its_time() {
     assert_eq!(marked(&rig), [format!("{}, 지금 기록을 받아쓴 모델", untimed.title())]);
 
     // 말이 끝나면 다시 받아쓰는 모델이 있으면 그 모델을 골라 둔다.
-    let settings = Settings { second: timed, ..Settings::default() };
-    let rig = recorded(Window::Again(RECORD), State { settings, ..state() }, &models);
-    assert!(chosen(&rig)[0].starts_with(&timed.unwrap().title()));
+    let rig = recorded(Window::Again(RECORD), settles(true), &models);
+    assert!(chosen(&rig)[0].starts_with(&catalog::ACCURATE.title()));
 }
 
 /// 시간은 Galaxy S25에서 쟀다.

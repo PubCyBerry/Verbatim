@@ -136,10 +136,10 @@ impl Home {
         stack.facts(FACTS, facts, room);
     }
 
-    /// 화자 구분이 켜져 있는데 모델이 없으면 받게 한다.
+    /// 화자 구분에 쓸 모델이 없으면 받게 한다.
     fn diarizer(&mut self, state: &State, stack: &mut Stack, room: &mut Room) {
         let (model, file) = (catalog::DIARIZER, state.model(catalog::DIARIZER).file);
-        if !state.settings.diarize || file.installed {
+        if !state.suggests_diarizer() {
             return;
         }
         let row = Row::new(DIARIZER, say::home::needs_diarizer());
@@ -174,7 +174,7 @@ impl Home {
             );
             return;
         }
-        let bytes = model.size_bytes + if state.settings.diarize { catalog::DIARIZER.size_bytes } else { 0 };
+        let bytes = model.size_bytes + if state.suggests_diarizer() { catalog::DIARIZER.size_bytes } else { 0 };
         let get = Act::Do(Order::Ask(Command::Download(model)));
         stack.button(Button::new(Id::one("get"), download_label(file, bytes), get).kind(Kind::Primary), room);
         stack.space(8.0, room);
