@@ -39,7 +39,8 @@ impl Case {
         let pick = |what: &str, most: u64| (dice((seed, size.name, what)) % most) as usize;
         Self {
             size,
-            dp: [1.5, 2.0, 2.125, 2.625, 3.0, 3.5, 4.0][pick("배율", 7)],
+            // 설정에서 화면의 크기를 바꾸면 딱 떨어지지 않는 배율이 된다.
+            dp: (240 + pick("배율", 401)) as f32 / 160.0,
             font: [1.0, 1.3, 2.0][pick("글자", 3)],
             // 짧은 변이 600 dp 이상인 기기에서만 창을 필요한 만큼만 둔다.
             snug: size.width.min(size.height) >= 600.0 && pick("창", 2) == 1,
@@ -436,21 +437,56 @@ fn the_control_board_fits_every_large_screen() {
     found.check();
 }
 
-/// 알약이 남은 자리를 꽉 채우면 셈의 끝자리가 어긋나 두 한도가 뒤바뀔 수 있다. 어느 폭과 배율에서도 셈하다 멈추지 않는다.
+/// 휴대폰, 접는 휴대폰, 태블릿 17종의 화면(px)과 처음의 dpi.
+const DEVICES: [(f32, f32, f32); 17] = [
+    (1080.0, 2340.0, 480.0),
+    (1440.0, 3120.0, 640.0),
+    (1080.0, 2400.0, 420.0),
+    (1080.0, 2400.0, 440.0),
+    (720.0, 1600.0, 320.0),
+    (1344.0, 2992.0, 480.0),
+    (1812.0, 2176.0, 420.0),
+    (1856.0, 2160.0, 420.0),
+    (904.0, 2316.0, 420.0),
+    (968.0, 2376.0, 420.0),
+    (1840.0, 2208.0, 420.0),
+    (1968.0, 2184.0, 420.0),
+    (1752.0, 2800.0, 340.0),
+    (1848.0, 2960.0, 340.0),
+    (1600.0, 2560.0, 340.0),
+    (1600.0, 2560.0, 320.0),
+    (1200.0, 1920.0, 240.0),
+];
+
+/// 화면의 크기를 설정에서 바꾸면 배율이 딱 떨어지지 않아, 셈한 자리의 끝자리가 어긋난다. 그래도 그리다가 멈추지 않고 줄 안에 있다.
 #[test]
-fn a_preview_fits_a_row_of_any_width() {
-    for dp in [1.5, 1.75, 2.0, 2.125, 2.25, 2.625, 2.75, 2.8125, 3.0, 3.375, 3.5, 4.0] {
-        for width in (280..1400).map(|width| (width as f32 * dp).round()) {
-            for side in [None, Some(Side::Left), Some(Side::Right)] {
-                let size = Size { name: "", width: width / dp, height: 900.0 };
-                let case = Case { size, dp, font: 1.0, snug: false, bar: 24.0, side };
-                let mut scene = case.scene(false, true);
-                scene.set_copied(true);
-                scene.set_preview(Some(Preview::Hidden));
-                for undoes in [false, true] {
-                    scene.set_tidied(undoes, 1_000);
-                    let pill = scene.clip_in_row(scene.tail() - scene.reserved());
-                    assert!(pill.x >= 0.0 && pill.x + pill.w <= width + 0.5, "{width} {dp} {side:?}: {pill:?}");
+fn every_state_is_drawn_at_any_display_size() {
+    for (i, (short, long, dpi)) in DEVICES.into_iter().enumerate() {
+        for (width, height) in [(short, long), (long, short)] {
+            for percent in (85..=145).step_by(3) {
+                let dp = (dpi * percent as f32 / 100.0).trunc() / 160.0;
+                let size = Size { name: "기기", width: width / dp, height: height / dp };
+                for side in [None, Some(Side::Left), Some(Side::Right)] {
+                    for (board, voice, floats) in BOARDS {
+                        let case = Case { dp, side, ..Case::new(size, dice((i, percent, board))) };
+                        let (mut scene, mut now) = (case.scene(voice, floats), 1_000);
+                        for (_, act) in EVENTS {
+                            act(&mut scene, now);
+                            now += 400;
+                            scene.nodes(now);
+                            scene.draw(&mut Seen::new(width), now);
+                        }
+                        // 복사한 글의 알약이 남은 자리를 꽉 채운다.
+                        scene.set_face(Face::Ready, now);
+                        scene.set_copied(true);
+                        scene.set_preview(Some(Preview::Hidden));
+                        for undoes in [false, true] {
+                            scene.set_tidied(undoes, now);
+                            let pill = scene.clip_in_row(scene.tail() - scene.reserved());
+                            assert!(pill.x >= 0.0 && pill.x + pill.w <= width + 0.5, "{case:?}: {pill:?}");
+                            scene.draw(&mut Seen::new(width), now);
+                        }
+                    }
                 }
             }
         }
