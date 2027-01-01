@@ -779,7 +779,9 @@ impl Controller {
             (SegmentState::Done, truncated.then(say::app::cut_short))
         };
         let note = note.map(str::to_owned);
-        let mut segment = Segment { state, note, text, words, language, audio_ms, wall_ms, ..Segment::default() };
+        let offers = result.offers;
+        let mut segment =
+            Segment { state, note, text, words, language, offers, audio_ms, wall_ms, ..Segment::default() };
         fix::mark(&mut segment, fixes);
         fix::swap(&mut segment, &heard, swaps.iter().map(|swap| (swap.words.clone(), swap.text.as_str())), By::English);
         segment.set_refined(refined);
@@ -919,9 +921,11 @@ mod tests {
     use tempfile::{TempDir, tempdir};
     use verbatim_core::{
         autotest::{Extra, Extras},
+        dictionary::Entry,
         ipc::Event,
         keys::Keys,
-        lessons,
+        lessons::{self, Past},
+        mishear::Offer,
         settings::Change,
     };
 
@@ -1006,6 +1010,46 @@ mod tests {
         controller.act(verbatim_core::ipc::Command::RejectGuess { record: id, segment: 1, start, end, old });
         assert_eq!(saved().text, "과리고추 볶음이 맛있어요.");
         assert!(controller.learned.lessons(|all| all.is_rejected("과리고추", "꽈리고추", &controller.learned.key)));
+    }
+
+    #[test]
+    fn a_suggestion_is_learned_when_it_is_tapped_twice_and_left_when_it_is_passed() {
+        let (controller, _dir) = controller();
+        let offer = |wrong: &str, right: &str| {
+            let [wrong, right] = [wrong, right].map(str::to_owned);
+            Offer { heard: wrong.clone(), text: right.clone(), wrong, right }
+        };
+        let (name, word) = (offer("김민수", "김민서"), offer("헥사곤", "Hexagon"));
+        dictate(controller, Source::Keyboard, 0, &["안녕하세요."]);
+        controller.start_segment(1, 0);
+        let mut result = Transcript::written("김민수 왔어요.", 2_000, 100);
+        result.offers = vec![name.clone()];
+        controller.on_final(1, result, Vec::new());
+        // 글은 그대로 두고 음성 키보드에 알린다.
+        let mut segment = Segment::default();
+        controller.edit(1, |s| segment = s.clone());
+        assert_eq!((segment.text.as_str(), &segment.offers[..]), ("김민수 왔어요.", std::slice::from_ref(&name)));
+        controller.discard(Source::Keyboard);
+
+        let past = |offer: &Offer| {
+            controller.learned.lessons(|all| all.past(&offer.wrong, &offer.right, &controller.learned.key))
+        };
+        controller.tap_offer(&name);
+        assert_eq!(past(&name), Past::New);
+        controller.tap_offer(&name);
+        assert_eq!(past(&name), Past::Chosen);
+        // 저절로 바꾼 것을 글과 함께 한 번이라도 되돌리면 다시 묻는다.
+        controller.undo_swaps([("김민수".to_owned(), "김민서".to_owned())]);
+        assert_eq!(past(&name), Past::New);
+        (0..3).for_each(|_| controller.pass_offer(&word));
+        assert_eq!(past(&word), Past::Left);
+        let entry = Entry { word: "이서준".to_owned(), heard: Vec::new() };
+        controller.act(verbatim_core::ipc::Command::SaveWord { word: None, entry });
+        assert_eq!(past(&word), Past::New);
+        // 배우지 않는 설정이면 세지 않는다.
+        controller.change([Change::Lessons(false)]);
+        (0..3).for_each(|_| controller.pass_offer(&word));
+        assert_eq!(past(&word), Past::New);
     }
 
     #[test]

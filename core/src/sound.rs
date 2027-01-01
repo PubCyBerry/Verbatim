@@ -300,6 +300,213 @@ fn english_consonants(text: &str) -> Vec<u8> {
     out
 }
 
+/// 로마자를 하나씩 읽는 이름.
+#[rustfmt::skip]
+const NAMES: [&str; 26] = [
+    "에이", "비", "씨", "디", "이", "에프", "지", "에이치", "아이", "제이", "케이", "엘", "엠", "엔", "오", "피", "큐", "알", "에스", "티", "유",
+    "브이", "더블유", "엑스", "와이", "지",
+];
+
+/// 로마자를 하나씩 읽은 소리. "API"는 "에이피아이"다. 로마자가 아닌 글자가 있으면 `None`이다.
+pub fn read_letters(latin: &str) -> Option<Vec<Syllable>> {
+    let name = |c: char| c.is_ascii_alphabetic().then(|| NAMES[(c.to_ascii_uppercase() as u8 - b'A') as usize]);
+    let names = latin.chars().map(name).collect::<Option<String>>()?;
+    read(names.chars()).filter(|read| !read.is_empty())
+}
+
+/// 한글로 적은 말이 로마자로 적은 낱말을 읽은 것과 비슷한 정도. 0부터 1까지고, 자음의 차례가 같으면 1이다.
+///
+/// 모음은 읽는 법이 여럿이라 보지 않는다. 자음도 ㅂ과 ㅍ과 f처럼 한글로 적으면 하나로 모이는 것은 같게 본다.
+pub fn consonants_alike(hangul: &str, latin: &str) -> f32 {
+    let (heard, spelled) = (consonants(hangul), latin_consonants(latin));
+    let mut row: Vec<usize> = (0..=spelled.len()).collect();
+    for (i, from) in heard.iter().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (at, to) in spelled.iter().enumerate() {
+            let changed = before + usize::from(from != to);
+            before = row[at + 1];
+            row[at + 1] = changed.min(row[at] + 1).min(before + 1);
+        }
+    }
+    1.0 - row[spelled.len()] as f32 / heard.len().max(spelled.len()).max(1) as f32
+}
+
+/// 로마자로 적은 낱말을 읽을 때 나는 자음의 수. 적을수록 우연히 비슷한 말이 많다.
+pub fn count_consonants(latin: &str) -> usize {
+    latin_consonants(latin).len()
+}
+
+/// 한글로 적은 말의 자음을, 로마자의 자음과 견줄 수 있게 묶은 것.
+fn consonants(hangul: &str) -> Vec<char> {
+    let mut found = Vec::new();
+    for_each_sound(hangul, |consonant, _| found.extend(consonant));
+    found
+}
+
+/// 한글의 소리를 차례대로 넘긴다. 자음이면 묶음을, 모음이면 유니코드가 정한 번호를 준다.
+fn for_each_sound(hangul: &str, mut tell: impl FnMut(Option<char>, Option<u32>)) {
+    // 첫소리의 차례: ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ
+    const FIRSTS: &[u8; 19] = b"kknttlmppss-cccktph";
+    // 받침의 차례: 없음 ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ
+    const LASTS: &[u8; 28] = b"-kkknnntllllllllmppttnttktph";
+    let mut closed = b'-';
+    for at in hangul.chars().filter_map(|c| (c as u32).checked_sub(FIRST).filter(|at| *at < 19 * VOWELS * FINALS)) {
+        let first = FIRSTS[(at / (VOWELS * FINALS)) as usize];
+        // "헬로"의 ㄹㄹ은 로마자로 한 소리다.
+        if first != b'-' && first != closed {
+            tell(Some(char::from(first)), None);
+        }
+        tell(None, Some(at / FINALS % VOWELS));
+        closed = LASTS[(at % FINALS) as usize];
+        if closed != b'-' {
+            tell(Some(char::from(closed)), None);
+        }
+    }
+}
+
+fn latin_consonants(latin: &str) -> Vec<char> {
+    let consonant = |sound| if let Spelled::Consonant(c) = sound { Some(c) } else { None };
+    spelled(latin).into_iter().filter_map(consonant).collect()
+}
+
+/// 로마자로 적은 낱말을 읽을 때의 소리 하나.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spelled {
+    /// [`consonants`]와 같게 묶은 자음.
+    Consonant(char),
+    /// 이 글자가 날 수 있는 모음들. 한글로 적을 때 없어도 되면 뒤의 값이 참이다.
+    Vowel(&'static str, bool),
+}
+
+fn spelled(latin: &str) -> Vec<Spelled> {
+    /// 적은 글자와 소리가 다른 것. 자주 나오는 것만 본다. 대문자와 `@`는 이미 정한 소리다.
+    #[rustfmt::skip]
+    const SPELLED: [(&str, &str); 21] = [
+        ("tion", "S@n"), ("sion", "S@n"), ("ture", "C@r"), ("sch", "Sk"), ("ough", "o"), ("igh", "I"), ("ph", "f"), ("sh", "S"),
+        ("ch", "C"), ("ck", "k"), ("th", "S"), ("kn", "n"), ("wr", "r"), ("qu", "kw"), ("x", "ks"), ("ce", "Se"), ("ci", "Si"),
+        ("cy", "Sy"), ("ge", "Ce"), ("dg", "C"), ("mb", "m"),
+    ];
+    let vowels = |letter: char| {
+        Some(match letter {
+            'a' => "ㅏㅐㅔㅓㅑㅘㅗ",
+            'e' => "ㅔㅐㅣㅓㅖㅕ",
+            'i' => "ㅣㅏㅟㅢㅡ",
+            'o' => "ㅗㅏㅓㅜㅛㅘ",
+            'u' => "ㅜㅓㅠㅏㅡㅝ",
+            'y' => "ㅣㅏㅑㅛㅠ",
+            'w' => "ㅜㅝㅟㅘㅞㅙ",
+            '@' => "ㅕㅑㅓㅛ",
+            'I' => "ㅏ",
+            _ => return None,
+        })
+    };
+    let mut found = Vec::new();
+    // "GitHub"의 "tH"는 "th"가 아니다.
+    let capital = |c: char| c.is_ascii_uppercase();
+    let parts = latin.split(|c: char| !c.is_ascii_alphabetic()).flat_map(|word| {
+        let starts = word.char_indices().filter(|&(at, c)| at > 0 && capital(c) && !word[..at].ends_with(capital));
+        let cuts: Vec<usize> = std::iter::once(0).chain(starts.map(|(at, _)| at)).chain([word.len()]).collect();
+        cuts.windows(2).map(|cut| &word[cut[0]..cut[1]]).collect::<Vec<_>>()
+    });
+    for word in parts {
+        let mut word = word.to_ascii_lowercase();
+        for (spelled, sound) in SPELLED {
+            word = word.replace(spelled, sound);
+        }
+        let letters: Vec<char> = word.chars().collect();
+        let voiced = |at: usize| letters.get(at).is_some_and(|&c| c != 'w' && vowels(c).is_some());
+        for (at, &letter) in letters.iter().enumerate() {
+            let before = at.checked_sub(1).map(|at| letters[at]);
+            let consonant = match letter {
+                // 겹쳐 적은 것은 한 소리다.
+                c if before == Some(c) => continue,
+                // "server"의 r은 모음 앞에서만 소리가 난다.
+                'r' if !voiced(at + 1) => continue,
+                // "ing"의 g는 받침 ㅇ에 들어 있다.
+                'g' if before == Some('n') && !voiced(at + 1) => continue,
+                'k' | 'c' | 'q' | 'g' => 'k',
+                't' | 'd' => 't',
+                'p' | 'b' | 'f' | 'v' => 'p',
+                's' | 'S' => 's',
+                'z' | 'j' | 'C' => 'c',
+                'l' | 'r' => 'l',
+                'm' | 'n' | 'h' => letter,
+                _ => {
+                    let silent = letter == 'w' || letter == 'e' && at + 1 == letters.len();
+                    found.extend(vowels(letter).map(|vowels| Spelled::Vowel(vowels, silent)));
+                    continue;
+                }
+            };
+            // "excel"의 x와 c에서 같은 소리가 이어진다.
+            if found.last() != Some(&Spelled::Consonant(consonant)) {
+                found.push(Spelled::Consonant(consonant));
+            }
+        }
+    }
+    found
+}
+
+/// 한글로 적은 말이 로마자로 적은 낱말을 읽은 것과 다른 정도. 자음 하나에 다른 소리가 평균 얼마나 있는지이고, 같으면 0이다.
+///
+/// [`consonants_alike`]와 달리 모음도 본다. "Slack"과 "슬릭", "Notion"과 "모션"처럼 다른 영어 낱말을 가려야 할 때 쓴다.
+pub fn apart_from_english(hangul: &str, latin: &str) -> f32 {
+    const VOWEL: f32 = 0.5;
+    const NAMES: [char; VOWELS as usize] = [
+        'ㅏ', 'ㅐ', 'ㅑ', 'ㅒ', 'ㅓ', 'ㅔ', 'ㅕ', 'ㅖ', 'ㅗ', 'ㅘ', 'ㅙ', 'ㅚ', 'ㅛ', 'ㅜ', 'ㅝ', 'ㅞ', 'ㅟ', 'ㅠ',
+        'ㅡ', 'ㅢ', 'ㅣ',
+    ];
+    #[derive(Clone, Copy)]
+    enum Heard {
+        Consonant(char),
+        Vowel(char),
+    }
+    let mut heard = Vec::new();
+    for_each_sound(hangul, |sound, vowel| {
+        heard.extend(sound.map(Heard::Consonant));
+        heard.extend(vowel.map(|vowel| Heard::Vowel(NAMES[vowel as usize])));
+    });
+    let spelled = spelled(latin);
+    // 한글로 적으면 자음 사이에 ㅡ와 ㅣ가 생긴다.
+    let extra = |heard: Heard| match heard {
+        Heard::Consonant(_) => 1.0,
+        Heard::Vowel('ㅡ') => 0.0,
+        Heard::Vowel('ㅣ') => VOWEL / 2.0,
+        Heard::Vowel(_) => VOWEL,
+    };
+    let missing = |spelled: &Spelled| match spelled {
+        Spelled::Consonant(_) => 1.0,
+        Spelled::Vowel(_, true) => 0.0,
+        Spelled::Vowel(..) => VOWEL,
+    };
+    let changed = |heard: Heard, spelled: &Spelled| match (heard, spelled) {
+        (Heard::Consonant(a), Spelled::Consonant(b)) => f32::from(u8::from(a != *b)),
+        (Heard::Vowel(a), Spelled::Vowel(b, _)) => {
+            if b.contains(a) {
+                0.0
+            } else {
+                VOWEL
+            }
+        }
+        _ => f32::INFINITY,
+    };
+    let mut row = vec![0.0];
+    for sound in &spelled {
+        row.push(row[row.len() - 1] + missing(sound));
+    }
+    for &from in &heard {
+        let mut before = row[0];
+        row[0] += extra(from);
+        for (at, to) in spelled.iter().enumerate() {
+            let same = before + changed(from, to);
+            before = row[at + 1];
+            row[at + 1] = same.min(row[at] + missing(to)).min(before + extra(from));
+        }
+    }
+    let consonants = heard.iter().filter(|heard| matches!(heard, Heard::Consonant(_))).count();
+    let spoken = spelled.iter().filter(|spelled| matches!(spelled, Spelled::Consonant(_))).count();
+    row[spelled.len()] / consonants.max(spoken).max(1) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +602,46 @@ mod tests {
             assert!(like_english(hangul, english) < 0.7, "{hangul} {}", like_english(hangul, english));
         }
         assert!((like_english("", "") - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_name_in_hangul_shares_its_consonants() {
+        for (hangul, english) in [
+            ("헥사곤", "Hexagon"),
+            ("노션", "Notion"),
+            ("깃허브", "GitHub"),
+            ("쿠버네티스", "Kubernetes"),
+            ("엑스피어런스", "experience"),
+            ("커스터머", "customer"),
+            ("퍼포먼스", "performance"),
+            ("리퀘스트", "request"),
+            ("풀리퀘스트", "pull request"),
+            ("샌드미더", "send me the"),
+        ] {
+            assert!(consonants_alike(hangul, english) >= 0.7, "{hangul} {}", consonants_alike(hangul, english));
+        }
+        for (hangul, english) in
+            [("정하기로", "next week"), ("회의실", "customer"), ("문화", "that"), ("냉장고", "Notion")]
+        {
+            assert!(consonants_alike(hangul, english) < 0.7, "{hangul} {}", consonants_alike(hangul, english));
+        }
+        assert_eq!(read_letters("API"), read("에이피아이".chars()));
+        assert_eq!((read_letters("S25"), read_letters("")), (None, None));
+    }
+
+    #[test]
+    fn another_english_word_is_farther_than_the_same_one() {
+        for (latin, same, other) in [
+            ("Hexagon", "헥사곤", "헥사노드"),
+            ("Slack", "슬랙", "슬릭"),
+            ("Notion", "노션", "모션"),
+            ("Docker", "도커", "도카인"),
+            ("GitHub", "깃허브", "깃랩"),
+            ("Kubernetes", "쿠버네티스", "쿠버플로"),
+            ("Swift", "스위프트", "스위치"),
+        ] {
+            let (near, far) = (apart_from_english(same, latin), apart_from_english(other, latin));
+            assert!(near < 0.1 && far > 0.15, "{latin} {near} {far}");
+        }
     }
 }

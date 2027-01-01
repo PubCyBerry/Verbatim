@@ -45,7 +45,7 @@ pub struct Branch {
     pub known: bool,
 }
 
-/// 글의 낱말(토큰의 자리)을 받아, 그 자리에 올 수 있다고 이미 아는 말을 돌려주는 함수.
+/// 글의 낱말이나 이어진 두 낱말(토큰의 자리)을 받아, 그 자리에 올 수 있다고 이미 아는 말을 돌려주는 함수.
 pub type Known<'a> = &'a dyn Fn(Range<usize>) -> Vec<Vec<u32>>;
 
 /// 토큰을 보는 방법.
@@ -95,45 +95,60 @@ pub fn find(
     unsure.truncate(MOST.max(written.len() / SHARE));
     let doubted: Vec<usize> = unsure.iter().map(|&(index, _)| index).collect();
     unsure.extend(sure.into_iter().filter(|(index, _)| !doubted.contains(index)));
-    // 뒤에서부터 갈라 쓰면 앞의 상태가 그대로 남는다.
-    unsure.sort_by_key(|&(index, _)| std::cmp::Reverse(index));
-    let mut spots = Vec::new();
-    for (index, margin) in unsure {
-        let word = starts[index]..starts[index + 1];
-        let (mut own, mut joined) = (Vec::new(), Vec::new());
-        for at in word.clone().rev().filter(|_| doubted.contains(&index)) {
-            for (token, gap) in others(at) {
-                // 낱말의 처음에서 앞 낱말에 이어 쓰면 두 낱말이 하나가 된다.
-                let joins = at == word.start && !(reader.begins)(token);
-                if joins && index == 0 {
-                    continue;
-                }
-                let first = if joins { starts[index - 1] } else { word.start };
-                model.truncate(start + at);
-                let mut tokens = written[first..at].to_vec();
-                tokens.extend(finish(model, pools, token, reader)?);
-                if joins { &mut joined } else { &mut own }.push(Branch { tokens, gap, known: false });
-            }
+    // 아는 말을 쓴 말과 견준다. `range`의 앞까지는 상태가 글과 같아야 하고, 그 뒤는 바뀐다.
+    let versus = |model: &mut dyn Model, pools: &mut Pools, range: &Range<usize>, known: &[Vec<u32>]| {
+        if known.is_empty() {
+            return Some(Vec::new());
         }
-        let before = if word.start == 0 { before } else { written[word.start - 1] };
-        let after = written[word.end..].iter().copied().chain([end]).take(AFTER).collect::<Vec<_>>();
+        let before = if range.start == 0 { before } else { written[range.start - 1] };
+        let after = written[range.end..].iter().copied().chain([end]).take(AFTER).collect::<Vec<_>>();
         let mut weigh = |tokens: &[u32]| {
-            model.truncate(start + word.start - 1);
+            model.truncate(start + range.start - 1);
             weigh(model, pools, before, &[tokens, &after].concat(), reader)
         };
-        let chance = if named[index].is_empty() { 0.0 } else { weigh(&written[word.clone()])? };
-        for tokens in &named[index] {
-            let gap = chance - weigh(tokens)?;
-            own.push(Branch { tokens: tokens.clone(), gap, known: true });
+        let chance = weigh(&written[range.clone()])?;
+        let branch =
+            |tokens: &Vec<u32>| Some(Branch { tokens: tokens.clone(), gap: chance - weigh(tokens)?, known: true });
+        known.iter().map(branch).collect::<Option<Vec<_>>>()
+    };
+    let mut spots = Vec::new();
+    let mut add = |range: Range<usize>, margin: f32, mut others: Vec<Branch>| {
+        if !others.is_empty() {
+            others.sort_by(|a, b| a.gap.total_cmp(&b.gap));
+            spots.push(Spot { range, margin, others });
         }
-        for (range, mut others) in [(word.clone(), own), (starts[index.saturating_sub(1)]..word.end, joined)] {
-            if !others.is_empty() {
-                others.sort_by(|a, b| a.gap.total_cmp(&b.gap));
-                spots.push(Spot { range, margin, others });
+    };
+    // 뒤에서부터 갈라 쓰면 앞의 상태가 그대로 남는다.
+    for index in (0..starts.len() - 1).rev() {
+        let word = starts[index]..starts[index + 1];
+        if let Some(&(_, margin)) = unsure.iter().find(|(unsure, _)| *unsure == index) {
+            let (mut own, mut joined) = (Vec::new(), Vec::new());
+            for at in word.clone().rev().filter(|_| doubted.contains(&index)) {
+                for (token, gap) in others(at) {
+                    // 낱말의 처음에서 앞 낱말에 이어 쓰면 두 낱말이 하나가 된다.
+                    let joins = at == word.start && !(reader.begins)(token);
+                    if joins && index == 0 {
+                        continue;
+                    }
+                    let first = if joins { starts[index - 1] } else { word.start };
+                    model.truncate(start + at);
+                    let mut tokens = written[first..at].to_vec();
+                    tokens.extend(finish(model, pools, token, reader)?);
+                    if joins { &mut joined } else { &mut own }.push(Branch { tokens, gap, known: false });
+                }
             }
+            own.extend(versus(model, pools, &word, &named[index])?);
+            add(word.clone(), margin, own);
+            add(starts[index.saturating_sub(1)]..word.end, margin, joined);
+        }
+        // 이 낱말에서 시작하는 두 낱말을 하나로 바꿔 견준다.
+        if let Some(&next) = starts.get(index + 2) {
+            let both = word.start..next;
+            let others = versus(model, pools, &both, &known(both.clone()))?;
+            add(both, f32::INFINITY, others);
         }
     }
-    spots.reverse();
+    spots.sort_by_key(|spot| (spot.range.start, spot.range.end));
     Some(spots)
 }
 
@@ -272,6 +287,41 @@ mod tests {
         assert!(
             spots[0].margin > SURE && spots[0].others.iter().all(|other| other.known && (other.gap - 27.0).abs() < 1.0)
         );
+    }
+
+    #[test]
+    fn two_words_behind_a_weighed_word_keep_their_context() {
+        // "20 10 30 40 50"을 쓴다. 앞의 글이 다르면 다른 것을 고른다.
+        let next: Next = |fed| match fed[1..] {
+            [] => (20, 1, 9.0),
+            [20] => (10, 1, 9.0),
+            [20, 10] => (30, 1, 9.0),
+            [20, 10, 30] => (40, 1, 9.0),
+            [20, 10, 30, 40] => (50, 1, 9.0),
+            _ => (0, 1, 9.0),
+        };
+        let gap = |first: bool| {
+            let known = move |words: Range<usize>| match (words.start, words.end) {
+                (0, 1) if first => vec![vec![60]],
+                (3, 5) => vec![vec![70]],
+                _ => Vec::new(),
+            };
+            let (written, spots) = found_with(next, &known, &|| false);
+            assert_eq!(written, [20, 10, 30, 40, 50]);
+            spots.unwrap().into_iter().find(|spot| spot.range == (3..5)).unwrap().others[0].gap
+        };
+        assert_eq!(gap(false), gap(true));
+    }
+
+    #[test]
+    fn two_words_are_weighed_as_one_beside_the_others() {
+        let next: Next = |fed| heard(fed, 14);
+        let known = |words: Range<usize>| if words == (0..3) { vec![vec![40]] } else { Vec::new() };
+        let spots = found_with(next, &known, &|| false).1.unwrap();
+        let found: Vec<_> = spots.iter().map(|spot| (spot.range.clone(), spot.others[0].known)).collect();
+        // 헷갈린 낱말도 그대로 찾는다.
+        assert_eq!(found, [(0..3, true), (1..3, false)]);
+        assert_eq!(spots[1], found_with(next, &|_| Vec::new(), &|| false).1.unwrap()[0]);
     }
 
     #[test]

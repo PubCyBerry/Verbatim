@@ -46,22 +46,43 @@ impl Swapped {
     }
 }
 
-/// 되물은 결과 `doubts`에서 바꿀 자리와 말. 글의 차례대로 있다. `guesses`는 되물은 것이다.
-pub fn settle(doubts: &[Doubt], guesses: &[Guess]) -> Vec<Swap> {
+/// 되물은 결과 `doubts`에서 저절로 바꿀 자리와 말, 그리고 사용자에게 물어볼 자리. 글의 차례대로 있다. `guesses`는 되물은 것이다.
+pub fn settle<'a>(doubts: &[Doubt], guesses: &'a [Guess]) -> (Vec<Swap>, Vec<&'a Guess>) {
+    let (sure, asked): (Vec<_>, Vec<_>) = guesses.iter().partition(|guess| !guess.asks);
+    let sure = heard(doubts, &sure);
+    let mut asked = heard(doubts, &asked);
+    asked.retain(|asked| {
+        sure.iter().all(|sure| sure.range.end <= asked.range.start || asked.range.end <= sure.range.start)
+    });
+    (sure.into_iter().map(|guess| (guess.range.clone(), guess.text.clone())).collect(), asked)
+}
+
+/// `guesses`에서 그 단어로도 들린 것. 글의 차례대로 있고 겹치지 않는다.
+fn heard<'a>(doubts: &[Doubt], guesses: &[&'a Guess]) -> Vec<&'a Guess> {
     let best = |doubt: &Doubt| {
-        let heard = doubt.others.iter().filter(|other| {
-            let asked = |guess: &&Guess| guess.range == doubt.range && guess.text == other.text;
-            other.known && guesses.iter().find(asked).is_some_and(|guess| other.gap <= guess.room)
+        let heard = doubt.others.iter().filter_map(|other| {
+            let asked = |guess: &&&Guess| guess.range == doubt.range && guess.text == other.text;
+            let guess = *guesses.iter().find(asked).filter(|_| other.known)?;
+            (other.gap <= guess.room).then_some((other.gap, guess))
         });
-        let best = heard.min_by(|a, b| a.gap.total_cmp(&b.gap))?;
-        Some((doubt.range.clone(), best.text.clone()))
+        heard.min_by(|a, b| a.0.total_cmp(&b.0))
     };
-    doubts.iter().filter_map(best).collect()
+    let mut found: Vec<(f32, &Guess)> = doubts.iter().filter_map(best).collect();
+    // 두 낱말을 함께 바꾸는 것이 그 안의 낱말을 바꾸는 것과 겹치면 더 잘 들리는 쪽만 바꾼다.
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best: Vec<&Guess> = Vec::new();
+    for (_, guess) in found {
+        if best.iter().all(|other| other.range.end <= guess.range.start || guess.range.end <= other.range.start) {
+            best.push(guess);
+        }
+    }
+    best.sort_by_key(|guess| guess.range.start);
+    best
 }
 
 #[cfg(test)]
 mod tests {
-    use verbatim_core::{dictionary, mishear};
+    use verbatim_core::{dictionary, lessons::Past, mishear};
 
     use super::*;
     use crate::asr::Other;
@@ -75,24 +96,58 @@ mod tests {
     #[test]
     fn only_a_listed_word_that_was_heard_is_put_in() {
         let text = "턱바지가 상추를 가져왔어요.";
-        let guesses = mishear::find(text, &["턱받이", "턱바기"].map(str::to_owned), &|_, _| false);
+        let guesses = mishear::find(text, &["턱받이", "턱바기"].map(str::to_owned), &|_, _| Past::Chosen);
         let room = guesses[0].room;
         let settled = |gap: f32| {
             let others = [("탁바지가", 0.1, false), ("턱바기가", room, true), ("턱받이가", gap, true)];
             let doubts = [doubt(text, "턱바지가", &others), doubt(text, "가져왔어요.", &[("가져갔어요.", 0.5, false)])];
-            dictionary::put(text, &[], &settle(&doubts, &guesses)).0
+            dictionary::put(text, &[], &settle(&doubts, &guesses).0).0
         };
         assert_eq!(settled(room - 1.0), "턱받이가 상추를 가져왔어요.");
         assert_eq!(settled(room + 1.0), "턱바기가 상추를 가져왔어요.");
-        assert_eq!(settle(&[doubt(text, "턱바지가", &[("턱받이가", room + 0.1, true)])], &guesses), []);
+        assert_eq!(settle(&[doubt(text, "턱바지가", &[("턱받이가", room + 0.1, true)])], &guesses).0, []);
+    }
+
+    #[test]
+    fn a_word_is_not_put_in_twice_where_two_words_meet() {
+        let text = "그 고들 배기김치가 좋아요.";
+        let guesses =
+            mishear::find(text, &["고들빼기김치", "백이김치"].map(str::to_owned), &|_, _| Past::Chosen);
+        let settled = |one: f32, two: f32| {
+            let doubts = [
+                doubt(text, "고들 배기김치가", &[("고들빼기김치가", two, true)]),
+                doubt(text, "배기김치가", &[("백이김치가", one, true)]),
+            ];
+            dictionary::put(text, &[], &settle(&doubts, &guesses).0).0
+        };
+        assert_eq!(settled(5.0, 2.0), "그 고들빼기김치가 좋아요.");
+        assert_eq!(settled(2.0, 5.0), "그 고들 백이김치가 좋아요.");
+    }
+
+    #[test]
+    fn a_word_the_model_cannot_be_sure_of_is_only_asked_about() {
+        let text = "턱바지는 김민수가 가져왔어요.";
+        let past = |_: &str, right: &str| if right == "턱받이" { Past::Chosen } else { Past::New };
+        let guesses = mishear::find(text, &["턱받이", "김민서"].map(str::to_owned), &past);
+        let doubts = |name: f32| {
+            [doubt(text, "턱바지는", &[("턱받이는", 1.0, true)]), doubt(text, "김민수가", &[("김민서가", name, true)])]
+        };
+        let offers = |(swaps, asked): (Vec<Swap>, Vec<&Guess>)| {
+            let asked: Vec<_> = asked.into_iter().map(|guess| guess.offer(text)).collect();
+            (dictionary::put(text, &[], &swaps).0, asked.into_iter().map(|offer| offer.text).collect::<Vec<_>>())
+        };
+        let put = "턱받이는 김민수가 가져왔어요.".to_owned();
+        assert_eq!(offers(settle(&doubts(1.0), &guesses)), (put.clone(), vec!["김민서가".to_owned()]));
+        // 들리지 않은 것은 묻지도 않는다.
+        assert_eq!(offers(settle(&doubts(90.0), &guesses)), (put, Vec::new()));
     }
 
     #[test]
     fn doubts_follow_the_text_that_was_changed() {
         let heard = "크로상이 로하랑 상추를 가져왔어요.";
-        let swaps = settle(
+        let (swaps, _) = settle(
             &[doubt(heard, "크로상이", &[("크루아상이", 0.0, true)])],
-            &mishear::find(heard, &["크루아상".to_owned()], &|_, _| false),
+            &mishear::find(heard, &["크루아상".to_owned()], &|_, _| Past::Chosen),
         );
         let (text, _) = dictionary::put(heard, &[], &swaps);
         assert_eq!(text, "크루아상이 로하랑 상추를 가져왔어요.");

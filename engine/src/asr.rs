@@ -18,7 +18,10 @@ use verbatim_core::{
     dictionary,
     english::{self, Swap},
     fix::Listed,
-    fmt, inflate, language, mishear, say,
+    fmt, inflate, language,
+    lessons::Past,
+    mishear::{self, Offer},
+    say,
     speaker::Word,
 };
 pub use verbatim_nn::{
@@ -53,8 +56,8 @@ pub enum Placement<'a> {
     Npu(&'a Path),
 }
 
-/// 적힌 말과 단어의 짝을 사용자가 되돌린 적이 있는지 알려 주는 함수.
-pub type Rejected = dyn Fn(&str, &str) -> bool + Send;
+/// 적힌 말과 단어의 짝을 사용자가 앞서 어떻게 했는지 알려 주는 함수.
+pub type Remembered = dyn Fn(&str, &str) -> Past + Send;
 
 /// 전사 한 번에 쓰는 설정.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,6 +109,8 @@ pub struct Transcript {
     pub words: Vec<Word>,
     /// 글에서 사전의 단어로 바꾼 낱말. 바꾼 것이 없으면 `None`. 글이 그 뒤에 달라졌을 수 있다.
     pub listed: Option<Listed>,
+    /// 사전의 단어로도 들리지만 저절로 바꾸지 않은 말. 글에는 적힌 그대로 있다.
+    pub offers: Vec<Offer>,
     /// 전사한 언어의 코드. 모델이 정한 언어를 그대로 썼으면 `None`.
     pub language: Option<String>,
     /// 한글로 적힌 영어를 바꿀 낱말. `text`는 모델이 적은 글 그대로이고, 앱이 구간에 적을 때 바꾼다.
@@ -141,6 +146,7 @@ impl Transcript {
         decode_ms: 0.0,
         words: Vec::new(),
         listed: None,
+        offers: Vec::new(),
         language: None,
         swaps: Vec::new(),
         keep_language: false,
@@ -174,6 +180,7 @@ impl Transcript {
             mixed,
             unwritten: false,
             listed: None,
+            offers: self.offers.clone(),
             languages: Vec::new(),
             swaps: Vec::new(),
             stop: self.stop,
@@ -225,8 +232,8 @@ impl Transcript {
         // 언어는 바꾸지 않는다. 같은 구간과 다음 구간의 언어를 이 값으로 정한다.
         let written = if better {
             let mixed = times.mixed || again.mixed;
-            let Self { text, stop, words, listed, model, .. } = again;
-            Self { text, stop, words, listed, model, mixed, ..times }
+            let Self { text, stop, words, listed, offers, model, .. } = again;
+            Self { text, stop, words, listed, offers, model, mixed, ..times }
         } else {
             times
         };
@@ -476,8 +483,8 @@ pub struct Asr {
     /// 다른 모델이 쓴 글에 단어 타임스탬프를 붙일 수 있는 모델인지 여부. Cohere Transcribe 2 계열만 해당한다.
     pub can_align: bool,
     pub first_run: Option<Box<dyn FirstRun>>,
-    /// 이 짝은 단어로 바꾸지 않는다.
-    pub rejected: Option<Box<Rejected>>,
+    /// 단어로 바꾸지 않을 짝과, 물어보지 않고 바꿔도 되는 짝.
+    pub past: Option<Box<Remembered>>,
     /// NPU용 encoder의 그래프가 받는 길이.
     lengths: Lengths,
     opened_on_gpu: bool,
@@ -538,7 +545,7 @@ impl Asr {
             supports_words: is_cohere,
             can_align: is_cohere,
             first_run: None,
-            rejected: None,
+            past: None,
             lengths,
             opened_on_gpu: matches!(placement, Placement::Gpu(_)),
             swapped: None,
@@ -559,7 +566,7 @@ impl Asr {
             supports_words: true,
             can_align: false,
             first_run: None,
-            rejected: None,
+            past: None,
             lengths: Lengths::default(),
             opened_on_gpu: false,
             swapped: None,
@@ -655,20 +662,18 @@ impl Asr {
         }
     }
 
-    /// 방금 전사한 글에서 사전의 단어로도 들리는 자리를 그 단어로 바꾼다.
-    ///
-    /// 사전의 물건 이름과 비슷하지만 다른 이름을 맞게 받아쓴 글까지 바꿔서 부르지 않는다. 눌러서 바꾸는 제안이 이것을 쓴다.
-    #[expect(dead_code)]
+    /// 방금 전사한 글에서 사전의 단어로도 들리는 자리를 찾는다. 사용자가 두 번 고른 짝은 바꾸고, 나머지는 물어볼 것으로 적어 둔다.
     fn recheck(&mut self, transcript: &mut Transcript, words: &[String]) {
         let Backend::Cohere(session) = &mut self.backend else { return };
         let started = Instant::now();
-        let rejected = |wrong: &str, right: &str| self.rejected.as_ref().is_some_and(|rejected| rejected(wrong, right));
-        let guesses = mishear::find(&transcript.text, words, &rejected);
+        let past = |wrong: &str, right: &str| self.past.as_ref().map_or(Past::New, |past| past(wrong, right));
+        let guesses = mishear::find(&transcript.text, words, &past);
         if guesses.is_empty() {
             return;
         }
         let known: Vec<_> = guesses.iter().map(|guess| (guess.range.clone(), guess.text.clone())).collect();
-        let swaps = recheck::settle(&session.recheck(&transcript.text, &known, &self.abort.0), &guesses);
+        let (swaps, asked) = recheck::settle(&session.recheck(&transcript.text, &known, &self.abort.0), &guesses);
+        transcript.offers = asked.into_iter().map(|guess| guess.offer(&transcript.text)).collect();
         let changed = swaps.len();
         if !swaps.is_empty() {
             let (text, words) = dictionary::put(&transcript.text, &transcript.words, &swaps);
@@ -681,7 +686,8 @@ impl Asr {
         let took = started.elapsed().as_millis() as u64;
         transcript.retry_ms += took;
         // 말한 내용은 로그에 적지 않는다.
-        info!("verbatim-native", "listed words: asked={} changed={changed} took={took}ms", guesses.len());
+        let (asked, offered) = (guesses.len(), transcript.offers.len());
+        info!("verbatim-native", "listed words: asked={asked} changed={changed} offered={offered} took={took}ms");
     }
 
     /// 계산에 쓰는 메모리를 돌려준다. 모델은 열린 채로 남는다.
@@ -880,6 +886,9 @@ impl Asr {
             }
         }
         self.swapped = None;
+        if options.retry && transcript.usable() {
+            self.recheck(&mut transcript, &[&options.vocabulary[..], &options.learned].concat());
+        }
         if !spoken.is_empty() {
             transcript.text = before::without_ending(&transcript.text).to_owned();
         }

@@ -318,8 +318,9 @@ impl Scene {
 
     /// 자판에서 정리가 늦어질 때 보이는 글. 되돌리기 버튼이 나올 자리에 둔다.
     fn draw_arranging(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
-        let arranged = self.arranged.at(now).clamp(0.0, 1.0);
-        let taken = matches!(self.strip_row(), Row::Offers | Row::Clip);
+        // 바꿀 말을 보이는 알약과 자리가 겹친다. 알약이 접힌 뒤에 나타난다.
+        let arranged = self.arranged.at(now).clamp(0.0, 1.0) * (1.0 - part(self.hint_grown(now), 0.0, 0.3));
+        let taken = matches!(self.strip_row(), Row::Offers | Row::Hint | Row::Clip);
         if arranged <= 0.0 || taken || self.undo_placed() || !self.suggested.is_empty() {
             return;
         }

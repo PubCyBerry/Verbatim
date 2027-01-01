@@ -84,6 +84,8 @@ pub enum Preview {
     Line(String),
     /// 복사한 앱이 민감하다고 표시했다. 읽지도 않는다.
     Hidden,
+    /// 복사한 것이 아니라, 누르면 입력란의 `from`을 `to`로 바꾼다.
+    Swap { from: String, to: String },
 }
 
 /// 로그에 내용이 섞이지 않게 한다.
@@ -92,6 +94,7 @@ impl std::fmt::Debug for Preview {
         f.write_str(match self {
             Self::Line(_) => "Line",
             Self::Hidden => "Hidden",
+            Self::Swap { .. } => "Swap",
         })
     }
 }
