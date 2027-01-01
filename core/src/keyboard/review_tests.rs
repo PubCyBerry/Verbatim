@@ -48,7 +48,7 @@ fn reply(keyboard: &mut Keyboard, answer: Option<&str>) {
     keyboard.wait(3000);
 }
 
-/// "지우기"를 누른다. 앱의 `take_back`과 같다.
+/// "삭제"를 누른다. 앱의 `take_back`과 같다.
 fn take_back(keyboard: &mut Keyboard) {
     done(keyboard.grip(&mut ()));
     let mut typing = std::mem::take(keyboard.typing());

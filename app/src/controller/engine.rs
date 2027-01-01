@@ -731,7 +731,7 @@ mod tests {
         let tries: Vec<_> = (0..MOST_MISSES).map(|_| (open(), passed(), told())).collect();
         assert_eq!(tries, [((), None, 1), ((), None, 0), ((), Some(false), 1)]);
 
-        // 통과한 적이 없는 모델은 바로 실패로 저장한다. "다시 검증"을 눌러도 같다.
+        // 통과한 적이 없는 모델은 바로 실패로 저장한다. "다시 확인"을 눌러도 같다.
         controller.prefs.remove_check(model);
         open();
         assert_eq!((passed(), told()), (Some(false), 1));

@@ -39,7 +39,7 @@ const HOLD: Duration = Duration::from_millis(400);
 /// 누른 뒤 듣기 시작했다는 상태를 기다리는 시간. 그동안 마이크 아이콘을 그대로 둔다.
 const STARTING: Duration = Duration::from_millis(700);
 
-/// 완료나 버리기를 누르거나 듣기가 끝난 뒤 이 안에 마이크를 누르면 끝내려고 두 번 누른 것으로 본다. 같은 자리에 "이어서 말하기"가 나타난다.
+/// 완료나 버리기를 누르거나 듣기가 끝난 뒤 이 안에 마이크를 누르면 끝내려고 두 번 누른 것으로 본다. 같은 자리에 "이어서 녹음"가 나타난다.
 const TWICE: Duration = Duration::from_millis(500);
 
 /// 언어를 바꾸면 이름도 바뀌도록 부를 때마다 읽는다.
@@ -284,7 +284,7 @@ impl Dock {
         let round = room.dp(ROUND);
         let (inside, middle) = (room.dp(EDGE), whole.y + (whole.h - round) / 2.0);
         for (part, name, own, at) in [
-            (Part::Discard, terms::discard(), "discard", whole.x + inside),
+            (Part::Discard, terms::cancel(), "discard", whole.x + inside),
             (Part::Done, terms::done(), "done", whole.x + whole.w - inside - round),
         ] {
             let mut button = fixed(Item::new(Id::one(own), Rect::new(at, middle, round, round), live(part)));

@@ -172,7 +172,7 @@ pub enum Command {
         wrong: String,
         right: String,
         forms: Vec<String>,
-        /// 사전에서 `right`의 "다르게 적히는 말"에 넣을 모양.
+        /// 사전에서 `right`의 "잘못 인식되는 표기"에 넣을 모양.
         listed: Vec<String>,
     },
     /// 기록에서 같은 말이 여러 가지로 적힌 것 같은 곳을 찾는다. [`Event::Spellings`]로 답한다.
@@ -182,7 +182,7 @@ pub enum Command {
         record: u64,
         right: String,
         spellings: Vec<Spelling>,
-        /// 사전에서 `right`의 "다르게 적히는 말"에 넣을 모양.
+        /// 사전에서 `right`의 "잘못 인식되는 표기"에 넣을 모양.
         listed: Vec<String>,
     },
     /// 이 모양들은 서로 다른 말이다. 이 기록에서 다시 묻지 않는다.

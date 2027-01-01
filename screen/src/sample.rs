@@ -93,10 +93,10 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 12] {
         ("dictionary", "사전", PageName::Dictionary),
         ("settings", "설정", PageName::Settings),
         ("models", "모델", PageName::Models),
-        ("compare", "음성 모델 비교", PageName::Compare),
+        ("compare", "모델 비교", PageName::Compare),
         ("gestures", "제스처 및 피드백", PageName::Gestures),
-        ("typing", "자판 및 입력 옵션", PageName::Typing),
-        ("autofill", "인증번호와 비밀번호 제안", PageName::Autofill),
+        ("typing", "레이아웃 및 입력", PageName::Typing),
+        ("autofill", "자동 완성", PageName::Autofill),
         ("shortcut", "단축키", PageName::Shortcut),
         ("dictation", "받아쓰기", PageName::Dictation),
         ("record", "기록 하나", PageName::Record(record)),
@@ -107,35 +107,35 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 12] {
 pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 35] {
     [
         ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
-        ("speaker", "화자의 이름", Window::SpeakerName { record, speaker: 1 }),
+        ("speaker", "화자 이름", Window::SpeakerName { record, speaker: 1 }),
         ("move", "화자 바꾸기", Window::Speaker { record, place: Spoken { segment: 1, run: 0, inside: false } }),
         ("more", "이 기록", Window::More(record)),
         ("listed", "이 기록(목록에서)", Window::Listed(record)),
         ("again", "녹음으로 다시 받아쓰기", Window::Again(record)),
         ("fix", "글 고치기", Window::Fix(Chosen { record, segment: 0, range: 0..3, old: "음".to_owned() })),
-        ("same", "이름과 용어 맞추기", Window::Same { record, groups: same() }),
-        ("alike", "비슷하게 적힌 곳", Window::Alike(Box::new(alike(record)))),
+        ("same", "용어 통일", Window::Same { record, groups: same() }),
+        ("alike", "비슷한 표기", Window::Alike(Box::new(alike(record)))),
         ("new-word", "새 단어", Window::Word(None)),
-        ("word", "단어 고치기", Window::Word(Some("Hexagon".to_owned()))),
+        ("word", "단어 편집", Window::Word(Some("Hexagon".to_owned()))),
         ("new-phrase", "새 자주 쓰는 글", Window::Phrase(None)),
-        ("phrase", "자주 쓰는 글 고치기", Window::Phrase(Some("집 주소".to_owned()))),
-        ("language", "말하는 언어", Window::Language),
-        ("locale", "화면 언어", Window::Locale),
-        ("split", "자판 나누기", Window::Split),
+        ("phrase", "단축어 편집", Window::Phrase(Some("집 주소".to_owned()))),
+        ("language", "인식 언어", Window::Language),
+        ("locale", "앱 언어", Window::Locale),
+        ("split", "분할 키보드", Window::Split),
         ("keep", "기록을 남겨 둘 기간", Window::Keep),
-        ("ending", "녹음 자동 종료", Window::Ending),
-        ("appearance", "화면 모드", Window::Appearance),
+        ("ending", "자동 종료", Window::Ending),
+        ("appearance", "테마", Window::Appearance),
         ("ended", "녹음을 끝낼지 묻기", Window::Ended),
         ("trim", "뒷부분을 자를지 묻기", Window::Trim(record)),
         ("shorten", "지난 기록 지우기", Window::Shorten(Keep::Never)),
-        ("hangul", "한글 자판", Window::Hangul),
-        ("pace", "지우기 속도", Window::Pace),
+        ("hangul", "한글 키보드", Window::Hangul),
+        ("pace", "백스페이스 키 속도", Window::Pace),
         ("switch", "언어 변경 방법", Window::Switch),
         ("model", "모델 자세히", Window::Model(catalog::DEFAULT)),
         ("writer", "언어 모델 자세히", Window::Model(catalog::DEFAULT_WRITER)),
         ("discard", "받아쓴 글 버리기", Window::Discard),
         ("clear", "기록 모두 지우기", Window::ClearRecords),
-        ("forget", "제안하는 낱말 지우기", Window::ForgetWords),
+        ("forget", "추천 단어 초기화", Window::ForgetWords),
         ("costs-data", "모바일 데이터로 받을지 묻기", Window::CostsData(fetch())),
         ("allow-notifications", "알림 허용", Window::AllowNotifications(Notify::Hidden)),
         ("license", "라이선스 전문", Window::License),
@@ -214,7 +214,7 @@ pub enum Case {
     Guided(Guide),
     /// 모델을 열어 NPU를 확인하는 중이고, 다른 모델을 받는 중이다.
     Opening,
-    /// 음성 파일을 받아쓰고 있다. 두는 기간이 "남기지 않음"이다.
+    /// 음성 파일을 받아쓰고 있다. 두는 기간이 "저장 안 함"이다.
     Importing,
     /// 긴 녹음을 다시 받아썼다. 음성 모델을 모두 받아 두었다.
     Again,
@@ -236,12 +236,12 @@ impl Case {
         ("guided-microphone", "마이크를 짚어 줌", Self::Guided(Guide::Microphone)),
         ("guided-keyboard", "음성 키보드 켜기를 짚어 줌", Self::Guided(Guide::Keyboard)),
         ("guided-writer", "언어 모델 받기를 짚어 줌", Self::Guided(Guide::Writer)),
-        ("opening", "모델을 여는 중", Self::Opening),
+        ("opening", "모델 불러오는 중", Self::Opening),
         ("importing", "음성 파일을 받아쓰는 중", Self::Importing),
         ("again", "녹음을 다시 받아씀", Self::Again),
         ("dividing", "화자를 다시 나눔", Self::Dividing),
         ("redividing", "저절로 화자를 다시 나눔", Self::Redividing),
-        ("failed", "모델을 열지 못함", Self::Failed),
+        ("failed", "모델 불러오기 실패", Self::Failed),
     ];
 }
 
@@ -391,7 +391,7 @@ impl App {
                     model.file.installed = model.model != catalog::DIARIZER;
                     if let Some(npu) = &mut model.npu {
                         npu.file.installed = true;
-                        npu.check = Some(DeviceCheck::failed("실행 중 앱이 종료됨"));
+                        npu.check = Some(DeviceCheck::failed("실행 중 앱 종료"));
                     }
                 }
             }
@@ -413,7 +413,7 @@ impl App {
         let mut first = record(now - 60_000, Source::App, &lines);
         // 뒤가 빠졌을 수 있는 구간은 가운데와 맨 끝에 있을 수 있다.
         for segment in [1, 59] {
-            first.segments[segment].note = Some("출력이 중간에 끊김".to_owned());
+            first.segments[segment].note = Some("결과가 중간에 끊김".to_owned());
         }
         // 도중에 멈춘 음성 파일의 기록이다.
         tape(&mut first);
@@ -656,7 +656,7 @@ impl App {
         for (i, take) in comparison.takes.iter_mut().enumerate() {
             let text = if i == 3 { "" } else { SPOKEN[i % 2] };
             take.stage = match i {
-                4 => Stage::Failed("모델을 실행하지 못함".to_owned()),
+                4 => Stage::Failed("모델 실행 실패".to_owned()),
                 _ => Stage::Done { text: text.to_owned(), wall_ms: 1_300 * (i as u64 + 1) },
             };
         }

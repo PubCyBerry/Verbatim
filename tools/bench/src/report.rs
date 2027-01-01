@@ -398,15 +398,15 @@ mod tests {
             Row::new(Model::by_id("nano-q8_0").unwrap(), Device::Npu, String::new(), &failed).err()
         };
         for failure in [
-            "모델을 실행하지 못함",
-            "모델을 열지 못함",
+            "모델 실행 실패",
+            "모델 불러오기 실패",
             "실행 오류 (NPU)",
             "실행 오류 (backend error)",
             "Couldn't run the model",
         ] {
             assert_eq!(reason(failure), Some("실행 오류"), "{failure}");
         }
-        assert_eq!(reason("결과가 기준과 다름: \"다른 글\""), Some("결과가 틀려 쓰지 않음"));
+        assert_eq!(reason("예상과 다른 결과: \"다른 글\""), Some("결과가 틀려 쓰지 않음"));
     }
 
     #[test]

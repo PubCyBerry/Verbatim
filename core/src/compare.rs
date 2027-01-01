@@ -93,7 +93,7 @@ mod tests {
         assert!(comparison.running());
         comparison.set(ALL[0], Stage::Done { text: "네.".to_owned(), wall_ms: 300 });
         assert!(comparison.running());
-        comparison.set(ALL[1], Stage::Failed("모델을 실행하지 못함".to_owned()));
+        comparison.set(ALL[1], Stage::Failed("모델 실행 실패".to_owned()));
         assert!(comparison.finished());
         assert_eq!(comparison.stage(ALL[2]), None);
     }

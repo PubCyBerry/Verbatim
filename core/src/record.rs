@@ -201,7 +201,7 @@ pub enum Keep {
     Never,
 }
 
-/// "녹음도 저장" 아래에 적는 글. `keep`은 지금의 두는 기간이다.
+/// "녹음 저장" 아래에 적는 글. `keep`은 지금의 두는 기간이다.
 pub fn describe_tape(keep: Keep) -> &'static str {
     match keep {
         Keep::Never => common::tape_not_kept(),
@@ -329,21 +329,21 @@ mod tests {
         let (title, text) = ask(Keep::Week, true).unwrap();
         assert_eq!(
             (title.as_str(), text.as_str()),
-            ("기록 1개를 지울까요?", "7일이 지난 기록과 녹음을 지웁니다. 되돌릴 수 없습니다.")
+            ("기록 1개를 삭제할까요?", "7일이 지난 기록과 녹음이 삭제되며 복구할 수 없습니다.")
         );
-        assert_eq!(ask(Keep::Day, false).unwrap().0, "기록 3개를 지울까요?");
+        assert_eq!(ask(Keep::Day, false).unwrap().0, "기록 3개를 삭제할까요?");
         let (title, text) = ask(Keep::Never, true).unwrap();
-        assert!(title == "기록 3개를 지울까요?" && text.contains("제안하는 낱말"));
-        assert!(!ask(Keep::Never, false).unwrap().1.contains("제안하는 낱말"));
+        assert!(title == "기록 3개를 삭제할까요?" && text.contains("추천 단어"));
+        assert!(!ask(Keep::Never, false).unwrap().1.contains("추천 단어"));
         // 몇 개인지 아직 모르면 묻기부터 한다.
         assert_eq!(Keep::Forever.asking(None, true, now), None);
         let (title, text) = Keep::Week.asking(None, true, now).unwrap();
         assert_eq!(
             (title.as_str(), text.as_str()),
-            ("지난 기록을 지울까요?", "7일이 지난 기록과 녹음을 지웁니다. 되돌릴 수 없습니다.")
+            ("이전 기록을 삭제할까요?", "7일이 지난 기록과 녹음이 삭제되며 복구할 수 없습니다.")
         );
         // 기록이 없어도 배운 낱말은 지워진다.
-        assert_eq!(Keep::Never.asking(Some(&[]), true, now).unwrap().0, "제안하는 낱말을 지울까요?");
+        assert_eq!(Keep::Never.asking(Some(&[]), true, now).unwrap().0, "추천 단어를 초기화할까요?");
         assert_eq!(Keep::Never.asking(Some(&[]), false, now), None);
     }
     use crate::speaker::Word;

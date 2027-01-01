@@ -131,7 +131,7 @@ fn the_first_values_stand_still_and_only_the_bars_grow() {
     assert!(rig.shows("마이크를 누르고"));
     rig.settle();
     rig.send(used(&[(0, 30), (10, 60)]));
-    assert!(rig.names().contains(&"지난 7일 동안 받아쓴 시간 30분"), "{:?}", rig.names());
+    assert!(rig.names().contains(&"최근 7일 받아쓰기 시간 30분"), "{:?}", rig.names());
     assert_eq!(rig.bars(), [0.0; DAYS]);
     rig.settle();
     assert!(rig.shows("30분"));
@@ -214,23 +214,23 @@ fn weekdays_end_with_today_and_skip_when_they_are_large() {
 fn the_model_row_follows_the_engine() {
     let mut rig = Rig::new(SHAPE, Engine::Loading { model: catalog::DEFAULT, checking: false });
     rig.now += 500;
-    let loading = format!("{}, 여는 중", catalog::DEFAULT.name);
+    let loading = format!("{}, 불러오는 중", catalog::DEFAULT.name);
     assert!(rig.names().contains(&loading.as_str()), "{:?}", rig.names());
     assert_eq!(rig.frame(), Next::Vsync, "the spinner turns");
     rig.engine(engine());
     rig.settle();
-    let ready = format!("{}, {}, 로드 1.2초", catalog::DEFAULT.name, Device::Npu.label());
+    let ready = format!("{}, {}, 불러오기 1.2초", catalog::DEFAULT.name, Device::Npu.label());
     assert!(rig.names().contains(&ready.as_str()), "{:?}", rig.names());
     rig.engine(Engine::Failed("파일이 손상되었습니다".to_owned()));
     rig.settle();
-    assert!(rig.names().contains(&"모델을 열지 못했습니다, 파일이 손상되었습니다"));
+    assert!(rig.names().contains(&"모델을 불러오지 못했습니다, 파일이 손상되었습니다"));
 }
 
 #[test]
 fn without_a_model_it_offers_the_first_one() {
     let mut rig = Rig::new(SHAPE, Engine::NoModel);
     rig.settle();
-    let get = rig.names().iter().position(|name| name.starts_with("받기 ")).expect("the button is shown");
+    let get = rig.names().iter().position(|name| name.starts_with("다운로드 ")).expect("the button is shown");
     let key = rig.screen.nodes()[get].key;
     assert!(rig.screen.perform(key, crate::screen::Gesture::Click, Time::from_millis(rig.now)));
     assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Download(catalog::DEFAULT))]);
@@ -266,7 +266,8 @@ fn the_first_download_can_be_canceled() {
         let transfer = Transfer { total_bytes: 100, waiting: Some(Wait::Free), verifying, ..Transfer::default() };
         state.model_mut(catalog::DEFAULT).file.transfer = Some(transfer);
         rig.send(Event::State(Box::new(state)));
-        let key = rig.screen.nodes().iter().find(|placed| placed.node.name == "받기 취소").expect("it is shown").key;
+        let key =
+            rig.screen.nodes().iter().find(|placed| placed.node.name == "다운로드 취소").expect("it is shown").key;
         rig.screen.perform(key, crate::screen::Gesture::Click, Time::from_millis(rig.now));
         rig.screen.take_orders()
     };

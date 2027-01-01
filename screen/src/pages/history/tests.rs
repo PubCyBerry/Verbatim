@@ -110,7 +110,7 @@ impl Rig {
 fn records_are_grouped_by_day() {
     let rig = Rig::new(records(12));
     let names = rig.names();
-    assert_eq!(&names[..4], ["기록", "찾기", "오늘", &names[3]]);
+    assert_eq!(&names[..4], ["기록", "검색", "오늘", &names[3]]);
     assert!(names[3].starts_with("0번 다음 주 발표 자료는") && names[3].ends_with(", 9:00, 1분 5초"), "{}", names[3]);
     // 지금은 9시이므로 열 번째 기록까지가 오늘이다.
     let yesterday = names.iter().position(|name| name == "어제").unwrap();
@@ -330,7 +330,7 @@ fn a_record_changed_by_the_app_does_not_empty_the_one_being_read() {
     };
     rig.send(record(read, "읽고 있는 글."));
     rig.settle();
-    // 시켜 둔 "화자 다시 나누기"가 다른 기록에서 끝났다.
+    // 시켜 둔 "화자 다시 구분"가 다른 기록에서 끝났다.
     rig.send(record(changed, "다른 글."));
     rig.settle();
     let names: Vec<String> = rig.screen.nodes().iter().map(|placed| placed.node.name.clone()).collect();
@@ -345,25 +345,25 @@ fn searching_shows_what_was_found_and_back_only_closes_it() {
     let all = records(30);
     let found = all[7].id;
     let mut rig = Rig::new(all);
-    rig.tap("찾기");
+    rig.tap("검색");
     rig.settle();
     let orders = rig.screen.take_orders();
     let Some(Order::Edit(Some(field))) = orders.last() else { panic!("{orders:?}") };
     assert_eq!((field.text.as_str(), field.opens), ("", true));
-    assert!(rig.names().contains(&"찾기 닫기".to_owned()) && rig.texts().contains(&"기록 찾기".to_owned()));
+    assert!(rig.names().contains(&"검색 닫기".to_owned()) && rig.texts().contains(&"기록 검색".to_owned()));
 
     rig.screen.typed("발표", ms(rig.now));
     assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Search("발표".to_owned()))]);
     rig.settle();
     assert!(rig.names().iter().any(|name| name.starts_with("0번")), "the list stays until the answer comes");
-    assert!(!rig.texts().contains(&"기록 찾기".to_owned()));
+    assert!(!rig.texts().contains(&"기록 검색".to_owned()));
     rig.send(Event::Found(vec![found]));
     rig.settle();
     let records = |rig: &Rig| rig.names().into_iter().filter(|name| name.contains("번 ")).count();
     assert_eq!(records(&rig), 1);
     rig.send(Event::Found(Vec::new()));
     rig.settle();
-    assert!(rig.names().contains(&"찾은 기록이 없습니다".to_owned()));
+    assert!(rig.names().contains(&"검색 결과가 없습니다".to_owned()));
 
     // 뒤로 가기는 찾기만 닫는다.
     assert!(rig.screen.back(ms(rig.now)));
@@ -443,7 +443,7 @@ fn a_continued_record_gets_the_height_of_its_new_text() {
 #[test]
 fn an_empty_list_says_so() {
     let rig = Rig::new(Vec::new());
-    assert!(rig.names().contains(&"아직 기록이 없습니다".to_owned()));
+    assert!(rig.names().contains(&"기록이 없습니다".to_owned()));
 }
 
 #[test]
@@ -517,7 +517,7 @@ fn one_of_the_two_pages_can_always_be_seen() {
 #[test]
 fn the_cursor_waits_until_the_search_is_spread_under_it() {
     let mut rig = Rig::new(records(12));
-    rig.tap("찾기");
+    rig.tap("검색");
     let start = rig.now;
     rig.screen.frame(ms(rig.now), &mut rig.stage);
     let orders = rig.screen.take_orders();
@@ -539,9 +539,9 @@ fn the_cursor_waits_until_the_search_is_spread_under_it() {
 #[test]
 fn the_search_hides_the_title_while_it_folds() {
     let mut rig = Rig::new(records(3));
-    rig.tap("찾기");
+    rig.tap("검색");
     rig.settle();
-    rig.tap("찾기 닫기");
+    rig.tap("검색 닫기");
     rig.screen.frame(ms(rig.now), &mut rig.stage);
     rig.now += 16;
     rig.screen.frame(ms(rig.now), &mut rig.stage);
@@ -623,7 +623,7 @@ fn a_search_is_asked_again_when_the_list_comes_back() {
     uncover(&mut rig);
     assert_eq!(asked(&mut rig), [], "nothing is searched for");
 
-    rig.tap("찾기");
+    rig.tap("검색");
     rig.settle();
     rig.screen.typed("발표", ms(rig.now));
     let search = [Order::Ask(Command::Search("발표".to_owned()))];
@@ -654,11 +654,11 @@ fn holding_a_record_offers_what_can_be_done_without_opening_it() {
     rig.settle();
     assert_eq!(rig.screen.title(), "이 기록");
     // 지우면 목록에 남는다.
-    rig.tap("기록 지우기");
+    rig.tap("기록 삭제");
     assert!(rig.screen.take_orders().contains(&Order::Ask(Command::DeleteRecord(id))));
     rig.now += 300;
     rig.screen.frame(ms(rig.now), &mut rig.stage);
-    let told = |placed: &crate::Placed| placed.node.name.contains("기록을 지웠습니다");
+    let told = |placed: &crate::Placed| placed.node.name.contains("기록을 삭제했습니다");
     assert!(rig.screen.nodes().iter().any(told));
     rig.settle();
     assert_eq!(rig.screen.page_name(), PageName::History);

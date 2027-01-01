@@ -91,15 +91,10 @@ impl Body for More {
             if self.listed {
                 lines.push(("copy", Icon::Copy, say::sheets::copy_text(), ""));
             }
-            lines.push(("send-text", Icon::Share, say::sheets::share_text(), say::sheets::share_text_note()));
+            lines.push(("send-text", Icon::Share, say::sheets::share_text(), ""));
         }
         if data.tape_ms(self.record) > 0 {
-            lines.push((
-                "send-sound",
-                Icon::Share,
-                say::sheets::share_recording(),
-                say::sheets::share_recording_note(),
-            ));
+            lines.push(("send-sound", Icon::Share, say::sheets::share_recording(), ""));
         }
         if data.state.trimmed == Some(self.record) {
             lines.push(("untrim", Icon::Undo, say::sheets::untrim(), ""));

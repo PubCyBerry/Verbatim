@@ -106,15 +106,8 @@ mod tests {
         let speeds = [1, 120_400, 999_001, 1_400_000, 12_345_678].map(transfer_speed);
         assert_eq!(speeds, ["1 KB/초", "121 KB/초", "1000 KB/초", "1 MB/초", "12 MB/초"]);
         let left = [0, 60, 61, 300, 3600, 3900, 7201].map(time_left);
-        let expected = [
-            "1분 안에 끝남",
-            "1분 안에 끝남",
-            "2분 남음",
-            "5분 남음",
-            "1시간 남음",
-            "1시간 5분 남음",
-            "2시간 1분 남음",
-        ];
+        let expected =
+            ["1분 이내", "1분 이내", "2분 남음", "5분 남음", "1시간 남음", "1시간 5분 남음", "2시간 1분 남음"];
         assert_eq!(left, expected);
         assert_eq!(params(2_147_302_279), "2.15B");
         assert_eq!(params(99_259_800), "99M");

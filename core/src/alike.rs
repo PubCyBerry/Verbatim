@@ -65,7 +65,7 @@ pub struct Offer {
     pub right: String,
     /// 고친 낱말을 사전에 넣었는지 여부.
     pub listed: bool,
-    /// `wrong`을 사전의 "다르게 적히는 말"로 넣어도 되는지 여부.
+    /// `wrong`을 사전의 "잘못 인식되는 표기"로 넣어도 되는지 여부.
     pub listable: bool,
     pub forms: Vec<Form>,
 }
@@ -75,7 +75,7 @@ pub struct Offer {
 pub struct Form {
     pub form: String,
     pub likely: bool,
-    /// 사전의 "다르게 적히는 말"로 넣어도 되는지 여부.
+    /// 사전의 "잘못 인식되는 표기"로 넣어도 되는지 여부.
     pub listable: bool,
     pub count: usize,
     /// 처음 나온 곳의 앞과 뒤에 있는 글.

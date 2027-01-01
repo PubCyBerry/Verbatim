@@ -230,9 +230,8 @@ mod tests {
         for model in [catalog::ALL[0], catalog::DIARIZER, catalog::WRITERS[0]] {
             state.model_mut(model).file.installed = true;
         }
-        let offers = |state: &State| {
-            shown(state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == "음성 모델 비교")
-        };
+        let offers =
+            |state: &State| shown(state.clone(), 360.0).nodes().iter().any(|placed| placed.node.name == "모델 비교");
         assert!(!offers(&state));
         state.model_mut(catalog::ALL[1]).file.installed = true;
         assert!(offers(&state));
@@ -270,9 +269,9 @@ mod tests {
                 assert!(named(model.title()).clicks, "{}", model.title());
             }
             named(format!("{}, 사용 중", writer.title()));
-            named(format!("{}, 받는 중", moving.title()));
-            named(format!("{}, 추천, 받지 않음", catalog::DEFAULT_WRITER.title()));
-            named(format!("{}, 받지 않음", catalog::DIARIZER.title()));
+            named(format!("{}, 다운로드 중", moving.title()));
+            named(format!("{}, 추천, 다운로드 안 됨", catalog::DEFAULT_WRITER.title()));
+            named(format!("{}, 다운로드 안 됨", catalog::DIARIZER.title()));
             assert_eq!(nodes.iter().filter(|placed| placed.node.role == Role::Progress).count(), 1);
         }
     }

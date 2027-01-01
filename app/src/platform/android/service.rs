@@ -80,7 +80,7 @@ struct Keeper {
     paused: bool,
     /// 녹음을 끝낼지 물었는데 답이 없어 스스로 멈췄으면 물은 까닭. `paused`일 때만 본다.
     lapsed: Option<Reason>,
-    /// 알림의 "이어서 말하기"를 눌렀는지 여부. 앱에서 새 기록을 시작하면 앞에서 들은 시간을 더하지 않는다.
+    /// 알림의 "이어서 녹음"를 눌렀는지 여부. 앱에서 새 기록을 시작하면 앞에서 들은 시간을 더하지 않는다.
     resuming: bool,
     running: Option<Running>,
 }
@@ -201,7 +201,7 @@ impl Keeper {
         } else if halted {
             let mut pair = [(say::app::resume(), RESUME), (say::terms::done(), FINISH)];
             if lapsed.is_some() {
-                // 묻는 알림의 "끝내기"와 "계속"을 누르려던 손가락이 반대의 버튼을 누르지 않게 한다.
+                // 묻는 알림의 "종료"와 "계속 녹음"을 누르려던 손가락이 반대의 버튼을 누르지 않게 한다.
                 pair.reverse();
             }
             for (name, action) in pair {

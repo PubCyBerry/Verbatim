@@ -491,7 +491,7 @@ mod tests {
         for answer in ["", "  \n", "<think>공손하게", "내일 會議室에서 봬요.", "내일 かいぎ실에서 봬요.", &long]
         {
             let refused = refuse("더 공손하게", source, answer);
-            assert!(refused.is_some_and(|refusal| refusal.text().contains("그대로 두었습니다")), "{answer}");
+            assert!(refused.is_some_and(|refusal| refusal.text().contains("수정하지 않았습니다")), "{answer}");
         }
         // 시킨 언어나 글자와, 읽을 수 있는 다른 말은 막지 않는다.
         for (order, answer) in [

@@ -103,7 +103,7 @@ impl Confirm {
             }
             _ => {
                 let (title, text) = data.state.discarding(&data.segments).unwrap_or((say::models::discard_title(), ""));
-                (title.to_owned(), text.to_owned(), terms::discard(), Command::Discard)
+                (title.to_owned(), text.to_owned(), terms::delete(), Command::Discard)
             }
         };
         let discards = command == Command::Discard && data.state.recording;

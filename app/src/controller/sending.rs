@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(fs::read(sent::find(&controller.dirs.external, &sent.token).unwrap()).unwrap(), bytes);
         // 소리를 적고 있는 기록은 끝난 뒤에 보낸다.
         controller.view.update(|s| s.importing = Some(Importing { record: 7, ..Importing::default() }));
-        assert!(controller.pack(sound("회의")).unwrap_err().contains("마친 뒤에"));
+        assert!(controller.pack(sound("회의")).unwrap_err().contains("끝난 후"));
         controller.view.update(|s| s.importing = None);
         // 기록을 모두 지우면 보낸 복사본도 지운다.
         controller.act(Command::ClearRecords);

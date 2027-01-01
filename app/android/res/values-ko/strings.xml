@@ -1,5 +1,5 @@
 <resources>
     <string name="keyboard_voice">음성</string>
-    <string name="screen_failed">화면을 열지 못했습니다. 최근 앱에서 Verbatim을 지우고 다시 열어 주세요.</string>
+    <string name="screen_failed">화면을 열지 못했습니다. 최근 앱 목록에서 Verbatim을 닫고 다시 실행하세요.</string>
     <string name="share_sound">음성 파일 받아쓰기</string>
 </resources>

@@ -125,7 +125,7 @@ fn every_page_starts_with_its_name_or_the_way_back() {
             rig.open(page);
             check(key, rig.screen.nodes());
             let first = &rig.screen.nodes()[0].node;
-            let back = matches!(&*first.name, "뒤로" | "접기");
+            let back = matches!(&*first.name, "뒤로" | "최소화");
             assert!(back || first.role == Role::Heading, "{key}: {first:?}");
         }
     }
@@ -159,7 +159,7 @@ fn a_dictation_can_be_made_and_read_without_seeing() {
     assert!(!spoken.is_empty() && spoken.iter().all(|node| node.role == Role::Text), "{spoken:?}");
     let at = |name: &str| rig.names().iter().position(|other| *other == name).unwrap_or_else(|| panic!("{name}"));
     let text = nodes.iter().position(|placed| placed.node.live).unwrap();
-    assert!(at("접기") < at("말하는 언어") && at("말하는 언어") < text, "{:?}", rig.names());
+    assert!(at("최소화") < at("인식 언어") && at("인식 언어") < text, "{:?}", rig.names());
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn a_record_is_read_from_the_top() {
 fn the_field_being_typed_in_is_left_to_the_system() {
     let mut rig = Rig::new(SHAPE);
     rig.open(PageName::History);
-    rig.press("찾기");
+    rig.press("검색");
     let typing = |rig: &Rig| {
         let fields = rig.screen.nodes().iter().filter(|placed| placed.node.role == Role::Field);
         fields.map(|placed| placed.typing).collect::<Vec<_>>()

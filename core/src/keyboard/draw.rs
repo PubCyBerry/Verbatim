@@ -408,7 +408,9 @@ impl Scene {
             if self.voice() { (self.status_place(), Part::Words) } else { (self.strip_name(), Part::Notice) };
         let (text, note, ink, key) = match caption {
             Caption::Said(text) => (text.clone(), None, strong, "지시"),
-            Caption::Target(text) => (text.split_whitespace().collect::<Vec<_>>().join(" "), None, faint, "고칠 글"),
+            Caption::Target(text) => {
+                (text.split_whitespace().collect::<Vec<_>>().join(" "), None, faint, "수정할 텍스트")
+            }
             Caption::Thinking { said, opening } => (
                 said.clone(),
                 Some(if *opening { say::keyboard::opening() } else { say::keyboard::thinking() }),

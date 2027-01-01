@@ -100,7 +100,7 @@ impl Controller {
             }
             let action = meeting.watch.look(now, ending);
             if let Action::Pause(reason) = action {
-                // 바로 뒤에 "계속"이 오면 멈춘 것을 보고 이어서 듣는다. 그 사이에 끼어들지 못하게 lock을 잡고 한다.
+                // 바로 뒤에 "계속 녹음"이 오면 멈춘 것을 보고 이어서 듣는다. 그 사이에 끼어들지 못하게 lock을 잡고 한다.
                 platform::pause_work(reason);
                 self.lapsed.store(true, Ordering::SeqCst);
                 stop.store(true, Ordering::Relaxed);
@@ -204,7 +204,7 @@ mod tests {
         assert!((asked_at + 60_000..asked_at + 62_000).contains(&asks.unwrap().stops_at));
         let started = controller.meeting().as_ref().unwrap().started;
         assert!((started + 5_000..started + 6_000).contains(&ended.unwrap()), "{started} {ended:?}");
-        // "계속"이라고 하면 표시를 지우고 한동안 묻지 않는다.
+        // "계속 녹음"이라고 하면 표시를 지우고 한동안 묻지 않는다.
         controller.go_on();
         let told = || controller.view.read(|s| (s.asks_end, s.session.clone().unwrap().ended));
         assert_eq!(told(), (None, None));

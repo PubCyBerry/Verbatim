@@ -98,7 +98,7 @@ impl Same {
         self.picked().map(|(_, spelling)| spelling.count).sum()
     }
 
-    /// 고친 뒤에 사전의 "다르게 적히는 말"에 넣을 수 있는 모양과 그 자리.
+    /// 고친 뒤에 사전의 "잘못 인식되는 표기"에 넣을 수 있는 모양과 그 자리.
     fn heard<'a>(&'a self, data: &'a Data) -> impl Iterator<Item = (usize, &'a str)> {
         let right = self.right();
         let worth = dictionary::is_worth_listing(right);

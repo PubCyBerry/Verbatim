@@ -75,7 +75,7 @@ fn the_focus_stays_where_it_was_pressed_when_the_board_changes() {
     for make in [|| Rig::new(PHONE), Rig::split] {
         let mut rig = make();
         rig.point("기호");
-        for expected in ["글자 판", "기호", "글자 판"] {
+        for expected in ["문자 키보드", "기호", "문자 키보드"] {
             rig.focus.take();
             rig.tap();
             assert_eq!(rig.on(), expected);
@@ -97,19 +97,19 @@ fn a_key_that_is_on_both_boards_keeps_the_focus() {
         let mut rig = make();
         rig.point("기호");
         rig.tap();
-        rig.point("한/영 바꾸기");
+        rig.point("한/영 전환");
         for _ in 0..3 {
             rig.focus.take();
             let orders = rig.tap();
             assert!(!orders.iter().any(|order| matches!(order, Order::Type(Action::Commit(_)))), "{orders:?}");
-            assert_eq!(rig.on(), "한/영 바꾸기");
+            assert_eq!(rig.on(), "한/영 전환");
             // 초점이 그대로이므로 옮겼다고 알리지 않는다.
             assert!(!rig.focus.take().iter().any(|told| matches!(told, Told::One(FOCUSED, _))));
         }
-        rig.point("띄어쓰기");
+        rig.point("스페이스");
         rig.scene.switch_language(rig.now);
         rig.settle();
-        assert_eq!(rig.on(), "띄어쓰기");
+        assert_eq!(rig.on(), "스페이스");
     }
 }
 
@@ -188,7 +188,7 @@ fn everything_on_every_board_has_its_own_number() {
                     rig.scene.open(Editor::from_editor(input_type, 0), "", start, Enter::Line, voice);
                     let case = format!("{hangul:?} {voice} {input_type:#x}");
                     check(&rig, &case);
-                    for name in ["기호", "기호 더 보기", "한/영 바꾸기", "글자 판", "한/영 바꾸기", "이모지"]
+                    for name in ["기호", "기호 더 보기", "한/영 전환", "문자 키보드", "한/영 전환", "이모지"]
                     {
                         if rig.names().iter().any(|other| other == name) {
                             rig.point(name);
@@ -233,5 +233,5 @@ fn the_space_bar_offers_to_switch_the_language() {
     let entries = rig.scene.entries(rig.now);
     let more = entries.iter().filter_map(|entry| Some((&*entry.name, entry.more?)));
     let swipes = rig.scene.keys().swipes();
-    assert_eq!(more.collect::<Vec<_>>(), if swipes { vec![("띄어쓰기", (SWITCH, "한/영 바꾸기"))] } else { vec![] });
+    assert_eq!(more.collect::<Vec<_>>(), if swipes { vec![("스페이스", (SWITCH, "한/영 전환"))] } else { vec![] });
 }

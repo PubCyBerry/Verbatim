@@ -222,8 +222,8 @@ fn states() -> Vec<(String, Act)> {
             scene.set_copied(true);
             scene.set_tidied(true, 0);
         }),
-        ("정리하는 중", |scene| scene.set_arranging(true, 0)),
-        ("언어를 바꾸는 중", |scene| scene.show_rehearing(0)),
+        ("정리 중", |scene| scene.set_arranging(true, 0)),
+        ("언어 변경 중", |scene| scene.show_rehearing(0)),
         ("천지인", |scene| scene.set_cheonjiin(true, 0)),
     ];
     all.extend(plain.map(|(name, act)| (name.to_owned(), Box::new(act) as Act)));
@@ -282,7 +282,7 @@ fn every_word_fits_in_both_languages() {
                             scene.tick(now);
                             scene.draw(&mut page, now);
                         }
-                        let board = if voice { "음성 판" } else { "자판" };
+                        let board = if voice { "음성 입력" } else { "키보드" };
                         // 제안하는 긴 낱말은 앞부분으로 알아볼 수 있어 줄이지 않고 끝을 자른다.
                         let cut: Vec<_> = scene.suggested.iter().map(|word| format!("잘림 {:?}", &**word)).collect();
                         for fault in faults(&page.puts).into_iter().filter(|fault| !cut.contains(fault)) {
@@ -367,7 +367,7 @@ fn arranging_is_always_shown_above_the_letters() {
         });
     }
     // 둘이 모두 나와야 자리가 모자라는 때까지 본 것이다.
-    for wanted in ["정리하는 중", "그림 Tidy"] {
+    for wanted in ["정리 중", "그림 Tidy"] {
         assert!(seen.contains_key(wanted), "{wanted}: {:?}", seen.keys());
     }
 }

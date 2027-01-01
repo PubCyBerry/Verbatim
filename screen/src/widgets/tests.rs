@@ -124,7 +124,7 @@ fn everything_that_can_be_pressed_has_a_name_and_is_tall_enough() {
 #[test]
 fn a_switch_asks_for_the_change_and_moves_when_the_state_comes() {
     let mut rig = Rig::new(PageName::Settings, full(), SHAPE, 1.0);
-    let clean = rig.named("자동 포맷");
+    let clean = rig.named("자동 정리");
     assert_eq!((clean.node.role, clean.node.on), (Role::Switch, Some(true)));
     let at = clean.rect.center();
     rig.touch(TouchKind::Down, at);
@@ -137,7 +137,7 @@ fn a_switch_asks_for_the_change_and_moves_when_the_state_comes() {
     state.settings.clean = false;
     rig.screen.apply(Event::State(Box::new(state)), rig.now);
     assert_eq!(rig.screen.frame(rig.now, &mut rig.stage), Next::Vsync);
-    assert_eq!(rig.named("자동 포맷").node.on, Some(false));
+    assert_eq!(rig.named("자동 정리").node.on, Some(false));
     rig.settle();
 }
 
@@ -150,7 +150,7 @@ fn the_knob_grows_while_its_row_is_pressed() {
         wide.fold(0.0, f32::max)
     };
     assert_eq!(knob(&rig), 22.0);
-    let at = rig.named("자동 포맷").rect.center();
+    let at = rig.named("자동 정리").rect.center();
     rig.touch(TouchKind::Down, at);
     let drawn = rig.stage.drawn;
     // 길게 눌러도 하는 일이 없는 줄이라 누르고 있는 동안에도 멈춘다.
@@ -379,10 +379,10 @@ fn a_progress_bar_grows_and_then_rests() {
         assert_eq!(same.version(), second.version());
         transfer.waiting = Some(Wait::Connection);
         let (_, node) = bar(transfer, room);
-        assert!(node.name.ends_with(", 연결을 기다리는 중"), "{}", node.name);
+        assert!(node.name.ends_with(", 연결 대기 중"), "{}", node.name);
         transfer.verifying = true;
         let (sweeps, node) = bar(transfer, room);
-        assert_eq!((sweeps.next(Time::from_secs(9)), node.name.as_str()), (Next::Vsync, "파일 검증 중"));
+        assert_eq!((sweeps.next(Time::from_secs(9)), node.name.as_str()), (Next::Vsync, "파일 확인 중"));
     });
 }
 
@@ -391,7 +391,11 @@ fn a_button_goes_under_the_text_when_a_word_would_be_split() {
     for (width, under) in [(320.0, false), (190.0, true)] {
         with_room(|room| {
             let (mut stack, mut living) = (Stack::within(width), Living::default());
-            stack.block(vec![Row::new(1, "아주긴낱말이다 필요").button("받기 109 MB", Act::Back)], &mut living, room);
+            stack.block(
+                vec![Row::new(1, "아주긴낱말이다 필요").button("다운로드 109 MB", Act::Back)],
+                &mut living,
+                room,
+            );
             let find = |id| stack.items.iter().find(|item| item.id == id).unwrap().rect;
             let (row, button, back) = (find(Id("row", 1)), find(Id("button", 1)), find(Id("group", 1)));
             assert_eq!(button.y > row.y + 24.0, under);
@@ -431,11 +435,11 @@ fn gestures_are_changed_one_at_a_time() {
     let usual = Gestures::default();
     let ask = |gestures| Order::Ask(Command::Change(Change::Gestures(gestures)));
     // 고른 값이 함께 읽힌다.
-    for name in ["키 위에서 밀기, 커서 이동", "띄어쓰기 키를 길게 누르기, 커서 이동", "지우기 속도, 빠르게"]
+    for name in ["키보드 스와이프, 커서 이동", "스페이스 키 길게 누르기, 커서 이동", "백스페이스 키 속도, 빠름"]
     {
         rig.named(name);
     }
-    let at = rig.named("키 위에서 밀기").rect.center();
+    let at = rig.named("키보드 스와이프").rect.center();
     rig.touch(TouchKind::Down, at);
     rig.touch(TouchKind::Up, at);
     assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Off), ask(Gestures { slide: false, ..usual })]);
@@ -455,7 +459,7 @@ fn gestures_are_changed_one_at_a_time() {
     let buzzed = |level| Order::Ask(Command::TryBuzz(level));
     assert_eq!(rig.screen.take_orders(), [buzzed(0), ask(Gestures { buzz: 0, ..usual })]);
     rig.settle();
-    assert_eq!(rig.named("진동").node.value.as_deref(), Some("끄기"));
+    assert_eq!(rig.named("진동").node.value.as_deref(), Some("사용 안 함"));
     let key = rig.named("진동").key;
     assert!(rig.screen.perform(key, Gesture::More, rig.now));
     assert_eq!(rig.screen.take_orders(), [buzzed(1), ask(Gestures { buzz: 1, ..usual })]);
@@ -483,21 +487,24 @@ fn the_aligner_row_follows_its_file() {
     let has = |names: &[String], start: &str| names.iter().any(|name| name.starts_with(start));
     let missing = names(FileState::default());
     assert!(
-        has(&missing, "지금 모델은 정렬 모델이") && has(&missing, "받기 ") && !has(&missing, "취소"),
+        has(&missing, "현재 모델에는 정렬 모델이") && has(&missing, "다운로드 ") && !has(&missing, "취소"),
         "{missing:?}"
     );
     let transfer = Transfer { done_bytes: 1, total_bytes: 100, ..Transfer::default() };
     let moving = names(FileState { transfer: Some(transfer), ..FileState::default() });
-    assert!(has(&moving, "지금 모델은 정렬 모델이") && has(&moving, "취소") && !has(&moving, "받기 "), "{moving:?}");
+    assert!(
+        has(&moving, "현재 모델에는 정렬 모델이") && has(&moving, "취소") && !has(&moving, "다운로드 "),
+        "{moving:?}"
+    );
     // 받은 뒤 받아쓰기를 끝낼 때까지 모델을 다시 열지 않아도 받으라고 하지 않는다.
     let installed = names(FileState { installed: true, ..FileState::default() });
-    assert!(!has(&installed, "지금 모델은 정렬 모델이") && !has(&installed, "받기 "), "{installed:?}");
+    assert!(!has(&installed, "현재 모델에는 정렬 모델이") && !has(&installed, "다운로드 "), "{installed:?}");
 }
 
 #[test]
 fn auto_format_leads_to_the_language_model_it_needs() {
-    const FORMAT: &str = "자동 포맷";
-    const MORE: &str = "언어 모델로 더 정리하기";
+    const FORMAT: &str = "자동 정리";
+    const MORE: &str = "언어 모델로 자동 정리";
     let tidier = verbatim_core::catalog::DEFAULT_WRITER;
     let mut state = full();
     let rows = |state: &State| {
@@ -508,7 +515,7 @@ fn auto_format_leads_to_the_language_model_it_needs() {
         (rig.named(FORMAT).node.on, more.and_then(|placed| placed.node.value.clone()))
     };
     // 모델이 없어도 규칙으로는 정리하므로 켜고 끌 수 있다.
-    assert_eq!(rows(&state), (Some(true), Some("받기".to_owned())));
+    assert_eq!(rows(&state), (Some(true), Some("다운로드".to_owned())));
     state.model_mut(tidier).file.transfer = Some(Transfer { done_bytes: 42, total_bytes: 100, ..Transfer::default() });
     assert_eq!(rows(&state), (Some(true), Some("42%".to_owned())));
     state.model_mut(tidier).file.transfer = None;

@@ -229,7 +229,7 @@ mod tests {
     fn the_first_result_repeated_for_the_second_clip_fails() {
         let stale = "에어로 스미스는 투어 콘서트에 남아있는 공연들을 취소했다.";
         assert_eq!(mismatch(0, stale, FIRST), None);
-        assert_eq!(mismatch(1, stale, SECOND).unwrap(), format!("2번째 전사 결과가 기준과 다름: \"{stale}\""));
+        assert_eq!(mismatch(1, stale, SECOND).unwrap(), format!("예상과 다른 2번째 결과: \"{stale}\""));
     }
 
     #[test]

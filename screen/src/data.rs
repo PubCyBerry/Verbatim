@@ -148,7 +148,7 @@ impl Data {
         Some((self.clock(at), fmt::duration(long)))
     }
 
-    /// 녹음을 끝낼지 물은 것에 답이 없으면 언제 멈추는지. 예: "오후 3:24에 멈춥니다"
+    /// 녹음을 끝낼지 물은 것에 답이 없으면 언제 멈추는지. 예: "오후 3:24 종료 예정"
     pub fn stops_note(&self) -> Option<String> {
         let at = self.calendar.local(self.state.asks_end?.stops_at);
         Some(stops_note(at.hour, at.minute))

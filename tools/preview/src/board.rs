@@ -34,7 +34,7 @@ type Piece = (&'static str, bool, fn(&mut Scene));
 const PIECES: [Piece; 10] = [
     ("말하기 전", true, |_| {}),
     ("듣는 중", true, listen),
-    ("정리하는 중", true, |scene| {
+    ("정리 중", true, |scene| {
         said(scene);
         scene.set_arranging(true, 0);
         scene.tick(1000);
@@ -47,8 +47,8 @@ const PIECES: [Piece; 10] = [
         said(scene);
         scene.show_card(Some(Card { text: text.to_owned(), parts: vec![part], note: None }), 0);
     }),
-    ("알림", true, |scene| scene.notify("고칠 글이 없습니다".to_owned(), LATE - 500)),
-    ("자판", false, |scene| "ㅎㅗㅣ".chars().for_each(|c| press(scene, Code::Char(c)))),
+    ("알림", true, |scene| scene.notify("수정할 텍스트가 없습니다".to_owned(), LATE - 500)),
+    ("키보드", false, |scene| "ㅎㅗㅣ".chars().for_each(|c| press(scene, Code::Char(c)))),
     ("자판에서 듣는 중", false, listen),
     ("기호", false, |scene| press(scene, Code::Layer(Layer::Symbols))),
     ("이모지", false, |scene| scene.press(Target::Emojis, 0)),

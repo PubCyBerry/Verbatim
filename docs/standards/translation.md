@@ -18,7 +18,7 @@ tags: [translation, ui]
 words! {
     home { ko: "홈", en: "Home", ja: "ホーム", zh: "首页" }
     fixed(count: usize) {
-        ko: format!("{count}곳을 고쳤습니다"),
+        ko: format!("{count}곳을 수정했습니다"),
         en: format!("Fixed {}", many(count, "place", "places")),
         ja: format!("{count}か所を直しました"),
         zh: format!("已修改 {count} 处"),
@@ -28,7 +28,7 @@ words! {
 
 - 문장을 조각으로 나눠 코드에서 잇지 않는다. 언어마다 차례가 다르므로, 바뀌는 값을 인자로 받아 문장 하나로 적는다.
 - 인자가 있는 글은 네 언어에 모두 그 인자를 쓴다. 한 언어에서만 빠뜨린 것은 컴파일러가 찾지 못하므로, 글을 적은 파일의 시험에서 `every_value_is_written`에 넣는다.
-- 한국어에서 사용자가 넣은 낱말, 이름, 수의 뒤에 오는 조사는 `attach`로 적는다. 따옴표처럼 사이에 다른 글자가 있으면 `josa`를 쓴다. 모델의 이름처럼 정해진 목록에 있는 것은 읽는 소리에 맞춰 직접 적는다. 로마자로 된 이름에 `attach`를 쓰면 "Nano(으)로"가 된다.
+- 한국어에서 사용자가 넣은 단어, 이름, 수의 뒤에 오는 조사는 `attach`로 적는다. 따옴표처럼 사이에 다른 글자가 있으면 `josa`를 쓴다. 모델의 이름처럼 정해진 목록에 있는 것은 읽는 소리에 맞춰 직접 적는다. 로마자로 된 이름에 `attach`를 쓰면 "Nano(으)로"가 된다.
 - 영어의 단수와 복수는 `many`로 적는다. 단위는 `3 s`, `12 min`, `1 h`처럼 띄어 쓰고 복수로 바꾸지 않는다.
 - 글을 `static`이나 `const`에 담아 두지 않는다. 언어를 바꾼 뒤에도 앞의 언어로 남는다.
 - 파일의 글을 다 옮기면 `core/tests/leftover.rs`의 목록에 파일을, `screen/tests/layout.rs`의 `ENGLISH`에 페이지나 창을 넣는다.
@@ -63,7 +63,7 @@ words! {
 
 ## 옮기지 않는 글
 
-- 받아쓴 글과, 말을 알아듣고 고치는 규칙의 낱말(`core/src/polish/`, `core/src/refine/`, `core/src/rewrite/`)
+- 받아쓴 글과, 말을 알아듣고 고치는 규칙의 단어(`core/src/polish/`, `core/src/refine/`, `core/src/rewrite/`)
 - 자판의 글자와, 받아쓰는 언어의 이름(`日本語`처럼 그 언어로 적음)
 - 로그와 자동 시험의 출력
 

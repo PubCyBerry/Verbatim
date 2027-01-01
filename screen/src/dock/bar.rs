@@ -164,7 +164,7 @@ pub struct Bar {
     /// 마이크 버튼이 듣는 막대의 색으로 바뀐 정도.
     back: Track,
     faces: [Track; 5],
-    /// 마이크 아이콘의 불투명도와, 가운데에서 "이어서 말하기"의 왼쪽으로 옮긴 정도.
+    /// 마이크 아이콘의 불투명도와, 가운데에서 "이어서 녹음"의 왼쪽으로 옮긴 정도.
     mic: Track,
     lean: Track,
     squeeze: Track,

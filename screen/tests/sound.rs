@@ -145,7 +145,7 @@ impl Phone {
     fn notice(&self) -> Option<String> {
         let laid = self.screen.laid(self.now);
         let names = laid.iter().filter_map(|laid| laid.item.node.as_ref()).map(|node| node.name.clone());
-        names.into_iter().find(|name| name.contains("들린 말이 없습니다"))
+        names.into_iter().find(|name| name.contains("인식된 음성이 없습니다"))
     }
 }
 
@@ -198,7 +198,7 @@ fn a_picked_file_opens_its_record_and_shows_how_far_it_is() {
     assert!(phone.text(Id::one("importing")).contains("가져오는 중"));
     assert!(phone.find(Id::one("stop-import")).is_some(), "it can be stopped while it is copied");
     phone.wait(5_000);
-    assert!(phone.text(Id::one("importing")).contains("화자는 끝난 뒤에 나눕니다"));
+    assert!(phone.text(Id::one("importing")).contains("화자 구분은 마지막에 진행됩니다"));
     // 홈에서도 진행을 보고 돌아올 수 있다.
     phone.go(PageName::Home);
     assert!(phone.text(Id::one("import")).starts_with("받아쓰는 중 "));
@@ -235,7 +235,7 @@ fn a_stopped_file_says_how_far_it_was_read() {
     phone.tap(Id::one("stop-import"));
     phone.wait(1_000);
     assert!(phone.asked.contains(&Command::StopImport));
-    assert!(phone.text(Id::one("until")).ends_with("까지 받아씀"));
+    assert!(phone.text(Id::one("until")).ends_with("까지 완료"));
     assert_eq!(phone.notice(), None);
 }
 
@@ -379,7 +379,7 @@ fn a_recording_is_transcribed_again_and_compared_with_the_first() {
     assert_ne!(new, old);
     assert!(phone.text(importing).starts_with("다시 받아쓰는 중"), "{}", phone.text(importing));
     phone.wait(12_000);
-    assert!(phone.text(PLAY).starts_with("녹음 듣기"), "{}", phone.text(PLAY));
+    assert!(phone.text(PLAY).starts_with("녹음 재생"), "{}", phone.text(PLAY));
     phone.asked.clear();
     phone.tap(before);
     phone.wait(1_000);

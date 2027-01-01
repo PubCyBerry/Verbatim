@@ -943,7 +943,7 @@ fn the_shortcut_is_changed_in_the_window() {
     // SAFETY: 키의 상태를 묻기만 한다.
     let capitals = || unsafe { GetKeyState(VK_CAPITAL.0.into()) } & 1;
     let before = capitals();
-    // "다른 키로 바꾸기"는 창의 안쪽 가운데에 있다. 혼자 쓰는 키이면 알리는 글이 그 위에 한 줄 더 있다. 배율은 100%다.
+    // "단축키 변경"는 창의 안쪽 가운데에 있다. 혼자 쓰는 키이면 알리는 글이 그 위에 한 줄 더 있다. 배율은 100%다.
     let pick = |lower: i32, key: VIRTUAL_KEY, name: &str| {
         thread::sleep(Duration::from_secs(1));
         let mut inside = POINT { x: 0, y: 107 + lower };

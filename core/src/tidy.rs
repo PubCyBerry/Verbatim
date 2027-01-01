@@ -420,7 +420,7 @@ mod tests {
 
         let undone = undo(&segments);
         assert_eq!(undone.left, 3);
-        assert_eq!(undone.notice(), "되돌렸습니다. 직접 바꾼 3곳은 그대로 두었습니다");
+        assert_eq!(undone.notice(), "되돌렸습니다. 직접 수정한 3곳은 유지됩니다");
         put(&mut segments, undone.changed);
         assert_eq!(texts(&segments), ["능금요.", "음 포도요.", "음 딸기요.", "수박요."]);
         assert_eq!(segments[3].turns, last);

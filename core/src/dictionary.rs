@@ -91,7 +91,7 @@ struct Letter {
 struct Pattern<'a> {
     form: Vec<Letter>,
     word: &'a str,
-    /// 사용자가 "다르게 적히는 말"에 적은 표기인지 여부.
+    /// 사용자가 "잘못 인식되는 표기"에 적은 표기인지 여부.
     listed: bool,
     /// 소리로도 찾을 이름이면 그 소리.
     sound: Option<Vec<sound::Syllable>>,
@@ -162,7 +162,7 @@ pub fn put(text: &str, words: &[Word], swaps: &[(Range<usize>, String)]) -> (Str
     (fixed, words)
 }
 
-/// 사용자가 `heard`를 그 단어의 "다르게 적히는 말"로 적어 두었는지 여부.
+/// 사용자가 `heard`를 그 단어의 "잘못 인식되는 표기"로 적어 두었는지 여부.
 fn is_told(entry: &Entry, heard: &str) -> bool {
     let same = |form: &String| letters(form).iter().map(|letter| letter.char).eq(letters(heard).iter().map(|l| l.char));
     entry.heard.iter().any(same)
@@ -262,7 +262,7 @@ fn sounding<'a, 'b>(names: &[&'b Pattern<'a>], text: &str, letters: &[Letter]) -
     (!same && !first.differs_by_a_common_word(letters)).then_some(first)
 }
 
-/// `word`를 사전에 넣고 `forms`를 "다르게 적히는 말"에 더한 항목. 이미 있는 단어면 새 표기만 더한다. 달라질 것이 없으면 `None`이다.
+/// `word`를 사전에 넣고 `forms`를 "잘못 인식되는 표기"에 더한 항목. 이미 있는 단어면 새 표기만 더한다. 달라질 것이 없으면 `None`이다.
 ///
 /// 흔한 낱말은 다른 뜻으로 쓴 곳까지 바꾸므로 넣지 않는다. 다른 단어의 표기도 넣지 않는다.
 pub fn learn(entries: &[Entry], word: &str, forms: &[String]) -> Option<Entry> {
@@ -276,7 +276,7 @@ pub fn learn(entries: &[Entry], word: &str, forms: &[String]) -> Option<Entry> {
     (known != Some(&entry)).then_some(entry)
 }
 
-/// `form`을 `word`의 "다르게 적히는 말"로 넣어도 되는지 여부. 그대로 맞는 말일 수 있는 것은 넣지 않는다.
+/// `form`을 `word`의 "잘못 인식되는 표기"로 넣어도 되는지 여부. 그대로 맞는 말일 수 있는 것은 넣지 않는다.
 ///
 /// 앱의 낱말 목록에 있는 말, 사전의 다른 단어와 그 표기, "손 이사"처럼 다른 사람일 수 있는 성과 직함이 그렇다.
 pub fn can_be_heard(entries: &[Entry], word: &str, form: &str) -> bool {

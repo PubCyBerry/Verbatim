@@ -88,7 +88,7 @@ mod tests {
         (state.recording, state.unheard) = (true, Some(Unheard::Taken));
         let work = Work::of(&state);
         assert!(work.listening);
-        assert_eq!(work.title(), "다른 앱이 마이크 쓰는 중");
+        assert_eq!(work.title(), "다른 앱에서 마이크 사용 중");
         // 마이크를 여는 짧은 동안에는 제목을 바꾸지 않는다.
         state.unheard = Some(Unheard::Opening);
         assert_eq!(Work::of(&state).title(), "듣는 중");
@@ -105,7 +105,7 @@ mod tests {
         state.recording = true;
         assert_eq!(Work::of(&state).title(), "듣는 중");
         (state.recording, state.finishing) = (false, true);
-        assert_eq!(Work::of(&state).title(), "전사 중");
+        assert_eq!(Work::of(&state).title(), "받아쓰는 중");
         // 음성 키보드로 말하기 시작해도 앱의 전사는 남아 있다.
         (state.by, state.recording) = (Source::Keyboard, true);
         assert_eq!(Work::of(&state), Work { transcribing: true, ..Work::default() });
@@ -136,17 +136,17 @@ mod tests {
         state.models[0].file.transfer = transfer(10, 100);
         state.models[1].file.transfer = transfer(200, 300);
         let work = Work::of(&state);
-        assert_eq!((work.receiving, work.title(), work.detail()), (Some(52), "모델 받는 중 52%".to_owned(), None));
+        assert_eq!((work.receiving, work.title(), work.detail()), (Some(52), "모델 다운로드 중 52%".to_owned(), None));
         let work = Work { listening: true, ..work };
-        assert_eq!((work.title(), work.detail()), ("듣는 중".to_owned(), Some("모델 받는 중 52%".to_owned())));
+        assert_eq!((work.title(), work.detail()), ("듣는 중".to_owned(), Some("모델 다운로드 중 52%".to_owned())));
         // 하나라도 받고 있으면 받는 중이다.
         let wait = |state: &mut State, index: usize| {
             state.models[index].file.transfer.as_mut().unwrap().waiting = Some(Wait::Connection);
         };
         wait(&mut state, 0);
-        assert_eq!(Work::of(&state).title(), "모델 받는 중 52%");
+        assert_eq!(Work::of(&state).title(), "모델 다운로드 중 52%");
         wait(&mut state, 1);
-        assert_eq!(Work::of(&state).title(), "연결을 기다리는 중 52%");
+        assert_eq!(Work::of(&state).title(), "연결 대기 중 52%");
         state.models[1].file.transfer = transfer(0, 0);
         state.models[0].file.transfer = None;
         assert_eq!(Work::of(&state).receiving, Some(0));

@@ -136,7 +136,7 @@ mod tests {
 
     fn answer(answer: &str) -> Result<Proposal, Miss> {
         let asking = Asking::new(unread(MEET, "공손하게 바꿔 줘"), MODEL, &[], 0).unwrap();
-        asking.answer(answer, "고쳤습니다".to_owned())
+        asking.answer(answer, "수정했습니다".to_owned())
     }
 
     #[test]
@@ -149,7 +149,7 @@ mod tests {
             (Place::Behind, MEET, "내일 세 시에 회의실에서 봬요.")
         );
         assert!(undo.fits("네. 내일 세 시에 회의실에서 봬요.") && undo.was() == MEET);
-        assert_eq!(done.fixed.summary, "고쳤습니다");
+        assert_eq!(done.fixed.summary, "수정했습니다");
         assert_eq!(answer(MEET).unwrap_err(), Miss::Unchanged);
     }
 
@@ -157,7 +157,7 @@ mod tests {
     fn a_value_nobody_said_is_put_and_told() {
         let done = answer("내일 네 시에 회의실에서 봬요.").unwrap();
         assert_eq!(done.fixed.swap.to, "내일 네 시에 회의실에서 봬요.");
-        assert_eq!(done.noted.as_deref(), Some("새로 생긴 것: 네 시"));
+        assert_eq!(done.noted.as_deref(), Some("추가됨: 네 시"));
         // 되돌리면 고치기 전의 글이다.
         assert!(done.fixed.undo.fits("네. 내일 네 시에 회의실에서 봬요.") && done.fixed.undo.was() == MEET);
     }
@@ -167,7 +167,7 @@ mod tests {
         for text in ["", "고친 글입니다. **내일** 봬요.", "내일 세 시에 會議室에서 봬요.", &"내일 봬요. ".repeat(99)]
         {
             let Err(Miss::Failed(why)) = answer(text) else { panic!("{text}") };
-            assert!(why.contains("그대로 두었습니다"), "{why}");
+            assert!(why.contains("수정하지 않았습니다"), "{why}");
         }
     }
 

@@ -264,10 +264,12 @@ mod tests {
             self.frame();
         }
 
-        /// 모델마다의 맞은 횟수. 예: "맞음 1/2"
+        /// 모델마다의 맞은 횟수. 예: "정확 1/2"
         fn counts(&self) -> Vec<String> {
             let names = self.screen.nodes().iter().map(|placed| placed.node.name.clone());
-            names.filter_map(|name| name.split(", ").find(|part| part.starts_with("맞음")).map(str::to_owned)).collect()
+            names
+                .filter_map(|name| name.split(", ").find(|part| part.starts_with("정확 ")).map(str::to_owned))
+                .collect()
         }
 
         fn asked(&mut self) -> Vec<Request> {
@@ -286,18 +288,18 @@ mod tests {
         let mut rig = Rig::new(3);
         assert!(rig.counts().is_empty());
         rig.say(&["잘 들리나?", "잘 뚫리나?", "잘 들리나?"]);
-        assert_eq!(rig.counts(), ["맞음 0/1"; 3]);
+        assert_eq!(rig.counts(), ["정확 0/1"; 3]);
         // 글이 같은 모델도 함께 맞은 것이 된다.
         rig.tap("잘 들리나?");
-        assert_eq!(rig.counts(), ["맞음 1/1", "맞음 0/1", "맞음 1/1"]);
+        assert_eq!(rig.counts(), ["정확 1/1", "정확 0/1", "정확 1/1"]);
         rig.tap("잘 들리나?");
-        assert_eq!(rig.counts(), ["맞음 0/1"; 3]);
+        assert_eq!(rig.counts(), ["정확 0/1"; 3]);
         rig.tap("잘 들리나?");
 
         rig.say(&["이팽 축제", "이펭 축제", "입행 축제"]);
-        assert_eq!(rig.counts(), ["맞음 1/2", "맞음 0/2", "맞음 1/2"]);
+        assert_eq!(rig.counts(), ["정확 1/2", "정확 0/2", "정확 1/2"]);
         rig.tap("이펭 축제");
-        assert_eq!(rig.counts(), ["맞음 1/2", "맞음 1/2", "맞음 1/2"]);
+        assert_eq!(rig.counts(), ["정확 1/2", "정확 1/2", "정확 1/2"]);
 
         rig.screen.back(Time::from_millis(rig.now));
         rig.frame();
@@ -317,12 +319,12 @@ mod tests {
         rig.show();
         comparison.listening = false;
         for take in &mut comparison.takes {
-            take.stage = Stage::Failed("메모리가 모자람".to_owned());
+            take.stage = Stage::Failed("메모리 부족".to_owned());
         }
         rig.state.comparison = Some(comparison);
         rig.show();
-        assert_eq!(rig.counts(), ["맞음 0/1"; 2]);
-        assert!(rig.screen.nodes().iter().any(|placed| placed.node.name.contains("메모리가 모자람")));
+        assert_eq!(rig.counts(), ["정확 0/1"; 2]);
+        assert!(rig.screen.nodes().iter().any(|placed| placed.node.name.contains("메모리 부족")));
     }
 
     #[test]
@@ -342,7 +344,7 @@ mod tests {
     fn the_bar_asks_to_listen_and_to_finish_and_leaving_ends_it() {
         let mut rig = Rig::new(2);
         rig.asked();
-        rig.tap("말하기");
+        rig.tap("녹음");
         assert_eq!(rig.asked(), [Request::Listen]);
         rig.state.comparison = Some(Comparison::new(0, catalog::ALL[..2].iter().copied()));
         rig.show();
@@ -351,13 +353,13 @@ mod tests {
         assert_eq!(rig.asked(), [Request::Done]);
         rig.state.comparison.as_mut().unwrap().listening = false;
         rig.show();
-        assert!(!rig.screen.nodes().iter().any(|placed| placed.node.name.contains("말하기") && placed.clicks));
+        assert!(!rig.screen.nodes().iter().any(|placed| placed.node.name.contains("녹음") && placed.clicks));
         rig.say(&["네.", "네."]);
-        rig.tap("다시 말하기");
+        rig.tap("다시 녹음");
         assert_eq!(rig.asked(), [Request::Listen]);
         rig.state.comparison = Some(Comparison::new(0, catalog::ALL[..2].iter().copied()));
         rig.show();
-        rig.tap("버리기");
+        rig.tap("취소");
         assert_eq!(rig.asked(), [Request::Discard]);
         assert_eq!(rig.screen.page_name(), PageName::Compare);
         rig.screen.back(Time::from_millis(rig.now));
