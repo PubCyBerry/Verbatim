@@ -322,7 +322,7 @@ Stage, Painter   층을 갖고 있고 그리는 곳. Android, Windows(win-screen
 ## 검사
 
 화면을 바꾸면 밝은 모드와 어두운 모드를 모두 열어 보고, 리뷰에서 확인한다.
-음성 키보드에서 한 프레임에 나타나거나 사라지거나 뛰는 것은 `core/src/keyboard/sudden_tests.rs`가 찾는다. 새 상태를 만들면 거기의 `EVENTS`에 넣는다. 겹쳐 보이는 것은 찾지 못하므로 그림으로 확인한다.
+음성 키보드에서 한 프레임에 나타나거나 사라지거나 뛰는 것은 `core/src/keyboard/sudden_tests.rs`가 찾는다. 새 상태를 만들면 거기의 `EVENTS`에 넣는다. 움직이는 동안 글이나 그림이 겹쳐 읽을 수 없는 것도 찾는다. 보기에 자연스러운지는 그림으로 확인한다.
 앱의 화면이나 음성 키보드가 토큰이 아닌 색과 길이를 쓰면 `screen/tests/tokens.rs`가 실패한다. 그림의 생김새를 정하는 값처럼 토큰이 맞지 않는 것만 거기의 `EXCEPTIONS`나 `KEYBOARD`에 까닭과 함께 적는다.
 음성 키보드의 배치와 누르는 동작은 `core/src/keyboard/scene_tests.rs`가 시험한다.
 

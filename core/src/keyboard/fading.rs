@@ -21,10 +21,8 @@ pub enum Part {
     Undo,
     Fix,
     Card,
-    /// 고리의 말하는 언어, 되돌리기, 고치기.
+    /// 고리의 말하는 언어.
     Speech,
-    RingUndo,
-    RingFix,
     /// 위의 줄의 언어의 이름, 음성 판을 여는 버튼, 이모지 버튼, 마이크 버튼, 늦어지는 정리를 알리는 글.
     Language,
     Voice,
@@ -182,6 +180,8 @@ fn spent(since: i64, whole: Duration, now: u64) -> f32 {
 pub struct Fades {
     slots: Vec<Slot>,
     leaving: Vec<Leaving>,
+    /// 이모지 판을 열며 위의 줄을 치웠는지 여부.
+    cleared: bool,
     /// 한 번이라도 다 그렸는지 여부. 처음 보이는 것은 키보드가 열리는 것이라 하나씩 나타나지 않는다.
     begun: bool,
     /// 움직임이 끝나는 때.
@@ -201,6 +201,21 @@ impl Fades {
         slots.chain(leaving).flatten().for_each(|mark| mark.sink(down));
     }
 
+    /// 이모지 판을 열 때 위의 줄에 있던 것을 옅어지는 것 없이 없앤다.
+    pub fn clear_row(&mut self, open: bool) {
+        if open && !self.cleared {
+            let row = |part| is_in_row(part) || matches!(part, Part::Mic | Part::Words | Part::Note);
+            self.slots.retain(|slot| !row(slot.part));
+            self.leaving.retain(|old| !row(old.part));
+        }
+        self.cleared = open;
+    }
+
+    /// 옅어지고 있던 `part`를 바로 없앤다.
+    pub fn leave_behind(&mut self, part: Part) {
+        self.leaving.retain(|old| old.part != part);
+    }
+
     /// 다른 것이 `part`를 이어받아 그린다. 둘로 보이지 않게 옅어지는 것 없이 없앤다.
     pub fn hand_over(&mut self, part: Part, key: &str) {
         self.slots.retain(|slot| slot.part != part || slot.key != key);
@@ -216,9 +231,14 @@ impl Fades {
         slots.map(|slot| spent(slot.since, FADE_IN, now)).fold(0.0, f32::max)
     }
 
-    /// `part`가 보이고 있거나 아직 다 사라지지 않았는지 여부.
+    /// 사라지고 있는 `part`가 아직 보이는 정도(0~1).
+    pub fn going(&self, part: Part, now: u64) -> f32 {
+        self.leaving.iter().filter(|old| old.part == part).map(|old| old.alpha(now)).fold(0.0, f32::max)
+    }
+
+    /// `part`를 지금 그리고 있는지 여부.
     pub fn has(&self, part: Part) -> bool {
-        self.slots.iter().any(|slot| slot.part == part) || self.leaving.iter().any(|old| old.part == part)
+        self.slots.iter().any(|slot| slot.part == part)
     }
 
     /// `part`를 이번에 그린다. 진하기와 크기를 돌려준다. `key`가 다르면 다른 것으로 본다.
@@ -232,15 +252,17 @@ impl Fades {
             None => {
                 let (full, now) = (FADE_IN.as_millis() as i64, now as i64);
                 let words = matches!(part, Part::Words | Part::Note | Part::Notice | Part::Clipped);
-                // 위의 줄의 알림과 붙여넣을 내용도 자리가 같다.
-                let row = |part| matches!(part, Part::Notice | Part::Clipped);
+                // 알림과 붙여넣을 내용도 자리가 같다.
+                let row = |part| matches!(part, Part::Notice | Part::Clipped | Part::Words);
                 let same = |other: Part| other == part || row(other) && row(part);
                 let there = self.slots.iter().any(|slot| same(slot.part)).then_some(now);
                 let going = self.leaving.iter().filter(|old| same(old.part)).map(|old| old.since).max();
                 // 앞의 글이 다 사라지는 때.
                 let clear = there.max(going).filter(|_| words).map(|since| since + FADE_OUT.as_millis() as i64);
                 // 사라지던 것이 돌아오면 그 진하기에서 이어 간다.
-                let back = self.leaving.iter().position(|old| old.part == part && old.key == key);
+                // 글이 아닌 것은 그사이에 자리나 진하기가 바뀌었을 수 있으므로 새로 나타난다.
+                let same_again = |old: &Leaving| words && old.part == part && old.key == key;
+                let back = self.leaving.iter().position(same_again);
                 let back = back.map(|at| self.leaving.remove(at));
                 let alpha = back.map_or(0.0, |old| old.alpha(now as u64) * strength(&old.marks));
                 let settled = GLIDE.duration().as_millis() as i64;
@@ -274,7 +296,7 @@ impl Fades {
     }
 
     /// `picks`가 고른 것 가운데 이번에 그리지 않은 것을 옅게 그린다.
-    fn leave(&mut self, canvas: &mut dyn Canvas, picks: fn(Part) -> bool, still: bool, now: u64) {
+    fn leave(&mut self, canvas: &mut dyn Canvas, picks: impl Fn(Part) -> bool, still: bool, now: u64) {
         let Self { slots, leaving, until, .. } = self;
         for slot in slots.extract_if(.., |slot| picks(slot.part) && !std::mem::take(&mut slot.drawn)) {
             let alpha = spent(slot.since, FADE_IN, now);
@@ -327,9 +349,21 @@ fn is_above(part: Part) -> bool {
     matches!(part, Part::Words | Part::Note | Part::Discard | Part::Done | Part::Wave | Part::Chosen)
 }
 
-/// 막대를 그리기 전에 불러, 사라지는 버튼과 알약이 날아가는 마이크 버튼을 덮지 않게 한다.
-pub fn finish_below(fades: &std::cell::RefCell<Fades>, canvas: &mut dyn Canvas, still: bool, now: u64) {
-    fades.borrow_mut().leave(canvas, |part| part != Part::Card && !is_above(part), still, now);
+/// 자판의 위의 줄에서 마이크 버튼보다 뒤에 있는 것.
+fn is_in_row(part: Part) -> bool {
+    use Part::{Arranging, Clip, Clipped, Emojis, Fix, Notice, Paste, Undo, Voice};
+    matches!(part, Arranging | Clip | Clipped | Emojis | Fix | Notice | Paste | Undo | Voice)
+}
+
+/// 자판에서 마이크 버튼을 그리기 전에 불러, 사라지는 것이 옮겨 가는 마이크 버튼을 덮지 않게 한다.
+pub fn finish_row(fades: &std::cell::RefCell<Fades>, canvas: &mut dyn Canvas, still: bool, now: u64) {
+    fades.borrow_mut().leave(canvas, is_in_row, still, now);
+}
+
+/// 막대를 그리기 전에 불러, 사라지는 버튼과 알약이 날아가는 마이크 버튼을 덮지 않게 한다. `row`는 [`finish_row`]를 이미 불렀는지 여부다.
+pub fn finish_below(fades: &std::cell::RefCell<Fades>, canvas: &mut dyn Canvas, row: bool, still: bool, now: u64) {
+    let picks = |part| part != Part::Card && !is_above(part) && !(row && is_in_row(part));
+    fades.borrow_mut().leave(canvas, picks, still, now);
 }
 
 /// 나머지 가운데 이번에 그리지 않은 것을 옅게 그린다. 모두 그린 뒤에 부른다.

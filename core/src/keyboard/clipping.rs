@@ -17,7 +17,7 @@ use crate::{
     clip::Preview,
     keys::Side,
     say,
-    spring::{GLIDE, LEAVE, MORPH, PRESSED_WIDE, Spring},
+    spring::{GLIDE, LEAVE, MORPH, PRESSED_WIDE, Spring, TOUCH},
 };
 
 /// 알약의 가장 넓은 폭(dp). 넓은 화면에서는 줄의 가운데에 둔다. 음성 판에서는 뒤의 앱을 가리므로 더 좁다.
@@ -55,6 +55,8 @@ pub(super) struct Clip {
     flipping: Cell<f32>,
     /// 마이크 버튼이 비켜 가는 끝이 왼쪽인지 여부.
     left: Cell<bool>,
+    /// 마이크 버튼이 끝에 있는 채로 반대쪽 끝으로 간 횟수. 줄을 가로지르지 않고 옅어졌다가 나타난다.
+    turns: Cell<u32>,
     /// 마지막으로 그린 알약. 사라지는 동안에도 그린다. 음성 판에서 그렸는지를 함께 적는다.
     last: RefCell<Option<(Preview, Rect, bool)>>,
     /// 보여 준 내용의 번호. 내용이 바뀌었는지 가리는 열쇠에 복사한 글 대신 쓴다.
@@ -74,6 +76,7 @@ impl Default for Clip {
             flip: Cell::new(none),
             flipping: Cell::new(0.0),
             left: Cell::new(false),
+            turns: Cell::new(0),
             last: RefCell::new(None),
             count: Cell::new(0),
             room: Cell::new(None),
@@ -99,6 +102,21 @@ impl Clip {
     /// 자리를 다 움직인 뒤의 것으로 셈하게 한다.
     pub fn arrive(&self) {
         self.flipping.set(self.flip.get().target());
+    }
+
+    /// 위의 줄에 있는 알약의 오른쪽 끝.
+    pub fn end(&self, now: u64) -> Option<f32> {
+        self.room.get().filter(|_| self.shown.get().target() > 0.0).map(|[x, w]| x.at(now) + w.at(now))
+    }
+
+    /// 알약이 펼쳐진 정도.
+    pub fn grown(&self, now: u64) -> f32 {
+        self.shown.get().at(now).clamp(0.0, 1.0)
+    }
+
+    /// 마이크 버튼이 지금의 끝에 있는 동안의 이름.
+    pub fn turned(&self) -> String {
+        self.turns.get().to_string()
     }
 
     /// 마이크 버튼이 줄의 끝에서 떨어져 있는 정도.
@@ -200,8 +218,9 @@ impl Scene {
         };
         // 가는 길과 돌아오는 길에는 끝을 바꾸지 않는다. 그래야 줄을 가로지르지 않는다.
         let (aside, stays) = (clip.aside.get(), row && !self.mic_centered());
-        if still || aside.at(now) < 0.01 || stays && !aside.moves(now) {
-            clip.left.set(flips);
+        let settled = still || aside.at(now) < 0.01 || stays && !aside.moves(now);
+        if settled && clip.left.replace(flips) != flips && aside.at(now) > 0.01 {
+            clip.turns.set(clip.turns.get().wrapping_add(1));
         }
         go(&clip.shown, shown, if shown { MORPH } else { LEAVE });
         go(&clip.aside, stays, MORPH);
@@ -340,8 +359,10 @@ impl Scene {
     /// 위의 줄에서 알약을 지금 그리는 자리.
     fn clip_moved(&self, to: Rect, now: u64) -> Rect {
         let mut at = self.clip.room.get().unwrap_or([to.x, to.w].map(Moving::rest));
+        let narrows = to.w < at[1].at(now) - 1.0;
         for (value, to) in at.iter_mut().zip([to.x, to.w]) {
-            if self.is_still() { value.jump(to) } else { value.go(to, GLIDE, now) }
+            // 줄어들 때는 그 자리에 나오는 버튼과 겹치지 않게 빨리 비켜 준다.
+            if self.is_still() { value.jump(to) } else { value.go(to, if narrows { TOUCH } else { GLIDE }, now) }
         }
         self.clip.room.set(Some(at));
         Rect { x: at[0].at(now), w: at[1].at(now), ..to }
