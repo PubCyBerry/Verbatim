@@ -346,3 +346,62 @@ fn words_that_are_cut_or_covered_are_found() {
     };
     assert_eq!(drawn(&covered), 3);
 }
+
+#[test]
+fn the_short_word_is_not_longer() {
+    for locale in [Locale::Korean, Locale::English, Locale::Japanese, Locale::Chinese] {
+        let wide = |text: &str| text.chars().map(advance).sum::<f32>();
+        let (short, whole) = within(locale, || (keyboard::arranging_short(), keyboard::arranging()));
+        assert!(wide(short) <= wide(whole), "{locale:?}: {short} / {whole}");
+    }
+}
+
+/// 자판의 위쪽 줄에 정리하는 동안 보이는 것. 자리가 모자라도 아무것도 보이지 않는 일은 없다.
+#[test]
+fn arranging_is_always_shown_above_the_letters() {
+    let shapes = [("폭 320", Shape { width: 320.0, ..PHONE }), ("폭 360", PHONE), ("태블릿", TABLET)];
+    let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for locale in [Locale::Korean, Locale::English] {
+        within(locale, || {
+            let words = [keyboard::arranging(), keyboard::rehearing(), keyboard::arranging_short()];
+            for (name, shape) in shapes {
+                for font in [1.0, 1.3] {
+                    for grip in [Grip::Off, Grip::Left, Grip::Right] {
+                        for (emojis, again) in [(true, false), (true, true), (false, false), (false, true)] {
+                            let mut scene = Scene::new(Shared::default());
+                            scene.resize(Shape { font, ..shape });
+                            scene.set_emojis(emojis);
+                            scene.open(Editor::from_editor(1, 4), "", START, Enter::Send, false);
+                            scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+                            if again {
+                                scene.show_rehearing(0)
+                            } else {
+                                scene.set_arranging(true, 0)
+                            }
+                            let mut page = Page { room: (0.0, shape.width), puts: Vec::new() };
+                            for now in (0..2000).step_by(16) {
+                                page.puts.clear();
+                                scene.tick(now);
+                                scene.draw(&mut page, now);
+                            }
+                            let shown: Vec<_> = page
+                                .puts
+                                .iter()
+                                .filter(|put| words.contains(&put.what.as_str()) || put.what == "그림 Tidy")
+                                .map(|put| put.what.clone())
+                                .collect();
+                            let at = format!("{locale:?} {name} {font} {grip:?} 이모지={emojis}");
+                            assert_eq!(shown.len(), 1, "{at}: {shown:?}");
+                            assert!(faults(&page.puts).is_empty(), "{at}: {:?}", faults(&page.puts));
+                            seen.entry(shown[0].clone()).or_default().insert(at);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    // 세 가지가 모두 나와야 자리가 모자라는 때까지 본 것이다.
+    for wanted in ["정리하는 중", "정리 중", "그림 Tidy"] {
+        assert!(seen.contains_key(wanted), "{wanted}: {:?}", seen.keys());
+    }
+}

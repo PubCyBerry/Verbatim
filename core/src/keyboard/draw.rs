@@ -26,6 +26,9 @@ const BAR_WIDTH: f32 = 3.0;
 /// 띄운 것의 그림자. 조금씩 넓혀(dp) 겹쳐 그린다.
 pub(super) const SHADOW: [(f32, f32); 5] = [(9.0, 0.012), (7.0, 0.016), (5.0, 0.022), (3.0, 0.03), (1.0, 0.05)];
 
+/// 누르는 것이 아니라 상태만 알리는 그림의 진하기.
+const STATE: f32 = 0.75;
+
 /// 할 수 없는 일을 시킨 버튼의 그림에 남기는 진하기.
 /// 나눈 자판에서 왼쪽에 하나 더 있는 마이크 버튼의 이름.
 const TWIN: &str = "왼쪽";
@@ -327,17 +330,19 @@ impl Scene {
         let text = self.arranging_text();
         let (button, wide) = (self.undo_button(), canvas.width(text, self.small()));
         if self.mic_centered() {
-            // 같은 자리에 다른 버튼이 있으면 그 앞에 적고, 자리가 모자라면 적지 않는다.
+            // 같은 자리에 다른 버튼이 있으면 그 앞에 적는다. 그 자리도 모자라면 적지 않는다.
             let taken = self.paste_shown() || self.fix_shown() || self.paste_lingers();
             let end = if taken { button.x } else { button.x + button.w - self.dp(S3) };
             let mic = self.mic_button();
             let from = if self.lead() > mic.x { self.lead().max(mic.x + mic.w) } else { mic.x + mic.w };
+            let ink = self.theme.ink_2.fade(arranged * room);
             if end - wide >= from {
-                let ink = self.theme.ink_2.fade(arranged * room);
                 let at = (end, button.center().1);
                 self.show(canvas, (Part::Arranging, &format!("{end:.0} {text}")), None, now, &mut |canvas| {
                     canvas.text(text, at, Align::End, self.small(), ink);
                 });
+            } else if !taken {
+                self.draw_arranging_small(canvas, button, arranged * room, now);
             }
             return;
         }
@@ -348,7 +353,21 @@ impl Scene {
             self.show(canvas, (Part::Arranging, &format!("{x:.0} {text}")), None, now, &mut |canvas| {
                 canvas.text(text, (x, button.center().1), Align::Start, self.small(), ink);
             });
+        } else if button.x + self.dp(REACH) <= self.tail() - fix {
+            self.draw_arranging_small(canvas, Rect { w: self.dp(REACH), ..button }, arranged * room, now);
         }
+    }
+
+    /// 글이 들어가지 않을 때 버튼 하나의 자리에 보이는 것. 줄인 말도 들어가지 않으면 그림이다. 아무것도 없으면 멈춘 것으로 보인다.
+    fn draw_arranging_small(&self, canvas: &mut dyn Canvas, button: Rect, seen: f32, now: u64) {
+        let text = say::keyboard::arranging_short();
+        let fits = !self.rehears && canvas.width(text, self.small()) <= button.w - self.dp(S1);
+        let key = format!("{:.0} {}", button.x, if fits { text } else { "" });
+        self.show(canvas, (Part::Arranging, &key), None, now, &mut |canvas| match fits {
+            true => canvas.text(text, button.center(), Align::Center, self.small(), self.theme.ink_2.fade(seen)),
+            // 누를 수 있는 것으로 보이지 않게 옆의 버튼보다 작고 옅다.
+            false => canvas.icon(Icon::Tidy, button.center(), self.dp(ICON_S), self.theme.ink_3.fade(STATE * seen)),
+        });
     }
 
     fn draw_emojis_button(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {

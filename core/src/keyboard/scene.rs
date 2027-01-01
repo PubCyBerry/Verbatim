@@ -1615,7 +1615,6 @@ impl Scene {
         Rect { x: if self.leaning.get() > 0.5 { end } else { strip.x }, w, ..strip }
     }
 
-    /// 위의 줄에서 왼쪽의 버튼이 끝나는 곳.
     /// 고리나 버튼이 다 옮겨 간 뒤의 [`Self::lead`]. 옮겨 가는 도중에 글의 자리가 바뀌지 않게 한다.
     pub(super) fn lead_settled(&self) -> f32 {
         let lean = self.leaning.replace(self.leans_to());
@@ -1645,6 +1644,7 @@ impl Scene {
         idles[which].at(now).clamp(0.0, 1.0)
     }
 
+    /// 위의 줄에서 왼쪽의 버튼이 끝나는 곳.
     pub(super) fn lead(&self) -> f32 {
         if self.clip.flips() {
             return self.strip().x + self.mic_narrow();
