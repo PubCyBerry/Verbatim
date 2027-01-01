@@ -464,7 +464,7 @@ fn choices_stay_on_the_board() {
     ];
     for layer in layers {
         for kind in [Kind::Text, Kind::Email, Kind::Number, Kind::Phone, Kind::Date] {
-            let split = Split::new(634.0, Side::Right);
+            let split = Split::new(634.0);
             let boards = [false, true]
                 .map(|numbers| [Board::new(layer, kind, numbers), Board::split(layer, kind, numbers, split)])
                 .concat();
@@ -1487,7 +1487,7 @@ fn hiding_the_language_key_widens_the_space_bar() {
 fn split_keys() -> Keys {
     let mut keys = Keys::new(Shared::default());
     keys.resize(818.0, 254.0);
-    keys.set_split(Some(Split::new(818.0, Side::Right)));
+    keys.set_split(Some(Split::new(818.0)));
     keys
 }
 

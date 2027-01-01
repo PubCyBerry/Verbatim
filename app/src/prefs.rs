@@ -479,7 +479,7 @@ mod tests {
     fn values_survive_a_restart() {
         let dir = tempdir().unwrap();
         let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
-        let settings = Settings { clean: false, threads: 3, ..prefs.settings() };
+        let settings = Settings { clean: false, number_row: false, ..prefs.settings() };
         prefs.save_settings(&settings).unwrap();
         assert!(!prefs.npu_blocked());
         prefs.block_npu(true);
@@ -654,7 +654,7 @@ mod tests {
         let xml = r#"<map><string name="model">nano-q8_0</string><int name="threads" value="5" /></map>"#;
         fs::write(root.path().join("shared_prefs/settings.xml"), xml).unwrap();
         let prefs = Prefs::open(&files, Path::new("a"), "1.0.0");
-        assert_eq!((prefs.settings().model, prefs.settings().threads), (catalog::ALIGNER, 5));
+        assert_eq!((prefs.settings().model, prefs.settings().threads), (catalog::ALIGNER, 0));
         prefs.save_settings(&Settings::default()).unwrap();
         assert_eq!(prefs.settings(), Settings::default());
     }

@@ -33,7 +33,7 @@ pub fn device_of(state: &State, model: Model) -> Device {
 pub fn in_use(state: &State, model: Model) -> bool {
     let chosen = match model.writer {
         Some(_) => state.settings.writer == model,
-        None if model.is_diarizer() => state.settings.diarize,
+        None if model.is_diarizer() => true,
         None => state.settings.model == model,
     };
     chosen && state.model(model).file.installed
@@ -66,6 +66,9 @@ pub fn download_label(file: FileState, bytes: u64) -> String {
         done => say::home::resume_size(&fmt::bytes(bytes.saturating_sub(done))),
     }
 }
+
+/// "확정할 때만 이 모델로"의 줄.
+const SETTLE: u64 = 3;
 
 fn ask(command: Command) -> Act {
     Act::Do(Order::Ask(command))
@@ -128,10 +131,13 @@ impl Detail {
                 Button::new(Id::one("cancel"), say::home::cancel_download(), ask(Command::CancelDownload(model)));
             stack.button(cancel.enabled(!transfer.verifying), room);
         } else if file.installed {
-            let name = if used { terms::in_use() } else { say::home::use_model() };
-            let choose = Button::new(Id::one("choose"), name, Act::Own("choose", 0)).kind(Kind::Primary);
-            stack.button(choose.enabled(!used), room);
-            stack.space(8.0, room);
+            // 화자 구분 모델은 받아 두면 늘 쓴다.
+            if !model.is_diarizer() {
+                let name = if used { terms::in_use() } else { say::home::use_model() };
+                let choose = Button::new(Id::one("choose"), name, Act::Own("choose", 0)).kind(Kind::Primary);
+                stack.button(choose.enabled(!used), room);
+                stack.space(8.0, room);
+            }
             let delete = Button::new(Id::one("delete"), terms::delete(), Act::Show(Window::DeleteModel(model)));
             stack.button(delete.kind(Kind::Plain), room);
         } else {
@@ -198,9 +204,6 @@ impl Body for Detail {
             stack.space(16.0, room);
         }
         if let Some(writer) = model.writer {
-            let thinks = Row::new(3, say::home::think_first()).detail(writer.thinking_note());
-            stack.block(vec![thinks.switch(state.settings.thinks(model))], &mut self.living, room);
-            stack.space(12.0, room);
             let open = ask(Command::OpenUrl(writer.license.url.to_owned()));
             stack.items.push(link(
                 Id::one("license"),
@@ -213,6 +216,14 @@ impl Body for Detail {
             stack.y += room.metrics(CAPTION).line;
             stack.space(20.0, room);
         }
+        if state.second_choices().contains(&model) {
+            let on = state.second_model() == Some(model);
+            let note = if on { state.second.note() } else { "" };
+            let note = if note.is_empty() { say::home::settle_note() } else { note };
+            let row = Row::new(SETTLE, say::home::settle_with()).detail(note).switch(on);
+            stack.block(vec![row], &mut self.living, room);
+            stack.space(16.0, room);
+        }
         self.actions(files.file, in_use(state, model), &mut stack, room);
         (stack.items, stack.y)
     }
@@ -220,12 +231,11 @@ impl Body for Detail {
     fn act(&mut self, name: &'static str, _: u64, data: &Data, _: Time) -> Vec<Act> {
         let model = self.model;
         if name != "choose" {
-            let on = !data.state.settings.thinks(model);
-            return flip(on, Command::Change(Change::Thinks(model, on)));
+            let on = data.state.second_model() != Some(model);
+            return flip(on, Command::Change(Change::Second(on.then_some(model))));
         }
         let change = match model.writer {
             Some(_) => Change::Writer(model),
-            None if model.is_diarizer() => Change::Diarize(true),
             None => Change::Model(model),
         };
         vec![ask(Command::Change(change)), Act::Back]

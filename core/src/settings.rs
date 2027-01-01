@@ -11,7 +11,7 @@ use crate::{
     appearance::Appearance,
     catalog::{self, Model},
     ending::Ending,
-    keys::{Gestures, Grip, Hangul, Side},
+    keys::{Gestures, Grip, Hangul},
     record::Keep,
     refine::Rules,
     say::Locale,
@@ -42,20 +42,8 @@ pub struct Settings {
     pub clean: bool,
     /// 규칙으로 고칠 것. `clean`이 꺼져 있으면 쓰지 않는다.
     pub refine: Rules,
-    /// 말하는 도중에 중간 결과를 보여 줄지 여부.
-    pub partials: bool,
-    /// 확정된 구간에서 단어 타임스탬프도 구할지 여부.
-    pub word_timestamps: bool,
-    /// 누가 말했는지 구할지 여부. 화자 구분 모델이 기기에 있어야 동작하고, 화자가 한 명이면 화면에 표시하지 않는다.
-    pub diarize: bool,
-    /// CPU 스레드 수. 아직 정하지 않았으면 0이고 [`fit_threads`](Self::fit_threads)가 채운다.
-    pub threads: usize,
     /// PC에서 전사 모델을 실행할 장치. `auto`나 `cpu`이거나 GPU를 가리키는 이름이고, 비어 있으면 `auto`다. 휴대폰에서는 쓰지 않는다.
     pub device: String,
-    /// VAD의 음성 확률(0~1)이 이 값 이상이면 음성으로 본다.
-    pub vad_threshold: f32,
-    /// 이만큼 침묵이 이어지면 구간을 닫는다.
-    pub min_silence_ms: u32,
     /// 기록을 이 기기에 두는 기간.
     #[serde(deserialize_with = "keep_or_default")]
     pub keep: Keep,
@@ -73,8 +61,6 @@ pub struct Settings {
     pub split_tall: bool,
     /// 넓은 화면을 가로로 들었을 때 음성 키보드의 자판을 둘로 나눌지 여부.
     pub split_wide: bool,
-    /// 나눈 자판에서 천지인을 왼쪽에 둘지 여부. 다른 쪽에는 숫자를 둔다.
-    pub cheonjiin_left: bool,
     /// 음성 키보드의 위쪽 줄에 이모지 버튼을 둘지 여부.
     pub emojis: bool,
     /// 영문 자판에서 문장의 첫 글자를 저절로 대문자로 적을지 여부.
@@ -90,8 +76,6 @@ pub struct Settings {
     /// 말로 시킨 대로 글을 고칠 때 쓰는 언어 모델. 기기에 없을 수 있다.
     #[serde(deserialize_with = "writer_or_default")]
     pub writer: Model,
-    /// 답하기 전에 생각할지 사용자가 정한 언어 모델. key는 모델의 id.
-    pub thinks: BTreeMap<String, bool>,
     /// 음성 키보드에서 한글을 적는 자판.
     #[serde(deserialize_with = "hangul_or_default")]
     pub hangul: Hangul,
@@ -102,6 +86,26 @@ pub struct Settings {
     pub locale: Option<Locale>,
     /// 찍은 화면을 클립보드에 넣을지 여부. 음성 키보드를 골라 두고 사진을 볼 수 있게 허용해야 동작한다.
     pub screenshots: bool,
+
+    // 앱이 정하는 값. 화면에서 고를 수 없고 자동 시험만 바꾼다. 저장하지 않으므로, 고를 수 있던 앱이 저장한 값은 읽지 않는다.
+    /// 말하는 도중에 중간 결과를 보여 줄지 여부.
+    #[serde(skip)]
+    pub partials: bool,
+    /// 확정된 구간에서 단어 타임스탬프도 구할지 여부.
+    #[serde(skip)]
+    pub word_timestamps: bool,
+    /// 누가 말했는지 구할지 여부. 화자 구분 모델이 기기에 있어야 동작하고, 화자가 한 명이면 화면에 표시하지 않는다.
+    #[serde(skip)]
+    pub diarize: bool,
+    /// CPU 스레드 수. 아직 정하지 않았으면 0이고 [`fit_threads`](Self::fit_threads)가 채운다.
+    #[serde(skip)]
+    pub threads: usize,
+    /// VAD의 음성 확률(0~1)이 이 값 이상이면 음성으로 본다.
+    #[serde(skip)]
+    pub vad_threshold: f32,
+    /// 답하기 전에 생각할지 모델이 권하는 것과 다르게 정한 언어 모델. key는 모델의 id.
+    #[serde(skip)]
+    pub thinks: BTreeMap<String, bool>,
 }
 
 impl Default for Settings {
@@ -119,7 +123,6 @@ impl Default for Settings {
             threads: 0,
             device: String::new(),
             vad_threshold: DEFAULT_VAD_THRESHOLD,
-            min_silence_ms: 600,
             keep: Keep::default(),
             tape: true,
             ending: Ending::default(),
@@ -127,7 +130,6 @@ impl Default for Settings {
             number_row: true,
             split_tall: false,
             split_wide: false,
-            cheonjiin_left: false,
             emojis: false,
             capitals: false,
             double_space: false,
@@ -159,15 +161,13 @@ pub enum Change {
     Threads(usize),
     Device(String),
     VadThreshold(f32),
-    MinSilenceMs(u32),
     Keep(Keep),
     Tape(bool),
     Ending(Ending),
     Appearance(Appearance),
     NumberRow(bool),
-    SplitTall(bool),
-    SplitWide(bool),
-    CheonjiinLeft(bool),
+    /// 넓은 화면을 세로로 들었을 때와 가로로 들었을 때 자판을 나눌지 여부.
+    Split([bool; 2]),
     Emojis(bool),
     Capitals(bool),
     DoubleSpace(bool),
@@ -197,15 +197,12 @@ impl Settings {
             Change::Threads(v) => self.threads = v,
             Change::Device(v) => self.device = v,
             Change::VadThreshold(v) => self.vad_threshold = v,
-            Change::MinSilenceMs(v) => self.min_silence_ms = v,
             Change::Keep(v) => self.keep = v,
             Change::Tape(v) => self.tape = v,
             Change::Ending(v) => self.ending = v,
             Change::Appearance(v) => self.appearance = v,
             Change::NumberRow(v) => self.number_row = v,
-            Change::SplitTall(v) => self.split_tall = v,
-            Change::SplitWide(v) => self.split_wide = v,
-            Change::CheonjiinLeft(v) => self.cheonjiin_left = v,
+            Change::Split(v) => [self.split_tall, self.split_wide] = v,
             Change::Emojis(v) => self.emojis = v,
             Change::Capitals(v) => self.capitals = v,
             Change::DoubleSpace(v) => self.double_space = v,
@@ -223,7 +220,7 @@ impl Settings {
         }
     }
 
-    /// 이 언어 모델이 답하기 전에 생각하는지 여부. 사용자가 정하지 않았으면 모델이 권하는 값이다.
+    /// 이 언어 모델이 답하기 전에 생각하는지 여부. 자동 시험이 정하지 않았으면 모델이 권하는 값이다.
     pub fn thinks(&self, model: Model) -> bool {
         let chosen = self.thinks.get(model.id).copied();
         chosen.unwrap_or_else(|| model.writer.is_some_and(|writer| writer.kind.thinks()))
@@ -231,12 +228,8 @@ impl Settings {
 
     /// 예전에 저장한 설정을 지금의 기본값에 맞춘다.
     pub fn upgrade(mut self) -> Self {
-        // 화자 구분이 꺼짐이 기본값이던 앱은 다른 설정을 바꿀 때도 이 값을 함께 저장했으므로, 저장된 값으로는 사용자가 껐는지
-        // 알 수 없다.
-        if self.version < 1 {
-            self.diarize = Self::default().diarize;
-        }
-        // 숫자 줄도 같다. 글자 판과 기호 판의 줄 수를 맞추면서 기본값을 켜짐으로 바꿨다.
+        // 글자 판과 기호 판의 줄 수를 맞추면서 숫자 줄의 기본값을 켜짐으로 바꿨다. 그 앞의 앱은 다른 설정을 바꿀 때도 이 값을 함께
+        // 저장했으므로, 저장된 값으로는 사용자가 껐는지 알 수 없다.
         if self.version < 2 {
             self.number_row = Self::default().number_row;
         }
@@ -249,9 +242,9 @@ impl Settings {
         self
     }
 
-    /// 나눈 자판에서 천지인을 두는 쪽.
-    pub fn side(&self) -> Side {
-        if self.cheonjiin_left { Side::Left } else { Side::Right }
+    /// 넓은 화면을 세로로 들었을 때와 가로로 들었을 때 자판을 나눌지 여부.
+    pub fn splits(&self) -> [bool; 2] {
+        [self.split_tall, self.split_wide]
     }
 
     /// 스레드 수를 코어 수에 맞춘다. 정하지 않았으면 코어 두 개를 오디오 입력과 화면 몫으로 남긴 값을 쓴다.
@@ -274,7 +267,6 @@ impl Settings {
         VadConfig {
             threshold: self.vad_threshold,
             neg_threshold: (self.vad_threshold - 0.15).max(0.05),
-            min_silence_ms: self.min_silence_ms,
             ..VadConfig::default()
         }
     }
@@ -287,46 +279,12 @@ impl Settings {
     /// 0.6.1까지의 앱이 SharedPreferences 파일(`shared_prefs/settings.xml`)에 저장한 설정을 읽는다.
     pub fn from_shared_prefs(xml: &str) -> Self {
         let get = |key: &str| shared_pref(xml, key);
-        let flag = |key: &str, default: bool| get(key).and_then(|v| v.parse().ok()).unwrap_or(default);
         let d = Self::default();
-        let version: i32 = get("version").and_then(|v| v.parse().ok()).unwrap_or(1);
-        // 0.1.0의 기본값 0.5가 그대로 저장돼 있으면 새 기본값으로 바꾼다. 직접 고른 다른 값은 그대로 둔다.
-        let threshold = get("vad_threshold").and_then(|v| v.parse().ok()).filter(|&v: &f32| version >= 2 || v != 0.5);
         Self {
-            version: d.version,
             model: get("model").and_then(Model::transcriber_by_id).unwrap_or(d.model),
-            second: d.second,
             language: get("language").map_or(d.language, |code| (code != "auto").then(|| code.to_owned())),
-            clean: flag("clean", d.clean),
-            refine: d.refine,
-            partials: flag("partials", d.partials),
-            word_timestamps: flag("word_timestamps", d.word_timestamps),
-            // 이유는 [`upgrade`](Self::upgrade)에 있다.
-            diarize: d.diarize,
-            threads: get("threads").and_then(|v| v.parse().ok()).unwrap_or(d.threads),
-            device: d.device,
-            vad_threshold: threshold.unwrap_or(d.vad_threshold),
-            min_silence_ms: get("min_silence_ms").and_then(|v| v.parse().ok()).unwrap_or(d.min_silence_ms),
-            keep: d.keep,
-            tape: d.tape,
-            ending: d.ending,
-            appearance: d.appearance,
-            number_row: d.number_row,
-            split_tall: d.split_tall,
-            split_wide: d.split_wide,
-            cheonjiin_left: d.cheonjiin_left,
-            emojis: d.emojis,
-            capitals: d.capitals,
-            double_space: d.double_space,
-            offers: d.offers,
-            drop_stop: d.drop_stop,
-            lessons: d.lessons,
-            writer: d.writer,
-            thinks: d.thinks,
-            hangul: d.hangul,
-            gestures: d.gestures,
-            locale: d.locale,
-            screenshots: d.screenshots,
+            clean: get("clean").and_then(|v| v.parse().ok()).unwrap_or(d.clean),
+            ..Self::default()
         }
     }
 }
@@ -412,14 +370,12 @@ mod tests {
     }
 
     #[test]
-    fn a_writer_thinks_as_its_maker_suggests_until_the_user_decides() {
+    fn a_writer_thinks_as_its_maker_suggests() {
         let model = Model::writer_by_id("lfm3-1.7b-q4_0").unwrap();
         let mut settings = Settings::default();
         assert!(settings.thinks(model) && !settings.thinks(catalog::DEFAULT_WRITER));
         settings.apply(Change::Thinks(model, false));
         assert!(!settings.thinks(model));
-        let json = serde_json::to_string(&settings).unwrap();
-        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
         // 언어 모델과 전사 모델의 자리를 바꿔 적은 설정은 처음 값으로 읽는다.
         let read: Settings = serde_json::from_str(r#"{"writer":"nano-q8_0","model":"lfm3-1.7b-q4_0"}"#).unwrap();
         assert_eq!((read.writer, read.model), (catalog::DEFAULT_WRITER, catalog::DEFAULT));
@@ -448,7 +404,7 @@ mod tests {
 
     #[test]
     fn settings_survive_a_round_trip_and_missing_or_unknown_fields() {
-        let mut settings = Settings { threads: 6, language: None, ..Settings::default() };
+        let mut settings = Settings { language: None, ..Settings::default() };
         settings.apply(Change::Model(catalog::ALIGNER));
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
@@ -478,12 +434,6 @@ mod tests {
             clean: false,
             refine: Rules::ALL,
             device: "cpu".to_owned(),
-            partials: false,
-            word_timestamps: false,
-            diarize: true,
-            threads: 4,
-            vad_threshold: 0.5,
-            min_silence_ms: 900,
             keep: Keep::Week,
             tape: true,
             ending: Ending::TwoMinutes,
@@ -491,7 +441,6 @@ mod tests {
             number_row: true,
             split_tall: false,
             split_wide: false,
-            cheonjiin_left: false,
             emojis: false,
             capitals: false,
             double_space: false,
@@ -499,11 +448,17 @@ mod tests {
             drop_stop: true,
             lessons: true,
             writer: catalog::DEFAULT_WRITER,
-            thinks: BTreeMap::new(),
             hangul: Hangul::Qwerty,
             gestures: Gestures::default(),
             locale: None,
             screenshots: true,
+            // 고를 수 있던 앱이 저장한 값은 읽지 않는다.
+            partials: true,
+            word_timestamps: true,
+            diarize: true,
+            threads: 0,
+            vad_threshold: DEFAULT_VAD_THRESHOLD,
+            thinks: BTreeMap::new(),
         };
         assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
         let unknown = saved.replace("week", "year");
@@ -601,14 +556,6 @@ mod tests {
     }
 
     #[test]
-    fn diarization_saved_by_an_older_app_is_turned_on_once() {
-        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upgrade();
-        assert_eq!(read(r#"{"diarize":false,"clean":false}"#), Settings { clean: false, ..Settings::default() });
-        let off = Settings { diarize: false, ..Settings::default() };
-        assert_eq!(read(&serde_json::to_string(&off).unwrap()), off);
-    }
-
-    #[test]
     fn a_side_saved_by_dragging_the_ring_goes_back_to_auto_once() {
         let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upgrade();
         let old = read(r#"{"version":2,"gestures":{"grip":"right","height":120,"buzz":5}}"#);
@@ -621,9 +568,7 @@ mod tests {
     #[test]
     fn the_number_row_saved_by_an_older_app_is_turned_on_once() {
         let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upgrade();
-        // 그 앱에서 끈 화자 구분은 그대로 둔다.
-        let kept = read(r#"{"version":1,"number_row":false,"diarize":false}"#);
-        assert_eq!(kept, Settings { diarize: false, ..Settings::default() });
+        assert_eq!(read(r#"{"version":1,"number_row":false}"#), Settings::default());
         let off = Settings { number_row: false, ..Settings::default() };
         assert_eq!(read(&serde_json::to_string(&off).unwrap()), off);
     }
@@ -648,22 +593,25 @@ mod tests {
                 model: Model::by_id("qwen3-asr-1.7b-q8_0").unwrap(),
                 language: None,
                 clean: false,
-                diarize: true,
-                threads: 8,
-                device: String::new(),
-                vad_threshold: 0.5,
-                min_silence_ms: 900,
                 ..Settings::default()
             },
         );
         assert_eq!(Settings::from_shared_prefs("<map />"), Settings::default());
     }
 
+    /// 화면에서 고를 수 없게 된 값은 어떤 모양으로 저장돼 있어도 나머지를 읽는 데 방해가 되지 않고, 다시 저장하지 않는다.
     #[test]
-    fn the_first_default_threshold_is_replaced() {
-        let read =
-            |value: &str| Settings::from_shared_prefs(&format!(r#"<float name="vad_threshold" value="{value}" />"#));
-        assert_eq!(read("0.5").vad_threshold, DEFAULT_VAD_THRESHOLD);
-        assert_eq!(read("0.3").vad_threshold, 0.3);
+    fn what_the_app_decides_by_itself_is_neither_read_nor_kept() {
+        let saved = r#"{"version":3,"clean":false,"partials":false,"word_timestamps":"no","diarize":false,"threads":2,
+            "vad_threshold":null,"min_silence_ms":1500,"cheonjiin_left":true,"thinks":{"lfm3-1.7b-q4_0":false},
+            "split_tall":true,"split_wide":false,"second":"2b-q8_0"}"#;
+        let read = serde_json::from_str::<Settings>(saved).unwrap().upgrade();
+        let second = Model::transcriber_by_id("2b-q8_0");
+        assert_eq!(read, Settings { clean: false, split_tall: true, second, ..Settings::default() });
+        assert_eq!(read.splits(), [true, false]);
+        let json = serde_json::to_string(&read).unwrap();
+        for name in ["partials", "word_timestamps", "diarize", "threads", "vad_threshold", "silence", "thinks"] {
+            assert!(!json.contains(name), "{name}: {json}");
+        }
     }
 }

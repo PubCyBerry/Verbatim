@@ -2,7 +2,6 @@
 
 use verbatim_core::{
     ipc::Command,
-    keys::Hangul,
     say::{self, terms},
     screenshot,
     settings::Change,
@@ -12,6 +11,7 @@ use crate::{
     data::Data,
     item::Act,
     page::{Page, Plan, Room, Window},
+    sheet::choices::split_label,
     stage::Time,
     widgets::{Living, Row, Stack, flip},
 };
@@ -23,9 +23,7 @@ const CAPITALS: u64 = 4;
 const DOUBLE_SPACE: u64 = 5;
 const SCREENSHOTS: u64 = 6;
 const LEARNED: u64 = 7;
-const SPLIT_TALL: u64 = 8;
-const SPLIT_WIDE: u64 = 9;
-const CHEONJIIN_LEFT: u64 = 10;
+const SPLIT: u64 = 8;
 
 #[derive(Default)]
 pub struct Typing {
@@ -48,24 +46,13 @@ impl Page for Typing {
                 .switch(settings.emojis),
         ];
         // 앱을 좁은 창으로 띄워도 자판은 화면의 폭을 쓰므로, 켜 두었으면 끌 수 있게 늘 보인다.
-        if room.large() || settings.split_tall || settings.split_wide {
+        if room.large() || settings.splits() != [false; 2] {
             rows.push(
-                Row::new(SPLIT_TALL, say::settings::split_tall())
+                Row::new(SPLIT, say::settings::split())
                     .detail(say::settings::split_note())
-                    .switch(settings.split_tall),
+                    .value(split_label(settings.splits()))
+                    .opens(Act::Show(Window::Split)),
             );
-            rows.push(
-                Row::new(SPLIT_WIDE, say::settings::split_wide())
-                    .detail(say::settings::split_note())
-                    .switch(settings.split_wide),
-            );
-            if settings.hangul == Hangul::Cheonjiin && (settings.split_tall || settings.split_wide) {
-                rows.push(
-                    Row::new(CHEONJIIN_LEFT, say::settings::cheonjiin_left())
-                        .detail(say::settings::cheonjiin_left_note())
-                        .switch(settings.cheonjiin_left),
-                );
-            }
         }
         stack.group(terms::key_layout(), rows, living, room);
 
@@ -91,9 +78,6 @@ impl Page for Typing {
         let settings = &data.state.settings;
         let (on, change): (bool, fn(bool) -> Change) = match number {
             NUMBER_ROW => (settings.number_row, Change::NumberRow),
-            SPLIT_TALL => (settings.split_tall, Change::SplitTall),
-            SPLIT_WIDE => (settings.split_wide, Change::SplitWide),
-            CHEONJIIN_LEFT => (settings.cheonjiin_left, Change::CheonjiinLeft),
             EMOJIS => (settings.emojis, Change::Emojis),
             CAPITALS => (settings.capitals, Change::Capitals),
             DOUBLE_SPACE => (settings.double_space, Change::DoubleSpace),

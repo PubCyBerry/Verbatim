@@ -16,7 +16,7 @@ use verbatim_core::{
     settings::{Change, Settings},
     speaker::{SpeakerTurn, Word},
     spellings::{Spelling, Spellings},
-    state::{Said, Segment, SegmentState, State, Transfer},
+    state::{Said, Second, Segment, SegmentState, State, Transfer},
     tidy,
 };
 
@@ -184,7 +184,7 @@ fn windows() -> Vec<Window> {
         Window::Phrase(Some("집 주소".to_owned())),
         Window::Language,
         Window::Locale,
-        Window::Second,
+        Window::Split,
         Window::Keep,
         Window::Ending,
         Window::Appearance,
@@ -533,16 +533,43 @@ fn a_file_left_halfway_can_be_deleted() {
 }
 
 #[test]
-fn a_writer_is_chosen_and_told_whether_to_think() {
+fn a_writer_is_chosen() {
     let model = catalog::WRITERS[1];
     let mut state = state();
     state.model_mut(model).file.installed = true;
     let mut rig = Rig::new(Window::Model(model), state, SHAPE, 1.0);
-    rig.tap("답하기 전에 생각하기");
-    let think = Order::Ask(Command::Change(Change::Thinks(model, false)));
-    assert!(rig.screen.take_orders().contains(&think));
     rig.tap("사용하기");
     assert!(rig.screen.take_orders().contains(&Order::Ask(Command::Change(Change::Writer(model)))));
+}
+
+/// 지금 쓰는 모델이 아닌, 받아 둔 음성 모델의 창에서만 확정할 때 쓸지 고른다.
+#[test]
+fn another_model_can_settle_the_text() {
+    const SETTLE: &str = "확정할 때만 이 모델로";
+    let [used, other, missing] = [catalog::ALL[0], catalog::ALL[1], catalog::ALL[3]];
+    let mut state = state();
+    state.settings.model = used;
+    for model in [used, other, catalog::DIARIZER] {
+        state.model_mut(model).file.installed = true;
+    }
+    let mut rig = Rig::new(Window::Model(other), state.clone(), SHAPE, 1.0);
+    let press = |rig: &mut Rig, second| {
+        let row = rig.named(SETTLE).clone();
+        assert!(rig.screen.perform(row.key, Gesture::Click, rig.now));
+        assert!(rig.screen.take_orders().contains(&Order::Ask(Command::Change(Change::Second(second)))));
+        row.node.on
+    };
+    assert_eq!(press(&mut rig, Some(other)), Some(false));
+    // 켰으면 끄고, 지금 쓰지 못하는 까닭이 있으면 그 줄에 적는다.
+    state.settings.second = Some(other);
+    state.second = Second::Short;
+    let mut rig = Rig::new(Window::Model(other), state.clone(), SHAPE, 1.0);
+    assert!(rig.named(SETTLE).node.name.contains("메모리가 모자라"));
+    assert_eq!(press(&mut rig, None), Some(true));
+    for model in [used, missing, catalog::DIARIZER, catalog::WRITERS[0]] {
+        let rig = Rig::new(Window::Model(model), state.clone(), SHAPE, 1.0);
+        assert!(!rig.names().iter().any(|name| name.starts_with(SETTLE)), "{}", model.title());
+    }
 }
 
 #[test]

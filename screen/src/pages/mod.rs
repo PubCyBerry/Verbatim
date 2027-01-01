@@ -13,7 +13,6 @@ pub mod phrases;
 mod record;
 mod settings;
 pub mod sound;
-mod tuning;
 mod typing;
 
 use crate::{
@@ -32,7 +31,6 @@ pub fn open(name: PageName, data: &Data) -> Box<dyn Page> {
         PageName::Autofill => Box::<autofill::Autofill>::default(),
         PageName::Gestures => Box::<gestures::Gestures>::default(),
         PageName::Typing => Box::<typing::Typing>::default(),
-        PageName::Tuning => Box::<tuning::Tuning>::default(),
         PageName::Dictation => Box::new(dictation::Dictation::new(data)),
         PageName::Record(id) => Box::new(record::Record::new(id)),
     }

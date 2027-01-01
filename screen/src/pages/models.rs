@@ -2,18 +2,20 @@
 
 use verbatim_core::tokens::{HAIR, ICON_L, S2, S4, S5, TIGHT};
 use verbatim_core::{
-    catalog::{self, Model},
+    catalog::{self, ALIGNER, Model},
+    ipc::Command,
     paint::{Face, Icon, Rect, Style},
     say::{self, terms},
+    state::State,
 };
 
 use crate::{
     data::Data,
-    item::{Act, Id, Item, Look, Press, Role},
+    item::{Act, Id, Item, Look, Order, Press, Role},
     page::{Page, PageName, Plan, Room, Window},
     pages::compare,
-    sheet::model::{in_use, specs},
-    widgets::{CAPTION, Facts, Living, OUT, Row, Side, Stack, Words, ending, text},
+    sheet::model::{download_label, in_use, specs},
+    widgets::{CAPTION, Facts, Living, OUT, Row, Side, Stack, Words, ending, link, text},
 };
 
 /// 줄의 위와 아래, 이름에서 값 칸과 진행 막대까지, 이름과 표지 사이의 폭(dp).
@@ -24,6 +26,11 @@ const ABOVE_BAR: f32 = 8.0;
 const BETWEEN: f32 = S2;
 
 const ICON: f32 = ICON_L;
+
+/// 목록 위에 놓는 줄의 번호. 모델의 줄이 쓰는 번호보다 크다.
+const COMPARE: u64 = 100;
+const NPU: u64 = 101;
+const ALIGNER_ROW: u64 = 102;
 
 /// 언어 모델의 묶음이 시작하는 곳.
 pub const WRITERS: Id = Id("section", 2);
@@ -37,11 +44,14 @@ impl Page for Models {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
         stack.back(terms::models(), room);
+        let mut rows = notices(&data.state);
         // 견줄 것이 있어야 한다.
         if compare::models(data).nth(1).is_some() {
-            let row = Row::new(0, terms::compare_models()).opens(Act::Open(PageName::Compare));
+            rows.push(Row::new(COMPARE, terms::compare_models()).opens(Act::Open(PageName::Compare)));
+        }
+        if !rows.is_empty() {
             stack.space(16.0, room);
-            stack.block(vec![row], &mut self.living, room);
+            stack.block(rows, &mut self.living, room);
         }
         let mut number = 0;
         let groups = [
@@ -66,9 +76,43 @@ impl Page for Models {
         }
         stack.space(16.0, room);
         let note = say::home::measured_on();
-        stack.words(Id::one("note"), note, CAPTION, room.colors.ink_3, room);
+        let color = room.colors.ink_3;
+        stack.words(Id::one("note"), note, CAPTION, color, room);
+        let npu = data.state.npu.as_deref().unwrap_or(say::settings::no_npu());
+        stack.words(Id::one("npu"), npu, CAPTION, color, room);
+        stack.words(Id::one("lexicon"), say::models::lexicon_credit(), CAPTION, color, room);
+        // 눌리는 곳이 보이는 글보다 위아래로 넓으므로 그만큼 떼어 놓는다.
+        stack.space(12.0, room);
+        let (at, open) = ((stack.left, stack.y), Act::Show(Window::License));
+        stack.items.push(link(Id::one("license"), say::settings::full_license(), at, CAPTION, open, room));
+        stack.y += room.metrics(CAPTION).line;
+        stack.space(12.0, room);
         stack.finish(room)
     }
+}
+
+/// 모델을 쓰는 데 모자란 것이 있으면 목록의 위에서 알린다.
+fn notices(state: &State) -> Vec<Row> {
+    let ask = |command| Act::Do(Order::Ask(command));
+    let mut rows = Vec::new();
+    if state.npu_blocked {
+        let row = Row::new(NPU, say::settings::npu_blocked()).detail(say::settings::npu_blocked_note());
+        rows.push(row.button(say::settings::look_again(), ask(Command::UnblockNpu)));
+    }
+    if state.needs_aligner() {
+        let (row, file) = (Row::new(ALIGNER_ROW, say::settings::needs_aligner()), state.model(ALIGNER).file);
+        rows.push(match file.transfer {
+            Some(transfer) => {
+                let row = row.below(transfer).button(terms::cancel(), ask(Command::CancelDownload(ALIGNER)));
+                row.enabled(!transfer.verifying)
+            }
+            None => {
+                let name = download_label(file, ALIGNER.size_bytes);
+                row.detail(ALIGNER.title()).button(name, ask(Command::Download(ALIGNER)))
+            }
+        });
+    }
+    rows
 }
 
 impl Models {
@@ -85,6 +129,12 @@ impl Models {
             if model == catalog::DEFAULT_WRITER { format!(", {}", say::home::recommended()) } else { String::new() };
         if !recommended.is_empty() {
             tags.push((Words::single(say::home::recommended(), CAPTION, room), colors.accent_soft, colors.accent));
+        }
+        // 지금 쓰는 모델은 아니지만 함께 쓰고 있다.
+        let settles =
+            if state.second_model() == Some(model) { format!(", {}", say::home::settles()) } else { String::new() };
+        if !settles.is_empty() {
+            tags.push((Words::single(say::home::settles(), CAPTION, room), colors.accent_soft, colors.accent));
         }
         // 표지를 모두 나란히 놓은 크기.
         let wide: f32 = tags.iter().map(|(words, ..)| words.width() + between * 2.0).sum();
@@ -139,7 +189,7 @@ impl Models {
         let rect = Rect::new(stack.left - out, stack.y, width + out * 2.0, height);
         let item = Item::new(Id("model", number), rect, look)
             .act(Act::Show(Window::Model(model)), Press::Wide)
-            .node(Role::Button, format!("{}{recommended}, {status}, {}", model.title(), facts.read()));
+            .node(Role::Button, format!("{}{recommended}{settles}, {status}, {}", model.title(), facts.read()));
         stack.items.push(item);
         if let Some(transfer) = file.transfer {
             let bar = self.living.progress(number, transfer, (stack.left, stack.y + below), width, room);
@@ -151,12 +201,7 @@ impl Models {
 
 #[cfg(test)]
 mod tests {
-    use verbatim_core::{
-        import::Importing,
-        ipc::Event,
-        settings::Settings,
-        state::{State, Transfer},
-    };
+    use verbatim_core::{import::Importing, ipc::Event, settings::Settings, state::Transfer};
 
     use super::*;
     use crate::{

@@ -36,7 +36,6 @@ const SETTINGS: &[Done] = &[
     ("screen/src/pages/home.rs", &[]),
     ("screen/src/pages/models.rs", &[]),
     ("screen/src/pages/settings.rs", &[]),
-    ("screen/src/pages/tuning.rs", &[]),
     ("screen/src/pages/typing.rs", &[]),
     ("screen/src/sheet/choices.rs", &[]),
     ("screen/src/sheet/model.rs", &[]),

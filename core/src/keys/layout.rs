@@ -85,8 +85,6 @@ impl Hangul {
 pub struct Split {
     /// 판의 너비가 글자 키 몇 개만큼인지.
     pub columns: f32,
-    /// 천지인을 두는 쪽. 다른 쪽에는 숫자를 둔다.
-    pub cheonjiin: Side,
 }
 
 /// 왼쪽과 오른쪽 가운데 하나.
@@ -107,8 +105,8 @@ impl Split {
     const LEAST: f32 = 2.0 * Self::HALF + 1.0;
 
     /// 너비가 `width`(dp)인 판을 나눈다.
-    pub fn new(width: f32, cheonjiin: Side) -> Self {
-        Self { columns: (width / Self::WIDEST).max(Self::LEAST), cheonjiin }
+    pub fn new(width: f32) -> Self {
+        Self { columns: (width / Self::WIDEST).max(Self::LEAST) }
     }
 }
 
@@ -353,15 +351,13 @@ impl Board {
         }
     }
 
-    /// 한쪽 끝에는 천지인을, 다른 쪽 끝에는 숫자와 자주 쓰는 부호를 놓은 판.
+    /// 오른쪽 끝에는 천지인을, 왼쪽 끝에는 숫자와 자주 쓰는 부호를 놓은 판.
     pub fn split_cheonjiin(kind: Kind, split: Split) -> Self {
         const WIDTH: f32 = Split::HALF;
         let whole = Self::cheonjiin(kind);
         let mut board = Self { columns: split.columns, split: true, len: 0, keys: [BLANK; MOST], ..whole.clone() };
-        let end = split.columns - WIDTH;
-        let (letters, digits) = if split.cheonjiin == Side::Right { (end, 0.0) } else { (0.0, end) };
-        board.copy(&whole, letters, WIDTH);
-        board.copy(&Self::digits(), digits, WIDTH);
+        board.copy(&whole, split.columns - WIDTH, WIDTH);
+        board.copy(&Self::digits(), 0.0, WIDTH);
         board
     }
 
@@ -955,7 +951,7 @@ mod tests {
 
     /// 8.8인치의 세로, 12.4인치의 세로와 가로.
     fn splits() -> [Split; 3] {
-        [634.0, 818.0, 1312.0].map(|width| Split::new(width, Side::Right))
+        [634.0, 818.0, 1312.0].map(Split::new)
     }
 
     fn split_boards() -> impl Iterator<Item = Board> {
@@ -965,8 +961,7 @@ mod tests {
                     .into_iter()
                     .chain([Layer::Pad])
                     .flat_map(move |layer| [false, true].map(|numbers| Board::split(layer, kind, numbers, split)));
-                let sides = [Side::Left, Side::Right];
-                boards.chain(sides.map(|cheonjiin| Board::split_cheonjiin(kind, Split { cheonjiin, ..split })))
+                boards.chain([Board::split_cheonjiin(kind, split)])
             })
         })
     }
@@ -1073,7 +1068,7 @@ mod tests {
     #[test]
     fn split_keys_are_wide_enough_and_near_the_edges() {
         for (width, least) in [(634.0, 48.0), (818.0, 59.9), (1312.0, 59.9)] {
-            let split = Split::new(width, Side::Right);
+            let split = Split::new(width);
             let board = Board::split(Layer::Letters(Language::Hangul), Kind::Text, true, split);
             for key in board.keys() {
                 let (left, right) = (key.rect.x * width, (1.0 - key.rect.x - key.rect.w) * width);
@@ -1086,21 +1081,18 @@ mod tests {
     #[test]
     fn cheonjiin_has_digits_on_its_other_side() {
         for split in splits() {
-            let boards = [Side::Left, Side::Right]
-                .map(|cheonjiin| Board::split_cheonjiin(Kind::Text, Split { cheonjiin, ..split }));
-            for (board, digits_first) in boards.iter().zip([false, true]) {
-                for c in DIGITS.chars().chain("?!,.:-/".chars()) {
-                    let there = |key: &&Key| key.code == Code::Char(c) && (key.rect.x < 0.5) == digits_first;
-                    assert!(board.keys().iter().any(|key| there(&key)), "{c}");
-                }
-                for stroke in "ㅣㆍㅡㄱㄴㄷㅂㅅㅈㅇ".chars() {
-                    assert_eq!(board.find(Code::Stroke(stroke)).unwrap().rect.x > 0.5, digits_first, "{stroke}");
-                }
-                // 두 손 모두 지우고, 띄우고, 말할 수 있다.
-                for code in [Code::Delete, Code::Space, Code::Voice] {
-                    let sides = board.keys().iter().filter(|key| key.code == code).map(|key| key.rect.x < 0.5);
-                    assert_eq!(sides.collect::<Vec<_>>().len(), 2, "{code:?}");
-                }
+            let board = Board::split_cheonjiin(Kind::Text, split);
+            for c in DIGITS.chars().chain("?!,.:-/".chars()) {
+                let there = |key: &&Key| key.code == Code::Char(c) && key.rect.x < 0.5;
+                assert!(board.keys().iter().any(|key| there(&key)), "{c}");
+            }
+            for stroke in "ㅣㆍㅡㄱㄴㄷㅂㅅㅈㅇ".chars() {
+                assert!(board.find(Code::Stroke(stroke)).unwrap().rect.x > 0.5, "{stroke}");
+            }
+            // 두 손 모두 지우고, 띄우고, 말할 수 있다.
+            for code in [Code::Delete, Code::Space, Code::Voice] {
+                let sides = board.keys().iter().filter(|key| key.code == code).map(|key| key.rect.x < 0.5);
+                assert_eq!(sides.collect::<Vec<_>>().len(), 2, "{code:?}");
             }
         }
     }

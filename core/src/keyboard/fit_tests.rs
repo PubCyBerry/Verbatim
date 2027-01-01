@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     catalog,
-    keys::{Code, Cursor, Editor, Gestures, Grip, Shared, Side},
+    keys::{Code, Cursor, Editor, Gestures, Grip, Shared},
     latin,
     rewrite::{Change, Refusal},
     say::{Locale, app, fixing, keyboard, terms, within},
@@ -287,7 +287,7 @@ fn every_word_fits_in_both_languages() {
                     }) {
                         let mut scene = Scene::new(Shared::default());
                         scene.resize(shape);
-                        scene.set_split([split; 2], Side::Right);
+                        scene.set_split([split; 2]);
                         scene.set_emojis(emojis);
                         scene.set_speech(catalog::language_label(None));
                         scene.open(Editor::from_editor(1, 4), "", START, Enter::Send, voice);

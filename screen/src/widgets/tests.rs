@@ -95,17 +95,17 @@ fn with_room_of(shape: Shape, text: f32, lay: impl FnOnce(&mut Room)) {
     });
 }
 
-/// 설정과 고급의 모든 줄이 나오는 상태.
+/// 설정과 모델의 모든 줄이 나오는 상태.
 fn full() -> State {
-    let mut state = State::new(Settings { threads: 4, ..Settings::default() });
-    (state.max_threads, state.learned, state.npu_blocked) = (8, true, true);
+    let mut state = State::new(Settings::default());
+    (state.learned, state.npu_blocked) = (true, true);
     state.keyboard = verbatim_core::keyboard::Setup::On;
     state
 }
 
 #[test]
 fn everything_that_can_be_pressed_has_a_name_and_is_tall_enough() {
-    for page in [PageName::Settings, PageName::Gestures, PageName::Tuning] {
+    for page in [PageName::Settings, PageName::Gestures, PageName::Models] {
         for scale in [1.0, 2.0] {
             let rig = Rig::new(page, full(), Shape { height: 3_000.0, ..SHAPE }, scale);
             for Placed { rect, node, clicks, .. } in rig.screen.nodes() {
@@ -160,32 +160,39 @@ fn the_knob_grows_while_its_row_is_pressed() {
     assert_eq!(knob(&rig), 22.0);
 }
 
+const HOLD: &str = "길게 누르기 반응 시간";
+
+/// 길게 누르기 반응 시간을 `hold_ms`로 바꾸라는 요청.
+fn hold(hold_ms: u32) -> Order {
+    Order::Ask(Command::Change(Change::Gestures(Gestures { hold_ms, ..Gestures::default() })))
+}
+
 #[test]
 fn a_slider_is_applied_once_when_the_finger_leaves() {
-    let mut rig = Rig::new(PageName::Tuning, full(), Shape { height: 3_000.0, ..SHAPE }, 1.0);
-    let Placed { rect: Rect { x, w, .. }, .. } = *rig.named("CPU 스레드 수");
-    let y = rig.named("CPU 스레드 수").rect.center().1;
+    let mut rig = Rig::new(PageName::Gestures, full(), Shape { height: 3_000.0, ..SHAPE }, 1.0);
+    let Placed { rect: Rect { x, w, .. }, .. } = *rig.named(HOLD);
+    let y = rig.named(HOLD).rect.center().1;
     rig.touch(TouchKind::Down, (x + w - 40.0, y));
     assert_eq!(rig.screen.take_orders(), []);
     rig.touch(TouchKind::Move, (x + w - 1.0, y));
     assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Tick)]);
-    assert_eq!(rig.named("CPU 스레드 수").node.value.as_deref(), Some("8"));
+    assert_eq!(rig.named(HOLD).node.value.as_deref(), Some("0.50초"));
     rig.touch(TouchKind::Move, (x + 1.0, y));
     assert_eq!(rig.screen.take_orders(), [Order::Feel(Haptic::Tick)]);
     // 끄는 동안 앱이 상태를 보내도 손가락이 고른 값이 남는다.
     rig.screen.apply(Event::State(Box::new(full())), rig.now);
     rig.touch(TouchKind::Up, (x + 1.0, y));
-    assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Change(Change::Threads(1)))]);
+    assert_eq!(rig.screen.take_orders(), [hold(100)]);
     rig.settle();
-    assert_eq!(rig.named("CPU 스레드 수").node.value.as_deref(), Some("1"));
+    assert_eq!(rig.named(HOLD).node.value.as_deref(), Some("0.10초"));
 }
 
 #[test]
 fn a_slider_takes_a_tap_but_not_a_scroll_over_it() {
-    let mut rig = Rig::new(PageName::Tuning, full(), SHAPE, 1.0);
-    let Placed { rect: Rect { x, w, .. }, .. } = *rig.named("CPU 스레드 수");
-    let y = rig.named("CPU 스레드 수").rect.center().1;
-    let value = |rig: &Rig| rig.named("CPU 스레드 수").node.value.clone();
+    let mut rig = Rig::new(PageName::Gestures, full(), SHAPE, 1.0);
+    let Placed { rect: Rect { x, w, .. }, .. } = *rig.named(HOLD);
+    let y = rig.named(HOLD).rect.center().1;
+    let value = |rig: &Rig| rig.named(HOLD).node.value.clone();
     let before = value(&rig);
     // 막대 위에서 위로 민다. 페이지가 움직이고 값은 그대로다.
     rig.touch(TouchKind::Down, (x + 1.0, y));
@@ -193,33 +200,32 @@ fn a_slider_takes_a_tap_but_not_a_scroll_over_it() {
     rig.touch(TouchKind::Up, (x + 1.0, y - 60.0));
     rig.settle();
     assert_eq!(value(&rig), before);
-    let moved = rig.named("CPU 스레드 수").rect.center().1;
+    let moved = rig.named(HOLD).rect.center().1;
     assert!(moved < y, "the page did not scroll: {y} -> {moved}");
     let changed =
         |rig: &mut Rig| rig.screen.take_orders().into_iter().filter(|order| matches!(order, Order::Ask(_))).count();
     assert_eq!(changed(&mut rig), 0);
     rig.touch(TouchKind::Down, (x + w - 1.0, moved));
     rig.touch(TouchKind::Up, (x + w - 1.0, moved));
-    assert_eq!(value(&rig).as_deref(), Some("8"));
+    assert_eq!(value(&rig).as_deref(), Some("0.50초"));
     assert_eq!(changed(&mut rig), 1);
 }
 
 #[test]
 fn a_screen_reader_moves_a_slider_one_step_at_a_time() {
-    let mut rig = Rig::new(PageName::Tuning, full(), Shape { height: 3_000.0, ..SHAPE }, 1.0);
-    let change = |ms| Order::Ask(Command::Change(Change::MinSilenceMs(ms)));
-    let key = rig.named("구간을 닫는").key;
+    let mut rig = Rig::new(PageName::Gestures, full(), Shape { height: 3_000.0, ..SHAPE }, 1.0);
+    let key = rig.named(HOLD).key;
     assert!(rig.screen.perform(key, Gesture::More, rig.now));
     // 앱이 답하기 전에 또 올려도 이어서 올라간다.
     assert!(rig.screen.perform(key, Gesture::More, rig.now));
-    assert_eq!(rig.screen.take_orders(), [change(700), change(800)]);
+    assert_eq!(rig.screen.take_orders(), [hold(200), hold(250)]);
     rig.settle();
-    assert_eq!(rig.named("구간을 닫는").node.range, Some((200.0, 1_500.0, 800.0)));
+    assert_eq!(rig.named(HOLD).node.range, Some((100.0, 500.0, 250.0)));
     for _ in 0..20 {
         rig.screen.perform(key, Gesture::Less, rig.now);
     }
     // 가장 작은 값에서는 더 내려가지 않는다.
-    assert_eq!(rig.screen.take_orders(), [700, 600, 500, 400, 300, 200].map(change));
+    assert_eq!(rig.screen.take_orders(), [200, 150, 100].map(hold));
 }
 
 #[test]
@@ -469,7 +475,7 @@ fn the_aligner_row_follows_its_file() {
         };
         state.engine = Engine::Ready(ready);
         state.model_mut(model).file = file;
-        let rig = Rig::new(PageName::Tuning, state, Shape { height: 3_000.0, ..SHAPE }, 1.0);
+        let rig = Rig::new(PageName::Models, state, Shape { height: 3_000.0, ..SHAPE }, 1.0);
         rig.screen.nodes().iter().map(|placed| placed.node.name.clone()).collect::<Vec<_>>()
     };
     let has = |names: &[String], start: &str| names.iter().any(|name| name.starts_with(start));

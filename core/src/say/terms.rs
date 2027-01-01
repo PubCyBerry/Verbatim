@@ -13,19 +13,12 @@ words! {
     models { ko: "모델", en: "Models", ja: "モデル", zh: "模型" }
     typing { ko: "자판 및 입력 옵션", en: "Layout and typing", ja: "キー配列と入力オプション", zh: "键盘布局和输入选项" }
     gestures { ko: "제스처 및 피드백", en: "Gestures and feedback", ja: "ジェスチャーとフィードバック", zh: "手势和反馈" }
-    advanced { ko: "고급", en: "Advanced", ja: "詳細設定", zh: "高级" }
 
     // 받아쓰기. 영어의 Dictation처럼 직접 말하는 것만 뜻하는 언어에서는, 파일과 녹음을 받아쓸 때 "전사"의 낱말을 쓴다.
     dictation { ko: "받아쓰기", en: "Dictation", ja: "音声入力", zh: "听写" }
     transcription { ko: "전사", en: "Transcription", ja: "文字起こし", zh: "转写" }
     transcribe_file { ko: "파일 받아쓰기", en: "Transcribe a file", ja: "ファイルの文字起こし", zh: "转写文件" }
     transcribe_again { ko: "다시 받아쓰기", en: "Transcribe again", ja: "もう一度文字起こし", zh: "重新转写" }
-    second_pass {
-        ko: "말이 끝나면 다시 받아쓰기",
-        en: "Transcribe again when you pause",
-        ja: "話が途切れたらもう一度文字起こし",
-        zh: "停顿后重新转写",
-    }
     listening { ko: "듣는 중", en: "Listening", ja: "聞き取り中", zh: "正在聆听" }
     /// 받아쓰는 언어. 화면의 언어는 [`locale`]이다.
     language { ko: "말하는 언어", en: "Spoken language", ja: "話す言語", zh: "说话的语言" }

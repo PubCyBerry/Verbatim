@@ -5,7 +5,7 @@ use super::{
     scene::{Enter, Order, SWITCH, Scene, Shape},
 };
 use crate::{
-    keys::{Action, Cursor, Editor, Hangul, Memory, Side},
+    keys::{Action, Cursor, Editor, Hangul, Memory},
     reader::{CLICK, FOCUS, FOCUSED, Focus, Told},
 };
 
@@ -32,7 +32,7 @@ impl Rig {
 
     fn split() -> Self {
         let mut rig = Self::new(TABLET);
-        rig.scene.set_split([true, true], Side::Right);
+        rig.scene.set_split([true, true]);
         rig
     }
 
