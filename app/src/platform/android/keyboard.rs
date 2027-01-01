@@ -69,7 +69,7 @@ use verbatim_core::{
     polish,
     record::{Keep, Source},
     rewrite, say, screenshot,
-    settings::Change,
+    settings::{Change, Settings},
     state::{Segment, SegmentState, State},
     vad::VadConfig,
     writer::{Reply, Status, Step},
@@ -646,12 +646,7 @@ impl Keyboard {
         scene.set_theme(dark);
         // 상태는 입력란이 열린 뒤에 온다. 그때 줄의 수가 바뀌면 앱의 화면이 움직인다.
         let settings = controller().view.settings();
-        scene.set_number_row(settings.number_row);
-        scene.set_split(settings.splits());
-        scene.set_emojis(settings.emojis);
-        scene.set_helps(settings.capitals, settings.double_space, uptime());
-        scene.set_gestures(settings.gestures, uptime());
-        scene.set_cheonjiin(settings.hangul == Hangul::Cheonjiin, uptime());
+        arrange(&mut scene, &settings);
         let seat = prefs::read(&folder.join(SEAT)).unwrap_or_default();
         scene.recall_seat(seat);
         view::match_bar(env, service, dark)?;
@@ -3194,16 +3189,11 @@ impl Keyboard {
             self.appearance = state.settings.appearance;
             self.match_appearance(env)?;
         }
-        self.scene.set_number_row(state.settings.number_row);
-        self.scene.set_split(state.settings.splits());
-        self.scene.set_emojis(state.settings.emojis);
-        self.scene.set_helps(state.settings.capitals, state.settings.double_space, uptime());
-        self.scene.set_gestures(state.settings.gestures, uptime());
+        arrange(&mut self.scene, &state.settings);
         if let Some(buzzer) = &mut self.buzzer {
             buzzer.set_level(env, state.settings.gestures.buzz)?;
         }
         self.set_opening(state.writer);
-        self.scene.set_cheonjiin(state.settings.hangul == Hangul::Cheonjiin, uptime());
         self.scene.set_speech(catalog::language_label(state.settings.language.as_deref()));
         self.scene.set_rewriting(state.rewriting, uptime());
         let face = Face::of(state, allowed(Permission::Microphone));
@@ -4343,11 +4333,24 @@ extern "system" fn on_start_input_view(mut env: JNIEnv, _: JObject, editor: JObj
     enter(&mut env, &editor, restarting != 0);
 }
 
+/// 자판의 모양과 조작을 설정에 맞춘다.
+fn arrange(scene: &mut Scene, settings: &Settings) {
+    let now = uptime();
+    scene.set_number_row(settings.number_row);
+    scene.set_split(settings.splits());
+    scene.set_emojis(settings.emojis);
+    scene.set_helps(settings.capitals, settings.double_space, now);
+    scene.set_gestures(settings.gestures, now);
+    scene.set_cheonjiin(settings.hangul == Hangul::Cheonjiin, now);
+}
+
 /// 보이는 키보드로 입력란을 연다.
 fn enter(env: &mut JNIEnv, editor: &JObject, restarting: bool) {
     with_keyboard(env, |keyboard, env| keyboard.view.request_insets(env));
     with_keyboard(env, |keyboard, env| keyboard.match_appearance(env));
     with_keyboard(env, |keyboard, env| {
+        // 상태는 이 뒤에 온다. 닫혀 있는 동안 바꾼 설정으로 처음부터 그려야 한다.
+        arrange(&mut keyboard.scene, &controller().view.settings());
         // 어떤 칸인지 읽지 못했으면 비밀번호 칸일 수 있으므로 앞의 칸에서 하던 받아쓰기를 이어 가지 않는다.
         keyboard.open_field(env, editor, restarting).inspect_err(|_| {
             (keyboard.typing, keyboard.fixing) = (None, None);
@@ -4611,8 +4614,7 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     with_keyboard(env, |keyboard, env| {
         (keyboard.closed, keyboard.armed) = (true, None);
         keyboard.stop_flicks();
-        let [near, far, space] = keyboard.scene.hand_measures();
-        info!("Verbatim", "keyboard: hand near={near:?} far={far:?} space={space:?}");
+        info!("Verbatim", "keyboard: hand {:?} score={:.2}", keyboard.scene.seat().hand(), keyboard.scene.hand_score());
         keyboard.forget_sending();
         if turning {
             keyboard.carry();

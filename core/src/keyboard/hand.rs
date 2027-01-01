@@ -1,9 +1,7 @@
-//! 한 손으로 치고 있는지와 그 손을 알아낸다.
+//! 글자를 친 손을 알아낸다.
 //!
-//! 엄지 하나로 치면 자판의 먼 키로 건너갈 때 가까운 키보다 뚜렷하게 오래 걸린다. 두 엄지로 치면 먼 키는 다른 엄지가 누르므로 차이가 없다.
-//! 어느 손인지는 넓어서 어디를 눌러도 되는 띄어쓰기 키의 어느 쪽을 누르는지로 안다. 센서를 쓰지 않고, 누른 글자는 남기지 않는다.
-
-use std::collections::VecDeque;
+//! 엄지 하나로 치면 반대쪽의 키까지 뻗어야 한다. 덜 뻗어 키의 가운데에서 제 손 쪽으로 벗어난 곳을 누르고, 엄지가 누워 닿은 자리가 커진다. 누를
+//! 때마다 이 둘을 점수 하나에 더한다. 센서를 쓰지 않고, 누른 글자는 남기지 않는다.
 
 use serde::{Deserialize, Serialize};
 
@@ -65,100 +63,62 @@ impl Seat {
     }
 }
 
-/// 판단에 쓰는 최근의 횟수.
-const RECENT: usize = 8;
-/// 이만큼 모이기 전에는 판단하지 않는다.
-const ENOUGH: usize = 4;
-/// 이보다 오래 걸렸으면 생각하느라 쉰 것이다(ms).
-const REST: u64 = 900;
-/// 가까운 키와 먼 키의 거리. 판의 폭이 1이다.
-const NEAR: f32 = 0.25;
-const FAR: f32 = 0.4;
-/// 같은 키를 거듭 누른 것으로 보는 거리.
-const SAME: f32 = 0.03;
-/// 먼 키가 가까운 키보다 이만큼 오래 걸리면 한 손이고, 이보다 덜 걸리면 두 손이다. 그 사이에서는 앞의 판단을 지킨다.
-const ONE: f32 = 1.2;
-const TWO: f32 = 1.05;
-/// 띄어쓰기 키의 가운데에서 이만큼 벗어나야 그쪽 손으로 본다. 키의 폭의 반이 1이다.
-const OFF: f32 = 0.12;
+/// 한 번 누를 때마다 앞의 점수를 이만큼만 남긴다.
+const KEEP: f32 = 0.85;
+/// 점수가 이만큼 기울면 그 손으로 본다.
+const SURE: f32 = 1.2;
+/// 닿은 크기를 벗어난 거리와 견주는 무게.
+const SIZE: f32 = 0.7;
+/// 닿은 크기의 평균을 내는 횟수.
+const USUAL: f32 = 20.0;
+/// 판의 가운데에서 이만큼 안에 있는 키는 어느 손으로도 뻗지 않는다. 판의 폭의 반이 1이다.
+const MIDDLE: f32 = 0.05;
 
-/// 최근에 누른 자리와 걸린 시간.
+/// 글자를 친 손. 점수는 왼손이면 작아지고 오른손이면 커진다.
 #[derive(Clone, Debug, Default)]
 pub struct Hands {
-    near: VecDeque<f32>,
-    far: VecDeque<f32>,
-    spaces: VecDeque<f32>,
-    last: Option<(f32, u64)>,
-    single: bool,
-    /// 앞서 알아낸 손. 모자라서 판단하지 못하는 동안 쓴다.
-    known: Option<Side>,
-}
-
-fn push(values: &mut VecDeque<f32>, value: f32) {
-    if values.len() == RECENT {
-        values.pop_front();
-    }
-    values.push_back(value);
-}
-
-/// 가운데 값. 어쩌다 늦게 누른 것에 흔들리지 않는다.
-fn middle(values: &VecDeque<f32>) -> Option<f32> {
-    let mut sorted: Vec<f32> = values.iter().copied().collect();
-    sorted.sort_by(f32::total_cmp);
-    (sorted.len() >= ENOUGH).then(|| sorted[sorted.len() / 2])
+    score: f32,
+    side: Option<Side>,
+    /// 닿은 크기의 로그의 평균과 잰 횟수.
+    usual: (f32, f32),
 }
 
 impl Hands {
-    /// 글자 키를 눌렀다. `x`는 판에서의 자리(0~1)다.
-    pub fn letter(&mut self, x: f32, now: u64) {
-        if let Some((from, since)) = self.last.replace((x, now)) {
-            let (away, took) = ((x - from).abs(), now.saturating_sub(since));
-            if took <= REST {
-                if (SAME..NEAR).contains(&away) {
-                    push(&mut self.near, took as f32);
-                } else if away >= FAR {
-                    push(&mut self.far, took as f32);
-                }
-            }
-        }
-        if let (Some(near), Some(far)) = (middle(&self.near), middle(&self.far)) {
-            self.single = far > near * if self.single { TWO } else { ONE };
+    /// 글자 키를 눌렀다. `key`는 판에서 키가 있는 자리, `off`는 키 안에서 누른 자리이고 둘 다 왼쪽 끝이 -1, 오른쪽 끝이 1이다. `size`는 닿은
+    /// 크기이고, 모르면 0이다.
+    pub fn letter(&mut self, key: f32, off: f32, size: f32) {
+        let larger = if size > 0.0 { self.compare(size.ln()) } else { 0.0 };
+        let sign = off.clamp(-1.0, 1.0) + SIZE * (-key * larger * 2.0).clamp(-1.0, 1.0);
+        // 가까운 키는 어느 손으로 눌러도 비슷하므로, 그 손이 뻗어서 누른 키만 센다.
+        let reached = key.abs() > MIDDLE && sign * key < 0.0;
+        self.score = self.score * KEEP + if reached { sign } else { 0.0 };
+        if self.score.abs() >= SURE {
+            self.side = Some(if self.score < 0.0 { Side::Left } else { Side::Right });
         }
     }
 
-    /// 띄어쓰기를 눌렀다. `at`은 키의 왼쪽 끝이 -1, 오른쪽 끝이 1이다.
-    pub fn space(&mut self, at: f32) {
-        push(&mut self.spaces, at);
-        // 띄어쓰기는 다른 줄에 있어 그 앞뒤의 시간은 견주지 않는다.
-        self.last = None;
+    /// 평소보다 얼마나 크게 닿았는지 견주고 평균에 넣는다.
+    fn compare(&mut self, size: f32) -> f32 {
+        let (mean, count) = self.usual;
+        let larger = if count > 0.0 { size - mean } else { 0.0 };
+        let count = (count + 1.0).min(USUAL);
+        self.usual = (if count > 1.0 { mean + larger / count } else { size }, count);
+        larger
     }
 
-    /// 다른 키를 눌러 이어 친 것이 끊겼다.
-    pub fn pause(&mut self) {
-        self.last = None;
+    /// 지금의 점수. 누른 글자는 들어 있지 않다.
+    pub fn score(&self) -> f32 {
+        self.score
     }
 
-    /// 판단에 쓴 값. 가까운 키와 먼 키의 시간(ms), 띄어쓰기를 누른 자리다. 누른 글자는 들어 있지 않다.
-    pub fn measures(&self) -> [Option<f32>; 3] {
-        [middle(&self.near), middle(&self.far), middle(&self.spaces)]
-    }
-
-    /// 앞서 알아낸 손에서 시작한다.
+    /// `side`로 쓰는 것으로 보고 처음부터 다시 센다.
     pub fn recall(&mut self, side: Option<Side>) {
-        *self = Self { known: side, ..Self::default() };
+        (self.score, self.side) = (0.0, side);
     }
 
-    /// 한 손으로 치고 있으면 그 손. 두 손이거나 확실하지 않으면 `None`이다.
+    /// 마지막으로 알아낸 손.
     pub fn side(&self) -> Option<Side> {
-        if [&self.near, &self.far, &self.spaces].iter().any(|values| values.len() < ENOUGH) {
-            return self.known;
-        }
-        let at = middle(&self.spaces).filter(|_| self.single)?;
-        match at {
-            at if at > OFF => Some(Side::Right),
-            at if at < -OFF => Some(Side::Left),
-            _ => None,
-        }
+        self.side
     }
 }
 
@@ -166,55 +126,67 @@ impl Hands {
 mod tests {
     use super::*;
 
-    /// 글자를 `far`와 `near`의 간격으로 치고 낱말마다 띄어쓰기의 `at`을 누른다.
-    fn type_words(hands: &mut Hands, words: u64, near: u64, far: u64, at: f32) {
-        let mut now = 0;
-        for _ in 0..words {
-            for (x, took) in [(0.1, 300), (0.25, near), (0.85, far), (0.7, near), (0.15, far)] {
-                now += took;
-                hands.letter(x, now);
-            }
-            now += 250;
-            hands.space(at);
+    /// 왼쪽과 오른쪽 키를 번갈아 누르고, 몇 번째에 손을 알아냈는지 돌려준다. `press`는 키의 자리를 받아 벗어난 자리와 닿은 크기를 준다.
+    fn found(hands: &mut Hands, taps: usize, side: Side, press: impl Fn(usize, f32) -> (f32, f32)) -> Option<usize> {
+        (1..=taps).find(|&i| {
+            let key = if i % 2 == 0 { 0.6 } else { -0.5 };
+            let (off, size) = press(i, key);
+            hands.letter(key, off, size);
+            hands.side() == Some(side)
+        })
+    }
+
+    /// 한 손으로 누르는 모양. 먼 키일수록 제 손 쪽을 누르고 크게 닿는다.
+    fn reach(side: f32) -> impl Fn(usize, f32) -> (f32, f32) {
+        move |_, key| if key * side < 0.0 { (0.4 * side, 11.0) } else { (0.1 * side, 7.0) }
+    }
+
+    #[test]
+    fn a_reaching_thumb_is_found_within_two_words() {
+        for (sign, side) in [(-1.0, Side::Left), (1.0, Side::Right)] {
+            let at = found(&mut Hands::default(), 20, side, reach(sign));
+            assert!(at.is_some_and(|at| at <= 8), "{side:?} {at:?}");
         }
     }
 
     #[test]
-    fn a_single_thumb_is_slow_to_cross_the_board() {
-        for (at, side) in [(0.4, Some(Side::Right)), (-0.4, Some(Side::Left)), (0.0, None)] {
-            let mut hands = Hands::default();
-            type_words(&mut hands, 8, 200, 300, at);
-            assert_eq!(hands.side(), side);
+    fn it_follows_when_the_hand_changes_and_keeps_it_otherwise() {
+        let mut hands = Hands::default();
+        found(&mut hands, 20, Side::Left, reach(-1.0)).unwrap();
+        let at = found(&mut hands, 20, Side::Right, reach(1.0));
+        assert!(at.is_some_and(|at| at <= 10), "{at:?}");
+        // 어느 손인지 드러나지 않으면 마지막 손을 지킨다.
+        for i in 0..40 {
+            hands.letter(if i % 2 == 0 { -0.5 } else { 0.6 }, 0.0, 8.0);
+        }
+        assert_eq!(hands.side(), Some(Side::Right));
+        hands.recall(Some(Side::Left));
+        assert_eq!((hands.side(), hands.score()), (Some(Side::Left), 0.0));
+    }
+
+    #[test]
+    fn two_thumbs_do_not_look_like_one() {
+        // 저마다 제 쪽의 키를 누르므로 벗어난 쪽이 고르지 않고, 먼 키라고 크게 닿지 않는다.
+        let both = |i: usize, _: f32| ([0.3, 0.2, -0.3, -0.2, 0.1, -0.1][i / 2 % 6], [7.0, 8.0, 6.5][i % 3]);
+        let mut hands = Hands::default();
+        assert_eq!(found(&mut hands, 450, Side::Left, both), None);
+        assert_eq!(hands.side(), None);
+    }
+
+    #[test]
+    fn a_screen_that_does_not_tell_the_size_still_works() {
+        for size in [0.0, 1.0] {
+            let at = found(&mut Hands::default(), 20, Side::Right, |i, key| (reach(1.0)(i, key).0, size));
+            assert!(at.is_some_and(|at| at <= 12), "{size} {at:?}");
         }
     }
 
     #[test]
-    fn two_thumbs_are_not_taken_for_one() {
-        // 두 엄지로 치며 띄어쓰기는 늘 오른손 엄지로 누른다.
-        for far in [140, 180, 210] {
-            let mut hands = Hands::default();
-            type_words(&mut hands, 8, 190, far, 0.5);
-            assert_eq!(hands.side(), None, "{far}");
+    fn a_key_in_the_middle_tells_nothing() {
+        let mut hands = Hands::default();
+        for _ in 0..50 {
+            hands.letter(0.001, -0.9, 9.0);
         }
-    }
-
-    #[test]
-    fn it_follows_when_the_grip_changes() {
-        let mut hands = Hands::default();
-        type_words(&mut hands, 8, 200, 300, 0.4);
-        type_words(&mut hands, 8, 200, 300, -0.4);
-        assert_eq!(hands.side(), Some(Side::Left));
-        type_words(&mut hands, 8, 200, 170, -0.4);
-        assert_eq!(hands.side(), None);
-    }
-
-    #[test]
-    fn a_few_taps_and_long_rests_decide_nothing() {
-        let mut hands = Hands::default();
-        type_words(&mut hands, 2, 200, 300, 0.4);
-        assert_eq!(hands.side(), None);
-        let mut hands = Hands::default();
-        type_words(&mut hands, 8, 200, 1500, 0.4);
-        assert_eq!(hands.side(), None);
+        assert_eq!((hands.side(), hands.score()), (None, 0.0));
     }
 }

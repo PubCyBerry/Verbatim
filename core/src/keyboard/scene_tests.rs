@@ -2567,22 +2567,26 @@ fn the_microphone_listens_while_only_a_rewrite_is_left() {
     }
 }
 
-/// 글자를 치고 낱말마다 띄어쓰기의 한쪽을 누른다. `cross`는 판의 반대쪽으로 건너가는 데 걸린 시간이다.
-fn type_with(scene: &mut Scene, now: &mut u64, cross: u64, side: f32) {
-    let mut tap = |scene: &mut Scene, code: Code, part: f32, took: u64| {
-        *now += took;
-        let target = key(scene, code);
-        let at = rect(scene, target, *now);
-        let (x, y) = (at.x + at.w * part, at.center().1);
-        scene.down(0, x, y, *now);
-        scene.up(0, x, y, *now + 40);
-        scene.take_orders();
-    };
+fn tap_key(scene: &mut Scene, now: &mut u64, code: Code, part: f32) {
+    *now += 200;
+    let target = key(scene, code);
+    let at = rect(scene, target, *now);
+    let (x, y) = (at.x + at.w * part, at.center().1);
+    scene.down(0, x, y, *now);
+    scene.up(0, x, y, *now + 40);
+}
+
+/// 낱말 하나를 띄어쓰기 없이 친다. `side`는 키의 가운데에서 벗어나는 쪽으로, 두 손이면 0이다.
+fn type_word(scene: &mut Scene, now: &mut u64, side: f32) {
+    for letter in ['ㅂ', 'ㅐ', 'ㄷ', 'ㅑ', 'ㅈ'] {
+        tap_key(scene, now, Code::Char(letter), 0.5 + 0.35 * side);
+    }
+}
+
+fn type_with(scene: &mut Scene, now: &mut u64, side: f32) {
     for _ in 0..8 {
-        for (letter, took) in [('ㅂ', 250), ('ㄷ', 200), ('ㅐ', cross), ('ㅑ', 200), ('ㅈ', cross)] {
-            tap(scene, Code::Char(letter), 0.5, took);
-        }
-        tap(scene, Code::Space, side, 250);
+        type_word(scene, now, side);
+        tap_key(scene, now, Code::Space, 0.5);
     }
 }
 
@@ -2595,11 +2599,12 @@ fn gripped(grip: Grip, voice: bool) -> Scene {
 #[test]
 fn the_buttons_gather_to_the_hand_that_types() {
     let far = |scene: &Scene, now| (rect(scene, Target::Board, now).x, rect(scene, Target::Mic, now));
-    for (part, right) in [(0.8, true), (0.2, false)] {
+    for (side, right) in [(1.0, true), (-1.0, false)] {
         let mut scene = gripped(Grip::Auto, false);
         let (first, last) = far(&scene, 0);
         let mut now = 1000;
-        type_with(&mut scene, &mut now, 320, part);
+        type_with(&mut scene, &mut now, side);
+        scene.take_orders();
         // 치는 동안에는 옮기지 않는다.
         assert_eq!(rect(&scene, Target::Board, now).x, first);
         // 치다가 음성 판으로 넘어가면 바로 그 손 쪽에 있다.
@@ -2612,23 +2617,60 @@ fn the_buttons_gather_to_the_hand_that_types() {
         let (moved, end) = far(&scene, now + 2000);
         // 마이크 버튼은 빈 쪽의 끝까지 길어지고, 다른 버튼은 치는 손의 쪽에 있다.
         assert!(end.w > last.w + 80.0 && (moved > end.x) == right, "{moved} {end:?}");
-        // 두 손으로 치면 되돌아온다.
-        type_with(&mut scene, &mut now, 150, part);
-        // 보내고 나면 앱이 빈 입력란을 다시 연다.
+        // 두 손으로 쳐도 마지막 손 쪽에 그대로 있다.
+        type_with(&mut scene, &mut now, 0.0);
         scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);
-        assert_eq!(far(&scene, now + 2000), (first, last));
+        assert_eq!(far(&scene, now + 2000), (moved, end));
     }
 }
 
 /// 버튼은 가운데에 있는데 오른손으로 쓰는 것을 막 알아낸 키보드. 돌려주는 값은 손을 뗀 시각이다.
 fn found_a_hand() -> (Scene, u64) {
     let (mut typed, mut now) = (open(TEXT, false), 1000);
-    type_with(&mut typed, &mut now, 320, 0.8);
+    for _ in 0..3 {
+        type_word(&mut typed, &mut now, 1.0);
+    }
     let mut scene = open(TEXT, false);
     scene.take_after(&typed, now);
     let shift = key(&mut scene, Code::Shift);
     press(&mut scene, shift, now + 300, 40);
     (scene, now + 340)
+}
+
+#[test]
+fn the_hand_changes_while_typing_only_at_a_space() {
+    let (mut scene, mut now) = (gripped(Grip::Auto, false), 1000);
+    type_word(&mut scene, &mut now, 1.0);
+    type_word(&mut scene, &mut now, 1.0);
+    scene.take_orders();
+    assert_eq!((scene.seat().hand(), scene.toward()), (Some(Side::Right), None));
+    tap_key(&mut scene, &mut now, Code::Space, 0.5);
+    assert_eq!(scene.toward(), Some(Side::Right));
+    // 비밀번호를 치는 동안에는 알아내지 않는다.
+    let mut secret = gripped(Grip::Auto, false);
+    // InputType.TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD
+    secret.open(Editor::from_editor(0x81, 0), "", START, Enter::Line, false);
+    for letter in "qpwoeiqpwoei".chars() {
+        tap_key(&mut secret, &mut now, Code::Char(letter), 0.9);
+    }
+    assert_eq!((secret.seat().hand(), secret.hand_score()), (None, 0.0));
+}
+
+#[test]
+fn a_side_chosen_while_the_keyboard_is_closed_is_used_from_the_first_frame() {
+    for text in ["", "안녕 "] {
+        let (mut scene, mut now) = (gripped(Grip::Off, false), 1000);
+        type_word(&mut scene, &mut now, 0.0);
+        scene.take_orders();
+        scene.nodes(now);
+        // 설정에서 왼쪽을 고르고 쓰던 입력란으로 돌아온다.
+        scene.arrive_anew();
+        scene.set_gestures(Gestures { grip: Grip::Left, ..Gestures::default() }, now);
+        let end = Cursor { start: text.chars().count() as i32, end: text.chars().count() as i32, composed: -1 };
+        scene.open(Editor::from_editor(TEXT, 0), text, end, Enter::Line, false);
+        scene.draw(&mut Strokes::default(), now);
+        assert_eq!(scene.leaning(), -1.0, "{text:?}");
+    }
 }
 
 #[test]
@@ -2640,7 +2682,7 @@ fn the_buttons_go_straight_to_the_new_hand_after_typing() {
     // 앞서 왼손으로 쓰던 사람이 오른손으로 친다.
     scene.recall_seat(Seat::default().follow(Some(Side::Left)));
     let mut now = 1000;
-    type_with(&mut scene, &mut now, 320, 0.8);
+    type_with(&mut scene, &mut now, 1.0);
     scene.sway(now + 2000);
     let send = key(&mut scene, Code::Enter);
     press(&mut scene, send, now + 2000, 40);
@@ -2986,10 +3028,10 @@ fn the_ring_slides_to_the_side_it_is_thrown_to() {
 #[test]
 fn a_ring_put_by_hand_follows_only_when_the_hand_changes() {
     let place = |scene: &Scene, now| scene.footprint(now).expect("it floats")[0].center().0;
-    let types = |scene: &mut Scene, now: &mut u64, cross, side| {
+    let types = |scene: &mut Scene, now: &mut u64, side| {
         press(scene, Target::Board, *now, 30);
         *now += 1000;
-        type_with(scene, now, cross, side);
+        type_with(scene, now, side);
         press(scene, Target::Board, *now + 1000, 30);
         *now += 5000;
         scene.tick(*now);
@@ -3001,8 +3043,8 @@ fn a_ring_put_by_hand_follows_only_when_the_hand_changes() {
     throw_ring(&mut scene, from, 150.0, 0.0, 1000);
     let now = &mut 5000;
     // 왼손으로 쓰면서 오른쪽에 두었다. 두 손으로 써도, 다시 왼손으로 써도 그대로다.
-    for (cross, side) in [(320, 0.2), (150, 0.2), (320, 0.2)] {
-        assert!(types(&mut scene, now, cross, side) > 300.0, "{cross}");
+    for side in [-1.0, 0.0, -1.0] {
+        assert!(types(&mut scene, now, side) > 300.0, "{side}");
     }
     // 저장했다가 새로 연 키보드도 같다.
     let kept: Seat = serde_json::from_str(&serde_json::to_string(&scene.seat()).unwrap()).unwrap();
@@ -3010,9 +3052,9 @@ fn a_ring_put_by_hand_follows_only_when_the_hand_changes() {
     again.recall_seat(kept);
     assert!(place(&again, 0) > 300.0);
     // 다른 손으로 바꾸면 그 손을 따르고, 그 뒤로는 끌기 전처럼 손을 따라간다.
-    assert!(types(&mut scene, now, 320, 0.8) > 300.0);
+    assert!(types(&mut scene, now, 1.0) > 300.0);
     assert!(scene.seat().placed().is_none());
-    assert!(types(&mut scene, now, 320, 0.2) < 60.0);
+    assert!(types(&mut scene, now, -1.0) < 60.0);
 }
 
 /// 음성 판을 열고, 휴대폰을 돌려 고리를 옮길지 정한 키보드.
