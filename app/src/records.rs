@@ -661,8 +661,9 @@ impl Records {
         for segment in &record.segments {
             text += &unknown::keep_segment(&lines, known.get(&segment.id).copied(), segment);
         }
-        for line in &lines.others {
-            text += &String::from_utf8_lossy(line);
+        // 모르는 줄에도 고치거나 지우기 전의 글이 있을 수 있다.
+        if !unknown::loses_text(&old, record) {
+            lines.others.iter().for_each(|line| text += &String::from_utf8_lossy(line));
         }
         replace(&path, text.as_bytes(), true)?;
         self.change(record.id);
@@ -1664,6 +1665,12 @@ mod tests {
         let moves = lines(&records)[0]["head"]["moves"].as_array().unwrap().clone();
         assert_eq!((moves.len(), &moves[1]["since"]), (3, &serde_json::json!({ "someday": 3 })));
         assert_eq!((&moves[0]["from"], &moves[2]["to"]), (&moves[2]["from"], &moves[0]["to"]));
+        // 되돌리면 아는 것만 뒤에서부터 빠진다.
+        for left in [2, 1] {
+            records.edit(1, |record| drop(record.moves.pop())).unwrap().unwrap();
+            let moves = lines(&records)[0]["head"]["moves"].as_array().unwrap().clone();
+            assert_eq!((moves.len(), &moves[left - 1]["since"]), (left, &serde_json::json!({ "someday": 3 })));
+        }
     }
 
     /// 지우거나 고친 글은 이 버전이 모르는 값에도 남지 않는다.
@@ -1708,6 +1715,51 @@ mod tests {
         let text = fs::read_to_string(records.path(1)).unwrap();
         assert!(!text.contains("비밀") && text.contains(r#""draft":"회의""#) && text.contains("watch"), "{text}");
         drop(dir);
+    }
+
+    /// 무엇인지 모르는 줄은 글을 고치거나 지우면 버린다.
+    #[test]
+    fn an_unknown_line_goes_with_the_text() {
+        let (ending, other) = (
+            r#"{"segment":{"id":1,"state":"done","text":"끝","audio_ms":1000,"started_at":90000}}"#,
+            r#"{"someday":"끝"}"#,
+        );
+        let start = r#"{"segment":{"id":0,"state":"done","text":"처음","audio_ms":1000,"started_at":1000}}"#;
+        let open = || written(&[r#"{"head":{"id":1,"ended":50000}}"#, start, ending, other]);
+        let has = |records: &Records| lines(records).iter().any(|line| line.get("someday").is_some());
+        let (mut records, _dir) = open();
+        records.edit(1, |record| set_name(&mut record.names, 1, "지수")).unwrap();
+        assert!(has(&records));
+        records.edit(1, |record| record.segments[0].text = "다음".to_owned()).unwrap();
+        assert!(!has(&records));
+        let (mut records, _dir) = open();
+        records.edit(1, |record| drop(record.segments.pop())).unwrap();
+        assert!(!has(&records));
+        // 잘라 낸 것을 되돌릴 수 있는 동안에는 남긴다.
+        let (mut records, _dir) = open();
+        records.edit(1, |record| assert!(record.trim())).unwrap();
+        assert!(has(&records));
+        records.settle_rest(1).unwrap();
+        assert!(!has(&records) && lines(&records).len() == 2);
+    }
+
+    /// 잘라 낸 뒷부분에 모르는 값이 있어도 지울 때가 되면 지운다.
+    #[test]
+    fn a_trimmed_ending_with_unknown_values_is_deleted_too() {
+        let start = r#"{"segment":{"id":0,"state":"done","text":"처음"}}"#;
+        let rest = |segments: &str| {
+            format!(r#"{{"head":{{"id":1,"rest":{{"ended":5,"segments":{segments},"tape_ms":null}}}}}}"#)
+        };
+        let ending = rest(r#"[{"id":1,"state":"someday","text":"비밀"}]"#);
+        let read = parse_lines(1, ending.as_bytes()).0;
+        assert_eq!(read.rest.unwrap().segments[0].text, "비밀");
+        // 지난 실행이 자른 것은 켤 때 지운다.
+        let (records, _dir) = written(&[&ending, start]);
+        assert!(!fs::read_to_string(records.path(1)).unwrap().contains("비밀"));
+        // 끝내 읽지 못하면 다음에 고칠 때 버린다.
+        let (mut records, _dir) = written(&[&rest(r#""비밀""#), start]);
+        records.edit(1, |_| ()).unwrap();
+        assert!(!fs::read_to_string(records.path(1)).unwrap().contains("비밀"));
     }
 
     /// 쓰다가 끊긴 줄과 깨진 줄은 남기지 않는다.
