@@ -26,6 +26,7 @@ Usage: cargo xtask <command>
                    the browser. --build only builds it. --shots saves every page
                    and window as PNG
   windows          Build Verbatim.exe for x64 and pack it in target/windows. Runs on Windows
+  gpu-check        Build verbatim-gpu-check.exe in target/windows, which checks the GPUs of a PC
   apk [ABI...]     Build and sign the release APK in target/apk. ABI: arm64-v8a (default),
                    x86_64 (for the emulator)
 ";
@@ -39,6 +40,7 @@ fn main() -> Result<()> {
         ["model", ref ids @ ..] if !ids.is_empty() => ids.iter().try_for_each(|id| setup::model(id)),
         ["qairt"] => qairt::sdk(),
         ["windows"] => windows::archive(),
+        ["gpu-check"] => windows::gpu_check(),
         ["preview"] => preview::open(),
         ["preview", "--build"] => preview::build().map(drop),
         ["preview", "--shots", dir] => preview::shots(Path::new(dir)),

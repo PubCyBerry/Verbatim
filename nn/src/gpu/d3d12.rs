@@ -74,6 +74,17 @@ pub fn adapters() -> Result<Vec<Adapter>> {
     Ok(hardware()?.into_iter().filter_map(|(id, inner)| inspect(id, inner).ok()).collect())
 }
 
+/// [`adapters`]에서 빠진 GPU의 이름과 그 까닭. GPU마다 장치를 연다.
+pub fn unfit() -> Result<Vec<(String, String)>> {
+    let why = |(id, inner): (String, IDXGIAdapter1)| {
+        // SAFETY: 묻기만 한다.
+        let name = unsafe { inner.GetDesc1() }.map(|desc| String::from_utf16_lossy(&desc.Description));
+        let why = inspect(id.clone(), inner).err()?.to_string();
+        Some((name.map_or(id, |name| name.trim_end_matches('\0').to_owned()), why))
+    };
+    Ok(hardware()?.into_iter().filter_map(why).collect())
+}
+
 /// [`Adapter::id`]가 `id`인 GPU만 연다. 없으면 `None`이다.
 pub fn find(id: &str) -> Result<Option<Adapter>> {
     let found = hardware()?.into_iter().find(|(other, _)| other == id);

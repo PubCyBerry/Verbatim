@@ -20,6 +20,7 @@ description: 저장소의 폴더와 crate마다 맡은 일
 | `xtask/` | 빌드 준비, 모델 받기, APK와 미리 보기 빌드 |
 | `tools/npu/` | Cohere Transcribe 2와 Qwen3-ASR의 encoder를 NPU용 파일로 변환하고 검증하는 도구 |
 | `tools/bench/` | 기기에서 모델과 실행 장치 조합의 속도와 전력을 재고 표와 그림으로 정리하는 도구 |
+| `tools/gpu-check/` | 다른 PC의 GPU에서 모델이 맞게 실행되는지와 속도를 확인해 파일로 남기는 Windows 프로그램 |
 | `tools/preview/` | 앱의 화면(`screen/`)을 PC의 Chrome에서 열어 누르고 밀어 보는 도구 |
 | `AGENTS.md`, `docs/` | 코딩 에이전트의 진입점, 규약 문서와 결정 기록과 측정 기록, README의 그림 |
 | `scripts/doc-index.sh`, `.githooks/` | `docs/`의 색인을 만들고 검사하는 스크립트, 커밋 전에 검사를 실행하는 hook |

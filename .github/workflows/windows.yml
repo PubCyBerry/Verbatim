@@ -42,13 +42,13 @@ jobs:
           job: windows-test
 
       - name: lint
-        run: cargo clippy --locked --package verbatim-app --package verbatim-engine --package verbatim-nn --package verbatim-win --package verbatim-win-screen --all-targets -- --deny warnings
+        run: cargo clippy --locked --package verbatim-app --package verbatim-engine --package verbatim-gpu-check --package verbatim-nn --package verbatim-win --package verbatim-win-screen --all-targets -- --deny warnings
 
       - name: 시험
         timeout-minutes: 15
         # 빼는 둘은 파일을 바꾸는 모든 순서를 해 본다. Windows에서는 6분이 넘게 걸리고, build.yml이 Linux에서 실행한다.
         run: >
-          cargo test --locked --package verbatim-app --package verbatim-win --package verbatim-win-screen --
+          cargo test --locked --package verbatim-app --package verbatim-gpu-check --package verbatim-win --package verbatim-win-screen --
           --skip nothing_done_while_reading_is_lost_or_brought_back
           --skip sharing_survives_any_order_of_deleting
 
