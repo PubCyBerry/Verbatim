@@ -226,6 +226,12 @@ impl Transcript {
         alone.usable() && !alone.text.trim().is_empty() && (self.truncated() || !alone.truncated() && fuller)
     }
 
+    /// 그 앞에 든 시간을 더한다.
+    fn after(mut self, spent_ms: u64) -> Self {
+        self.wall_ms += spent_ms;
+        self
+    }
+
     pub fn aborted(&self) -> bool {
         self.stop == Some(Stop::Aborted)
     }
@@ -351,24 +357,35 @@ enum Backend {
     Tiny(Box<tiny::Session>),
 }
 
+fn for_cohere<'a>(options: &'a AsrOptions, said: (&'a str, usize)) -> cohere::Options<'a> {
+    cohere::Options {
+        language: options.language.as_deref(),
+        candidates: &options.candidates,
+        split: options.split,
+        said: said.0,
+        said_samples: said.1,
+        style: if options.clean { Style::Clean } else { Style::Verbatim },
+        words: options.words,
+    }
+}
+
 impl Backend {
+    /// 말한 언어만 구한다. 한 언어로 받아쓸 수 없거나 구하지 못했으면 `None`이다.
+    fn choose(&mut self, pcm: &[f32], options: &AsrOptions, abort: &Abort) -> Option<String> {
+        let Self::Cohere(session) = self else { return None };
+        let chosen = session.choose(pcm, &for_cohere(options, ("", 0)), &abort.0);
+        chosen
+            .unwrap_or_else(|e| {
+                error!("verbatim-native", "could not choose the language: {e}");
+                None
+            })
+            .map(|chosen| chosen.language)
+    }
+
     /// 정한 언어로 한 번 전사한다. `pcm`의 앞에서 `said`의 두 번째 값만큼은 이미 첫 번째 값으로 적은 것으로 본다.
     fn run(&mut self, pcm: &[f32], options: &AsrOptions, said: (&str, usize), abort: &Abort) -> Transcript {
         let mut transcript = match self {
-            Self::Cohere(session) => {
-                let style = if options.clean { Style::Clean } else { Style::Verbatim };
-                let (language, candidates) = (options.language.as_deref(), &options.candidates[..]);
-                let options = cohere::Options {
-                    language,
-                    candidates,
-                    split: options.split,
-                    said: said.0,
-                    said_samples: said.1,
-                    style,
-                    words: options.words,
-                };
-                from_nn(session.transcribe(pcm, &options, &abort.0))
-            }
+            Self::Cohere(session) => from_nn(session.transcribe(pcm, &for_cohere(options, said), &abort.0)),
             Self::Tiny(session) => {
                 // 정한 언어와 상관없이 모델의 언어로 받아쓴다. 한국어 모델은 영어로 한 말을 로마자로 적기도 하고, 그러면 언어를 알 수 없다.
                 let mut transcript = from_nn(session.transcribe(pcm, &abort.0));
@@ -661,36 +678,68 @@ impl Asr {
     fn hear(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
         let spoken = before::last(&options.before, pcm.len(), self.room(pcm.len(), options));
         let Some(near) = spoken.last() else { return self.transcribe_after(&[], pcm, options) };
-        if let Some(language) = language_after(near, pcm.len(), options) {
-            // 다른 언어의 글 뒤에 이으면 그 언어로 적거나 틀린 글이 된다.
-            if language != near.language {
-                return self.transcribe_after(&[], pcm, options);
-            }
-            let known = AsrOptions { language, split: false, ..options.clone() };
-            let mut joined = self.transcribe_after(&spoken, pcm, &known);
-            if options.language.is_none() {
-                joined.name_language(&options.candidates);
-            }
-            if !joined.is_doubtful(&spoken) {
-                return joined;
-            }
-            // 짧은 대답은 앞과 함께 들으면 빠지기도 한다.
-            let alone = self.transcribe_after(&[], pcm, options);
-            let spent = if joined.is_better_alone(&alone) { joined.wall_ms } else { alone.wall_ms };
-            let mut result = if joined.is_better_alone(&alone) { alone } else { joined };
-            (result.wall_ms, result.retry_ms) = (result.wall_ms + spent, result.retry_ms + spent);
-            return result;
+        let started = Instant::now();
+        let followed = language_after(near, pcm.len(), options);
+        let follows = followed.is_some();
+        // 지금 구간의 언어를 모르면 글은 쓰지 않고 언어만 먼저 들어 본다.
+        let language = followed.unwrap_or_else(|| self.choose(pcm, options));
+        let listened = started.elapsed().as_millis() as u64;
+        // 다른 언어의 글 뒤에 이으면 그 언어로 적거나 틀린 글이 된다.
+        if language != near.language {
+            return self.transcribe_after(&[], pcm, options).after(listened);
         }
-        // 지금 구간만 듣고 언어를 정한 뒤, 앞과 같은 언어일 때만 함께 듣는다.
+        let known = AsrOptions { language, split: false, ..options.clone() };
+        let mut joined = self.transcribe_after(&spoken, pcm, &known).after(listened);
+        if follows && options.language.is_none() {
+            joined.name_language(&options.candidates);
+        }
+        if !joined.is_doubtful(&spoken) {
+            return joined;
+        }
+        // 짧은 대답은 앞과 함께 들으면 빠지기도 한다.
         let alone = self.transcribe_after(&[], pcm, options);
-        if !alone.usable() || alone.mixed || alone.language.is_none() || alone.language != near.language {
-            return alone;
+        let spent = if joined.is_better_alone(&alone) { joined.wall_ms } else { alone.wall_ms };
+        let mut result = if joined.is_better_alone(&alone) { alone } else { joined };
+        (result.wall_ms, result.retry_ms) = (result.wall_ms + spent, result.retry_ms + spent);
+        result
+    }
+
+    /// 말한 언어만 구한다.
+    fn choose(&mut self, pcm: &[f32], options: &AsrOptions) -> Option<String> {
+        // 단어의 시각을 구하는 그래프는 실행하지 않는다.
+        self.guarded(pcm.len(), false, self.may_split(options), |backend, abort| {
+            let chosen = backend.choose(pcm, options, abort);
+            let ended = chosen.is_some();
+            (chosen, ended)
+        })
+    }
+
+    /// 음성 `samples`개를 모델에 넣는 `run`을, NPU의 그래프를 처음 실행하는 것이면 [`FirstRun`]에 알리면서 부른다. `run`은 결과와, 모델을
+    /// 끝까지 실행했는지를 돌려준다.
+    fn guarded<T>(
+        &mut self,
+        samples: usize,
+        words: bool,
+        splits: bool,
+        run: impl FnOnce(&mut Backend, &Abort) -> (T, bool),
+    ) -> T {
+        let lengths = &self.lengths;
+        let which = if splits { lengths.first_of_parts(samples, words) } else { lengths.first(samples, words) };
+        // NPU가 실패해 CPU로 바뀐 뒤에는 드라이버 코드를 실행하지 않는다.
+        let which = which.filter(|_| self.on_npu());
+        let guard = self.first_run.as_ref().zip(which);
+        if let Some((guard, which)) = guard {
+            guard.enter(which);
         }
-        let known = AsrOptions { language: alone.language.clone(), split: false, ..options.clone() };
-        let joined = self.transcribe_after(&spoken, pcm, &known);
-        let wall_ms = alone.wall_ms + joined.wall_ms;
-        let keeps = joined.is_doubtful(&spoken) && joined.is_better_alone(&alone);
-        Transcript { wall_ms, ..if keeps || joined.failure().is_some() && !joined.aborted() { alone } else { joined } }
+        let (result, ended) = run(&mut self.backend, &self.abort);
+        if let Some((guard, which)) = guard {
+            guard.exit(which);
+            // 중단된 전사는 모델을 끝까지 실행하지 않았으므로 다음 전사에서 다시 기록한다.
+            if ended {
+                self.lengths.ran(samples, words);
+            }
+        }
+        result
     }
 
     fn transcribe_after(&mut self, spoken: &[Arc<Spoken>], current: &[f32], options: &AsrOptions) -> Transcript {
@@ -703,27 +752,12 @@ impl Asr {
             pcm = &joined;
         }
         let said = (text.as_str(), pcm.len() - current.len());
-        let words = options.words;
-        // NPU가 실패해 CPU로 바뀐 뒤에는 드라이버 코드를 실행하지 않는다.
-        let which = if self.may_split(options) {
-            self.lengths.first_of_parts(pcm.len(), words)
-        } else {
-            self.lengths.first(pcm.len(), words)
-        };
-        let which = which.filter(|_| self.on_npu());
-        let guard = self.first_run.as_ref().zip(which);
-        if let Some((guard, which)) = guard {
-            guard.enter(which);
-        }
         let started = Instant::now();
-        let mut transcript = self.backend.run(pcm, options, said, &self.abort);
-        if let Some((guard, which)) = guard {
-            guard.exit(which);
-            // 중단된 전사는 모델을 끝까지 실행하지 않았으므로 다음 전사에서 다시 기록한다.
-            if !transcript.aborted() {
-                self.lengths.ran(pcm.len(), words);
-            }
-        }
+        let mut transcript = self.guarded(pcm.len(), options.words, self.may_split(options), |backend, abort| {
+            let transcript = backend.run(pcm, options, said, abort);
+            let ended = !transcript.aborted();
+            (transcript, ended)
+        });
         if options.retry && transcript.usable() {
             self.recheck(&mut transcript, &[&options.vocabulary[..], &options.learned].concat());
         }
