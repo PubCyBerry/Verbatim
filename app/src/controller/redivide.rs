@@ -351,11 +351,15 @@ mod tests {
             let model = open.clone();
             let ear = same(move |_| assert_eq!(Arc::strong_count(&model), 2));
             let dividing = thread::spawn(move || controller.divide_one_owed(RECORD, ear, &full));
-            // 창을 연 채 앱을 가려도 기다린다.
+            // 창을 연 채 앱을 가려도 기다린다. 기다리는 동안에는 모델을 닫아 둔다.
             controller.set_visible(false);
-            thread::sleep(Duration::from_millis(100));
+            let started = Instant::now();
+            while Arc::strong_count(&open) > 1 {
+                assert!(started.elapsed() < Duration::from_secs(60), "the model is closed while it waits");
+                thread::sleep(Duration::from_millis(2));
+            }
+            thread::sleep(Duration::from_millis(50));
             assert!(!dividing.is_finished() && speakers(controller) == [1, 2, 1, 2], "a window is open");
-            assert_eq!(Arc::strong_count(&open), 1, "the model is closed while it waits");
             if named {
                 let name = "지은".to_owned();
                 controller.act(Command::NameSpeaker { record: RECORD, speaker: 2, name });
