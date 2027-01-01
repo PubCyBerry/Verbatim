@@ -479,7 +479,7 @@ impl Shared {
             let took = at.elapsed().as_millis();
             info!(
                 "Verbatim",
-                "second pass stopped: #{} audio={}ms took={took}ms speaking={speaking}", job.id, result.audio_ms
+                "listening again stopped: #{} audio={}ms took={took}ms speaking={speaking}", job.id, result.audio_ms
             );
         }
 
@@ -649,9 +649,9 @@ mod tests {
         let paces = [0, 3_000].map(|retry_ms| {
             let (event, events) = mpsc::channel();
             let transcribe = move |pcm: &[f32], _: &AsrOptions| {
-                // 다른 모델로 다시 받아쓴 것도 여기에 든다.
-                let result = Transcript::fake("text", pcm.len() as u64, 1_500, false);
-                result.rewritten(Transcript::fake("again", pcm.len() as u64, retry_ms, false), retry_ms).0
+                let mut said = Transcript::fake("text", pcm.len() as u64, 1_500 + retry_ms, false);
+                said.retry_ms = retry_ms;
+                said
             };
             let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
             worker.submit_final(1, None, pcm(20_000), AsrOptions::default());
@@ -659,6 +659,12 @@ mod tests {
             format!("{:?}", worker.pace(None, 0))
         });
         assert_eq!(paces[0], paces[1]);
+    }
+
+    /// 글을 바꾼 결과.
+    fn again(mut said: Transcript) -> Transcript {
+        (said.text, said.words) = ("again".to_owned(), Vec::new());
+        said
     }
 
     /// 다시 받아쓰는 worker. 끝내라고 하거나 중단할 때까지 다시 받아쓴다.
@@ -674,7 +680,7 @@ mod tests {
             }
             while !signal.is_set() {
                 if finished.recv_timeout(Duration::from_millis(1)).is_ok() {
-                    return said.rewritten(Transcript::fake("again", 10, 1, false), 1).0;
+                    return again(said);
                 }
             }
             said
@@ -814,11 +820,7 @@ mod tests {
             said
         };
         let rewrite = |said: Transcript, pcm: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
-            if pcm.len() == 30 && begin(&said) {
-                said.rewritten(Transcript::fake("again", 1, 1, false), 1).0
-            } else {
-                said
-            }
+            if pcm.len() == 30 && begin(&said) { again(said) } else { said }
         };
         let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
             if let AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } = e {
@@ -1083,7 +1085,7 @@ mod tests {
             Transcript::fake("first", pcm.len() as u64, 10, false)
         };
         let rewrite = |said: Transcript, _: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
-            if begin(&said) { said.rewritten(Transcript::fake("again", 10, 1, false), 1).0 } else { said }
+            if begin(&said) { again(said) } else { said }
         };
         let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
             if let AsrEvent::Final { id, result, .. } = e {

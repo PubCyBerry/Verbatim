@@ -30,9 +30,6 @@ fn main() -> Result<()> {
             println!("{wav}\t{}\t{ms}\t{}", pcm.len() / 16, out.text);
             let times =
                 [out.times.mel, out.times.encoder, out.times.decoder].map(|time| time.as_micros() as f32 / 1000.0);
-            if out.unwritten {
-                eprintln!("  speech without a text: {wav}");
-            }
             eprintln!("  mel {:.1}, encoder {:.1}, decoder {:.1} ms", times[0], times[1], times[2]);
         }
     }

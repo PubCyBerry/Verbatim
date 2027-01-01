@@ -110,8 +110,6 @@ pub struct Transcript {
     pub keep_language: bool,
     /// 말하는 언어가 바뀐 곳에서 나눠 전사했는지 여부. 그러면 글에 여러 언어가 섞여 있다.
     pub mixed: bool,
-    /// 말소리가 있었는데 글이 나오지 않았는지 여부. 다른 모델로 다시 받아써 볼 만하다.
-    pub unwritten: bool,
     /// 이 글을 받아쓴 음성 모델. 모델을 여는 쪽이 적는다.
     pub model: Option<Model>,
     /// `mixed`일 때 언어가 바뀐 곳마다 시작한 시각(ms)과 언어 코드.
@@ -141,7 +139,6 @@ impl Transcript {
         swaps: Vec::new(),
         keep_language: false,
         mixed: false,
-        unwritten: false,
         model: None,
         languages: Vec::new(),
     };
@@ -168,7 +165,6 @@ impl Transcript {
             decode_ms: split(self.decode_ms),
             language,
             mixed,
-            unwritten: false,
             offers: self.offers.clone(),
             languages: Vec::new(),
             swaps: Vec::new(),
@@ -177,29 +173,6 @@ impl Transcript {
             keep_language: self.keep_language,
             model: self.model,
         }
-    }
-
-    /// 글이 나오지 않은 이 결과를, 같은 음성을 다른 모델로 다시 받아쓴 `again`으로 바꾼다. `spent_ms`는 거기에 든 시간이다. 바꿨는지 여부도
-    /// 돌려준다. 다시 받아쓰지 못했거나 글이 없으면 바꾸지 않는다.
-    pub fn rewritten(self, again: Self, spent_ms: u64) -> (Self, bool) {
-        let better = again.usable() && !again.text.trim().is_empty();
-        let times = Self {
-            wall_ms: self.wall_ms + spent_ms,
-            retry_ms: self.retry_ms + spent_ms,
-            mel_ms: self.mel_ms + again.mel_ms,
-            encode_ms: self.encode_ms + again.encode_ms,
-            decode_ms: self.decode_ms + again.decode_ms,
-            ..self
-        };
-        // 언어는 바꾸지 않는다. 같은 구간과 다음 구간의 언어를 이 값으로 정한다.
-        let written = if better {
-            let mixed = times.mixed || again.mixed;
-            let Self { text, stop, words, offers, model, .. } = again;
-            Self { text, stop, words, offers, model, mixed, ..times }
-        } else {
-            times
-        };
-        (written, better)
     }
 
     /// 앞 구간(`spoken`)과 함께 들은 결과를 믿기 어려워, 이 구간만 다시 들어 봐야 하는지 여부.
@@ -337,6 +310,7 @@ pub fn may_have_english(pcm: &[f32], said: &Transcript, options: &AsrOptions) ->
         && english::is_suspected(&said.text)
         && missed::contrast(pcm) >= QUIET
 }
+
 fn is_hangul(c: char) -> bool {
     matches!(c, '가'..='힣' | 'ㄱ'..='ㅣ')
 }
@@ -881,7 +855,6 @@ fn from_nn(result: verbatim_nn::Result<transcript::Transcript>) -> Transcript {
                 out.language = Some(language);
             }
             out.mixed = result.mixed;
-            out.unwritten = result.unwritten;
             out.languages = result.languages.into_iter().map(|(at, language)| (at as i64, language)).collect();
             out.words = to_words(result.words);
             out.retry_ms = result.times.retry.as_millis() as u64;
@@ -906,24 +879,6 @@ fn to_words(words: Vec<transcript::Word>) -> Vec<Word> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_text_written_again_keeps_the_language_and_counts_its_time_apart() {
-        let word = |text: &str| Word { text: text.to_owned(), start_ms: 0, end_ms: 1 };
-        let first = Transcript {
-            language: Some("ko".to_owned()),
-            keep_language: true,
-            words: vec![word("뚫리나")],
-            ..Transcript::written("뚫리나", 2_000, 100)
-        };
-        let again = Transcript { language: Some("ja".to_owned()), ..Transcript::written("들리나", 2_000, 280) };
-        let (result, changed) = first.rewritten(again, 300);
-        assert!(changed);
-        assert_eq!((result.text.as_str(), result.words.len()), ("들리나", 0));
-        assert_eq!((result.language.as_deref(), result.keep_language), (Some("ko"), true));
-        // 중간 결과에 걸릴 시간은 두 값의 차이로 내다본다.
-        assert_eq!((result.wall_ms, result.retry_ms), (400, 300));
-    }
 
     #[test]
     fn a_part_has_the_language_it_was_said_in() {
@@ -981,21 +936,6 @@ mod tests {
         assert!(said.mixed && said.language.as_deref() == Some("ko"));
         let codes: Vec<_> = said.languages.iter().map(|(at, code)| (*at, code.as_str())).collect();
         assert_eq!(codes, [(0, "ko"), (2_000, "en"), (4_000, "ko"), (7_000, "en"), (9_000, "ko")]);
-        // 다시 받아쓴 글에 두 언어가 있으면 다음 구간이 이 글에 이어 듣지 않게 한다.
-        let first = Transcript::written("회의는 끝났습니다", 4_000, 60);
-        let again = Transcript { mixed: true, ..Transcript::written("회의는 끝났습니다. See you.", 4_000, 60) };
-        assert!(first.rewritten(again, 1).0.mixed);
-    }
-
-    #[test]
-    fn an_unusable_text_does_not_replace_the_first() {
-        let first = || Transcript::written("", 2_000, 100);
-        let aborted = Transcript { stop: Some(Stop::Aborted), ..Transcript::written("다른 글", 2_000, 100) };
-        for again in [Transcript::EMPTY, Transcript::written(" ", 2_000, 100), aborted] {
-            let (result, changed) = first().rewritten(again, 300);
-            assert_eq!((result.text.as_str(), result.status(), changed), ("", "ok", false));
-            assert_eq!((result.wall_ms, result.retry_ms), (400, 300));
-        }
     }
 
     #[test]
