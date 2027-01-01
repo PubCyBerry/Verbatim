@@ -733,6 +733,9 @@ impl Scene {
             (notice, if self.is_asking() { strong } else { faint })
         } else if let Face::Blocked { reason, .. } = self.face {
             (reason, faint)
+        } else if !lifted && matches!(self.strip_row(), Row::Offers | Row::Hint | Row::Clip) {
+            // 고리가 내려와 있으면 알약이 고리의 아래에 있어 자리가 겹친다.
+            return;
         } else if let Some(fixed) = self.fixed().filter(|_| self.card_shown().is_none()) {
             (fixed, strong)
         } else {
