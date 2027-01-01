@@ -3585,6 +3585,9 @@ pub(super) mod tests {
         // 배운 낱말을 지우면 남은 기록에서도 더 제안하지 않는다.
         controller.act(Command::ForgetWords);
         assert!(!has("판교역"));
+        // 기록의 번호는 시작한 시각(ms)이다. 지운 것과 같은 때에 시작하면 지우기 전의 기록으로 본다.
+        let forgotten = now();
+        while now() == forgotten {}
         dictate(controller, Source::Keyboard, 1, "판교역은 멀어");
         assert!(has("판교역"));
         controller.act(Command::ClearRecords);
