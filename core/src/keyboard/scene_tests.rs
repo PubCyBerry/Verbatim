@@ -3889,13 +3889,39 @@ fn the_first_layout_takes_two_taps_on_either_half() {
     for side in [Side::Left, Side::Right] {
         let mut scene = gripped(None, false);
         let strip = scene.strip();
-        let empty = (0..strip.w as usize)
-            .map(|x| (strip.x + x as f32, strip.center().1))
-            .find(|&(x, y)| (x < strip.center().0) == (side == Side::Left) && scene.vacant(x, y, 1000) == Some(side));
+        let empty = (0..strip.w as usize).map(|x| (strip.x + x as f32, strip.center().1)).find(|&(x, y)| {
+            (x < strip.center().0) == (side == Side::Left) && scene.vacant(x, y, 1000) == Some(Some(side))
+        });
         let at = empty.expect("there is a vacant place");
         touch_at(&mut scene, at, 1000);
         touch_at(&mut scene, at, 1200);
         assert_eq!(scene.toward(), Some(side));
+    }
+}
+
+/// 버튼이 한쪽에 모여 있으면 버튼 바로 옆의 빈 곳을 두드려 처음의 배치로 되돌린다.
+#[test]
+fn two_taps_beside_the_buttons_bring_them_back_to_the_middle() {
+    for side in [Side::Left, Side::Right] {
+        for (emojis, width) in [(false, 360.0), (true, 360.0), (false, 411.0), (false, 800.0)] {
+            let mut scene = gripped(Some(side), false);
+            scene.set_emojis(emojis);
+            scene.resize(Shape { width, screen: 1280.0, ..SHAPE });
+            let strip = scene.strip();
+            let spots: Vec<_> = (0..strip.w as usize)
+                .map(|x| (strip.x + x as f32, strip.center().1))
+                .filter_map(|(x, y)| Some((x, scene.vacant(x, y, 1000)?)))
+                .collect();
+            // 버튼이 있는 쪽으로 가는 자리는 없다.
+            assert!(spots.iter().all(|(_, place)| *place != Some(side)), "{side:?} {emojis} {width}");
+            let middle: Vec<_> = spots.iter().filter(|(_, place)| place.is_none()).map(|(x, _)| *x).collect();
+            assert!(middle.len() >= 44 && spots.len() - middle.len() >= 44, "{side:?} {emojis} {}", middle.len());
+            let at = (middle[middle.len() / 2], strip.center().1);
+            touch_at(&mut scene, at, 1000);
+            assert_eq!(scene.toward(), Some(side));
+            assert_eq!(touch_at(&mut scene, at, 1200), [Order::Feel(Haptic::Tick)]);
+            assert_eq!(scene.toward(), None);
+        }
     }
 }
 

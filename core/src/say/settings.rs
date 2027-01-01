@@ -104,10 +104,10 @@ words! {
         zh: "空格键和韩/英键不会短于0.3秒",
     }
     move_buttons {
-        ko: "버튼을 반대쪽으로 옮기려면 키보드 위쪽 줄의 빈 곳을 두 번 두드립니다",
-        en: "To move the buttons to the other side, double-tap an empty spot in the row above the keys",
-        ja: "ボタンを反対側に移すには、キーボードの上の列の空いている所を2回タップします",
-        zh: "要将按钮移到另一侧，请双击键盘上方一行的空白处",
+        ko: "키보드 위쪽 줄의 빈 곳을 두 번 두드리면 버튼이 그 자리로 옵니다",
+        en: "Double-tap an empty spot in the row above the keys to bring the buttons there",
+        ja: "キーボードの上の列の空いている所を2回タップすると、ボタンがそこに移ります",
+        zh: "双击键盘上方一行的空白处，按钮会移到那里",
     }
     vibration { ko: "진동", en: "Vibration", ja: "振動", zh: "振动" }
     switch_both {
