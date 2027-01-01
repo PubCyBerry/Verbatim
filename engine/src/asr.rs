@@ -655,6 +655,9 @@ impl Asr {
     }
 
     /// 방금 전사한 글에서 사전의 단어로도 들리는 자리를 그 단어로 바꾼다.
+    ///
+    /// 사전의 물건 이름과 비슷하지만 다른 이름을 맞게 받아쓴 글까지 바꿔서 부르지 않는다. 눌러서 바꾸는 제안이 이것을 쓴다.
+    #[expect(dead_code)]
     fn recheck(&mut self, transcript: &mut Transcript, words: &[String]) {
         let Backend::Cohere(session) = &mut self.backend else { return };
         let started = Instant::now();
@@ -876,9 +879,6 @@ impl Asr {
             }
         }
         self.swapped = None;
-        if options.retry && transcript.usable() {
-            self.recheck(&mut transcript, &[&options.vocabulary[..], &options.learned].concat());
-        }
         if !spoken.is_empty() {
             transcript.text = before::without_ending(&transcript.text).to_owned();
         }
