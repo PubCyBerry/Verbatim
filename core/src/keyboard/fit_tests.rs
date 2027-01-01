@@ -117,7 +117,7 @@ type Plain = (&'static str, fn(&mut Scene));
 
 /// 키보드에 나올 수 있는 알림. 지금 고른 화면 언어로 적는다.
 fn notices() -> Vec<String> {
-    let both = terms::korean_and_english();
+    let both = terms::korean_and_english_short();
     let plain = [
         keyboard::recovered(),
         keyboard::suggestion_forgotten(),

@@ -13,7 +13,7 @@ use super::{
 };
 use crate::tokens::{HAIR, ICON_L, ICON_M, ICON_S, REACH, ROUND_M, ROUND_S, S1, S2, S3, S4, S5, S6, S8, TIGHT};
 use crate::{
-    catalog::LANGUAGES,
+    catalog::{self, LANGUAGES},
     keys::{self, Code, Key, Kind, Language, Layer, Shift, emoji},
     say,
     spring::{GLIDE, PRESSED, PRESSED_WIDE},
@@ -679,11 +679,16 @@ impl Scene {
         });
     }
 
+    /// 말하는 언어.
+    fn spoken(&self) -> &'static catalog::Language {
+        LANGUAGES.iter().find(|language| language.label() == self.speech).unwrap_or(&LANGUAGES[1])
+    }
+
     /// 고리에 적는, 말하는 언어의 짧은 이름.
     fn speech_mark(&self) -> String {
-        let code = LANGUAGES.iter().find(|language| language.label() == self.speech).and_then(|language| language.code);
-        match code {
-            None => say::terms::korean_and_english_short().to_owned(),
+        let language = self.spoken();
+        match language.code {
+            None => language.short().to_owned(),
             Some("ko") => "한".to_owned(),
             Some("ja") => "日".to_owned(),
             Some("zh") => "中".to_owned(),
@@ -817,7 +822,7 @@ impl Scene {
         let end = button.x + button.w;
         canvas.icon(Icon::Down, (end - self.dp(S5), y), size, self.theme.ink_2.fade(room));
         let at = (end - self.dp(SPEECH_END), y);
-        canvas.text(self.speech, at, Align::End, self.label(), self.theme.ink.fade(room));
+        canvas.text(self.spoken().short(), at, Align::End, self.label(), self.theme.ink.fade(room));
     }
 
     fn draw_suggestions(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
@@ -1300,7 +1305,7 @@ impl Scene {
             let cell = cell.scaled(mix(0.96, 1.0, fade) * mix(1.0, PRESSED, pressed));
             let draw = |canvas: &mut dyn Canvas, back: Color, ink: Color| {
                 canvas.round_rect(cell, self.radius(), back.mix(self.theme.press, pressed).fade(fade));
-                canvas.text(language.label(), cell.center(), Align::Center, self.label(), ink.fade(fade));
+                canvas.text(language.short(), cell.center(), Align::Center, self.label(), ink.fade(fade));
             };
             draw(canvas, self.theme.key, self.theme.ink);
             if language.label() == self.speech {

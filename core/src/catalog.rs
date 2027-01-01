@@ -891,6 +891,11 @@ impl Language {
     pub fn label(&self) -> &'static str {
         if self.code.is_none() { terms::korean_and_english() } else { self.name }
     }
+
+    /// 좁은 자리에 적는 이름.
+    pub fn short(&self) -> &'static str {
+        if self.code.is_none() { terms::korean_and_english_short() } else { self.name }
+    }
 }
 
 const fn language(code: &'static str, name: &'static str) -> Language {
@@ -916,8 +921,12 @@ pub static LANGUAGES: [Language; 15] = [
     language("ar", "العربية"),
 ];
 
+pub fn spoken(code: Option<&str>) -> &'static Language {
+    LANGUAGES.iter().find(|language| language.code == code).unwrap_or(&LANGUAGES[1])
+}
+
 pub fn language_label(code: Option<&str>) -> &'static str {
-    LANGUAGES.iter().find(|language| language.code == code).unwrap_or(&LANGUAGES[1]).label()
+    spoken(code).label()
 }
 
 #[cfg(test)]
@@ -1045,7 +1054,7 @@ mod tests {
 
     #[test]
     fn an_unknown_language_shows_the_default() {
-        assert_eq!(language_label(None), "한국어와 영어");
+        assert_eq!(language_label(None), "자동(한국어와 영어)");
         assert_eq!(language_label(Some("en")), "English");
         assert_eq!(language_label(Some("xx")), "한국어");
     }
