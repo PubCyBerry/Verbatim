@@ -28,7 +28,7 @@ use verbatim_core::{
     sample::Sample,
     settings::Change,
     shortcut::{Act, Way},
-    state::State,
+    state::{Engine, State},
     typist::{self, Step, Typist},
 };
 use verbatim_engine::{error, info, samples};
@@ -119,17 +119,7 @@ pub fn run(sample: Option<Sample>) {
     };
     // 듣는 동안이 아니어도 연결해 두어, 말하기 전에 모델을 열어 둔다.
     let to = tell.clone();
-    // 메뉴에서 받으라고 한 모델. 다 받으면 그것으로 바꾼다.
-    let wanted = Arc::new(Mutex::new(None));
-    let receiving = Arc::clone(&wanted);
     controller.set_keyboard(Some(Box::new(move |event| {
-        if let Event::State(state) = &event {
-            let ready = receiving.lock().unwrap().take_if(|model: &mut Model| state.model(*model).file.installed);
-            if let Some(model) = ready {
-                // 상태를 알리는 스레드를 붙잡지 않는다.
-                thread::spawn(move || controller.change([Change::Model(model)]));
-            }
-        }
         if matches!(event, Event::State(_) | Event::Segment(_) | Event::Dropped(_) | Event::Level(_) | Event::Notice(_))
         {
             _ = to.send(Told::Event(event));
@@ -165,6 +155,7 @@ pub fn run(sample: Option<Sample>) {
                     fonts: family().and_then(|family| Fonts::new(family, 1.0)).ok(),
                     left: String::new(),
                     until: None,
+                    models: Models::default(),
                     // 앱을 켤 때 미리 올린 것도 말하지 않으면 내놓는다.
                     yields: Some(Instant::now() + YIELD_AFTER),
                 }
@@ -207,6 +198,7 @@ pub fn run(sample: Option<Sample>) {
         }
         rows
     };
+    let asks = tell.clone();
     let chose = move |choice| {
         match choice {
             Choice::None => {}
@@ -216,24 +208,13 @@ pub fn run(sample: Option<Sample>) {
                 }
             }
             Choice::Get(model) => {
-                *wanted.lock().unwrap() = Some(model);
+                _ = asks.send(Told::Want(model));
                 controller.act(Command::Download(model));
             }
-            Choice::Stop(model) => {
-                *wanted.lock().unwrap() = None;
-                controller.act(Command::CancelDownload(model));
-            }
-            Choice::Model(model) => {
-                *wanted.lock().unwrap() = None;
-                controller.change([Change::Model(model)]);
-                controller.yield_gpu();
-            }
+            Choice::Stop(model) => controller.act(Command::CancelDownload(model)),
+            Choice::Model(model) => controller.change([Change::Model(model)]),
             Choice::Finish => controller.stop_typing(),
-            Choice::Device(device) => {
-                controller.change([Change::Device(device)]);
-                // 새 장치에 올린 것도 말하기 전까지는 내놓는다.
-                controller.yield_gpu();
-            }
+            Choice::Device(device) => controller.change([Change::Device(device)]),
             Choice::Sounds => {
                 let mut taste = taste.lock().unwrap();
                 taste.sounds = !taste.sounds;
@@ -287,6 +268,33 @@ enum Choice {
     /// 로그인할 때 켤지 바꾼다.
     Startup,
     Quit,
+}
+
+/// 음성 모델을 저절로 바꾸는 데 쓰는 것.
+#[derive(Default)]
+struct Models {
+    /// 메뉴에서 받으라고 한 모델. 다 받으면 그것으로 바꾼다.
+    wanted: Option<Model>,
+    /// 마지막으로 열린 모델. 다른 모델을 열지 못하면 여기로 돌아간다. 그대로 두면 앱을 다시 켜도 받아쓰지 못한다.
+    worked: Option<Model>,
+}
+
+impl Models {
+    /// 지금 바꿔야 할 모델.
+    fn follow(&mut self, state: &State) -> Option<Model> {
+        let has = |model: &mut Model| state.model(*model).file.installed;
+        match &state.engine {
+            Engine::Ready(ready) => self.worked = Some(ready.model),
+            Engine::Failed(_) => {
+                let back = self.worked.take_if(|model| *model != state.settings.model && has(model));
+                if back.is_some() {
+                    return back;
+                }
+            }
+            Engine::NoModel | Engine::Loading { .. } => {}
+        }
+        self.wanted.take_if(has)
+    }
 }
 
 /// 음성 모델을 고르거나 받는 줄. 받지 않은 것은 GPU에서도 실행할 수 있는 모델만 보인다.
@@ -386,6 +394,8 @@ fn choose_installed(controller: &'static Controller) {
 }
 
 enum Told {
+    /// 메뉴에서 받으라고 한 모델.
+    Want(Model),
     Pressed(Press),
     Seen(Seen),
     Event(Event),
@@ -441,6 +451,7 @@ struct Desk {
     left: String,
     /// 작은 창의 알림을 치울 때.
     until: Option<Instant>,
+    models: Models,
     /// 그래픽 메모리를 내놓을 때.
     yields: Option<Instant>,
 }
@@ -462,6 +473,7 @@ impl Desk {
             match told {
                 Ok(Told::Seen(seen)) => self.see(seen),
                 Ok(Told::Pressed(press)) => self.press(press),
+                Ok(Told::Want(model)) => self.models.wanted = Some(model),
                 Ok(Told::Event(event)) => self.hear(event),
                 Ok(Told::Answer(number, answer)) => {
                     if let Some(talk) = &mut self.talk {
@@ -604,6 +616,18 @@ impl Desk {
 
     fn hear(&mut self, event: Event) {
         match &event {
+            Event::State(state) => {
+                if matches!(state.engine, Engine::Loading { .. }) {
+                    // 새로 올린 것도 말하지 않으면 내놓는다.
+                    self.yields = Some(Instant::now() + YIELD_AFTER);
+                }
+                if let Some(model) = self.models.follow(state) {
+                    if matches!(state.engine, Engine::Failed(_)) {
+                        tray::tell("음성 모델을 열지 못해 앞의 모델로 돌아갑니다");
+                    }
+                    controller().change([Change::Model(model)]);
+                }
+            }
             Event::Level(level) => {
                 if self.talk.is_some() {
                     self.pane.hear(*level);
@@ -897,6 +921,25 @@ mod tests {
         let rows = model_rows(&state);
         assert!(rows.len() >= 2 && rows.iter().all(|row| !row.checked && matches!(row.choice, Choice::Get(_))));
         assert!(rows.iter().any(|row| row.text.starts_with(&catalog::DEFAULT.title())));
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_opened_gives_way_to_the_last_one_that_was() {
+        let (good, bad) =
+            (catalog::DEFAULT, catalog::ALL.into_iter().find(|&model| model != catalog::DEFAULT).unwrap());
+        let mut state = State::new(Settings::default());
+        state.model_mut(good).file.installed = true;
+        let failed = || Engine::Failed("까닭".to_owned());
+        let mut models = Models { wanted: Some(bad), worked: Some(good) };
+        assert_eq!(models.follow(&state), None, "it is not received yet");
+        state.model_mut(bad).file.installed = true;
+        assert_eq!(models.follow(&state), Some(bad));
+        (state.settings.model, state.engine) = (bad, failed());
+        assert_eq!(models.follow(&state), Some(good));
+        // 돌아간 모델도 열리지 않으면 되풀이하지 않는다.
+        assert_eq!(models.follow(&state), None);
+        state.settings.model = good;
+        assert_eq!(models.follow(&state), None);
     }
 
     #[test]
