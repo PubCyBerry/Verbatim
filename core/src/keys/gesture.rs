@@ -107,6 +107,8 @@ pub struct Gestures {
     pub height: u16,
     /// 띄어쓰기 키를 길게 누르면 커서를 옮길지 여부.
     pub space: bool,
+    /// 위의 줄의 빈 곳을 두 번 두드리면 버튼을 그쪽으로 옮길지 여부.
+    pub moves: bool,
     /// 진동의 세기. 0이면 울리지 않고 [`Self::STRONGEST`]가 가장 세다.
     pub buzz: u8,
 }
@@ -120,6 +122,7 @@ impl Default for Gestures {
             switch: Switch::default(),
             height: 0,
             space: true,
+            moves: true,
             buzz: 4,
         }
     }

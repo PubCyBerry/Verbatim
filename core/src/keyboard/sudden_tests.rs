@@ -382,16 +382,18 @@ fn lean_and_change() {
     let listen: Act = |scene, now| scene.set_face(Face::Listening { since: 0, unheard: None }, now);
     let ready: Act = |scene, now| scene.set_face(Face::Ready, now);
     let mut found = Vec::new();
-    for (voice, floats) in [(false, true), (true, true), (true, false)] {
+    for (voice, floats, wide) in [(false, true, false), (true, true, false), (true, false, false), (false, true, true)]
+    {
         for (from, to) in [
             (None, Some(Side::Left)),
             (None, Some(Side::Right)),
             (Some(Side::Left), Some(Side::Right)),
             (Some(Side::Right), Some(Side::Left)),
+            (Some(Side::Left), None),
         ] {
             for (name, act) in [("그대로", (|_, _| ()) as Act), ("판을 바꿈", board), ("듣기", listen)] {
                 for wait in [2, 5, 9, 14] {
-                    let mut phone = Phone::new(voice, floats, false);
+                    let mut phone = Phone::new(voice, floats, wide);
                     lean(&mut phone.scene, from);
                     (0..60).for_each(|_| drop(phone.frame()));
                     lean(&mut phone.scene, to);
@@ -403,7 +405,7 @@ fn lean_and_change() {
                         seen.extend(phone.watch(60));
                     }
                     found.extend(seen.into_iter().map(|(what, how)| {
-                        format!("voice={voice} floats={floats} {from:?}>{to:?} {wait}프레임 뒤 {name}: {what} [{how}]")
+                        format!("voice={voice} floats={floats} wide={wide} {from:?}>{to:?} {wait}프레임 뒤 {name}: {what} [{how}]")
                     }));
                 }
             }
@@ -535,8 +537,13 @@ impl Phone {
             let narrow = SHAPE.width / self.scene.shape.width;
             // 옅어지는 그림은 고리가 지나간 자리에 남는다.
             let ring = Rect::new(ring.x * narrow, ring.y - self.scene.height(), ring.w * narrow, ring.h).inset(-S10);
+            // 미끄러지는 버튼의 뒤를 덮은 면은 줄의 바탕과 색이 같아 보이지 않는다.
+            let canvas = self.scene.theme().canvas.0 & 0x00ff_ffff;
             let walled = |mark: &&Mark| {
                 let (x, y) = mark.rect.center();
+                if matches!(mark.what, What::Fill) && mark.color == canvas && y < strip {
+                    return true;
+                }
                 let inside = (ring.x..ring.x + ring.w).contains(&x) && (ring.y..ring.y + ring.h).contains(&y);
                 turning && y > strip
                     || rolls

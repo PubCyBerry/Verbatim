@@ -519,6 +519,7 @@ mod tests {
             switch: Switch::Swipe,
             height: 180,
             space: false,
+            moves: false,
             buzz: 0,
         };
         settings.apply(Change::Gestures(chosen));
