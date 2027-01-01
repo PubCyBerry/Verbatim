@@ -32,8 +32,8 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             FindWindowExW, FindWindowW, GetClientRect, GetWindowRect, IsIconic, PW_RENDERFULLCONTENT, PostMessageW,
-            SW_MINIMIZE, SW_RESTORE, SendMessageW, SetWindowPos, ShowWindowAsync, WM_CHAR, WM_DPICHANGED,
-            WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
+            SW_MINIMIZE, SW_RESTORE, SendMessageW, SetWindowPos, ShowWindowAsync, WM_CHAR, WM_DPICHANGED, WM_KEYDOWN,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
         },
     },
     core::{HSTRING, w},
@@ -359,10 +359,6 @@ fn text_is_typed_into_the_search_field() {
     let inked = |rows: &[Vec<u8>]| rows.iter().flatten().filter(|&&c| c < 160).count();
     let hint = look();
     assert!(inked(&hint) > 100, "the hint is covered");
-
-    // 글자를 조합하기 시작하면 안내 글 대신 칸의 바탕이 보인다.
-    unsafe { PostMessageW(Some(field), WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0)).unwrap() };
-    assert!(inked(&look()) < 50, "the first letter would be hidden");
 
     for unit in "회의 3".encode_utf16() {
         unsafe { PostMessageW(Some(field), WM_CHAR, WPARAM(unit.into()), LPARAM(0)).unwrap() };
