@@ -65,6 +65,9 @@ pub(super) const TAIL: usize = 400 * SAMPLE_RATE / 1000;
 /// 첫 소리가 이보다 늦으면 마이크를 여는 중이라고 적는다.
 pub(super) const SLOW: Duration = Duration::from_millis(300);
 
+/// 음성 키보드에서 마이크를 누르고 이보다 늦게 녹음을 허용하면 쓰던 앱으로 돌아가지 않는다.
+const AWAY: Duration = Duration::from_secs(60);
+
 /// 소리가 0뿐이어도 이만큼 들어왔으면 마이크가 열린 것으로 본다. 여는 동안 0을 내는 기기가 있다.
 pub(super) const ZEROS_MOST: usize = SAMPLE_RATE / 2;
 
@@ -241,8 +244,16 @@ impl Controller {
                 );
             }
             Asking::Comparison => self.compare_by_microphone(),
-            Asking::Keyboard => {}
+            Asking::Keyboard { pressed } if self.goes_back(pressed) => platform::step_aside(),
+            Asking::Keyboard { .. } => {}
         }
+    }
+
+    /// 녹음을 허용한 뒤 쓰던 앱으로 돌아갈지 여부. 음성 모델이 없으면 앱에서 받아야 하고, 오래전에 눌렀으면 사용자가 앱을 직접 연
+    /// 것이다.
+    fn goes_back(&self, pressed: Option<Instant>) -> bool {
+        let opens = self.view.read(|s| !matches!(s.engine, Engine::NoModel | Engine::Failed(_)));
+        opens && pressed.is_some_and(|at| at.elapsed() < AWAY)
     }
 
     /// 음성 키보드로 글을 적을 입력란을 정한다. 입력란에 따라 글을 다듬는 정도가 다르다.
@@ -276,8 +287,9 @@ impl Controller {
             self.asking_for_images.store(true, Ordering::SeqCst);
             return platform::ask_for(vec![Permission::Images]);
         }
-        if self.owes_asking.swap(false, Ordering::SeqCst) && !platform::allowed(Permission::Microphone) {
-            *self.asking.lock().unwrap() = Some(Asking::Keyboard);
+        let owed = self.owes_asking.lock().unwrap().take();
+        if owed.is_some() && !platform::allowed(Permission::Microphone) {
+            *self.asking.lock().unwrap() = owed;
             return platform::ask_for(vec![Permission::Microphone]);
         }
         let Some(asking) = self.asking.lock().unwrap().take() else {
@@ -306,9 +318,10 @@ impl Controller {
     }
 
     /// 음성 키보드에서 녹음이나 사진 권한을 받으려고 앱을 연다. 권한은 activity만 물을 수 있으므로 앱이 앞으로 나온 뒤에 묻는다.
-    pub fn ask_when_opened(&self) {
+    /// `speaks`는 다른 앱에서 마이크를 눌러 여는 것인지 여부다.
+    pub fn ask_when_opened(&self, speaks: bool) {
         let hears = platform::allowed(Permission::Microphone);
-        self.owes_asking.store(!hears, Ordering::SeqCst);
+        *self.owes_asking.lock().unwrap() = (!hears).then(|| Asking::Keyboard { pressed: speaks.then(Instant::now) });
         self.owes_images.store(self.told_images.swap(false, Ordering::SeqCst) && hears, Ordering::SeqCst);
     }
 
@@ -966,6 +979,21 @@ mod tests {
             controller.start_segment(id, 0);
             controller.edit(id, |s| (s.state, s.text) = (SegmentState::Done, (*text).to_owned()));
         }
+    }
+
+    #[test]
+    fn the_app_steps_aside_only_for_whoever_just_pressed_the_microphone() {
+        let (controller, _dir) = controller();
+        let now = Some(Instant::now());
+        controller.view.update(|s| s.engine = Engine::NoModel);
+        assert!(!controller.goes_back(now), "the model is received in the app");
+        controller
+            .view
+            .update(|s| s.engine = Engine::Loading { model: verbatim_core::catalog::DEFAULT, checking: false });
+        assert!(controller.goes_back(now));
+        // 사진을 허용하러 왔거나 앱 안의 입력란에서 눌렀다.
+        assert!(!controller.goes_back(None));
+        assert!(!controller.goes_back(Instant::now().checked_sub(AWAY)));
     }
 
     #[test]

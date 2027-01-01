@@ -53,6 +53,7 @@ use verbatim_core::{
         nearest,
         pen::{Grip, Line, Pen, SLOW, Tidied, Written},
         resuming::Resuming,
+        returning::Pressed,
         scene::{Caption, Enter, Order, Scene, Shape, Tap, Target},
         sending::{self, Sending, is_enter},
         spacing::{AFTER, Around, LIST, Style},
@@ -263,6 +264,8 @@ struct Keyboard {
     busy: bool,
     /// 화면을 돌려 입력란이 닫힐 때 듣던 지시를 버렸고, 아직 알리지 않았는지 여부.
     dropped: bool,
+    /// 녹음을 허용하지 않은 채 누른 마이크. 듣기 시작하면 비운다.
+    pressed: Option<Pressed>,
     watch: Watch,
     /// 닫힌 입력란이 다시 열리기를 기다리는 동안 바뀐, 말한 글.
     missed: Vec<Event>,
@@ -744,6 +747,7 @@ impl Keyboard {
             asked: None,
             busy: false,
             dropped: false,
+            pressed: None,
             watch: Watch::default(),
             missed: Vec::new(),
             link: None,
@@ -1418,6 +1422,26 @@ impl Keyboard {
         Ok(())
     }
 
+    /// 마이크를 눌렀다가 녹음을 허용하고 그 입력란으로 바로 돌아왔으면 다시 누르지 않아도 듣는다.
+    fn take_up_listening(&mut self) {
+        // 앱은 다시 보이는 동안 입력란을 두 번 열기도 한다. 그 사이에 시작하면 두 번째로 열 때 멈춘다.
+        const SETTLED: u64 = 400;
+        if self.is_back() {
+            // 그때 닫혀 있거나 아직 들을 수 없으면 `pressed`를 남겨, 다시 열릴 때 시작한다.
+            Self::later(SETTLED, |keyboard, env| {
+                let ready = *keyboard.scene.face() == Face::Ready && keyboard.is_back();
+                if ready { keyboard.start(env, None) } else { Ok(()) }
+            });
+        } else {
+            self.pressed = None;
+        }
+    }
+
+    /// 녹음을 허용하지 않은 채 마이크를 누른 입력란에 돌아와 있는지 여부.
+    fn is_back(&self) -> bool {
+        self.pressed.as_ref().is_some_and(|pressed| pressed.is_at(&self.site, self.field, &self.hint, uptime()))
+    }
+
     fn start(&mut self, env: &mut JNIEnv, sample: Option<Playback>) -> JniResult<()> {
         if self.closed {
             // 늦게 온 일이다. 닫힌 키보드로는 듣지 않는다.
@@ -1438,7 +1462,7 @@ impl Keyboard {
             }
         })?;
         if let Some(first) = first {
-            self.again = Again::None;
+            (self.again, self.pressed) = (Again::None, None);
             // 마이크를 다시 눌러 이어 말하면 앞에서 넣지 않은 마침표부터 넣는다.
             let held = self.typing.as_ref().and_then(|typing| typing.held(&around.before));
             let held = held.or_else(|| self.leaving.held(&self.site, &around.before));
@@ -3282,6 +3306,8 @@ impl Keyboard {
                 self.show_undo();
                 self.view.announce(say::keyboard::dictation_ended());
             }
+            // 허용했다는 상태가 입력란이 열린 것보다 늦게 오기도 한다.
+            Face::Ready => self.take_up_listening(),
             Face::Blocked { reason, .. } => self.view.announce(reason),
             _ => {}
         }
@@ -3418,6 +3444,8 @@ impl Keyboard {
     }
 
     fn obey(&mut self, env: &mut JNIEnv, order: Order) -> JniResult<()> {
+        // 돌아와서 다른 것을 눌렀으면 말하려는 것이 아니다.
+        self.pressed = None;
         match order {
             Order::Type(action) => self.act(env, action),
             Order::Listen => self.listen(env),
@@ -3447,8 +3475,10 @@ impl Keyboard {
                 Ok(())
             }
             Order::Undo => self.take_back(env),
-            Order::OpenApp => {
-                controller().ask_when_opened();
+            Order::OpenApp(speaks) => {
+                let speaks = speaks && !self.ours && !allowed(Permission::Microphone);
+                controller().ask_when_opened(speaks);
+                self.pressed = speaks.then(|| Pressed::new(&self.site, &self.hint, uptime()));
                 self.open_app(env)
             }
             Order::Language(index) => {
@@ -4434,6 +4464,7 @@ fn enter(env: &mut JNIEnv, editor: &JObject, restarting: bool) {
             Ok(())
         });
         keyboard.let_go();
+        keyboard.take_up_listening();
         if keyboard.first {
             keyboard.turn.show(uptime());
         }
