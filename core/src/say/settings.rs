@@ -96,11 +96,12 @@ words! {
         ja: "スペースキーと韓/英キーは0.3秒より短くなりません",
         zh: "空格键和韩/英键不会短于0.3秒",
     }
+    /// 위쪽 줄의 빈 곳을 두 번 누르면 버튼이 그쪽으로 간다.
     move_buttons {
-        ko: "키보드 상단의 빈 곳을 두 번 누르면 버튼이 그 자리로 이동합니다",
-        en: "Double-tap an empty spot at the top of the keyboard to move the buttons there",
-        ja: "キーボードの上の列の空いている所を2回タップすると、ボタンがそこに移ります",
-        zh: "双击键盘上方一行的空白处，按钮会移到那里",
+        ko: "두 번 눌러 버튼 이동",
+        en: "Double-tap to move buttons",
+        ja: "2回タップでボタンを移動",
+        zh: "双击移动按钮",
     }
     vibration { ko: "진동", en: "Vibration", ja: "振動", zh: "振动" }
     switch_both {

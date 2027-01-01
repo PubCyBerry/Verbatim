@@ -879,10 +879,9 @@ fn the_row_makes_way_for_what_was_copied() {
 fn on_a_split_board_it_sits_between_the_two_microphones() {
     // 펼친 휴대폰, 8.8인치와 12.4인치 태블릿의 세로와 가로.
     for (width, screen) in [(673.0, 841.0), (640.0, 1024.0), (824.0, 1318.0), (1318.0, 824.0)] {
-        for (emojis, side) in [(false, None), (true, None), (false, Some(Side::Left))] {
+        for emojis in [false, true] {
             let mut scene = open(TEXT, false);
             scene.set_emojis(emojis);
-            scene.move_to(side);
             scene.set_split([true; 2]);
             scene.resize(Shape { width, screen, ..SHAPE });
             let mics = |scene: &Scene| (scene.mic_twin().unwrap(), scene.mic_button());
@@ -893,13 +892,13 @@ fn on_a_split_board_it_sits_between_the_two_microphones() {
             let pill = rect(&scene, Target::Paste, 0);
             let (one, other) = mics(&scene);
             // 두 마이크 버튼은 그대로 있고 알약은 그 가운데에 있다.
-            assert_eq!((one, other), before, "{width} {emojis} {side:?}");
-            assert_eq!(scene.mic_drawn(30), other, "{width} {emojis} {side:?}");
+            assert_eq!((one, other), before, "{width} {emojis}");
+            assert_eq!(scene.mic_drawn(30), other, "{width} {emojis}");
             let middle = (one.x + other.x + other.w) / 2.0;
-            assert!((pill.center().0 - middle).abs() < 1.0 && pill.w >= 340.0, "{width} {emojis} {side:?}: {pill:?}");
+            assert!((pill.center().0 - middle).abs() < 1.0 && pill.w >= 340.0, "{width} {emojis}: {pill:?}");
             for node in scene.nodes(0).iter().filter(|node| node.rect.y < 10.0 && node.target != Target::Paste) {
                 let Rect { x, w, .. } = node.rect;
-                assert!(x + w <= pill.x || x >= pill.x + pill.w, "{width} {emojis} {side:?}: {node:?} {pill:?}");
+                assert!(x + w <= pill.x || x >= pill.x + pill.w, "{width} {emojis}: {node:?} {pill:?}");
             }
         }
     }
@@ -3566,35 +3565,6 @@ fn every_board_fits_any_screen() {
 
 /// 나눈 판을 두 손으로 쥐고 있으면 어느 엄지로든 말하기 시작하고, 같은 자리에서 끝낸다.
 #[test]
-fn only_the_ring_goes_to_the_hand_on_a_split_board() {
-    let build = |side: Option<Side>, voice| {
-        let mut scene = open(TEXT, voice);
-        scene.resize(Shape { width: 1280.0, screen: 800.0, ..SHAPE });
-        scene.set_split([true, true]);
-        scene.set_fixable(true, false);
-        if let Some(side) = side {
-            let side = if side == Side::Left { Some(Side::Left) } else { Some(Side::Right) };
-            scene.move_to(side);
-        }
-        scene
-    };
-    let places = |scene: &Scene| scene.nodes(3000).iter().map(|node| (node.target, node.rect)).collect::<Vec<_>>();
-    let middle = build(None, true).footprint(3000).expect("it floats")[0].center().0;
-    for side in [Side::Left, Side::Right] {
-        let ring = build(Some(side), true).footprint(3000).expect("it floats")[0].center().0;
-        assert!(if side == Side::Left { ring < middle - 300.0 } else { ring > middle + 300.0 }, "{side:?} {ring}");
-        for face in [Face::Ready, LISTENING] {
-            let [plain, leaned] = [None, Some(side)].map(|side| {
-                let mut scene = build(side, false);
-                scene.set_face(face.clone(), 0);
-                (places(&scene), scene.leaning())
-            });
-            assert_eq!(leaned, plain, "{side:?} {face:?}");
-        }
-    }
-}
-
-#[test]
 fn a_split_board_has_a_microphone_at_both_ends() {
     for left in [true, false] {
         let mut scene = open(TEXT, false);
@@ -3929,4 +3899,75 @@ fn two_taps_do_not_move_the_buttons_when_the_row_is_in_use() {
         touch_at(&mut scene, at, 3200);
         assert_eq!(scene.toward(), Some(Side::Left), "{name}");
     }
+}
+
+/// 화면의 크기와 자판의 모양이 어떻든, 버튼을 옮길 수 있는 판이면 왼쪽과 가운데와 오른쪽으로 모두 옮겨진다.
+#[test]
+fn two_taps_reach_every_place_on_every_screen() {
+    let places = [None, Some(Side::Left), Some(Side::Right)];
+    let mut split_boards = 0;
+    for Size { name, width, height } in SIZES {
+        for (split, emojis) in [(false, false), (false, true), (true, false), (true, true)] {
+            let build = |side| {
+                let mut scene = open(TEXT, false);
+                scene.resize(Shape { width, screen: height, ..SHAPE });
+                scene.set_split([split; 2]);
+                scene.set_emojis(emojis);
+                scene.set_fixable(true, false);
+                scene.move_to(side);
+                scene
+            };
+            for from in places {
+                let case = format!("{name} {width}x{height} 나눔={split} 이모지={emojis} {from:?}");
+                let mut scene = build(from);
+                split_boards += usize::from(scene.keys().board().split);
+                let strip = scene.strip();
+                let spots: Vec<_> = (0..strip.w as usize)
+                    .map(|x| (strip.x + x as f32, strip.center().1))
+                    .filter_map(|at| Some((at, scene.vacant(at.0, at.1, 1000)?)))
+                    .collect();
+                // 가로로 든 휴대폰은 늘 처음의 배치다.
+                if scene.low() {
+                    assert!(spots.is_empty(), "{case}");
+                    continue;
+                }
+                for to in places.into_iter().filter(|to| *to != from) {
+                    let there: Vec<_> = spots.iter().filter(|(_, place)| *place == to).map(|(at, _)| *at).collect();
+                    // 좁은 화면의 처음의 배치에는 왼쪽에 빈 곳이 모자랄 수 있다. 오른쪽으로 먼저 옮기면 된다.
+                    if from.is_none() && to == Some(Side::Left) && there.len() < 20 {
+                        assert!(width < 400.0, "{case} > {to:?}: {} dp", there.len());
+                        continue;
+                    }
+                    assert!(there.len() >= 20, "{case} > {to:?}: {} dp", there.len());
+                    let mut scene = build(from);
+                    let at = there[there.len() / 2];
+                    assert_eq!(touch_at(&mut scene, at, 1000), [], "{case}");
+                    assert_eq!(touch_at(&mut scene, at, 1200), [Order::Feel(Haptic::Tick)], "{case} > {to:?}");
+                    // 옮긴 자리는 처음부터 거기에 둔 것과 같고, 마이크 버튼은 한쪽에 모았을 때 하나다.
+                    let (moved, placed) = (scene.nodes(5000), build(to).nodes(5000));
+                    assert!(moved.iter().map(|n| (n.target, n.rect)).eq(placed.iter().map(|n| (n.target, n.rect))));
+                    assert_eq!(
+                        scene.mic_twin().is_some(),
+                        scene.keys().board().split && to.is_none(),
+                        "{case} > {to:?}"
+                    );
+                    let mic = scene.mic_button().center().0 - strip.center().0;
+                    assert!(to.is_none_or(|side| (mic < 0.0) == (side == Side::Left)), "{case} > {to:?}");
+                    let row: Vec<_> = moved.iter().filter(|n| n.rect.center().1 < strip.y + strip.h).collect();
+                    for (i, one) in row.iter().enumerate() {
+                        for two in &row[i + 1..] {
+                            let apart = one.rect.x + one.rect.w <= two.rect.x + 0.5
+                                || two.rect.x + two.rect.w <= one.rect.x + 0.5;
+                            assert!(apart, "{case} > {to:?}: {one:?} {two:?}");
+                        }
+                    }
+                }
+                // 설정에서 끄면 어디를 두드려도 그대로다.
+                let gestures = Gestures { moves: false, ..Gestures::default() };
+                scene.set_gestures(gestures, 2000);
+                assert!(spots.iter().all(|(at, _)| scene.vacant(at.0, at.1, 3000).is_none()), "{case}");
+            }
+        }
+    }
+    assert!(split_boards > 20, "{split_boards}");
 }

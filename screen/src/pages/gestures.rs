@@ -22,6 +22,7 @@ const HOLD: u64 = 3;
 const ERASE: u64 = 4;
 const BUZZ: u64 = 5;
 const SWITCH: u64 = 6;
+const MOVES: u64 = 7;
 
 #[derive(Default)]
 pub struct Gestures {
@@ -48,6 +49,7 @@ impl Page for Gestures {
                 .opens(Act::Show(Window::Switch)),
             Row::new(SLIDE, say::settings::slide()).detail(cursor(gestures.slide)).switch(gestures.slide),
             Row::new(SPACE, say::settings::hold_space()).detail(cursor(gestures.space)).switch(gestures.space),
+            Row::new(MOVES, say::settings::move_buttons()).switch(gestures.moves),
             Row::new(HOLD, say::settings::hold_delay()).slider_below(hold),
             Row::new(ERASE, terms::erase_speed()).detail(gestures.erase.label()).opens(Act::Show(Window::Pace)),
         ];
@@ -59,8 +61,6 @@ impl Page for Gestures {
             stack.space(4.0, room);
             stack.words(Id::one("switch-note"), note, CAPTION, room.colors.ink_3, room);
         }
-        stack.space(4.0, room);
-        stack.words(Id::one("move-note"), say::settings::move_buttons(), CAPTION, room.colors.ink_3, room);
 
         let buzz = Slider {
             value: gestures.buzz.into(),
@@ -78,6 +78,7 @@ impl Page for Gestures {
         let on = match number {
             SLIDE => &mut gestures.slide,
             SPACE => &mut gestures.space,
+            MOVES => &mut gestures.moves,
             _ => return Vec::new(),
         };
         *on = !*on;

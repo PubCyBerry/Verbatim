@@ -1374,9 +1374,9 @@ impl Scene {
         side.map_or(0.0, |side| if side == Side::Left { -1.0 } else { 1.0 })
     }
 
-    /// 자판의 위의 줄에서 버튼을 모두 모아 둘 쪽. 나눈 판과 가로로 든 휴대폰은 두 손으로 치므로 모으지 않는다.
+    /// 자판의 위의 줄에서 버튼을 모두 모아 둘 쪽. 가로로 든 휴대폰은 두 손으로 치므로 모으지 않는다.
     pub(super) fn strip_side(&self) -> Option<Side> {
-        self.toward().filter(|_| !self.splitting() && !self.low())
+        self.toward().filter(|_| !self.low())
     }
 
     /// 위의 줄에서 버튼을 모은 쪽의 이름. 글은 반대쪽으로 옮기면 다른 것으로 보아, 옅어졌다가 나타난다.
@@ -1457,7 +1457,7 @@ impl Scene {
             Row::Words => self.suggested.is_empty(),
             _ => false,
         };
-        let moves = self.mic_above() && !self.splitting() && !self.low();
+        let moves = self.keys.gestures().moves && self.mic_above() && !self.low();
         // 버튼이 곧 나오거나 방금 없어진 자리를 거듭 누르는 것은 두드린 것이 아니다.
         let held = self.landing || self.held.iter().any(|(_, until)| now < *until);
         let free = empty && moves && !held && self.strip().contains(x, y) && self.under(x, y, now).is_none();
@@ -1824,9 +1824,10 @@ impl Scene {
         self.mic_roams() && self.strip_row() == Row::Calm
     }
 
-    /// 마이크 버튼을 위의 줄의 양쪽 끝에 하나씩 두는지 여부. 나눈 판은 두 손으로 쥐고 치므로 어느 엄지로든 누를 수 있어야 한다.
+    /// 마이크 버튼을 위의 줄의 양쪽 끝에 하나씩 두는지 여부. 나눈 판은 두 손으로 쥐고 치므로 어느 엄지로든 누를 수 있어야 한다. 사용자가 한쪽을 골랐으면
+    /// 거기에 모은다.
     pub(super) fn paired(&self) -> bool {
-        self.mic_above() && self.keys.board().split
+        self.mic_above() && self.keys.board().split && self.strip_side().is_none()
     }
 
     /// 양쪽에 둘 때 왼쪽의 마이크 버튼. 오른쪽의 것은 [`Self::mic_button`]이다. 듣는 동안에는 둘 다 완료가 된다.
