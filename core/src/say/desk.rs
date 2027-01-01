@@ -6,12 +6,6 @@ use super::words;
 
 words! {
     // 앱을 켠 때의 알림
-    get_started {
-        ko: "작업 표시줄의 아이콘을 눌러 음성 모델을 받으면 말로 글을 적을 수 있습니다",
-        en: "To start dictating, click the taskbar icon and download a speech model",
-        ja: "タスクバーのアイコンをクリックして音声モデルをダウンロードすると、声で入力できます",
-        zh: "点击任务栏图标下载语音模型后，即可用语音输入",
-    }
     /// `keys`는 단축키의 이름이다.
     ready(keys: &str) {
         ko: format!("{keys} 키를 누르고 말하면 쓰던 칸에 글이 적힙니다"),
@@ -57,6 +51,45 @@ words! {
         en: "Downloading speech model",
         ja: "音声モデルをダウンロード中",
         zh: "正在下载语音模型",
+    }
+
+    // 단축키를 고르는 창
+    shortcut { ko: "단축키", en: "Shortcut", ja: "ショートカットキー", zh: "快捷键" }
+    change_key { ko: "다른 키로 바꾸기", en: "Change key", ja: "別のキーに変更", zh: "更换按键" }
+    press_key { ko: "쓸 키를 누르세요", en: "Press the key to use", ja: "使うキーを押してください", zh: "请按下要使用的键" }
+    esc_to_cancel { ko: "그만두려면 Esc", en: "Esc to cancel", ja: "Escでキャンセル", zh: "按 Esc 取消" }
+    key_unfit {
+        ko: "이 키는 단축키로 쓸 수 없습니다",
+        en: "This key can't be used as a shortcut",
+        ja: "このキーはショートカットキーに使えません",
+        zh: "此键不能用作快捷键",
+    }
+    key_taken_over {
+        ko: "이제 다른 앱에서는 이 키를 쓸 수 없습니다",
+        en: "This key no longer works in other apps",
+        ja: "このキーはほかのアプリで使えなくなります",
+        zh: "此键将无法在其他应用中使用",
+    }
+    right_alt_is_hangul {
+        ko: "오른쪽 Alt는 한/영 키로 쓰고 있습니다",
+        en: "Right Alt is your Han/Eng key",
+        ja: "右Altは韓/英キーとして使われています",
+        zh: "右 Alt 正用作韩/英键",
+    }
+    way_to_listen { ko: "듣는 방법", en: "How to listen", ja: "聞き取り方", zh: "聆听方式" }
+    listen_by_pressing {
+        ko: "눌러서 시작하고, 다시 눌러 끝내기",
+        en: "Press to start, press again to stop",
+        ja: "押して開始し、もう一度押して終了",
+        zh: "按一下开始，再按一下结束",
+    }
+    listen_while_held { ko: "누르고 있는 동안 듣기", en: "Listen while held", ja: "押している間だけ聞き取る", zh: "按住时聆听" }
+    other_shortcuts { ko: "다른 단축키", en: "Other shortcuts", ja: "その他のショートカットキー", zh: "其他快捷键" }
+    erase_and_stop {
+        ko: "적은 글을 지우고 그만두기",
+        en: "Delete the text and stop",
+        ja: "入力した文章を消してやめる",
+        zh: "删除已输入的文字并停止",
     }
 
     // 작은 창

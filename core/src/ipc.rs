@@ -14,6 +14,7 @@ use crate::{
     say::{app, terms},
     send::Parcel,
     settings::Change,
+    shortcut::Keys,
     spellings::{Spelling, Spellings},
     state::{Segment, State},
 };
@@ -59,6 +60,10 @@ pub enum Command {
     /// 듣기를 멈추고 이번에 받아쓴 글을 버린다.
     Discard,
     Change(Change),
+    /// PC에서 단축키로 쓸 키를 고르기 시작한다. 고르는 동안에는 쓰던 단축키를 지켜보지 않는다.
+    PickShortcut,
+    /// 고른 키. 그만두었으면 `None`이다.
+    PickedShortcut(Option<Keys>),
     /// 같은 말을 음성 모델마다 받아써 견준다. 결과는 [`State::comparison`]에 있다.
     Compare(Compare),
     /// 음성 키보드의 진동을 이 세기([`Gestures::buzz`](crate::keys::Gestures::buzz))로 한 번 낸다. 세기를 고르는 동안 느껴 보게 한다.

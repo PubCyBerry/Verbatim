@@ -71,6 +71,15 @@ fn send(keys: &[INPUT]) -> Result<(), Refused> {
     if sent as usize == keys.len() { Ok(()) } else { Err(Refused) }
 }
 
+/// 이 키를 뗄 때까지 기다린다. `most`가 지나도 떼지 않으면 그만 기다린다.
+pub fn let_go(code: u16, most: Duration) {
+    let end = Instant::now() + most;
+    // SAFETY: 키의 상태를 묻기만 한다.
+    while unsafe { GetAsyncKeyState(code.into()) } < 0 && Instant::now() < end {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Ctrl, Alt, Shift, Win을 모두 뗄 때까지 기다린다. 눌린 채 글을 넣으면 앱이 그 키와 함께 누른 글쇠로 받는다. Shift와 Delete는 많은 앱에서
 /// 잘라내기라 사용자의 클립보드가 바뀐다. `most`가 지나도 떼지 않으면
 /// `false`다.
@@ -114,6 +123,11 @@ pub fn write(text: &str, line_break: Break) -> Result<(), Refused> {
 /// 아무 일도 하지 않는 글쇠를 하나 누른다.
 pub fn cover() -> Result<(), Refused> {
     send(&press(NOTHING))
+}
+
+/// 키를 눌렀다 뗀 것으로 넣는다.
+pub fn tap(code: u16) -> Result<(), Refused> {
+    send(&press(VIRTUAL_KEY(code)))
 }
 
 /// 넘기지 않고 두었던 키를 누른 것으로 넣는다.

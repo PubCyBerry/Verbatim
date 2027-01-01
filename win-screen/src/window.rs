@@ -4,7 +4,7 @@
 
 use std::{
     cell::RefCell,
-    mem::ManuallyDrop,
+    mem::{self, ManuallyDrop},
     rc::Rc,
     sync::{
         Arc, Mutex,
@@ -19,7 +19,7 @@ use verbatim_core::{
     ipc::{Command, Event},
     paint::{Face, Letters, Metrics, Ruler},
 };
-use verbatim_screen::{Field, Next, Order, Screen, Shape, Time, Touch, TouchKind, Widths};
+use verbatim_screen::{Field, Next, Order, PageName, Screen, Shape, Time, Touch, TouchKind, Widths};
 use windows::{
     Win32::{
         Foundation::{DXGI_STATUS_OCCLUDED, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -40,7 +40,10 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext},
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE, VK_NEXT, VK_PRIOR},
+            Input::KeyboardAndMouse::{
+                GetKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL,
+                VK_ESCAPE, VK_MENU, VK_NEXT, VK_PRIOR, VK_PROCESSKEY, VK_RCONTROL, VK_RMENU,
+            },
             WindowsAndMessaging::*,
         },
     },
@@ -59,6 +62,8 @@ use crate::{
 const WAKE: u32 = WM_APP;
 /// 처음 여는 크기와 가장 작은 크기(dp).
 const SIZE: (f32, f32) = (1000.0, 760.0);
+/// 페이지 하나만 보이는 창을 처음 여는 크기. 높이는 보일 때 내용에 맞춘다.
+const SMALL: (f32, f32) = (436.0, 480.0);
 const LEAST: (f32, f32) = (360.0, 480.0);
 /// 가려진 창을 다시 그려 볼 때까지 기다리는 시간(ms).
 const HIDDEN: u32 = 200;
@@ -116,15 +121,15 @@ impl Notes {
 }
 
 impl Window {
-    /// 창을 만든다. [`Self::show`]를 부를 때까지 보이지 않는다. 첫 이벤트(`State`, `Records` 등)는 부른 쪽이 이어서 보낸다.
-    pub fn open(title: &str, host: impl Host + 'static) -> Self {
+    /// 홈부터 모두 보이거나 다른 페이지 `page` 하나만 보이는 창을 만든다. [`Self::show`]를 부를 때까지 보이지 않는다. 첫 이벤트(`State`, `Records` 등)는 부른 쪽이 이어서 보낸다.
+    pub fn open(title: &str, page: PageName, host: impl Host + 'static) -> Self {
         let (sender, receiver) = mpsc::channel();
         let notes = Notes { sender: Arc::new(Mutex::new(sender)), window: Arc::default() };
         let (title, own) = (HSTRING::from(title), notes.clone());
         let work = move || {
             // 창을 만들지 못했어도 닫힌 것으로 알려 앱이 다시 열 수 있게 한다.
             let host: Rc<dyn Host> = Rc::new(host);
-            let _ = run(&title, host.clone(), &own, receiver);
+            let _ = run(&title, page, host.clone(), &own, receiver);
             own.window.store(0, Ordering::Release);
             host.closed();
         };
@@ -242,6 +247,8 @@ struct State {
     next: Next,
     /// 가려져 있어 띄엄띄엄 그리는지 여부.
     hidden: bool,
+    /// 보일 때 높이를 내용에 맞출지 여부.
+    fits: bool,
     /// 이미 재고 있는 글.
     measuring: Option<(Fit, Vec<(Letters, Face)>)>,
 }
@@ -252,6 +259,8 @@ enum Later {
     Copy(String),
     Edit(Option<(Field, Metrics)>),
     Carry(f32, f32),
+    /// 안쪽의 높이를 이만큼으로 바꾼다(px).
+    Fit(i32),
     Show,
     Close,
 }
@@ -404,7 +413,13 @@ impl State {
                         self.screen.measured(widths, now);
                     }
                 }
-                Note::Show => later.push(Later::Show),
+                Note::Show => {
+                    if mem::take(&mut self.fits) {
+                        self.frame(later);
+                        later.push(Later::Fit(self.screen.height() as i32));
+                    }
+                    later.push(Later::Show);
+                }
                 Note::Close => later.push(Later::Close),
             }
             self.next = Next::Vsync;
@@ -475,13 +490,23 @@ impl State {
                 self.screen.submitted(now);
                 self.next = Next::Vsync;
             }
-            WM_KEYDOWN => {
-                let (key, now) = (first.0 as u16, self.now());
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let (key, now) = (key_of(first, second), self.now());
+                // SAFETY: 키의 상태를 묻기만 한다.
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0.into()) } < 0;
                 match key {
+                    _ if self.screen.key(key, ctrl, now) => {}
+                    _ if message == WM_SYSKEYDOWN => return None,
                     _ if key == VK_ESCAPE.0 => drop(self.screen.back(now)),
                     _ if key == VK_PRIOR.0 || key == VK_NEXT.0 => drop(self.screen.scroll(key == VK_NEXT.0, now)),
                     _ => return None,
                 }
+                self.next = Next::Vsync;
+            }
+            // 다른 창으로 옮겼으면 키를 고르지 않는 것이다.
+            WM_KILLFOCUS => {
+                let now = self.now();
+                self.screen.key(VK_ESCAPE.0, false, now);
                 self.next = Next::Vsync;
             }
             _ => return None,
@@ -512,6 +537,13 @@ fn with<T>(work: impl FnOnce(&mut State, &mut Vec<Later>) -> T) -> Option<T> {
                 // 입력란을 만들지 못하면 글을 적지 못할 뿐 창은 그대로 쓴다.
                 Later::Edit(field) => drop(field::apply(window, &family, field)),
                 Later::Carry(x, y) => field::carry((x, y)),
+                Later::Fit(height) => {
+                    let (mut whole, mut inside) = (RECT::default(), RECT::default());
+                    let _ = GetWindowRect(window, &mut whole).and_then(|()| GetClientRect(window, &mut inside));
+                    let (width, frame) = (whole.right - whole.left, whole.bottom - whole.top - inside.bottom);
+                    let still = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+                    let _ = SetWindowPos(window, None, 0, 0, width, height + frame, still);
+                }
                 Later::Show => {
                     let _ = ShowWindow(window, if IsIconic(window).as_bool() { SW_RESTORE } else { SW_SHOW });
                     let _ = SetForegroundWindow(window);
@@ -526,6 +558,18 @@ fn with<T>(work: impl FnOnce(&mut State, &mut Vec<Later>) -> T) -> Option<T> {
 fn tell(work: impl FnOnce(&dyn Host)) {
     if let Some(host) = HOST.with_borrow(Clone::clone) {
         work(&*host);
+    }
+}
+
+/// 누른 글쇠의 번호. Ctrl과 Alt는 왼쪽과 오른쪽을 가리고, 한글 입력기가 가져간 글쇠는 원래의 번호로 바꾼다.
+fn key_of(first: WPARAM, second: LPARAM) -> u16 {
+    let (place, right) = ((second.0 >> 16) as u32 & 0xff, second.0 >> 24 & 1 == 1);
+    match VIRTUAL_KEY(first.0 as u16) {
+        VK_MENU if right => VK_RMENU.0,
+        VK_CONTROL if right => VK_RCONTROL.0,
+        // SAFETY: 자판의 표를 읽기만 한다.
+        VK_PROCESSKEY => unsafe { MapVirtualKeyW(place, MAPVK_VSC_TO_VK_EX) as u16 },
+        key => key.0,
     }
 }
 
@@ -560,6 +604,8 @@ extern "system" fn procedure(window: HWND, message: u32, first: WPARAM, second: 
                 field::refocus();
                 return LRESULT(0);
             }
+            // Alt나 F10만 눌렀다 떼면 없는 메뉴를 열어 다음 글쇠를 버린다. Alt+빈칸은 창의 메뉴다.
+            WM_SYSCOMMAND if first.0 as u32 & 0xfff0 == SC_KEYMENU && second.0 == 0 => return LRESULT(0),
             WM_DESTROY => {
                 PostQuitMessage(0);
                 return LRESULT(0);
@@ -578,7 +624,14 @@ extern "system" fn procedure(window: HWND, message: u32, first: WPARAM, second: 
 }
 
 /// 창을 만들고 닫힐 때까지 메시지를 받는다.
-fn run(title: &HSTRING, host: Rc<dyn Host>, notes: &Notes, receiver: mpsc::Receiver<Note>) -> Result<()> {
+fn run(
+    title: &HSTRING,
+    page: PageName,
+    host: Rc<dyn Host>,
+    notes: &Notes,
+    receiver: mpsc::Receiver<Note>,
+) -> Result<()> {
+    let size = if page == PageName::Home { SIZE } else { SMALL };
     let taste = Taste::read();
     // SAFETY: 창과 클래스는 이 스레드가 만들고 쓴다. 넘긴 글은 부르는 동안 살아 있다.
     let window = unsafe {
@@ -612,7 +665,7 @@ fn run(title: &HSTRING, host: Rc<dyn Host>, notes: &Notes, receiver: mpsc::Recei
             None,
         )?;
         let density = GetDpiForWindow(window) as f32 / PLAIN;
-        let (width, height) = ((SIZE.0 * density) as i32, (SIZE.1 * density) as i32);
+        let (width, height) = ((size.0 * density) as i32, (size.1 * density) as i32);
         SetWindowPos(window, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)?;
         window
     };
@@ -631,7 +684,7 @@ fn run(title: &HSTRING, host: Rc<dyn Host>, notes: &Notes, receiver: mpsc::Recei
         density: unsafe { GetDpiForWindow(window) } as f32 / PLAIN,
         notes: notes.clone(),
         receiver,
-        screen: Screen::new(Box::new(WindowsCalendar), shape),
+        screen: Screen::alone(page, Box::new(WindowsCalendar), shape),
         surface: None,
         taste,
         dark_title: false,
@@ -639,6 +692,7 @@ fn run(title: &HSTRING, host: Rc<dyn Host>, notes: &Notes, receiver: mpsc::Recei
         since: Instant::now(),
         next: Next::Vsync,
         hidden: false,
+        fits: page != PageName::Home,
         measuring: None,
     };
     state.reshape();

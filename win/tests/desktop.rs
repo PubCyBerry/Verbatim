@@ -43,9 +43,10 @@ use windows::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD,
                 EnumWindows, FindWindowExW, FindWindowW, GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo,
                 GetMessageW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, MSG,
-                PostMessageW, SendMessageW, SetCursorPos, SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE,
-                WINDOW_STYLE, WM_APP, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_SETTEXT, WS_CHILD,
-                WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
+                PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursorPos,
+                SetForegroundWindow, SetWindowPos, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
+                WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_SETTEXT, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
+                WS_VISIBLE, WindowFromPoint,
             },
         },
     },
@@ -683,6 +684,8 @@ impl App {
             assert!(started.elapsed() < Duration::from_secs(30), "the app is not ready");
             thread::sleep(Duration::from_millis(20));
         }
+        // 작은 창을 만든 바로 뒤에 단축키를 지켜보기 시작한다.
+        thread::sleep(Duration::from_secs(1));
         let pressed = Instant::now();
         tap(VK_RMENU);
         while pane().is_none() {
@@ -894,6 +897,82 @@ fn tidied_text_can_be_undone() {
             page.shows(&format!("앞의 글.{SAID}a"));
         }
     }
+}
+
+/// 단축키를 고르는 창에서 키를 바꾸면 바로 그 키로 시작한다. 고르면서 누른 것은 받아쓰기를 시작하지 않는다.
+#[test]
+#[ignore = "types into the window in front"]
+fn the_shortcut_is_changed_in_the_window() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("RICHEDIT50W");
+    let Some(_app) = App::start(&["window=1"]) else { return };
+    let mut window = HWND::default();
+    let started = Instant::now();
+    // 음성 모델을 여는 동안에는 늦을 수 있다.
+    while !unsafe { IsWindowVisible(window) }.as_bool() {
+        assert!(started.elapsed() < Duration::from_secs(30), "the window of the shortcut is not shown");
+        thread::sleep(Duration::from_millis(50));
+        // SAFETY: 창을 찾기만 한다.
+        window = unsafe { FindWindowW(w!("VerbatimScreen"), w!("Verbatim")) }.unwrap_or_default();
+    }
+    let mut whole = RECT::default();
+    // SAFETY: 창을 글을 적을 창의 제목 줄과 겹치지 않게 옮기고, 받을 자리를 넘긴다.
+    unsafe {
+        SetWindowPos(window, None, 560, 100, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+        GetWindowRect(window, &mut whole).unwrap();
+    }
+    let front = |window: HWND, x: i32, y: i32| {
+        // SAFETY: 앞에 있는 창을 묻기만 한다.
+        let ahead = || unsafe { GetForegroundWindow() };
+        let before = ahead();
+        if before != window {
+            click_at(x, y);
+        }
+        for _ in 0..50 {
+            if ahead() == window {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        shoot("8-front", RECT { left: 0, top: 0, right: 1024, bottom: 768 });
+        panic!("{before:?} became {:?} {:?}, not {window:?} {:?}", ahead(), title(ahead()), title(window));
+    };
+    // 글을 적을 창은 늘 위에 있어 이 창의 왼쪽을 가린다.
+    let bar = (whole.left + 230, whole.top + 15);
+    front(window, bar.0, bar.1);
+    // SAFETY: 키의 상태를 묻기만 한다.
+    let capitals = || unsafe { GetKeyState(VK_CAPITAL.0.into()) } & 1;
+    let before = capitals();
+    // "다른 키로 바꾸기"는 창의 안쪽 가운데에 있다. 혼자 쓰는 키이면 알리는 글이 그 위에 한 줄 더 있다. 배율은 100%다.
+    let pick = |lower: i32, key: VIRTUAL_KEY, name: &str| {
+        thread::sleep(Duration::from_secs(1));
+        let mut inside = POINT { x: 0, y: 107 + lower };
+        // SAFETY: 자리를 바꿔 적기만 한다.
+        assert!(unsafe { ClientToScreen(window, &mut inside) }.as_bool());
+        click_at((whole.left + whole.right) / 2, inside.y);
+        thread::sleep(Duration::from_secs(1));
+        tap(VK_A);
+        thread::sleep(Duration::from_secs(1));
+        shoot(&format!("8-{name}-picking"), whole);
+        tap(key);
+        thread::sleep(Duration::from_secs(1));
+        shoot(&format!("8-{name}"), whole);
+        assert!(pane().is_none(), "{name}: picking has started the dictation");
+    };
+    thread::sleep(Duration::from_secs(1));
+    shoot("8-first", whole);
+    pick(0, VK_CAPITAL, "caps");
+    assert_eq!(capitals(), before, "the capital letters are on");
+    pick(32, VK_F9, "f9");
+    front(HWND(page.top as *mut _), 300, 200);
+    tap(VK_F9);
+    wait_for(&page, SAID.trim_start(), "");
+    // 다음 시험을 위해 되돌린다.
+    front(window, bar.0, bar.1);
+    pick(32, VK_RMENU, "right-alt");
+    front(HWND(page.top as *mut _), 300, 200);
+    tap(VK_RMENU);
+    until("the dictation to start", || pane().is_some());
 }
 
 /// 실제로 쓰는 앱. 글은 창에서 읽는다. 버리면 끝낸다.

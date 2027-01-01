@@ -14,7 +14,7 @@ use verbatim_core::{
     ipc::{Command, Event},
 };
 use verbatim_screen::{
-    Calendar,
+    Calendar, PageName,
     sample::{App, Case},
 };
 use verbatim_win_screen::{Host, Window, WindowsCalendar};
@@ -79,7 +79,7 @@ impl Shown {
         assert!(env::var_os("GITHUB_ACTIONS").is_some(), "this test shows a window, so it runs only in CI");
         let (asked_in, asked) = mpsc::channel();
         let (closed_in, closed) = mpsc::channel();
-        let window = Window::open(TITLE, Told { asked: asked_in, closed: closed_in });
+        let window = Window::open(TITLE, PageName::Home, Told { asked: asked_in, closed: closed_in });
         let app = App::new(Case::Usual, WindowsCalendar.now());
         app.start().into_iter().for_each(|event| window.send(event));
         window.send(state(&app, appearance));

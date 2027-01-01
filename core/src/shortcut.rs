@@ -5,8 +5,13 @@
 //!
 //! 모든 앱에서 누른 키가 여기를 거치므로, 단축키에 쓰지 않는 키는 [`Key::Other`]로만 받는다. 무엇을 눌렀는지는 알 수 없다.
 
+use serde::{Deserialize, Serialize};
+
+use crate::say::desk;
+
 /// 단축키로 고를 수 있는 키. 글자를 치거나 커서를 옮기거나 한/영을 바꾸는 키는 없다.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub enum Keys {
     RightAlt,
     RightCtrl,
@@ -19,19 +24,9 @@ pub enum Keys {
     Function(u8),
 }
 
-/// 누른 키를 단축키로 쓸 수 없는 까닭.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unfit {
-    /// 한/영 키와 한자 키.
-    Hangul,
-    Other,
-}
-
 // Windows의 가상 키 번호.
 const PAUSE: u16 = 0x13;
 const CAPS_LOCK: u16 = 0x14;
-const HANGUL: u16 = 0x15;
-const HANJA: u16 = 0x19;
 const LEFT_WIN: u16 = 0x5b;
 const F1: u16 = 0x70;
 const F12: u16 = 0x7b;
@@ -43,9 +38,10 @@ const RIGHT_CTRL: u16 = 0xa3;
 const RIGHT_ALT: u16 = 0xa5;
 
 impl Keys {
-    /// 고르는 동안 누른 키. `ctrl`은 Ctrl이 눌려 있는지 여부다. 함께 누를 키를 더 기다려야 하면 `None`이다.
-    pub fn picked(code: u16, ctrl: bool) -> Option<Result<Self, Unfit>> {
-        Some(Ok(match code {
+    /// 고르는 동안 누른 키. `ctrl`은 Ctrl이 눌려 있는지 여부다. 함께 누를 키를 더 기다려야 하면 `None`이고, 쓸 수 없는 키이면
+    /// `Some(None)`이다.
+    pub fn picked(code: u16, ctrl: bool) -> Option<Option<Self>> {
+        Some(Some(match code {
             RIGHT_ALT => Self::RightAlt,
             RIGHT_CTRL => Self::RightCtrl,
             LEFT_WIN if ctrl => Self::CtrlWin,
@@ -53,9 +49,8 @@ impl Keys {
             SCROLL_LOCK => Self::ScrollLock,
             PAUSE => Self::Pause,
             F1..=F24 if code != F12 => Self::Function((code - F1) as u8 + 1),
-            HANGUL | HANJA => return Some(Err(Unfit::Hangul)),
             _ if LEFT_CTRLS.contains(&code) || SHIFTS.contains(&code) => return None,
-            _ => return Some(Err(Unfit::Other)),
+            _ => return Some(None),
         }))
     }
 
@@ -77,6 +72,11 @@ impl Keys {
         !matches!(self, Self::RightAlt | Self::RightCtrl | Self::CtrlWin)
     }
 
+    /// 누를 때마다 켜짐이 바뀌는 키인지 여부.
+    pub fn toggles(self) -> bool {
+        matches!(self, Self::CapsLock | Self::ScrollLock)
+    }
+
     /// 운영체제에 단축키로 등록할 수 있는지 여부. 등록하면 쉬는 동안 다른 글쇠를 지켜보지 않아도 된다. Ctrl과 Alt는 등록해도 누른 것을
     /// 알리지 않고, Caps Lock과 Scroll Lock은 등록해도 켜짐이 바뀐다.
     pub fn can_register(self) -> bool {
@@ -91,8 +91,8 @@ impl Keys {
     /// 화면에 적는 이름.
     pub fn name(self) -> String {
         match self {
-            Self::RightAlt => "오른쪽 Alt".into(),
-            Self::RightCtrl => "오른쪽 Ctrl".into(),
+            Self::RightAlt => desk::right_alt().into(),
+            Self::RightCtrl => desk::right_ctrl().into(),
             Self::CtrlWin => "Ctrl+Win".into(),
             Self::CapsLock => "Caps Lock".into(),
             Self::ScrollLock => "Scroll Lock".into(),
@@ -121,6 +121,20 @@ impl Keys {
     }
 }
 
+impl From<Keys> for String {
+    fn from(keys: Keys) -> Self {
+        keys.id()
+    }
+}
+
+impl TryFrom<String> for Keys {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Self, String> {
+        Self::from_id(&id).ok_or(id)
+    }
+}
+
 /// 듣기를 시작하고 끝내는 방법.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Way {
@@ -136,7 +150,7 @@ pub enum Key {
     /// 고른 단축키.
     Shortcut,
     Escape,
-    /// 단축키와 함께 누르면 마지막 글을 다시 넣는 키(V).
+    /// 단축키와 함께 누르면 마지막 글을 다시 넣는 키(V). 누르고 있는 동안 듣는 방법에서는 말하던 것을 버리게 되므로 쓰지 않는다.
     Again,
     Other,
 }
@@ -272,7 +286,7 @@ impl Shortcut {
         let first = self.held.as_mut().map(|held| !std::mem::replace(&mut held.mixed, true));
         let act = match (key, first) {
             (Key::Escape, None) if listening => Act::Discard,
-            (Key::Again, Some(_)) if !listening || self.way == Way::Hold => Act::Again,
+            (Key::Again, Some(_)) if !listening && self.way == Way::Press => Act::Again,
             // 누르고 있는 동안 듣는 방법에서 다른 키를 함께 누르면 단축키로 누른 것이 아니다.
             (_, Some(true)) if self.way == Way::Hold => {
                 if self.alone {
@@ -353,7 +367,7 @@ mod tests {
 
     #[test]
     fn only_keys_that_do_not_type_are_picked() {
-        let chosen: Vec<u16> = (1..=254).filter(|&code| matches!(Keys::picked(code, false), Some(Ok(_)))).collect();
+        let chosen: Vec<u16> = (1..=254).filter(|&code| matches!(Keys::picked(code, false), Some(Some(_)))).collect();
         let mut wanted = vec![PAUSE, CAPS_LOCK];
         wanted.extend((F1..=F24).filter(|&code| code != F12));
         wanted.extend([SCROLL_LOCK, RIGHT_CTRL, RIGHT_ALT]);
@@ -361,16 +375,15 @@ mod tests {
         for code in chosen {
             assert_eq!(Keys::picked(code, false).unwrap().unwrap().code(), code);
         }
-        assert_eq!(Keys::picked(HANGUL, false), Some(Err(Unfit::Hangul)));
-        assert_eq!(Keys::picked(0x41, false), Some(Err(Unfit::Other)));
+        assert_eq!(Keys::picked(0x41, false), Some(None));
         // Ctrl을 먼저 누르고 Win을 기다린다. Win만 누르면 시작 메뉴다.
-        assert_eq!((Keys::picked(0xa2, true), Keys::picked(LEFT_WIN, true)), (None, Some(Ok(Keys::CtrlWin))));
-        assert_eq!(Keys::picked(LEFT_WIN, false), Some(Err(Unfit::Other)));
+        assert_eq!((Keys::picked(0xa2, true), Keys::picked(LEFT_WIN, true)), (None, Some(Some(Keys::CtrlWin))));
+        assert_eq!(Keys::picked(LEFT_WIN, false), Some(None));
     }
 
     #[test]
     fn chosen_keys_are_read_back() {
-        let codes = (1..=254).filter_map(|code| Keys::picked(code, true)?.ok());
+        let codes = (1..=254).filter_map(|code| Keys::picked(code, true)?);
         for keys in codes {
             assert_eq!(Keys::from_id(&keys.id()), Some(keys));
         }
@@ -432,8 +445,8 @@ mod tests {
         assert_eq!(acts(&answers), [Act::Again]);
         assert_eq!(answers.map_swallow(), [false, true, true, true, false]);
         assert!(answers[1].cover);
-        // 누르고 있는 동안 듣는 방법에서는 이미 듣기 시작했다.
-        assert_eq!(acts(&play(Way::Hold, false, &keys)), [Act::Start, Act::Again]);
+        // 누르고 있는 동안 듣는 방법에서는 다른 글쇠와 같다.
+        assert_eq!(acts(&play(Way::Hold, false, &keys)), [Act::Start, Act::Discard]);
     }
 
     #[test]

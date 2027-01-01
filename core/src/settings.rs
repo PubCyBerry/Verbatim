@@ -15,6 +15,7 @@ use crate::{
     record::Keep,
     refine::Rules,
     say::Locale,
+    shortcut::Keys,
     vad::VadConfig,
 };
 
@@ -43,6 +44,11 @@ pub struct Settings {
     pub refine: Rules,
     /// PC에서 전사 모델을 실행할 장치. `auto`나 `cpu`이거나 GPU를 가리키는 이름이고, 비어 있으면 `auto`다. 휴대폰에서는 쓰지 않는다.
     pub device: String,
+    /// PC에서 받아쓰기를 시작하는 단축키. `None`이면 그 PC에 맞는 처음 값([`State::usual_keys`](crate::state::State::usual_keys))을 쓴다.
+    #[serde(deserialize_with = "keys_or_usual")]
+    pub shortcut: Option<Keys>,
+    /// PC에서 단축키를 누르고 있는 동안에만 들을지 여부.
+    pub hold: bool,
     /// 기록을 이 기기에 두는 기간.
     #[serde(deserialize_with = "keep_or_default")]
     pub keep: Keep,
@@ -126,6 +132,8 @@ impl Default for Settings {
             diarize: true,
             threads: 0,
             device: String::new(),
+            shortcut: None,
+            hold: false,
             vad_threshold: DEFAULT_VAD_THRESHOLD,
             keep: Keep::default(),
             tape: true,
@@ -166,6 +174,8 @@ pub enum Change {
     Diarize(bool),
     Threads(usize),
     Device(String),
+    Shortcut(Keys),
+    Hold(bool),
     VadThreshold(f32),
     Keep(Keep),
     Tape(bool),
@@ -203,6 +213,8 @@ impl Settings {
             Change::Diarize(v) => self.diarize = v,
             Change::Threads(v) => self.threads = v,
             Change::Device(v) => self.device = v,
+            Change::Shortcut(v) => self.shortcut = Some(v),
+            Change::Hold(v) => self.hold = v,
             Change::VadThreshold(v) => self.vad_threshold = v,
             Change::Keep(v) => self.keep = v,
             Change::Tape(v) => self.tape = v,
@@ -311,6 +323,11 @@ fn model_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model,
 pub fn model_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Model>, D::Error> {
     let id = Option::<String>::deserialize(deserializer)?;
     Ok(id.as_deref().and_then(Model::transcriber_by_id))
+}
+
+/// 모르는 키가 저장돼 있어도 나머지 설정은 읽는다.
+fn keys_or_usual<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Keys>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.as_deref().and_then(Keys::from_id))
 }
 
 /// 목록에서 빠진 언어 모델이 저장돼 있어도 나머지 설정은 읽는다.
@@ -442,7 +459,8 @@ mod tests {
         }
 
         let saved = r#"{"model":"nano-q8_0","language":"en","clean":false,"partials":false,"word_timestamps":false,
-            "diarize":true,"threads":4,"device":"cpu","vad_threshold":0.5,"min_silence_ms":900,"keep":"week"}"#;
+            "diarize":true,"threads":4,"device":"cpu","vad_threshold":0.5,"min_silence_ms":900,"keep":"week",
+            "shortcut":"f9","hold":true}"#;
         let expected = Settings {
             version: 0,
             model: catalog::ALIGNER,
@@ -452,6 +470,8 @@ mod tests {
             clean: false,
             refine: Rules::ALL,
             device: "cpu".to_owned(),
+            shortcut: Some(Keys::Function(9)),
+            hold: true,
             keep: Keep::Week,
             tape: true,
             ending: Ending::TwoMinutes,
@@ -479,8 +499,9 @@ mod tests {
             thinks: BTreeMap::new(),
         };
         assert_eq!(serde_json::from_str::<Settings>(saved).unwrap(), expected);
-        let unknown = saved.replace("week", "year");
-        assert_eq!(serde_json::from_str::<Settings>(&unknown).unwrap(), Settings { keep: Keep::Forever, ..expected });
+        let unknown = saved.replace("week", "year").replace("f9", "f12");
+        let usual = Settings { keep: Keep::Forever, shortcut: None, ..expected };
+        assert_eq!(serde_json::from_str::<Settings>(&unknown).unwrap(), usual);
     }
 
     #[test]

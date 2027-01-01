@@ -389,6 +389,14 @@ impl Screen {
         }
     }
 
+    /// `name`만 보이는 작은 창의 화면.
+    pub fn alone(name: PageName, calendar: Box<dyn Calendar>, shape: Shape) -> Self {
+        let mut screen = Self::new(calendar, shape);
+        let page = pages::open(name, &screen.data);
+        (screen.pages[0].name, screen.pages[0].page) = (name, page);
+        screen
+    }
+
     /// 앱이 보낸 것을 받는다. 이어서 [`Self::frame`]을 부른다.
     pub fn apply(&mut self, event: Event, now: Time) {
         self.data.apply(&event);
@@ -985,6 +993,15 @@ impl Screen {
         self.run(vec![act], DOCK, now);
     }
 
+    /// PC의 글쇠를 눌렀다. 보고 있는 것이 그 글쇠를 썼으면 `true`.
+    pub fn key(&mut self, code: u16, ctrl: bool, now: Time) -> bool {
+        let place = self.scrolls();
+        let Some(acts) = self.page(place).and_then(|(page, data)| page.key(code, ctrl, data)) else { return false };
+        self.change(Cause::Change);
+        self.run(acts, place, now);
+        true
+    }
+
     /// 입력란의 글이 바뀌었다.
     pub fn typed(&mut self, text: &str, now: Time) {
         let Some((place, id)) = self.editing else { return };
@@ -1284,6 +1301,11 @@ impl Screen {
             self.orders.push(Order::Ask(Command::Busy(busy)));
         }
         std::mem::take(&mut self.orders)
+    }
+
+    /// 마지막으로 배치한 페이지의 높이.
+    pub fn height(&self) -> f32 {
+        self.pages.last().expect(HOME).board.height
     }
 
     /// 지금 보고 있는 페이지.

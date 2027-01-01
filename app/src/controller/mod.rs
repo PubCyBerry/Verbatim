@@ -608,6 +608,8 @@ impl Controller {
                 self.change([change]);
                 self.refresh_images();
             }
+            // 단축키를 지켜보는 쪽이 먼저 가져간다.
+            Command::PickShortcut | Command::PickedShortcut(_) => {}
             Command::Compare(request) => self.compare(request),
             Command::Busy(busy) => self.view.set_busy(busy),
             Command::OpenRecord(id) => {
