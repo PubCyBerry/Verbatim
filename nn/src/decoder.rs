@@ -97,38 +97,6 @@ struct Buffers {
     best: Vec<u32>,
 }
 
-/// 고른 토큰에 가장 가까웠던 다른 토큰과, 고른 토큰보다 뒤진 점수.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Near {
-    pub second: (u32, f32),
-    /// [`Decoder::watch`]에 준 토큰 가운데 고르지 않은 것으로 가장 가까웠던 것.
-    pub watched: (u32, f32),
-}
-
-impl Default for Near {
-    fn default() -> Self {
-        Self { second: (0, f32::INFINITY), watched: (0, f32::INFINITY) }
-    }
-}
-
-impl Near {
-    pub(crate) fn new(logits: &[f32], best: usize, watched: &[u32]) -> Self {
-        let gap = |token: usize| (token as u32, logits[best] - logits[token]);
-        let closer = |a: (u32, f32), b: (u32, f32)| if b.1 < a.1 { b } else { a };
-        let mut near = Self::default();
-        // 이미 찾은 자리의 앞과 뒤에서 가장 높은 것을 찾는다.
-        for (start, part) in [(0, &logits[..best]), (best + 1, &logits[best + 1..])] {
-            if !part.is_empty() {
-                near.second = closer(near.second, gap(start + vec::argmax(part)));
-            }
-        }
-        for &token in watched.iter().filter(|&&token| token as usize != best) {
-            near.watched = closer(near.watched, gap(token as usize));
-        }
-        near
-    }
-}
-
 /// 한 번에 계산하는 토큰의 수. 더 많이 넣으면 나눠 계산한다. 결과는 같고 메모리를 덜 쓴다.
 const BATCH: usize = 128;
 /// 상태를 늘리는 단위.
@@ -155,10 +123,6 @@ pub struct Decoder {
     /// 상태에 들어 있는 토큰 수.
     len: usize,
     buffers: Buffers,
-    /// 고른 토큰 다음으로 가까웠던 것을 적을 때 따로 볼 토큰. 없으면 적지 않는다.
-    watched: Option<Vec<u32>>,
-    /// 상태의 토큰마다, 그다음 토큰을 고를 때 가까웠던 것.
-    near: Vec<Near>,
 }
 
 impl Decoder {
@@ -209,26 +173,9 @@ impl Decoder {
             frames: 0,
             len: 0,
             buffers: Buffers::default(),
-            watched: None,
-            near: Vec::new(),
             layers,
             config: c,
         })
-    }
-
-    /// 이제부터 토큰을 고를 때마다 그다음으로 가까웠던 토큰을 적어 둔다. `tokens`는 둘째가 아니어도 따로 적는다.
-    pub fn watch(&mut self, tokens: Vec<u32>) {
-        self.watched = Some(tokens);
-    }
-
-    /// 상태의 `at`번째 토큰부터, 그다음 토큰을 고를 때 가까웠던 것. [`watch`](Self::watch)를 부르지 않았으면 비어 있다.
-    pub fn near(&self, at: usize) -> &[Near] {
-        self.near.get(at..self.len).unwrap_or_default()
-    }
-
-    /// 적어 둔 토큰을 지운다. 말한 글을 알 수 있는 값이라 쓰고 나면 남기지 않는다.
-    pub fn forget_near(&mut self) {
-        self.near = Vec::new();
     }
 
     /// encoder의 출력(`[프레임][width]`)으로 새 전사를 시작한다. 음성을 읽는 attention이 있는 모델에서만 쓴다.
@@ -343,11 +290,6 @@ impl Decoder {
             cross_values: &self.cross_values,
         };
         let logits = Shared::new(&mut b.logits);
-        let watched = self.watched.as_deref();
-        if watched.is_some() {
-            self.near.resize(past + count, Near::default());
-        }
-        let near = Shared::new(&mut self.near);
         let layers = &self.layers;
         pool.run(&|worker| {
             // SAFETY: 배열은 모두 이 함수에서만 쓰고, 단계는 barrier로 나뉜다. 토큰마다 쓰는 범위는 겹치지 않는다.
@@ -363,21 +305,7 @@ impl Decoder {
                 for (index, layer) in layers.iter().enumerate() {
                     pass.layer(worker, index, layer);
                 }
-                head.choose_with(
-                    worker,
-                    pass.state,
-                    from,
-                    pass.hidden,
-                    logits,
-                    best,
-                    pass.scratch,
-                    &|index, scores, best| {
-                        if let Some(watched) = watched {
-                            let at = past + from + index;
-                            near.get_mut(at..at + 1)[0] = Near::new(scores, best, watched);
-                        }
-                    },
-                );
+                head.choose(worker, pass.state, from, pass.hidden, logits, best, pass.scratch);
             }
         });
         self.len += count;
@@ -449,7 +377,6 @@ impl Model for Decoder {
         (self.self_keys, self.self_values) = (Vec::new(), Vec::new());
         (self.cross_keys, self.cross_values) = (Vec::new(), Vec::new());
         self.rope = Vec::new();
-        self.forget_near();
         (self.frames, self.len, self.room) = (0, 0, 0);
     }
 
@@ -465,7 +392,7 @@ impl Model for Decoder {
             ("decoder: embedding", size(&self.embedding)),
             ("decoder: self-attention state", 2 * size_of_val(&self.self_keys[..])),
             ("decoder: cross-attention state", 2 * size_of_val(&self.cross_keys[..])),
-            ("decoder: buffers", floats.iter().sum::<usize>() + b.scratch.len() + size_of_val(&self.near[..])),
+            ("decoder: buffers", floats.iter().sum::<usize>() + b.scratch.len()),
         ]
     }
 }
@@ -654,26 +581,6 @@ impl Head<'_> {
         best: Shared<u32>,
         scratch: Shared<u8>,
     ) {
-        // SAFETY: 부르는 쪽이 보장한다.
-        unsafe { self.choose_with(worker, state, from, hidden, logits, best, scratch, &|_, _, _| {}) };
-    }
-
-    /// [`choose`](Self::choose)와 같고, 고를 때마다 몇 번째인지와 점수와 고른 토큰을 `seen`에 알린다.
-    ///
-    /// # Safety
-    /// [`choose`](Self::choose)와 같다.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn choose_with(
-        &self,
-        worker: &Worker,
-        state: Shared<f32>,
-        from: usize,
-        hidden: Shared<f32>,
-        logits: Shared<f32>,
-        best: Shared<u32>,
-        scratch: Shared<u8>,
-        seen: &impl Fn(usize, &[f32], usize),
-    ) {
         let (width, vocab, wanted) = (self.embedding.cols(), self.embedding.rows(), best.len());
         let row = |index: usize, width: usize| index * width..(index + 1) * width;
         for start in (0..wanted).step_by(SCORED) {
@@ -692,10 +599,8 @@ impl Head<'_> {
                 }
                 self.embedding.mul(worker, hidden, count, logits, scratch);
                 for index in worker.chunks(count, 1).flatten() {
-                    let scores = logits.get(row(index, vocab));
-                    let token = vec::argmax(scores);
+                    let token = vec::argmax(logits.get(row(index, vocab)));
                     best.get_mut(row(start + index, 1))[0] = token as u32;
-                    seen(start + index, scores, token);
                 }
             }
             worker.barrier();
@@ -711,21 +616,5 @@ pub(crate) fn size(matrix: &Matrix) -> usize {
 pub(crate) fn grow<T: Clone + Default>(buffer: &mut Vec<T>, len: usize) {
     if buffer.len() < len {
         buffer.resize(len, T::default());
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_nearest_other_tokens_are_kept() {
-        let near = |logits: &[f32]| Near::new(logits, vec::argmax(logits), &[0, 3]);
-        assert_eq!(near(&[1.0, 9.0, 7.0, 4.0]), Near { second: (2, 2.0), watched: (3, 5.0) });
-        // 고른 토큰의 앞이나 뒤가 비어 있을 때.
-        assert_eq!(near(&[9.0, 1.0, 7.0, 4.0]), Near { second: (2, 2.0), watched: (3, 5.0) });
-        assert_eq!(near(&[1.0, 2.0, 7.0, 9.0]), Near { second: (2, 2.0), watched: (0, 8.0) });
-        // 점수가 같으면 앞의 것을 고르고 뒤의 것이 둘째다.
-        assert_eq!(near(&[0.0, 9.0, 9.0, 0.0]).second, (2, 0.0));
     }
 }
