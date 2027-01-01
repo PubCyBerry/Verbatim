@@ -315,7 +315,7 @@ impl Controller {
     }
 
     /// 고른 언어 모델을 처음 쓸 수 있게 준비하고 있는지 여부.
-    #[cfg_attr(not(windows), expect(dead_code, reason = "only the tray menu of Windows shows it"))]
+    #[cfg_attr(target_os = "android", expect(dead_code, reason = "only a PC waits for it"))]
     pub fn is_readying(&self) -> bool {
         self.writer.converting.load(Ordering::Relaxed) || self.writer.next_unread().is_some()
     }

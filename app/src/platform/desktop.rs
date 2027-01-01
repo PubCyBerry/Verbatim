@@ -123,8 +123,14 @@ pub fn run() {
     }
     let controller = controller();
     controller.set_visible(true);
+    // 음성 모델을 연 뒤에 시작해야 언어 모델이 어디에서 실행될지 정해져 있다.
+    controller.settle_unless(|| false);
     controller.run_autotest(&extras(env::args().skip(1)));
     controller.autotests.wait_until_idle();
+    // 받은 언어 모델을 작은 파일로 바꾸던 것을 마저 한다. 도중에 끝내면 다음에 처음부터 다시 바꾼다.
+    while controller.is_readying() {
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// 자동 시험으로 실행했는지 여부. 자료를 저장소의 `target` 폴더에 둔다.
