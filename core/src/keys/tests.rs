@@ -1819,3 +1819,29 @@ fn a_word_said_again_counts_again_only_after_it_is_sent() {
     say(&mut phone, 3);
     assert!(saved(&phone).contains("안경집"));
 }
+
+#[test]
+fn a_word_is_counted_once_when_the_keyboard_closes_and_forgets_the_field() {
+    // 띄어쓰기를 치고 닫거나, 낱말을 적던 채로 닫는다. 오래 지나 읽은 글을 지운 뒤 같은 글이 든 칸이나 빈 칸이 열린다.
+    for end in [" ", ""] {
+        for left in [true, false] {
+            let mut phone = Phone::open(PLAIN, 0, "");
+            let close = |phone: &mut Phone| {
+                phone.type_keys("ㅎㅗㅣㅇㅡㅣ");
+                phone.type_keys(end);
+                phone.run(Keys::finish);
+                phone.keys.leave();
+                phone.keys.forget_text();
+            };
+            close(&mut phone);
+            let text = if left { phone.text() } else { String::new() };
+            phone = Phone::with(phone.keys, PLAIN, 0, &text);
+            phone.run(Keys::finish);
+            phone.keys.leave();
+            assert!(!saved(&phone).contains("회의"), "counted twice: {end:?} {left}");
+            phone = Phone::with(phone.keys, PLAIN, 0, "");
+            close(&mut phone);
+            assert!(saved(&phone).contains("회의"), "not counted: {end:?} {left}");
+        }
+    }
+}
