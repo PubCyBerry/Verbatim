@@ -22,7 +22,7 @@ use verbatim_core::{
     record::{Keep, Record, Source},
     say,
     settings::Settings,
-    state::{self, Second, Segment, SegmentState},
+    state::{self, Segment, SegmentState},
     vad::{VadConfig, VadEvent, VadSegmenter},
 };
 use verbatim_engine::{
@@ -355,8 +355,10 @@ impl SoundSource for Ahead {
 struct Work {
     controller: &'static Controller,
     record: u64,
-    /// 녹음을 다시 받아쓸 모델. 고른 파일이면 `None`이고, 지금 쓰는 모델로 받아쓴다.
+    /// 전사 모델이 아닌 모델로 받아쓸 때 그 모델. 녹음을 다시 받아쓰려고 고른 것이거나, 파일이면 말이 끝난 구간을 다시 받아쓰는 모델이다.
     chosen: Option<Model>,
+    /// `chosen`을 사용자가 골랐는지 여부. 아니면 열지 못했을 때 전사 모델로 받아쓴다.
+    picked: bool,
     listener: Option<SoundListener>,
     /// 아직 `listener`에 넣지 않은 소리.
     unheard: Vec<f32>,
@@ -445,7 +447,6 @@ impl Desk for Work {
             let ready = !short
                 && spoke.is_none_or(|at| at.elapsed() >= AFTER_SPEECH)
                 && controller.engine.read().unwrap().is_some()
-                && controller.view.read(|s| s.second != Second::Opening)
                 && !controller.is_comparing()
                 && !controller.writer.busy()
                 && self.listener.as_ref().is_none_or(|listener| listener.waiting() < UNHEARD)
@@ -459,8 +460,12 @@ impl Desk for Work {
             if let Some(model) = self.chosen.filter(|&model| free && controller.needs_chosen(model)) {
                 // 말하는 글과 저장소와 CPU를 다투지 않게 쉴 때만 연다. 오래 걸릴 수 있어, 연 뒤에 처음부터 다시 본다.
                 if let Err(why) = controller.open_chosen(model) {
-                    controller.view.notice(why);
-                    return false;
+                    controller.close_chosen();
+                    if self.picked {
+                        controller.view.notice(why);
+                        return false;
+                    }
+                    self.chosen = None;
                 }
                 continue;
             }
@@ -545,7 +550,8 @@ impl Controller {
             let mut work = Work {
                 controller: self,
                 record,
-                chosen,
+                chosen: chosen.or_else(|| self.usable_second()),
+                picked: chosen.is_some(),
                 listener,
                 unheard: Vec::new(),
                 tape: None,

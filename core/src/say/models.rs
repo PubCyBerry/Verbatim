@@ -32,7 +32,6 @@ words! {
         ja: "間を空けずに話した文は、もう一度文字起こしされないことがあります",
         zh: "连续说出的句子可能不会重新转写",
     }
-    second_opening { ko: "모델을 여는 중입니다", en: "Loading the model", ja: "モデルを読み込んでいます", zh: "正在加载模型" }
     second_short {
         ko: "메모리가 모자라 지금은 쓰지 않습니다",
         en: "Off for now because there isn't enough memory",

@@ -28,7 +28,12 @@ use verbatim_engine::{
     worker::AsrWorker,
 };
 
-use super::{Controller, recording::Recording, second::Transcriber, spawn};
+use super::{
+    Controller,
+    recording::Recording,
+    second::{Opened, Transcriber},
+    spawn,
+};
 use crate::{
     driver::{self, DriverCall, Verdict},
     files, platform,
@@ -275,13 +280,10 @@ impl Controller {
         Some(result)
     }
 
-    /// 음성 파일이나 다시 받아쓰는 녹음의 구간을 전사할 모델. `chosen`이 있으면 그 모델만 쓰고, 없으면 말이 끝난 구간을 다시 받아쓰는 모델이
-    /// 열려 있을 때 그것을 쓴다. 두 번째 값이 `None`이면 전사 모델이다. 쓸 모델이 열려 있지 않으면 `None`.
+    /// 음성 파일이나 다시 받아쓰는 녹음의 구간을 전사할 모델. `chosen`이 없으면 전사 모델이다. 두 번째 값이 `None`이면 전사 모델이다. 쓸 모델이
+    /// 열려 있지 않으면 `None`.
     fn import_model(&self, engine: &Engine, chosen: Option<Model>) -> Option<(Model, Option<Arc<Mutex<Asr>>>)> {
-        let Some(chosen) = chosen else {
-            let second = self.second.open();
-            return Some(second.map_or((engine.model, None), |(model, asr)| (model, Some(asr))));
-        };
+        let chosen = chosen.unwrap_or(engine.model);
         if engine.model == chosen { Some((chosen, None)) } else { Some((chosen, Some(self.chosen_asr()?))) }
     }
 
@@ -296,12 +298,39 @@ impl Controller {
         pcm: &[f32],
         options: &AsrOptions,
     ) -> Option<Transcript> {
-        let options = &self.with_corrected(options, false);
         let engine = self.engine.read().unwrap();
         let engine = engine.as_ref()?;
-        let first = &engine.asr;
         let (model, other) = self.import_model(engine, chosen)?;
-        let mut asr = other.as_ref().unwrap_or(first).lock().unwrap();
+        Some(self.hear_with(engine, model, other.as_deref(), abort, pcm, options))
+    }
+
+    /// 말한 구간을 전사 스레드 밖에서 다시 듣는다. `second`가 없으면 전사 모델로 듣는다. 나머지는 [`run_import`](Self::run_import)와 같다.
+    pub(super) fn run_again(
+        &self,
+        second: Option<&Opened>,
+        abort: &Abort,
+        pcm: &[f32],
+        options: &AsrOptions,
+    ) -> Option<Transcript> {
+        let engine = self.engine.read().unwrap();
+        let engine = engine.as_ref()?;
+        let model = second.map_or(engine.model, |second| second.model);
+        Some(self.hear_with(engine, model, second.map(|second| &second.asr), abort, pcm, options))
+    }
+
+    /// `other`가 없으면 전사 모델로 듣는다.
+    fn hear_with(
+        &self,
+        engine: &Engine,
+        model: Model,
+        other: Option<&Mutex<Asr>>,
+        abort: &Abort,
+        pcm: &[f32],
+        options: &AsrOptions,
+    ) -> Transcript {
+        let options = &self.with_corrected(options, false);
+        let first = &*engine.asr;
+        let mut asr = other.unwrap_or(first).lock().unwrap();
         let own = asr.abort();
         asr.obey(abort);
         let mut result = asr.transcribe(pcm, options);
@@ -317,7 +346,7 @@ impl Controller {
         if other.is_none() {
             self.follow_device(&mut *asr);
         }
-        Some(result)
+        result
     }
 
     /// 음성 파일의 구간을 묶어 전사해도 되는지 여부. 묶음의 글은 낱말의 시각으로 나누므로, 시각을 바로 구할 수 있어야 한다.
@@ -610,7 +639,7 @@ impl Controller {
         self.view.update(|s| s.engine = state::Engine::Loading { model: s.settings.model, checking: false });
         drop(recording);
         drop(engine);
-        self.close_second();
+        self.finish_second();
     }
 
     pub(super) fn sync_labeler(&'static self, reopen: bool) {
