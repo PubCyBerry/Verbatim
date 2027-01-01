@@ -5,7 +5,11 @@
 
 use std::{
     env,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -32,20 +36,20 @@ use windows::{
             Input::KeyboardAndMouse::{
                 GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
                 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-                SendInput, SetFocus, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_F9, VK_LEFT, VK_MENU, VK_RMENU, VK_SHIFT,
-                VK_TAB, VK_V,
+                SendInput, SetFocus, VIRTUAL_KEY, VK_A, VK_BACK, VK_CAPITAL, VK_F9, VK_LEFT, VK_MENU, VK_RMENU,
+                VK_SHIFT, VK_TAB, VK_V,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD,
-                FindWindowW, GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowRect,
-                GetWindowThreadProcessId, IsWindowVisible, MSG, PostMessageW, SendMessageW, SetCursorPos,
-                SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_GETTEXT,
-                WM_GETTEXTLENGTH, WM_KEYDOWN, WM_SETTEXT, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
-                WindowFromPoint,
+                EnumWindows, FindWindowExW, FindWindowW, GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo,
+                GetMessageW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, MSG,
+                PostMessageW, SendMessageW, SetCursorPos, SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE,
+                WINDOW_STYLE, WM_APP, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_SETTEXT, WS_CHILD,
+                WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
             },
         },
     },
-    core::{HSTRING, PCWSTR, w},
+    core::{BOOL, HSTRING, PCWSTR, w},
 };
 
 /// 지금 입력을 받는 칸.
@@ -113,9 +117,15 @@ impl Page {
         });
         let (top, edit) = ready.recv().unwrap();
         let page = Self { top, edit };
+        let started = Instant::now();
         until("the window to come to the front", || {
             // SAFETY: 앞에 있는 창을 묻기만 한다.
-            unsafe { GetForegroundWindow().0 as isize == top }
+            let front = unsafe { GetForegroundWindow().0 as isize == top };
+            // 다른 앱을 쓰다가 끝내면 시스템이 창을 앞으로 내주지 않는다. 사람처럼 제목 줄을 누른다.
+            if !front && started.elapsed() > Duration::from_secs(1) {
+                click_at(300, 32);
+            }
+            front
         });
         // 창의 이름이 입력란의 처음 글이 된다.
         page.set("");
@@ -141,15 +151,7 @@ impl Page {
     }
 
     fn text(&self) -> String {
-        // SAFETY: 받을 자리와 그 길이를 넘긴다.
-        unsafe {
-            let length = SendMessageW(self.edit(), WM_GETTEXTLENGTH, None, None).0 as usize;
-            let mut units = vec![0u16; length + 1];
-            let (size, to) = (WPARAM(units.len()), LPARAM(units.as_mut_ptr() as isize));
-            let read = SendMessageW(self.edit(), WM_GETTEXT, Some(size), Some(to)).0 as usize;
-            // 글이 들어가는 도중에 읽으면 이모지가 반만 있을 수 있다.
-            String::from_utf16_lossy(&units[..read]).replace("\r\n", "\n").replace(['\r', '\u{b}'], "\n")
-        }
+        text_of(self.edit())
     }
 
     fn set(&self, text: &str) {
@@ -637,6 +639,18 @@ fn spoken_text_is_written_by_the_app() {
     assert!(last.starts_with("앞의 글. 에어로"), "the text is not spaced from the text before: {last}");
 }
 
+fn text_of(edit: HWND) -> String {
+    // SAFETY: 받을 자리와 그 길이를 넘긴다.
+    unsafe {
+        let length = SendMessageW(edit, WM_GETTEXTLENGTH, None, None).0 as usize;
+        let mut units = vec![0u16; length + 1];
+        let (size, to) = (WPARAM(units.len()), LPARAM(units.as_mut_ptr() as isize));
+        let read = SendMessageW(edit, WM_GETTEXT, Some(size), Some(to)).0 as usize;
+        // 글이 들어가는 도중에 읽으면 이모지가 반만 있을 수 있다.
+        String::from_utf16_lossy(&units[..read]).replace("\r\n", "\n").replace(['\r', '\u{b}'], "\n")
+    }
+}
+
 /// 따로 실행한 앱. 버리면 끝낸다.
 struct App(std::process::Child);
 
@@ -735,6 +749,9 @@ fn tidied_text_replaces_what_was_said() {
     }
     // 나눈 줄은 휴대폰의 음성 키보드처럼 앞의 글 아래에서 시작한다.
     wait_for(&page, &format!("앞의 글.\n{TIDIED}"), "앞의 글.");
+    // 되돌리는 버튼은 5초 동안 보인다.
+    assert!(pane().is_some());
+    thread::sleep(Duration::from_secs(3));
     until("the small window to go", || pane().is_none());
 }
 
@@ -817,39 +834,23 @@ fn speaking_again_while_tidying_keeps_what_was_said() {
     println!("both dictations: {:?}", page.text());
 }
 
-/// 정리하는 동안 비밀번호 칸으로 옮겨 단축키를 누르면 듣지 않고, 작은 창도 남지 않는다.
-#[test]
-#[ignore = "types into the window in front"]
-fn a_password_box_ends_the_tidying_without_listening() {
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let page = Page::open("RICHEDIT50W");
-    let Some(mut app) = App::start(&[TIDY, "tidyMs=30000"]) else { return };
-    app.talk();
-    wait_for(&page, SAID.trim_start(), "");
-    thread::sleep(Duration::from_secs(5));
-    let secret = Page::open_with("EDIT", ES_PASSWORD);
-    tap(VK_RMENU);
-    until("the small window to go", || pane().is_none());
-    thread::sleep(Duration::from_secs(4));
-    assert_eq!((page.text().as_str(), secret.text().as_str()), (SAID.trim_start(), ""));
+fn click_at(x: i32, y: i32) {
+    // SAFETY: 커서를 옮겨 누른다.
+    unsafe {
+        SetCursorPos(x, y).unwrap();
+        for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+            let mi = MOUSEINPUT { dwFlags: flags, ..Default::default() };
+            let input = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } };
+            assert_eq!(SendInput(&[input], size_of::<INPUT>() as i32), 1);
+            thread::sleep(Duration::from_millis(60));
+        }
+    }
 }
 
 /// 작은 창의 아래 가운데에 있는 버튼을 누른다. 배율은 100%다.
 fn press_middle_button() {
     let rect = pane().expect("the small window is shown");
-    let (x, y) = ((rect.left + rect.right) / 2, rect.bottom - 32 - 26);
-    // SAFETY: 커서를 옮겨 누른다.
-    unsafe {
-        SetCursorPos(x, y).unwrap();
-        for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
-            let input = INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } },
-            };
-            assert_eq!(SendInput(&[input], size_of::<INPUT>() as i32), 1);
-            thread::sleep(Duration::from_millis(60));
-        }
-    }
+    click_at((rect.left + rect.right) / 2, rect.bottom - 32 - 26);
 }
 
 /// 정리한 글을 되돌리면 말한 글로 한 번에 돌아간다. 그사이 글을 쳤으면 칸을 건드리지 않는다.
@@ -886,4 +887,271 @@ fn tidied_text_can_be_undone() {
             page.shows(&format!("앞의 글.{SAID}a"));
         }
     }
+}
+
+/// 실제로 쓰는 앱. 글은 창에서 읽는다. 버리면 끝낸다.
+struct Real {
+    process: std::process::Child,
+    window: isize,
+    /// 웹페이지이면 창의 이름에서, 아니면 이 칸에서 읽는다.
+    edit: Option<isize>,
+    _folder: Option<TempFolder>,
+}
+
+/// 브라우저가 쓰는 폴더. 사용자의 프로필과 섞이지 않는다.
+struct TempFolder(std::path::PathBuf);
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        // 브라우저가 늦게 놓은 파일은 남을 수 있다. CI의 PC는 쓰고 버린다.
+        _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 칸의 글을 창의 이름에 옮겨 적는 페이지. 입력을 받고 있으면 `[`, 아니면 `(`로 시작한다. 이름에서는 빈칸이 하나로 줄고 줄바꿈이 없어지므로 다른 글자로 바꾼다.
+const PAGE: &str = "<!DOCTYPE html><meta charset=utf-8><body style='margin:0;font:16px sans-serif'>BOX<script>
+const box=document.querySelector('#box');
+const show=()=>{const text=box.value??box.innerText;document.title=(document.hasFocus()&&document.activeElement===box?'[':'(')+text.replace(/\\n/g,'/').replace(/[ \\u00a0]/g,'_')+']'};
+box.addEventListener('input',show);box.focus();show();setInterval(show,50);</script>";
+
+const BOXES: [&str; 2] = [
+    "<textarea id=box style='width:95vw;height:80vh;font:inherit'></textarea>",
+    "<div id=box contenteditable style='width:95vw;height:80vh;white-space:pre-wrap'></div>",
+];
+
+const BROWSERS: [&str; 2] = [
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+];
+
+impl Real {
+    fn notepad() -> Self {
+        let process = std::process::Command::new("notepad.exe").spawn().unwrap();
+        let id = process.id();
+        let window = window_of(id, |_| true);
+        // SAFETY: 그 창의 칸을 찾기만 한다.
+        let edit = unsafe { FindWindowExW(Some(HWND(window as *mut _)), None, w!("Edit"), None) }.unwrap();
+        let app = Self { process, window, edit: Some(edit.0 as isize), _folder: None };
+        app.front();
+        app
+    }
+
+    /// 없는 브라우저이면 `None`.
+    fn browser(path: &str, kind: &str) -> Option<Self> {
+        if !std::path::Path::new(path).exists() {
+            println!("{path} is not here");
+            return None;
+        }
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let folder = env::temp_dir().join(format!("verbatim-{}-{number}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let page = folder.join("page.html");
+        std::fs::write(&page, PAGE.replace("BOX", kind)).unwrap();
+        let profile = format!("--user-data-dir={}", folder.join("profile").display());
+        let process = std::process::Command::new(path)
+            .args([&profile, "--no-first-run", "--no-default-browser-check", "--new-window", "--window-size=900,600"])
+            .arg(format!("--app=file:///{}", page.display().to_string().replace('\\', "/")))
+            .spawn()
+            .unwrap();
+        let window = window_of(0, |title| title.starts_with(['[', '(']));
+        let app = Self { process, window, edit: None, _folder: Some(TempFolder(folder)) };
+        app.front();
+        app.click();
+        until("the page to take the input", || title(HWND(app.window as *mut _)).starts_with('['));
+        // 처음 켠 브라우저는 커서를 둔 뒤에도 잠깐 글쇠를 버린다. 하나가 들어갈 때까지 쳐 보고 지운다.
+        until("the page to take a key", || {
+            tap(VK_A);
+            thread::sleep(Duration::from_millis(300));
+            !app.text().is_empty()
+        });
+        until("the page to be empty", || {
+            tap(VK_BACK);
+            thread::sleep(Duration::from_millis(100));
+            app.text().trim().is_empty()
+        });
+        Some(app)
+    }
+
+    fn front(&self) {
+        let window = HWND(self.window as *mut _);
+        until("the app to come to the front", || {
+            // SAFETY: 창을 앞으로 부르고, 앞에 있는 창을 묻는다.
+            unsafe {
+                _ = SetForegroundWindow(window);
+                GetForegroundWindow() == window
+            }
+        });
+    }
+
+    /// 창의 가운데를 눌러 칸에 커서를 둔다.
+    fn click(&self) {
+        let mut rect = RECT::default();
+        // SAFETY: 받을 자리를 넘긴다.
+        unsafe { GetWindowRect(HWND(self.window as *mut _), &mut rect).unwrap() };
+        click_at((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+    }
+
+    fn text(&self) -> String {
+        if let Some(edit) = self.edit {
+            return text_of(HWND(edit as *mut _));
+        }
+        let title = title(HWND(self.window as *mut _));
+        let text = title.strip_prefix(['[', '(']).and_then(|rest| rest.split_once(']')).map_or("", |(text, _)| text);
+        text.replace('/', "\n").replace('_', " ")
+    }
+
+    #[track_caller]
+    fn shows(&self, text: &str, time: Duration) {
+        let started = Instant::now();
+        while self.text() != text {
+            assert!(started.elapsed() < time, "{:?} is not {text:?}", self.text());
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        // 브라우저는 프로세스가 여럿이므로 딸린 것까지 끝낸다.
+        let id = self.process.id().to_string();
+        _ = std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &id]).output();
+        _ = self.process.wait();
+    }
+}
+
+fn title(window: HWND) -> String {
+    let mut units = [0_u16; 1024];
+    // SAFETY: 받을 자리를 넘긴다.
+    let length = unsafe { GetWindowTextW(window, &mut units) } as usize;
+    String::from_utf16_lossy(&units[..length])
+}
+
+/// 보이는 창 가운데 `process`의 것이고 이름이 `fits`인 것. `process`가 0이면 프로세스를 가리지 않는다.
+fn window_of(process: u32, fits: fn(&str) -> bool) -> isize {
+    struct Search {
+        process: u32,
+        fits: fn(&str) -> bool,
+        found: isize,
+    }
+    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
+        // SAFETY: 부르는 동안 살아 있는 것을 넘겼다.
+        let search = unsafe { &mut *(search.0 as *mut Search) };
+        let mut owner = 0;
+        // SAFETY: 창의 주인과 보이는지를 묻기만 한다.
+        let visible = unsafe {
+            GetWindowThreadProcessId(window, Some(&mut owner));
+            IsWindowVisible(window).as_bool()
+        };
+        if visible && (search.process == 0 || owner == search.process) && (search.fits)(&title(window)) {
+            search.found = window.0 as isize;
+        }
+        BOOL::from(search.found == 0)
+    }
+    let mut search = Search { process, fits, found: 0 };
+    let started = Instant::now();
+    while search.found == 0 {
+        assert!(started.elapsed() < Duration::from_secs(60), "the window of the app does not appear");
+        // SAFETY: 부르는 동안 `search`가 살아 있다.
+        _ = unsafe { EnumWindows(Some(look), LPARAM(&raw mut search as isize)) };
+        thread::sleep(Duration::from_millis(50));
+    }
+    search.found
+}
+
+/// 메모장과 브라우저의 칸에서도 적은 글을 읽고, 그 글만 바꾸고, 자리를 안다.
+#[test]
+#[ignore = "types into the window in front"]
+fn real_apps_take_text_and_changes() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(env::var_os("GITHUB_ACTIONS").is_some(), "this test types into the window in front, so it runs only in CI");
+    let try_one = |name: &str, app: Real| {
+        let reader = Reader::new().unwrap();
+        let wait = Duration::from_secs(5);
+        input::write("앞의 글.", Break::of_front()).unwrap();
+        app.shows("앞의 글.", wait);
+        input::write(" 내일 모임은 세 시예요", Break::of_front()).unwrap();
+        app.shows("앞의 글. 내일 모임은 세 시예요", wait);
+        let before = reader.before(" 내일 모임은 세 시예요");
+        let place = reader.place("앞의 글. 내일 모임은 세 시예요");
+        println!("REAL {name}: before={before:?} place={place:?}");
+        let Some(before) = before else { return println!("REAL {name}: the text cannot be read") };
+        assert!(before.ends_with(" 내일 모임은 세 시예요"), "{name}: {before:?}");
+        let step =
+            Step::Write { over: "세 시예요".into(), text: "네 시예요.\n장소는 그대로예요".into() };
+        let done = reader.apply(&step, Break::of_front(), &here());
+        println!("REAL {name}: changed {done:?}");
+        done.unwrap();
+        app.shows("앞의 글. 내일 모임은 네 시예요.\n장소는 그대로예요", wait);
+    };
+    try_one("notepad", Real::notepad());
+    for path in BROWSERS {
+        for kind in BOXES {
+            let name = format!("{} {}", path.rsplit('\\').next().unwrap(), &kind[1..5]);
+            if let Some(app) = Real::browser(path, kind) {
+                try_one(&name, app);
+            }
+        }
+    }
+}
+
+/// 말한 글이 메모장과 브라우저의 칸에 적히고, 정리한 글로 바뀐다.
+#[test]
+#[ignore = "types into the window in front"]
+fn spoken_text_is_written_into_real_apps() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(env::var_os("GITHUB_ACTIONS").is_some(), "this test types into the window in front, so it runs only in CI");
+    let try_one = |name: &str, real: Real| {
+        let Some(mut app) = App::start(&[TIDY, "tidyMs=1500"]) else { return };
+        input::write("앞의 글.", Break::of_front()).unwrap();
+        real.shows("앞의 글.", Duration::from_secs(5));
+        app.talk();
+        let (started, tidied) = (Instant::now(), format!("앞의 글.\n{TIDIED}"));
+        let mut ghosts = 0;
+        while real.text() != tidied {
+            let now = real.text();
+            assert!(now.starts_with("앞의 글."), "{name}: the text of the user has changed: {now:?}");
+            assert!(started.elapsed() < Duration::from_secs(60), "{name}: {now:?} is not {tidied:?}");
+            if float(w!("Verbatim ghost")).is_some() {
+                if ghosts % 10 == 0 && ghosts < 60 {
+                    let mut rect = RECT::default();
+                    // SAFETY: 받을 자리를 넘긴다.
+                    unsafe { GetWindowRect(HWND(real.window as *mut _), &mut rect).unwrap() };
+                    shoot(
+                        &format!("6-{}-{ghosts:02}", name.replace([' ', '.'], "-")),
+                        RECT { bottom: rect.top + 160, ..rect },
+                    );
+                }
+                ghosts += 1;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        println!("REAL {name}: written and tidied, the grey text was seen {ghosts} times");
+    };
+    try_one("notepad", Real::notepad());
+    for path in BROWSERS {
+        for kind in BOXES {
+            let name = format!("{} {}", path.rsplit('\\').next().unwrap(), &kind[1..5]);
+            if let Some(app) = Real::browser(path, kind) {
+                try_one(&name, app);
+            }
+        }
+    }
+}
+
+/// 정리하는 동안 비밀번호 칸으로 옮겨 단축키를 누르면 듣지 않고, 작은 창도 남지 않는다.
+#[test]
+#[ignore = "types into the window in front"]
+fn a_password_box_ends_the_tidying_without_listening() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("RICHEDIT50W");
+    let Some(mut app) = App::start(&[TIDY, "tidyMs=30000"]) else { return };
+    app.talk();
+    wait_for(&page, SAID.trim_start(), "");
+    thread::sleep(Duration::from_secs(5));
+    let secret = Page::open_with("EDIT", ES_PASSWORD);
+    tap(VK_RMENU);
+    until("the small window to go", || pane().is_none());
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!((page.text().as_str(), secret.text().as_str()), (SAID.trim_start(), ""));
 }
