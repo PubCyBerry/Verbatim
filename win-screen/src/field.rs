@@ -263,3 +263,54 @@ unsafe extern "system" fn on_key(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use verbatim_core::paint::{Face, Rect, Ruler, Style};
+
+    use super::*;
+    use crate::fonts::{Fonts, family};
+
+    /// 보이지 않는 창에 놓은 칸에서 Enter를 누른 뒤의 글과, 창에 완료를 알렸는지 여부.
+    fn enter_in(keys: Keys, text: &str) -> (String, bool) {
+        let (family, face) = (family().unwrap(), Face::new(Style::Body));
+        let metrics = Fonts::new(family, 1.0).unwrap().metrics(face);
+        let field = Field {
+            rect: Rect::new(0.0, 0.0, 300.0, 120.0),
+            text: text.to_owned(),
+            name: String::new(),
+            face,
+            keys,
+            private: false,
+            above: 8.0,
+            opens: true,
+            waits: Duration::ZERO,
+        };
+        unsafe {
+            let parent = WS_OVERLAPPEDWINDOW;
+            let parent =
+                CreateWindowExW(Default::default(), w!("STATIC"), None, parent, 0, 0, 400, 200, None, None, None, None);
+            let parent = parent.unwrap();
+            let input = Input::open(parent, family, field, metrics).unwrap();
+            input.place((0.0, 0.0));
+            assert_eq!(input.text(), text);
+            SendMessageW(input.edit, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0.into())), None);
+            SendMessageW(input.edit, WM_CHAR, Some(WPARAM(VK_RETURN.0.into())), None);
+            let mut message = MSG::default();
+            let told = PeekMessageW(&mut message, Some(parent), SUBMIT, SUBMIT, PM_REMOVE).as_bool();
+            let text = input.text();
+            drop(input);
+            DestroyWindow(parent).unwrap();
+            (text, told)
+        }
+    }
+
+    #[test]
+    #[ignore = "makes a window"]
+    fn enter_breaks_the_line_only_where_lines_are_written() {
+        assert_eq!(enter_in(Keys::Enter, "첫 줄\n둘째 줄"), ("첫 줄\n둘째 줄\n".to_owned(), false));
+        assert_eq!(enter_in(Keys::Done, "이름"), ("이름".to_owned(), true));
+    }
+}
