@@ -882,11 +882,10 @@ impl Controller {
             true => self.learned.lessons(|lessons| lessons.entries(&text, &records.dictionary, &self.learned.key)),
             false => Vec::new(),
         };
-        if learned.is_empty() {
-            return dictionary::correct(&text, &words, &records.dictionary).unwrap_or((text, words));
-        }
         let entries = [&records.dictionary[..], &learned].concat();
-        dictionary::correct(&text, &words, &entries).unwrap_or((text, words))
+        let rejected =
+            |wrong: &str, right: &str| self.learned.lessons(|all| all.is_rejected(wrong, right, &self.learned.key));
+        dictionary::correct_but(&text, &words, &entries, &rejected).unwrap_or((text, words))
     }
 
     /// 함께 들을 앞 구간의 글을 사전의 단어와 사용자가 고친 말로 바꾼다. 이름이 바르게 적혀 있으면 이어지는 글에서도 바르게 적힌다.

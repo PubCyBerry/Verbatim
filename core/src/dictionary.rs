@@ -108,7 +108,29 @@ struct Fix<'a> {
 
 /// 사전의 단어로 고친 글과, 그 글에 맞춘 단어 타임스탬프. 고칠 것이 없으면 `None`.
 pub fn correct(text: &str, words: &[Word], entries: &[Entry]) -> Option<(String, Vec<Word>)> {
-    let fixes = find(text, entries);
+    correct_but(text, words, entries, &|_, _| false)
+}
+
+/// [`correct`]와 같고, 사용자가 되돌린 적이 있는 짝은 소리로 고치지 않는다. `rejected`에 적힌 말과 사전의 말을 넘긴다. 사용자가 직접 적은 "다르게
+/// 적히는 말"은 그대로 고친다.
+pub fn correct_but(
+    text: &str,
+    words: &[Word],
+    entries: &[Entry],
+    rejected: &dyn Fn(&str, &str) -> bool,
+) -> Option<(String, Vec<Word>)> {
+    let mut fixes = find(text, entries);
+    fixes.retain(|fix| {
+        let heard = &text[fix.start..fix.end];
+        // 사용자는 여러 낱말로 된 이름에서 틀린 낱말만 고친다. 붙여 적힌 것도 사전에 적은 띄어쓰기로 나눠 견준다.
+        let mut rest = heard.chars().filter(|c| c.is_alphanumeric());
+        let mut words = fix.word.split_whitespace().map(|new| {
+            let length = new.chars().filter(|c| c.is_alphanumeric()).count();
+            (rest.by_ref().take(length).collect::<String>(), new)
+        });
+        let undone = rejected(heard, fix.word) || words.any(|(old, new)| old != new && rejected(&old, new));
+        !undone || entries.iter().any(|entry| entry.word == fix.word && is_told(entry, heard))
+    });
     if fixes.is_empty() {
         return None;
     }
@@ -138,6 +160,12 @@ pub fn put(text: &str, words: &[Word], swaps: &[(Range<usize>, String)]) -> (Str
     let fixed = replace(text, &fixes);
     let words = rewrite(text, &fixed, words, &fixes);
     (fixed, words)
+}
+
+/// 사용자가 `heard`를 그 단어의 "다르게 적히는 말"로 적어 두었는지 여부.
+fn is_told(entry: &Entry, heard: &str) -> bool {
+    let same = |form: &String| letters(form).iter().map(|letter| letter.char).eq(letters(heard).iter().map(|l| l.char));
+    entry.heard.iter().any(same)
 }
 
 fn replace(text: &str, fixes: &[Fix]) -> String {
