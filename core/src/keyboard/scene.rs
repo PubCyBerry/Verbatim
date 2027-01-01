@@ -1387,14 +1387,14 @@ impl Scene {
         self.seat.follow(self.hands.side())
     }
 
-    /// 휴대폰을 옆으로 돌린 것을 보아야 하는지 여부. 자판에서는 손을 뗀 채로 옮길 것이 거의 없고 누르는 모양으로 손을 알 수 있으므로, 음성
-    /// 판에서만 본다. 낮은 화면에서는 고리를 옮기지 않는다.
+    /// 휴대폰을 옆으로 돌린 것을 보아야 하는지 여부. 버튼을 옮길 수 없는 판에서는 보지 않는다.
     pub fn watches_flicks(&self) -> bool {
         let gestures = self.keys.gestures();
-        self.voice() && gestures.flick && gestures.grip == Grip::Auto && !self.low()
+        let moves = !self.low() && !self.paired() && !self.emojis_open();
+        moves && gestures.flick && gestures.grip == Grip::Auto
     }
 
-    /// 휴대폰을 옆으로 빠르게 돌렸다. 고리를 던진 것처럼 그쪽으로 보낸다. 이미 그쪽에 있어도 알아들은 것을 알 수 있게 울린다.
+    /// 휴대폰을 옆으로 빠르게 돌렸다. 버튼을 던진 것처럼 그쪽으로 보낸다. 이미 그쪽에 있어도 알아들은 것을 알 수 있게 울린다.
     pub fn flick(&mut self, side: Side, now: u64) {
         if !self.watches_flicks() || !self.fingers.is_empty() || self.carry.is_some() {
             return;

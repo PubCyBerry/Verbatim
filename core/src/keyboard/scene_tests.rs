@@ -3093,6 +3093,35 @@ fn a_flick_sends_the_ring_to_that_hand() {
 }
 
 #[test]
+fn a_flick_moves_the_buttons_above_the_keys_too() {
+    let mut scene = gripped(Grip::Auto, false);
+    assert!(!scene.watches_flicks(), "it starts turned off");
+    scene.set_gestures(Gestures { flick: true, ..Gestures::default() }, 0);
+    for (side, leans) in [(Side::Right, 1.0), (Side::Left, -1.0)] {
+        scene.flick(side, 1000);
+        assert!(has(&scene.take_orders(), &Order::Feel(Haptic::Threshold)));
+        scene.sway(3000);
+        assert_eq!((scene.toward(), scene.leaning()), (Some(side), leans));
+    }
+    // 치는 도중에도 그 손으로 바뀌고, 다른 손으로 치면 그 손을 따른다.
+    let mut now = 4000;
+    type_word(&mut scene, &mut now, 0.0);
+    scene.flick(Side::Right, now);
+    assert_eq!(scene.toward(), Some(Side::Right));
+    type_with(&mut scene, &mut now, -1.0);
+    assert_eq!(scene.toward(), Some(Side::Left));
+    // 누르고 있는 동안에는 누르려던 버튼이 달아나지 않는다.
+    let (x, y) = rect(&scene, Target::Board, now).center();
+    scene.down(0, x, y, now);
+    scene.flick(Side::Right, now);
+    assert_eq!(scene.toward(), Some(Side::Left));
+    scene.cancel(now);
+    // 이모지 판의 위의 줄에는 옮길 것이 없다.
+    scene.keys().show(Layer::Emoji);
+    assert!(!scene.watches_flicks());
+}
+
+#[test]
 fn a_flick_does_nothing_where_the_ring_should_stay() {
     let place = |scene: &Scene| scene.footprint(9000).map(|ring| ring[0].center().0);
     let flicked = |scene: &mut Scene| {
@@ -3106,9 +3135,6 @@ fn a_flick_does_nothing_where_the_ring_should_stay() {
     assert!(!flicked(&mut flicked_by(Grip::Right, true)));
     assert!(!flicked(&mut flicked_by(Grip::Off, true)));
     assert!(!flicked(&mut open(TEXT, true)), "it starts turned off");
-    let mut letters = open(TEXT, false);
-    letters.set_gestures(Gestures { flick: true, ..Gestures::default() }, 0);
-    assert!(!flicked(&mut letters));
     // 넓은 화면에서도 되고, 낮은 화면에서는 고리를 옮길 자리가 없다.
     for (width, screen, moves) in [(1280.0, 800.0, true), (673.0, 841.0, true), (780.0, 360.0, false)] {
         let mut scene = flicked_by(Grip::Auto, true);
