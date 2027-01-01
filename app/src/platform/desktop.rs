@@ -150,6 +150,8 @@ pub fn fix_on_keyboard(_playback: &mut Option<Playback>, _order: &str, _answer: 
     true
 }
 
+pub fn wait_until_drawn() {}
+
 pub fn keep_screen_on(_on: bool) {}
 
 pub fn open_url(_url: String) {}
@@ -159,6 +161,8 @@ pub fn feel(_haptic: Haptic) {}
 pub fn try_buzz(_level: u8) {}
 
 pub fn set_work(_work: Work) {}
+
+pub fn tell_received(_text: &str) {}
 
 pub fn allowed(_permission: Permission) -> bool {
     true

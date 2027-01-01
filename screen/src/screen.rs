@@ -416,6 +416,7 @@ impl Screen {
                     self.run(vec![Act::Show(Window::Listed(record.id))], DOCK, now);
                 }
             }
+            Event::CostsData(fetch) => self.run(vec![Act::Show(Window::CostsData(*fetch))], DOCK, now),
             Event::Reopen => self.run(vec![Act::Open(PageName::Dictation)], DOCK, now),
             Event::OpenSettings => {
                 // 열어 둔 창이 설정을 가리지 않게 한다.

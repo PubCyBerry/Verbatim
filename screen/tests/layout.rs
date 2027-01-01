@@ -893,11 +893,12 @@ fn every_page_and_window_is_listed() {
         Window::Ending => 27,
         Window::Ended => 28,
         Window::Trim(_) => 29,
+        Window::CostsData(_) => 30,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
     assert_eq!(listed, (0..12).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
-    assert_eq!(listed, (0..30).collect());
+    assert_eq!(listed, (0..31).collect());
     let case = |case: &Case| match case {
         Case::Usual => 0,
         Case::Crowded => 1,

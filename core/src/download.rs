@@ -48,6 +48,11 @@ impl Reason {
         }
     }
 
+    /// 연결만 돌아오면 이어 받을 수 있는지 여부. 나머지는 다시 해도 같은 까닭으로 실패하기 쉽다.
+    pub fn passes(self) -> bool {
+        matches!(self, Self::Network | Self::Metered)
+    }
+
     /// 사용자에게 보여 줄 글.
     pub fn text(self) -> &'static str {
         match self {
@@ -130,6 +135,16 @@ const CHECK_COST_EVERY: Duration = Duration::from_secs(1);
 
 /// 진행 상황을 알리는 간격.
 const REPORT_EVERY: Duration = Duration::from_millis(500);
+
+/// 받는 빠르기를 고르게 하는 시간. 짧으면 남은 시간이 오르내리고, 길면 연결이 바뀐 것이 늦게 보인다.
+const STEADY: Duration = Duration::from_secs(8);
+
+/// 지금까지의 빠르기 `before`에 방금 `elapsed` 동안 잰 `now`를 섞는다. 단위는 1초에 받은 바이트다.
+fn steady(before: Option<f64>, now: f64, elapsed: Duration) -> f64 {
+    let Some(before) = before else { return now };
+    let fresh = 1.0 - (-elapsed.as_secs_f64() / STEADY.as_secs_f64()).exp();
+    before + (now - before) * fresh
+}
 
 /// 내려받는 동안 진행 상황을 받고 도중에 멈추는 쪽.
 pub struct Watch<'a> {
@@ -356,7 +371,7 @@ fn receive(incoming: &Incoming, mut done: u64, total: u64, part: &Path, watch: &
         (watch.report)(Transfer { done_bytes, total_bytes: total, bytes_per_sec, ..Transfer::default() });
     };
     report(done, 0);
-    let (mut since, mut received) = (Instant::now(), 0);
+    let (mut since, mut received, mut rate) = (Instant::now(), 0, None);
     loop {
         let Piece::Data(data) = incoming.next(watch)? else { return Ok(()) };
         let n = data.len() as u64;
@@ -371,7 +386,9 @@ fn receive(incoming: &Incoming, mut done: u64, total: u64, part: &Path, watch: &
         received += n;
         let elapsed = since.elapsed();
         if elapsed >= REPORT_EVERY {
-            report(done, (received as f64 / elapsed.as_secs_f64()) as u64);
+            let steady = steady(rate, received as f64 / elapsed.as_secs_f64(), elapsed);
+            rate = Some(steady);
+            report(done, steady as u64);
             (since, received) = (Instant::now(), 0);
         }
     }
@@ -515,6 +532,17 @@ mod tests {
         let piece: Get = |_| Ok(Answer { status: 206, whole: Some(500), body: Box::new(&b"piece"[..]) });
         fetch(piece, "", 100, 5, &part, &quiet(&AtomicBool::new(false))).unwrap();
         assert_eq!(fs::read(&part).unwrap(), b"piece");
+    }
+
+    #[test]
+    fn a_moment_of_another_speed_hardly_changes_the_time_left() {
+        let half = Duration::from_millis(500);
+        assert_eq!(steady(None, 10e6, half), 10e6);
+        let stalled = steady(Some(10e6), 0.0, half);
+        assert!((9e6..10e6).contains(&stalled), "{stalled}");
+        // 연결이 정말로 느려졌으면 30초 안에 따라간다.
+        let slowed = (0..60).fold(10e6, |rate, _| steady(Some(rate), 1e6, half));
+        assert!((1e6..1.3e6).contains(&slowed), "{slowed}");
     }
 
     #[test]

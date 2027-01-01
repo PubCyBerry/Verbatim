@@ -18,6 +18,16 @@ use crate::{
     state::{Segment, State},
 };
 
+/// 받으려는 것. 데이터 요금이 드는 연결로 받아도 되는지 물을 때 쓴다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fetch {
+    pub model: Model,
+    /// 모델이 아니라 그 모델의 NPU용 encoder를 받는지 여부.
+    pub npu: bool,
+    /// 앞으로 받을 크기. 함께 받는 모델도 더한다.
+    pub bytes: u64,
+}
+
 /// 화면이 앱에 보내는 요청.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -178,7 +188,13 @@ pub enum Command {
     },
     /// 부르는 말이 이것인 글을 지운다.
     DeletePhrase(String),
+    /// 모델을 받는다. 지금 데이터 요금이 드는 연결이면 받지 않고 [`Event::CostsData`]로 묻는다. [`Self::DownloadNpu`]도 같다.
     Download(Model),
+    /// [`Event::CostsData`]의 답. `free_only`면 데이터 요금이 들지 않는 연결을 기다려 받고, 아니면 어느 연결로든 받는다.
+    DownloadOver {
+        fetch: Fetch,
+        free_only: bool,
+    },
     CancelDownload(Model),
     Delete(Model),
     /// 다시 놓아 저장한 가중치만 지운다. 다음에 모델을 열 때 다시 만든다.
@@ -273,6 +289,8 @@ pub enum Event {
     Lessons(Vec<Lesson>),
     /// 자주 쓰는 글.
     Phrases(Vec<Phrase>),
+    /// 데이터 요금이 드는 연결에서 받기를 눌렀다. 어떻게 받을지 [`Command::DownloadOver`]로 답한다.
+    CostsData(Fetch),
     /// 잠깐 보여 주는 알림.
     Notice(String),
     /// 권한이 없어 하지 못했고 시스템이 더는 묻지 않는다. 까닭과 함께 [`Command::OpenAppSettings`]를 시키는 버튼을 보여 준다.

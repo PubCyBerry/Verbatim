@@ -12,7 +12,7 @@ use verbatim_core::{
     dictionary::Entry,
     fix,
     import::{Importing, Origin, Step},
-    ipc::{Command, Event, Level},
+    ipc::{Command, Event, Fetch, Level},
     keyboard::Setup,
     lessons::Lesson,
     phrases::Phrase,
@@ -102,7 +102,7 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 12] {
 }
 
 /// 페이지 위에 여는 창. `record`는 구간과 화자를 보여 줄 기록이다.
-pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 33] {
+pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 34] {
     [
         ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
         ("speaker", "화자의 이름", Window::SpeakerName { record, speaker: 1 }),
@@ -134,10 +134,17 @@ pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 33] {
         ("clear", "기록 모두 지우기", Window::ClearRecords),
         ("forget", "배운 낱말 지우기", Window::ForgetWords),
         ("allow-images", "사진 허용", Window::AllowImages),
+        ("costs-data", "모바일 데이터로 받을지 묻기", Window::CostsData(fetch())),
         ("license", "라이선스 전문", Window::License),
         ("delete-model", "모델 지우기", Window::DeleteModel(catalog::DEFAULT)),
         ("delete-npu", "NPU용 encoder 지우기", Window::DeleteNpu(catalog::DEFAULT)),
     ]
+}
+
+/// 모바일 데이터에서 받으려는 언어 모델.
+fn fetch() -> Fetch {
+    let model = catalog::DEFAULT_WRITER;
+    Fetch { model, npu: false, bytes: model.size_bytes }
 }
 
 /// "기안서"가 잘못 적힌 모양들. 줄이 많고 이름이 긴 것도 있다.

@@ -55,7 +55,7 @@ pub use self::{
     picking::{Picked, pick_file},
     player::Player,
     sending::send,
-    service::{nudge, pause_work, set_work},
+    service::{nudge, pause_work, set_work, tell_received},
 };
 use super::{Battery, BatteryStatus, Dirs, Permission};
 use crate::{
@@ -64,6 +64,7 @@ use crate::{
     panics,
 };
 use screen::on_ui_thread;
+pub use screen::wait_until_drawn;
 
 /// 자동 시험을 실행할 때 쓰는 activity의 이름. adb와 시스템만 열 수 있다(app/android/AndroidManifest.xml).
 const AUTOTEST: &str = "dev.verbatim.demo.Autotest";

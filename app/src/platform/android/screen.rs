@@ -219,6 +219,8 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
             *READY.0.lock().unwrap() = true;
             READY.1.notify_all();
             controller.refresh_keyboard();
+            // 첫 onResume은 제어부가 만들어지기 전에 올 수 있다.
+            controller.resume_downloads();
         });
     });
     if !first && let Some(controller) = CONTROLLER.get() {

@@ -2167,7 +2167,8 @@ fn every_notice_fits_the_strip() {
         "저장 공간이 부족합니다. 12.3 GB를 더 비워 주세요",
         "NPU로 실행하던 중 앱이 종료되어 모델을 CPU로 엽니다",
         "세 번 열지 못해 NPU를 쓰지 않습니다. 모델 목록에서 다시 검증하세요",
-        "Wi-Fi가 끊겨 멈췄습니다. 이어 받기를 누르면 지금 연결로 받습니다",
+        "인터넷 연결이 끊겨 받기를 멈췄습니다. 앱을 열면 이어 받습니다",
+        "Wi-Fi가 없어 받기를 멈췄습니다. 앱을 열면 이어 받습니다",
         "답이 도중에 끊겼습니다",
     ];
     let english = within(Locale::English, || misses.iter().map(Miss::text).collect::<Vec<_>>());

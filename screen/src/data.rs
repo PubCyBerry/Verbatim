@@ -250,6 +250,7 @@ impl Data {
             | Event::SpellingsFixed(_)
             | Event::Tidied { .. }
             | Event::Divided { .. }
+            | Event::CostsData(_)
             | Event::Notice(_)
             | Event::Denied(_)
             | Event::Reopen

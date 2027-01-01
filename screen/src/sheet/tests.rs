@@ -5,7 +5,7 @@ use verbatim_core::{
     dictionary::Entry,
     ending::{Question, stops_note},
     import::{Importing, Origin},
-    ipc::{Command, Event},
+    ipc::{Command, Event, Fetch},
     moves::Reach,
     paint::{Colors, Letters},
     play::{Play, Playing},
@@ -200,6 +200,7 @@ fn windows() -> Vec<Window> {
         Window::ForgetWords,
         Window::Shorten(Keep::Day),
         Window::AllowImages,
+        Window::CostsData(LARGE),
         Window::DeleteModel(catalog::DEFAULT),
         Window::DeleteNpu(catalog::DEFAULT),
     ]
@@ -801,6 +802,30 @@ fn seeing_the_photos_is_asked_for_once_and_only_when_nothing_is_open() {
     rig.settle();
     assert!(!rig.is_open());
     assert!(rig.screen.take_orders().contains(&Order::Ask(Command::AllowImages)));
+}
+
+/// 모바일 데이터에서 받으려는 언어 모델.
+const LARGE: Fetch = Fetch { model: catalog::DEFAULT_WRITER, npu: false, bytes: 3_349_516_256 };
+
+#[test]
+fn receiving_over_mobile_data_is_asked_about() {
+    let answers = [("Wi-Fi에서 받기", Some(true)), ("지금 받기", Some(false)), ("", None)];
+    for (name, free_only) in answers {
+        // 모델의 패널에서 받기를 누른 것이다.
+        let mut rig = Rig::new(Window::Model(LARGE.model), state(), SHAPE, 1.0);
+        rig.screen.apply(Event::CostsData(LARGE), rig.now);
+        rig.settle();
+        assert_eq!(rig.screen.title(), "모바일 데이터로 받을까요?");
+        if free_only.is_some() {
+            rig.tap(name);
+        } else {
+            rig.screen.back(rig.now);
+        }
+        rig.settle();
+        let expected = free_only.map(|free_only| Order::Ask(Command::DownloadOver { fetch: LARGE, free_only }));
+        assert_eq!(rig.screen.take_orders(), Vec::from_iter(expected));
+        assert_eq!(rig.screen.title(), LARGE.model.title(), "the panel is still open");
+    }
 }
 
 #[test]

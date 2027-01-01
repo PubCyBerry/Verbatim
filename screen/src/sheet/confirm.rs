@@ -2,6 +2,7 @@
 
 use verbatim_core::tokens::{ROUND_L, S2, S5, S6};
 use verbatim_core::{
+    fmt,
     haptic::Haptic,
     ipc::{Command, Event},
     paint::Rect,
@@ -34,6 +35,8 @@ pub struct Confirm {
     text: String,
     action: &'static str,
     command: Command,
+    /// "취소"의 자리에 두는 다른 답. 창의 바깥을 누르거나 뒤로 가면 아무것도 하지 않는다.
+    other: Option<(&'static str, Command)>,
     /// 하겠다고 답했는지 여부.
     agreed: bool,
     /// 듣고 있던 글을 버릴지 묻는지 여부.
@@ -43,6 +46,7 @@ pub struct Confirm {
 impl Confirm {
     /// 묻는 창이 아니면 받아쓴 글을 버릴지 묻는다.
     pub fn new(window: Window, data: &Data) -> Self {
+        let mut other = None;
         let (title, text, action, command) = match window {
             Window::Ended => (
                 say::common::ask_to_stop().to_owned(),
@@ -80,6 +84,15 @@ impl Confirm {
                 say::sheets::allow(),
                 Command::AllowImages,
             ),
+            Window::CostsData(fetch) => {
+                other = Some((say::common::download_now(), Command::DownloadOver { fetch, free_only: false }));
+                (
+                    say::common::ask_mobile_data().to_owned(),
+                    say::common::uses_data(&fmt::bytes(fetch.bytes)),
+                    say::common::on_wifi(),
+                    Command::DownloadOver { fetch, free_only: true },
+                )
+            }
             Window::DeleteModel(model) => {
                 let text = data.state.delete_note(model);
                 (say::sheets::delete_model_title(&model.title()), text, terms::delete(), Command::Delete(model))
@@ -94,7 +107,7 @@ impl Confirm {
             }
         };
         let discards = command == Command::Discard && data.state.recording;
-        Self { title, text, action, command, agreed: false, discards }
+        Self { title, text, action, command, other, agreed: false, discards }
     }
 }
 
@@ -136,8 +149,12 @@ impl Page for Confirm {
         if let Some(note) = data.stops_note().filter(|_| self.command == Command::Stop) {
             self.text = note;
         }
-        let refusal = if self.command == Command::Stop { say::sheets::keep_recording() } else { terms::cancel() };
-        let cancel = Button::new(Id::one("cancel"), refusal, Act::Back);
+        let (refusal, refuse) = match &self.other {
+            Some((name, _)) => (*name, Act::Own("other", 0)),
+            None if self.command == Command::Stop => (say::sheets::keep_recording(), Act::Back),
+            None => (terms::cancel(), Act::Back),
+        };
+        let cancel = Button::new(Id::one("cancel"), refusal, refuse);
         let confirm = Button::new(Id::one("confirm"), self.action, Act::Own("confirm", 0)).kind(Kind::Primary);
         let [above, right, below, left] = room.insets;
         let beside = room.dp(LEFT_OVER).max(left).max(right) * 2.0;
@@ -197,8 +214,12 @@ impl Page for Confirm {
         (asks && !self.agreed).then_some(Command::GoOn)
     }
 
-    fn act(&mut self, _: &'static str, _: u64, _: &Data, _: Time) -> Vec<Act> {
+    fn act(&mut self, name: &'static str, _: u64, _: &Data, _: Time) -> Vec<Act> {
         self.agreed = true;
+        if let Some((_, other)) = &self.other {
+            let answer = if name == "other" { other } else { &self.command };
+            return vec![Act::Back, Act::Do(Order::Ask(answer.clone()))];
+        }
         let ask = Act::Do(Order::Ask(self.command.clone()));
         let feel = if self.command == Command::Stop { Haptic::Done } else { Haptic::Discard };
         let mut acts = vec![Act::Back, Act::Do(Order::Feel(feel)), ask];

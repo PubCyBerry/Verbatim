@@ -267,6 +267,7 @@ impl Controller {
 
     /// 앱이 다시 앞으로 나왔을 때 부른다. 녹음 권한을 요청한 뒤라면 사용자가 답한 것이다.
     pub fn on_resumed(&'static self) {
+        self.resume_downloads();
         if self.asking_for_images.swap(false, Ordering::SeqCst) {
             self.refresh_images();
             if platform::allowed(Permission::Images) {

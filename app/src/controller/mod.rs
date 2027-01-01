@@ -649,12 +649,16 @@ impl Controller {
                 saved.unwrap_or_else(|e| self.cannot_save(say::app::the_phrases(), say::app::then_delete(), &e));
                 self.show_phrases();
             }
-            Command::Download(model) => self.download(model),
+            Command::Download(model) => self.download(model, None),
+            Command::DownloadOver { fetch, free_only } if fetch.npu => {
+                self.download_npu(fetch.model, Some(free_only));
+            }
+            Command::DownloadOver { fetch, free_only } => self.download(fetch.model, Some(free_only)),
             Command::CancelDownload(model) => self.cancel_download(model),
             Command::Delete(model) => self.send(Job::Delete(model)),
             Command::DeletePacked(model) => self.send(Job::DeletePacked(model)),
             Command::DeletePart(model) => self.delete_part(model),
-            Command::DownloadNpu(model) => self.download_npu(model),
+            Command::DownloadNpu(model) => self.download_npu(model, None),
             Command::CancelNpuDownload(model) => self.cancel_npu_download(model),
             Command::DeleteNpu(model) => self.send(Job::DeleteNpu(model)),
             Command::RecheckNpu(model) => self.recheck_npu(model),
