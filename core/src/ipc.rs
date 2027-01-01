@@ -28,6 +28,24 @@ pub struct Fetch {
     pub bytes: u64,
 }
 
+/// 알림을 허용해 달라고 묻는 까닭.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notify {
+    /// 받는 데 오래 걸리는 파일을 받기 시작했다.
+    Received,
+    /// 하던 일을 두고 앱을 가린 적이 있다.
+    Hidden,
+}
+
+impl Notify {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Received => app::notify_received(),
+            Self::Hidden => app::notify_hidden(),
+        }
+    }
+}
+
 /// 화면이 앱에 보내는 요청.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -212,10 +230,10 @@ pub enum Command {
     SetUpKeyboard,
     /// 자동 완성 서비스를 고르는 시스템 설정을 연다.
     OpenAutofill,
-    /// 사진을 볼 수 있게 허용해 달라고 왜 묻는지 보여 주었다. 다시 보여 주지 않는다.
-    ExplainedImages,
     /// 찍은 화면을 클립보드에 넣는 설정을 켜고, 사진을 볼 수 있게 허용해 달라고 시스템의 창으로 묻는다.
     AllowImages,
+    /// 알림을 허용해 달라고 시스템의 창으로 묻는다.
+    AllowNotifications,
     OpenUrl(String),
     /// 시스템의 앱 정보 화면을 연다. 시스템이 더는 묻지 않는 권한은 거기에서만 켤 수 있다.
     OpenAppSettings,
@@ -291,6 +309,8 @@ pub enum Event {
     Phrases(Vec<Phrase>),
     /// 데이터 요금이 드는 연결에서 받기를 눌렀다. 어떻게 받을지 [`Command::DownloadOver`]로 답한다.
     CostsData(Fetch),
+    /// 알림을 허용해 달라고 묻기 전에 까닭을 보여 준다. [`Command::AllowNotifications`]로 답한다.
+    AsksToNotify(Notify),
     /// 잠깐 보여 주는 알림.
     Notice(String),
     /// 권한이 없어 하지 못했고 시스템이 더는 묻지 않는다. 까닭과 함께 [`Command::OpenAppSettings`]를 시키는 버튼을 보여 준다.

@@ -892,18 +892,6 @@ fn only_large_screens_offer_to_split_the_keyboard() {
     }
 }
 
-/// 상황마다 달라지는 줄이 실제로 나와야 위의 시험이 그 줄을 본 것이다.
-#[test]
-fn the_home_page_asks_for_the_missing_speaker_model() {
-    let shown = |case| {
-        let mut phone = Phone::new(case, 1.0, SIZES[0]);
-        open(&mut phone, "home");
-        phone.inks().0.iter().any(|ink| ink.text.starts_with("화자 구분 모델이"))
-    };
-    assert!(shown(Case::Failed));
-    assert!(!shown(Case::Usual));
-}
-
 #[test]
 fn every_page_and_window_is_listed() {
     // 종류를 더하면 여기에서 컴파일되지 않는다. 번호를 잇고 `sample.rs`의 목록에도 넣는다.
@@ -934,7 +922,7 @@ fn every_page_and_window_is_listed() {
         Window::DeleteModel(_) | Window::DeleteNpu(_) => 10,
         Window::Hangul => 11,
         Window::Pace => 12,
-        Window::AllowImages => 13,
+        Window::AllowNotifications(_) => 13,
         Window::Switch => 14,
         Window::License => 15,
         Window::Phrase(None) => 16,

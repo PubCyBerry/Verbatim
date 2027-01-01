@@ -263,12 +263,6 @@ words! {
     }
 
     // 스크린샷
-    ask_for_images {
-        ko: "모든 사진을 허용해야 찍은 화면을 알아차립니다. 다른 사진은 열지 않습니다.",
-        en: "The app needs access to all photos to notice new screenshots. It doesn't open your other photos.",
-        ja: "新しいスクリーンショットに気づくには、すべての写真へのアクセスが必要です。ほかの写真は開きません。",
-        zh: "需要允许访问所有照片，才能发现新的截图。不会打开其他照片。",
-    }
     screenshots_ready {
         ko: "화면을 찍고 바로 붙여넣을 수 있습니다",
         en: "Take a screenshot and paste it right away",

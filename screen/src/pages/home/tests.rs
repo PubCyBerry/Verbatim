@@ -237,6 +237,27 @@ fn without_a_model_it_offers_the_first_one() {
 }
 
 #[test]
+fn what_is_left_to_set_up_is_listed_until_it_is_done() {
+    let mut rig = Rig::new(SHAPE, engine());
+    let mut shown = |engine: Engine, keyboard, writer: bool| {
+        let mut state = State::new(Settings::default());
+        (state.engine, state.keyboard) = (engine, keyboard);
+        state.model_mut(catalog::DEFAULT_WRITER).file.installed = writer;
+        rig.send(Event::State(Box::new(state)));
+        rig.settle();
+        let has = |text: &str| rig.names().iter().any(|name| name.starts_with(text));
+        (has(say::home::turn_on_keyboard()), has(say::models::tidy_title()))
+    };
+    // 모델을 받기 전에도 키보드는 켤 수 있다. 언어 모델은 받아쓸 수 있게 된 뒤에 권한다.
+    assert_eq!(shown(Engine::NoModel, Setup::Off, false), (true, false));
+    assert_eq!(shown(engine(), Setup::Off, false), (true, true));
+    assert_eq!(shown(engine(), Setup::On, false), (true, true));
+    assert_eq!(shown(engine(), Setup::Chosen, false), (false, true));
+    assert_eq!(shown(engine(), Setup::Chosen, true), (false, false));
+    assert_eq!(shown(engine(), Setup::Unsupported, true), (false, false));
+}
+
+#[test]
 fn the_first_download_can_be_canceled() {
     let mut rig = Rig::new(SHAPE, Engine::NoModel);
     let mut cancel = |verifying| {

@@ -64,11 +64,11 @@ words! {
     }
 
     // 사용 중인 모델
-    needs_diarizer {
-        ko: "화자 구분 모델이 필요합니다",
-        en: "Speaker labels need a model",
-        ja: "話者の区別にはモデルが必要です",
-        zh: "区分说话人需要模型",
+    turn_on_keyboard {
+        ko: "음성 키보드 켜기",
+        en: "Turn on the voice keyboard",
+        ja: "音声キーボードをオンにする",
+        zh: "启用语音键盘",
     }
     loaded_in(time: &str) {
         ko: format!("로드 {time}"),

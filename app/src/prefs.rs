@@ -30,7 +30,6 @@ const INSTRUCTION: &str = "tidying-instructions.json";
 const OLD_INSTRUCTION: &str = "tidying-instruction.json";
 const WRITER_CHECKS: &str = "writer-checks.json";
 const SPOKEN: &str = "spoken-language.json";
-const EXPLAINED_IMAGES: &str = "explained-images.json";
 const TOLD_IMAGES: &str = "told-images.json";
 pub const TOLD_TAPE: &str = "told-recording.json";
 pub const TOLD_MANNER: &str = "told-manner.json";
@@ -292,15 +291,6 @@ impl Prefs {
         }
     }
 
-    /// 사진을 왜 보려고 하는지 설명한 적이 있는지 여부.
-    pub fn explained_images(&self) -> bool {
-        self.dir.join(EXPLAINED_IMAGES).exists()
-    }
-
-    pub fn explain_images(&self) {
-        let _ = write(&self.dir.join(EXPLAINED_IMAGES), &true);
-    }
-
     /// `notice`를 알린 적이 없으면 알린 것으로 적고 true를 돌려준다.
     pub fn is_first(&self, notice: &str) -> bool {
         let path = self.dir.join(notice);
@@ -311,13 +301,12 @@ impl Prefs {
         first
     }
 
-    /// 사진을 볼 수 없다고 음성 키보드에서 알린 적이 없으면 알린 것으로 적고 true를 돌려준다. 이때 앱에서 한 번 더 설명하게 한다.
+    /// 사진을 볼 수 없다고 음성 키보드에서 알린 적이 없으면 알린 것으로 적고 true를 돌려준다.
     pub fn first_image_notice(&self) -> bool {
         let path = self.dir.join(TOLD_IMAGES);
         let first = !path.exists();
         if first {
             let _ = write(&path, &true);
-            let _ = fs::remove_file(self.dir.join(EXPLAINED_IMAGES));
         }
         first
     }
@@ -479,16 +468,11 @@ mod tests {
     }
 
     #[test]
-    fn the_keyboard_tells_of_images_once_and_the_app_explains_again() {
+    fn the_keyboard_tells_of_images_once() {
         let dir = tempdir().unwrap();
         let prefs = Prefs::open(dir.path(), Path::new("a"), "1.0.0");
-        // 앱의 창을 닫은 적이 있는 사람
-        prefs.explain_images();
         assert!(prefs.first_image_notice());
-        assert!(!prefs.explained_images());
-        prefs.explain_images();
         assert!(!prefs.first_image_notice());
-        assert!(prefs.explained_images());
     }
 
     #[test]

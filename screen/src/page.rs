@@ -6,7 +6,7 @@ use verbatim_core::tokens::S5;
 use verbatim_core::{
     alike::Offer,
     catalog::Model,
-    ipc::{Command, Event, Fetch},
+    ipc::{Command, Event, Fetch, Notify},
     paint::{Colors, Face, Letters, Metrics, Rect, Ruler, Style},
     record::Keep,
     spellings::Spellings,
@@ -116,10 +116,10 @@ pub enum Window {
     Discard,
     ClearRecords,
     ForgetWords,
-    /// 사진을 볼 수 있게 허용해 달라고 묻는다.
-    AllowImages,
     /// 데이터 요금이 드는 연결로 받을지, Wi-Fi를 기다릴지 묻는다.
     CostsData(Fetch),
+    /// 알림을 허용해 달라고 왜 묻는지 보여 준다.
+    AllowNotifications(Notify),
     /// 자판의 낱말 목록이 따르는 라이선스의 전문.
     License,
     DeleteModel(Model),

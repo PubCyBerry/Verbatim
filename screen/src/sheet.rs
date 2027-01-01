@@ -89,8 +89,8 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         | Window::ClearRecords
         | Window::ForgetWords
         | Window::Shorten(_)
-        | Window::AllowImages
         | Window::CostsData(_)
+        | Window::AllowNotifications(_)
         | Window::DeleteModel(_)
         | Window::DeleteNpu(_) => {
             return Box::new(confirm::Confirm::new(window, data));
