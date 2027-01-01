@@ -73,7 +73,8 @@ words! {
 | 파일 | 설명 |
 | --- | --- |
 | `core/src/say/terms.rs` | 기능의 이름을 바꾸거나 더하면 함께 수정 |
-| `app/android/res/` | 시스템이 보여 주는 이름. 앱이 실행되기 전에 쓰이므로 `core/src/say/`를 쓸 수 없음 |
+| `app/android/res/values/strings.xml` | 시스템이 보여 주는 이름의 영어. 앱이 실행되기 전에 쓰이므로 `core/src/say/`를 쓸 수 없고, 휴대폰의 언어를 따름 |
+| `app/android/res/values-ko/strings.xml` | 시스템이 보여 주는 이름의 한국어. 일본어와 중국어는 번역을 확인한 뒤에 추가 |
 
 ## 검사
 

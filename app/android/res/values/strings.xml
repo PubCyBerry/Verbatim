@@ -1,8 +1,8 @@
 <resources>
     <string name="app_name">Verbatim</string>
     <string name="keyboard_languages">한국어, English</string>
-    <string name="keyboard_voice">음성</string>
+    <string name="keyboard_voice">Voice</string>
     <!-- 앱의 화면을 열지 못했을 때 화면 대신 보여 주는 글. -->
-    <string name="screen_failed">화면을 열지 못했습니다. 최근 앱에서 Verbatim을 지우고 다시 열어 주세요.</string>
-    <string name="share_sound">음성 파일 받아쓰기</string>
+    <string name="screen_failed">Couldn\'t open the screen. Close Verbatim in Recents, then open it again.</string>
+    <string name="share_sound">Transcribe a file</string>
 </resources>
