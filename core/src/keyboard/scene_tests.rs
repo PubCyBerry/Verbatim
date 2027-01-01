@@ -104,7 +104,7 @@ fn the_microphone_above_the_letters_listens_in_place() {
     let mut scene = open(TEXT, false);
     scene.set_face(Face::Blocked { reason: "모델", fix: true }, 0);
     assert!(!has(&press(&mut scene, Target::Mic, 0, 30), &Order::Listen));
-    assert!(has(&press(&mut scene, Target::Ask, 600, 30), &Order::OpenApp));
+    assert!(has(&press(&mut scene, Target::Ask, 600, 30), &Order::OpenApp(true)));
     // 화면 낭독기로 눌러도 같다. 조합하던 글자는 확정한 다음에 듣는다.
     let mut scene = open(TEXT, false);
     let letter = key(&mut scene, Code::Char('ㅎ'));
@@ -1264,9 +1264,10 @@ fn an_asking_notice_opens_the_app_once() {
     let ask = |scene: &Scene| scene.nodes(0).into_iter().find(|node| node.target == Target::Ask);
     for voice in [false, true] {
         let mut scene = open(TEXT, voice);
+        scene.set_face(Face::Blocked { reason: "마이크 권한이 필요합니다", fix: true }, 0);
         scene.ask("사진을 허용해 주세요".to_owned(), 0);
         assert_eq!(ask(&scene).expect("it can be pressed").label, "사진을 허용해 주세요");
-        assert!(has(&press(&mut scene, Target::Ask, 100, 30), &Order::OpenApp));
+        assert!(has(&press(&mut scene, Target::Ask, 100, 30), &Order::OpenApp(false)));
         assert!(ask(&scene).is_none() && !scene.is_notifying());
     }
     // 말하기 시작하면 치운다.
@@ -2249,9 +2250,9 @@ fn the_reason_is_read_before_the_app_opens() {
     let mut scene = open(TEXT, false);
     scene.set_face(Face::Blocked { reason: "마이크 권한이 필요합니다", fix: true }, 0);
     for (start, held) in [(1000, 30), (11_000, 700)] {
-        assert!(!has(&press(&mut scene, Target::Mic, start, held), &Order::OpenApp));
+        assert!(!has(&press(&mut scene, Target::Mic, start, held), &Order::OpenApp(true)));
         assert!(scene.nodes(start + 2000).iter().any(|node| node.label.contains("마이크 권한이 필요합니다")));
-        assert!(has(&press(&mut scene, Target::Ask, start + 2000, 30), &Order::OpenApp));
+        assert!(has(&press(&mut scene, Target::Ask, start + 2000, 30), &Order::OpenApp(true)));
     }
 }
 

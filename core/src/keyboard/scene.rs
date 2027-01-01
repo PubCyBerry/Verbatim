@@ -398,7 +398,8 @@ pub enum Order {
     Take,
     /// 언어 모델의 답을 기다리지 않는다.
     Cease,
-    OpenApp,
+    /// 앱을 연다. 마이크를 누른 것이면 참이고, 사진을 허용해 달라는 알림을 누른 것이면 거짓이다.
+    OpenApp(bool),
     /// 말하는 언어를 바꾼다. [`LANGUAGES`]의 순서다.
     Language(usize),
     /// 고리를 끌어다 놓은 쪽을 설정에 남긴다.
@@ -3874,7 +3875,7 @@ impl Scene {
             Target::Mic if self.mic_shown() => self.speak_from_strip(now),
             Target::Mic => match self.face {
                 _ if self.can_listen() => self.orders.extend([Order::Feel(Haptic::Start), Order::Listen]),
-                Face::Blocked { fix: true, .. } => self.orders.push(Order::OpenApp),
+                Face::Blocked { fix: true, .. } => self.orders.push(Order::OpenApp(true)),
                 _ => {}
             },
             Target::Discard => self.orders.extend([Order::Feel(Haptic::Discard), Order::Discard]),
@@ -3923,8 +3924,13 @@ impl Scene {
             Target::Hint => self.orders.extend([Order::Feel(Haptic::Start), Order::Take]),
             Target::Paste => self.with_keys(now, |keys| keys.paste()),
             Target::Ask => {
+                let why = self.notice.as_ref().map(|(text, _)| text.as_str());
+                let speaks = match self.face {
+                    Face::Blocked { reason, .. } => why == Some(say::keyboard::tap_to_open(reason).as_str()),
+                    _ => false,
+                };
                 self.clear_notice();
-                self.orders.push(Order::OpenApp);
+                self.orders.push(Order::OpenApp(speaks));
             }
             Target::Fix => self.fix(),
             // 다 읽었으면 눌러서 닫는다.

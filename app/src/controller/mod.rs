@@ -126,8 +126,8 @@ pub struct Controller {
     comparing: Mutex<Option<Comparing>>,
     /// 녹음 권한을 요청하고 답을 기다리는 일.
     asking: Mutex<Option<Asking>>,
-    /// 음성 키보드에서 녹음 권한이 없다는 것을 눌러 앱을 열었는지 여부. 앱이 앞으로 나오면 묻는다.
-    owes_asking: AtomicBool,
+    /// 음성 키보드에서 녹음 권한이 없다는 것을 눌러 앱을 열었으면 그 일. 앱이 앞으로 나오면 묻는다.
+    owes_asking: Mutex<Option<Asking>>,
     /// 음성 키보드에서 방금 사진을 볼 수 없다고 알렸는지 여부.
     told_images: AtomicBool,
     /// 그 알림을 눌러 앱을 열었는지 여부. 앱이 앞으로 나오면 묻는다.
@@ -173,8 +173,8 @@ enum Asking {
     Dictation { resume: bool },
     /// 음성 모델을 견줄 말.
     Comparison,
-    /// 음성 키보드에서 받아쓰기. 권한만 받아 두고 듣지 않는다.
-    Keyboard,
+    /// 음성 키보드에서 받아쓰기. 다른 앱에서 마이크를 눌렀으면 그때를 적는다. 쓰던 앱으로 돌아가고, 듣는 것은 음성 키보드가 한다.
+    Keyboard { pressed: Option<Instant> },
 }
 
 /// 모델을 맡은 스레드가 순서대로 하는 일.
@@ -255,7 +255,7 @@ impl Controller {
             tidying: Mutex::default(),
             comparing: Mutex::default(),
             asking: Mutex::default(),
-            owes_asking: AtomicBool::default(),
+            owes_asking: Mutex::default(),
             told_images: AtomicBool::default(),
             owes_images: AtomicBool::default(),
             meeting: Mutex::default(),

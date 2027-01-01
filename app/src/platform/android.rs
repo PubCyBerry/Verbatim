@@ -419,6 +419,11 @@ pub fn ask_for(permissions: Vec<Permission>) {
     });
 }
 
+/// 앱을 뒤로 보내 그 앞에 쓰던 앱을 다시 보여 준다.
+pub fn step_aside() {
+    on_ui_thread(|env, activity| env.call_method(activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)]).map(drop));
+}
+
 /// 지금까지 찍은 화면은 클립보드에 넣지 않는다.
 pub fn skip_screenshots() {
     screenshots::skip();

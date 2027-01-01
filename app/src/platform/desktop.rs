@@ -196,6 +196,8 @@ pub fn allowed(_permission: Permission) -> bool {
 
 pub fn ask_for(_permissions: Vec<Permission>) {}
 
+pub fn step_aside() {}
+
 pub fn on_denied(_permission: Permission, tell: impl FnOnce(bool) + Send + 'static) {
     tell(false);
 }

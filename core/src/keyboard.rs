@@ -31,6 +31,7 @@ pub mod pen;
 #[cfg(test)]
 mod reader_tests;
 pub mod resuming;
+pub mod returning;
 mod said;
 pub mod scene;
 #[cfg(test)]
