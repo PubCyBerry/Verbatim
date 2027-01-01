@@ -396,6 +396,28 @@ impl Session {
         Ok(Some(parts))
     }
 
+    /// [`transcribe`](Self::transcribe)가 고를 언어만 구하고 글은 쓰지 않는다. 언어를 정했거나, 나눠서 전사할 음성이거나, 도중에 멈췄으면
+    /// `None`이다.
+    pub fn choose(&mut self, pcm: &[f32], options: &Options, stop: &AtomicBool) -> Result<Option<Chosen>> {
+        let candidates = if options.language.is_none() { self.candidates(options.candidates) } else { Vec::new() };
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let prompt = self.config.prompt(None, options.style)?;
+        self.continue_from(pcm);
+        self.written = None;
+        let mut times = Times::default();
+        let listened = if options.split { &candidates[..] } else { &[] };
+        let parts = self.parts(pcm, &prompt, listened, &mut times, stop)?.unwrap_or_default();
+        if parts.len() != 1 || !self.encode(pcm, 0..pcm.len(), options.words, &mut times, stop)? {
+            return Ok(None);
+        }
+        self.decoder.start(&mut self.pools.many, &mut self.output.encoded)?;
+        let (place, lead) = self.listen(&prompt, &candidates, pcm.len());
+        self.settle_decoder()?;
+        Ok(Some(Chosen { language: candidates[place].0.to_owned(), lead }))
+    }
+
     /// 16 kHz 음성을 글로 바꾼다. `stop`이 켜지면 그때까지 만든 글을 돌려준다.
     pub fn transcribe(&mut self, pcm: &[f32], options: &Options, stop: &AtomicBool) -> Result<Transcript> {
         let prompt = self.config.prompt(options.language, options.style)?;
