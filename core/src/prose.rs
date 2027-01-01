@@ -41,6 +41,8 @@ impl Paragraph {
 pub fn paragraphs<'a>(segments: impl IntoIterator<Item = &'a Segment>, cast: &Cast) -> Vec<Paragraph> {
     let mut paragraphs: Vec<Paragraph> = Vec::new();
     let mut spoken_until = 0;
+    // 마지막 문단의 글. 조각을 더할 때마다 처음부터 이으면 끝나지 않는 문단에서 걸리는 시간이 글의 길이의 제곱으로 늘어난다.
+    let mut whole = Whole::default();
     for segment in segments {
         let blank = !segment.pending() && segment.text.trim().is_empty();
         if blank || matches!(segment.state, SegmentState::Empty | SegmentState::Failed) {
@@ -56,14 +58,18 @@ pub fn paragraphs<'a>(segments: impl IntoIterator<Item = &'a Segment>, cast: &Ca
             let part = Part { segment: segment.id, run, text };
             // 자동 포맷이 줄을 나눈 구간은 새 문단이다.
             let broken = run == 0 && segment.text.starts_with('\n');
-            let joined = |p: &&mut Paragraph| p.speaker == speaker && !(run == 0 && paused) && !broken && !ended(p);
+            let joined =
+                |p: &&mut Paragraph| p.speaker == speaker && !(run == 0 && paused) && !broken && !whole.ended();
+            let text = part.text.clone();
             match paragraphs.last_mut().filter(joined) {
                 Some(paragraph) => paragraph.parts.push(part),
                 None => {
                     let blank = run == 0 && segment.text.starts_with("\n\n");
                     paragraphs.push(Paragraph { speaker, parts: vec![part], blank });
+                    whole = Whole::default();
                 }
             }
+            whole.append(&text);
         }
     }
     paragraphs
@@ -84,9 +90,24 @@ pub(crate) fn speaker_runs(segment: &Segment, cast: &Cast) -> Vec<SpeakerRun> {
     speaker::split(segment.text.trim_start_matches('\n'), &segment.words, &cast.turns(&segment.turns))
 }
 
-fn ended(paragraph: &Paragraph) -> bool {
-    let text = paragraph.text();
-    text.chars().count() >= LONG_CHARS && text.ends_with(['.', '?', '!', '。', '？', '！'])
+/// 문단 하나의 글을 이어 가며 글자의 수를 센다.
+#[derive(Default)]
+struct Whole {
+    text: String,
+    chars: usize,
+}
+
+impl Whole {
+    fn append(&mut self, piece: &str) {
+        let before = self.text.len();
+        text::append(&mut self.text, piece);
+        self.chars += self.text[before..].chars().count();
+    }
+
+    /// 충분히 길고 문장이 끝났는지 여부.
+    fn ended(&self) -> bool {
+        self.chars >= LONG_CHARS && self.text.ends_with(['.', '?', '!', '。', '？', '！'])
+    }
 }
 
 /// 구간을 모두 이은 글. 문단은 줄을 바꿔 나누고, 화자가 여러 명이면 문단 앞에 이름을 적는다.
@@ -126,6 +147,32 @@ pub fn letter(head: &str, segments: &[Segment], cast: &Cast, name: impl Fn(i32) 
 mod tests {
     use super::*;
     use crate::speaker::SpeakerTurn;
+
+    /// 조각마다 이어 간 글은 한꺼번에 이은 글과 같다.
+    #[test]
+    fn a_paragraph_ends_where_its_whole_text_does() {
+        let pieces =
+            ["회의를 시작하겠습니다.", " 네", "", "\n- 우유", "今日は。", "OK!", "(", "참고)", "\n\n끝", "3.", "那么"];
+        let mut seed = 7_u64;
+        for _ in 0..300 {
+            let list: Vec<_> = (0..120)
+                .map(|i| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    (i * 1000, 900, pieces[(seed >> 33) as usize % pieces.len()], &[][..])
+                })
+                .collect();
+            let (mut whole, list) = (Whole::default(), segments(&list));
+            for paragraph in paragraphs(&list, &Cast::default()) {
+                whole.text.clear();
+                whole.chars = 0;
+                for (i, part) in paragraph.parts.iter().enumerate() {
+                    assert!(i == 0 || !whole.ended(), "{paragraph:?}");
+                    whole.append(&part.text);
+                }
+                assert_eq!((&whole.text, whole.chars), (&paragraph.text(), paragraph.text().chars().count()));
+            }
+        }
+    }
 
     /// (시작 시각, 길이, 글, 말한 화자)
     fn segments(list: &[(u64, u64, &str, &[i32])]) -> Vec<Segment> {
