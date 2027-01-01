@@ -19,6 +19,7 @@ use crate::{
     clip::Preview,
     keys::{Code, Cursor, Editor, Gestures, Grip, Layer, Memory, Side},
     rewrite::Part,
+    say::{Locale, fixing, keyboard, within},
     state::Unheard,
     tokens::S10,
 };
@@ -281,11 +282,9 @@ const EVENTS: [Event; 53] = [
     ("왼쪽을 고름", |scene, now| lean(scene, Grip::Left, now)),
     ("오른쪽을 고름", |scene, now| lean(scene, Grip::Right, now)),
     ("가운데를 고름", |scene, now| lean(scene, Grip::Off, now)),
-    ("알림", |scene, now| scene.notify("고칠 글이 없습니다".to_owned(), now)),
-    ("긴 알림", |scene, now| {
-        scene.notify("언어 모델을 여는 데 필요한 메모리가 모자라 고치지 못했습니다".to_owned(), now)
-    }),
-    ("누르는 알림", |scene, now| scene.ask("앱을 열어 모델을 받아 주세요".to_owned(), now)),
+    ("알림", |scene, now| scene.notify(fixing::no_text().to_owned(), now)),
+    ("긴 알림", |scene, now| scene.notify(fixing::needs_writer().to_owned(), now)),
+    ("누르는 알림", |scene, now| scene.ask(keyboard::tap_to_open(keyboard::needs_model()), now)),
     ("알림 치움", |scene, _| scene.clear_notice()),
     ("복사", |scene, _| scene.set_copied(true)),
     ("찍은 화면", |scene, _| scene.set_image(1, true, true)),
@@ -320,9 +319,11 @@ const EVENTS: [Event; 53] = [
     ("생각하기", |scene, now| scene.think("네 시로 바꿔 줘".to_owned(), now)),
     ("고치기 끝", |scene, now| scene.set_fixing(None, now)),
     ("카드", |scene, now| scene.show_card(Some(card(None)), now)),
-    ("까닭이 있는 카드", |scene, now| scene.show_card(Some(card(Some("시각이 바뀌었습니다"))), now)),
+    ("까닭이 있는 카드", |scene, now| {
+        scene.show_card(Some(card(Some(&fixing::value_changed(fixing::time(), "세 시", "네 시")))), now)
+    }),
     ("카드 치움", |scene, now| scene.show_card(None, now)),
-    ("고친 글", |scene, now| scene.set_fixed(Some("시각을 고쳤습니다".to_owned()), now)),
+    ("고친 글", |scene, now| scene.set_fixed(Some(fixing::changed_to("네 시", 1)), now)),
     ("고친 글 치움", |scene, now| scene.set_fixed(None, now)),
     ("듣기", |scene, now| scene.set_face(Face::Listening { since: 0, unheard: None }, now)),
     ("들리지 않음", |scene, now| scene.set_face(Face::Listening { since: 0, unheard: Some(Unheard::Taken) }, now)),
@@ -333,7 +334,7 @@ const EVENTS: [Event; 53] = [
         scene.set_face(Face::Transcribing, now);
     }),
     ("다시 받아쓰기 끝", |scene, now| scene.set_rewriting(false, now)),
-    ("쓸 수 없음", |scene, now| scene.set_face(Face::Blocked { reason: "받은 모델이 없습니다", fix: true }, now)),
+    ("쓸 수 없음", |scene, now| scene.set_face(Face::Blocked { reason: keyboard::needs_model(), fix: true }, now)),
     ("고치기 거절", |scene, now| scene.refuse(Target::Fix, now)),
     ("붙여넣기 거절", |scene, now| scene.refuse(Target::Paste, now)),
     ("말하는 언어", |scene, _| {
@@ -350,6 +351,13 @@ const EVENTS: [Event; 53] = [
     ("다른 입력란", |scene, _| scene.move_on()),
 ];
 
+/// 글의 길이가 달라지면 겹치는 것도 달라진다.
+fn in_both_languages(play: fn()) {
+    for locale in [Locale::Korean, Locale::English] {
+        within(locale, play);
+    }
+}
+
 /// 버튼을 모을 쪽을 바꾼다. 손을 알아내 옮길 때와 같은 길로 움직인다.
 fn lean(scene: &mut Scene, grip: Grip, now: u64) {
     scene.set_gestures(Gestures { grip, ..Gestures::default() }, now);
@@ -363,6 +371,10 @@ fn press_key(scene: &mut Scene, now: u64) {
 /// 버튼이 옮겨 가는 도중에 다른 일이 겹치거나, 치다가 말하기 시작할 때.
 #[test]
 fn leaning_meets_other_changes_without_jumping() {
+    in_both_languages(lean_and_change);
+}
+
+fn lean_and_change() {
     type Act = fn(&mut Scene, u64);
     let board: Act = |scene, now| click(scene, Target::Board, now);
     let listen: Act = |scene, now| scene.set_face(Face::Listening { since: 0, unheard: None }, now);
@@ -549,6 +561,10 @@ fn dice(value: impl Hash) -> u64 {
 
 #[test]
 fn nothing_appears_or_disappears_in_a_single_frame() {
+    in_both_languages(change_at_random);
+}
+
+fn change_at_random() {
     let mut found: BTreeMap<String, (usize, Vec<&str>, String)> = BTreeMap::new();
     // 더 오래 찾아보려면 `ROUNDS`를 늘린다.
     let rounds: usize = std::env::var("ROUNDS").ok().and_then(|rounds| rounds.parse().ok()).unwrap_or(80);
