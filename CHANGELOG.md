@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.21.0](https://github.com/PubCyBerry/Verbatim/compare/v0.20.0...v0.21.0) (2027-01-01)
+
+
+### Features
+
+* **keyboard:** 한국어에 없는 말로 잘못 적힌 낱말은 한 번만 고쳐도 배우기 ([122320b](https://github.com/PubCyBerry/Verbatim/commit/122320bd2a160cd66033039cea7fcaab0ea82763)), refs [#695](https://github.com/PubCyBerry/Verbatim/issues/695)
+
+
+### Bug Fixes
+
+* **keyboard:** 몇몇 화면의 폭에서 키보드가 멈추던 것과, 알약에 겹치던 글 ([8adaa11](https://github.com/PubCyBerry/Verbatim/commit/8adaa11d3fbe24a24b0ae395a47103a12934858f)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+* **keyboard:** 접는 기기를 펼친 뒤에도 화면의 맨 위까지 옮겨지는 고리 ([2a1c748](https://github.com/PubCyBerry/Verbatim/commit/2a1c748b355247adc7f912bbe524cacb9966a3d0)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+* **screen:** 쓰는 도중에 접고 펴거나 돌려도 보던 곳과 새로 말한 글을 화면에 유지 ([1a7975b](https://github.com/PubCyBerry/Verbatim/commit/1a7975b1f0384b2094548272b0f022727bcc2000)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+
+
+### Performance Improvements
+
+* **asr:** 언어가 자동일 때 지금 말한 구간의 글을 한 번만 쓰기 ([9a4387c](https://github.com/PubCyBerry/Verbatim/commit/9a4387cd25c1cd0589b0b20054550b76739942d3)), refs [#625](https://github.com/PubCyBerry/Verbatim/issues/625)
+
 ## [0.20.0](https://github.com/PubCyBerry/Verbatim/compare/v0.19.0...v0.20.0) (2027-01-01)
 
 
