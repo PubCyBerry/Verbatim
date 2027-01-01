@@ -1571,10 +1571,9 @@ impl Scene {
     /// 듣는 동안의 파형의 자리. 버리기와 완료를 뺀 나머지를 모두 쓴다. 줄의 끝까지 쓰는 쪽은 아래 키의 끝에 맞춘다.
     pub(super) fn wave_of(&self, side: Option<Side>) -> Rect {
         let (strip, seat, edge) = (self.strip(), self.dp(SEAT), self.dp(2.5));
-        let taken = self.board_width() + self.mic_width() + seat;
         let (from, to) = match side {
-            Some(Side::Left) => (taken, edge),
-            Some(Side::Right) => (edge, taken),
+            Some(Side::Left) => (2.0 * seat, edge),
+            Some(Side::Right) => (edge, 2.0 * seat),
             None if self.paired() => (self.dp(MIC) + seat, self.dp(MIC)),
             None => (seat, seat),
         };
@@ -1701,25 +1700,37 @@ impl Scene {
     /// 막대를 누를 수 있는 자리. 위의 줄에 있는 막대는 낮아서 줄 전체의 높이로 누른다.
     fn bar_zone(&self) -> Rect {
         let bar = self.bar_home();
-        if self.docked() { Rect { y: 0.0, h: self.strip_height(), ..bar } } else { bar }
+        if !self.docked() {
+            return bar;
+        }
+        let whole = Rect { y: 0.0, h: self.strip_height(), ..bar };
+        match self.strip_side().filter(|_| self.listening()) {
+            // 파형의 앞부분까지 완료가 눌린다.
+            Some(side) => {
+                let taken = self.dp(SEAT) + self.end_zones()[1].w;
+                Rect { y: whole.y, h: whole.h, ..self.seat_from(side, taken, self.strip().w - taken) }
+            }
+            None => whole,
+        }
     }
 
     /// 버리기와 완료를 누를 수 있는 자리. 음성 판에서는 시작한 자리를 다시 누르면 완료다.
     pub(super) fn end_zones(&self) -> [Rect; 2] {
         if self.docked() {
             let Some(side) = self.strip_side() else { return [self.first(), self.slot()] };
-            // 완료는 시작한 마이크 버튼에서 줄의 끝까지다. 버리기는 잘못 누르지 않게 그 안쪽에 둔다.
-            let done = self.board_width() + self.mic_width();
-            return [self.seat_from(side, done, self.dp(SEAT)), self.seat_from(side, 0.0, done)];
+            // 완료는 시작한 마이크 버튼의 자리에서 눌린다. 그림은 버튼 하나의 폭이고, 그 옆은 파형이 쓴다.
+            let seat = self.dp(SEAT);
+            let done = (self.board_width() + self.mic_width() - seat).max(seat);
+            return [self.seat_from(side, 0.0, seat), self.seat_from(side, seat, done)];
         }
         let fan = self.fan();
         [fan.spot(LAST), fan.disc()]
     }
 
-    /// 자판에서 완료의 그림을 두는 자리. 손이 정해졌으면 시작한 마이크 버튼의 가운데다.
+    /// 자판에서 완료의 그림을 두는 자리. 손이 정해졌으면 버리기의 옆이다.
     pub(super) fn done_mark(&self) -> Rect {
-        let centered = self.strip_side().is_some() && self.mic_above();
-        if centered { self.mic_home() } else { self.end_zones()[1] }
+        let seat = self.dp(SEAT);
+        self.strip_side().map_or_else(|| self.end_zones()[1], |side| self.seat_from(side, seat, seat))
     }
 
     /// 위의 줄의 왼쪽 끝에 자판과 음성 판을 서로 바꾸는 버튼을 둘지 여부. 음성 판이 없는 입력란에는 앱을 여는 버튼을 둔다.
