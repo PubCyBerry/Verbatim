@@ -1787,6 +1787,11 @@ impl Typing {
         self.last.is_none_or(|last| id > last)
     }
 
+    /// 다시 열린 칸을 받아쓰던 칸으로 보지 않아, 번호가 `next`보다 작은 구간을 더 넣지 않기로 했는지 여부. `was`는 다시 열리기 전의 것이다.
+    pub fn gave_up(&self, was: &Self, next: i32) -> bool {
+        was.expects(next - 1) && !self.expects(next - 1)
+    }
+
     /// 말소리가 아니어서 구간이 없어졌다.
     pub fn drop(&mut self, id: i32) -> Vec<Edit> {
         self.waiting.retain(|w| w.id != Some(id) || !w.merged.is_empty());

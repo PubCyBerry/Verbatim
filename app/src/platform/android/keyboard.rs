@@ -3596,11 +3596,19 @@ impl Keyboard {
             if strange && !untouched {
                 typing.strange();
             }
+            let was = typing.clone();
             let edits = match again && !parted || untouched {
-                true if renews => typing.renew(self.field, reading, after.as_deref(), next),
-                true => typing.reopen(self.field, reading, next),
-                false => typing.rejoin(self.field, reading, after.as_deref(), next)?,
+                true if renews => Some(typing.renew(self.field, reading, after.as_deref(), next)),
+                true => Some(typing.reopen(self.field, reading, next)),
+                false => typing.rejoin(self.field, reading, after.as_deref(), next),
             };
+            // 말하던 칸인지 알 수 없어 넣지 않는 말은 앱의 기록에 있다고 알린다.
+            if edits.is_none() {
+                self.leave_words(&was, i32::MAX, kept);
+            } else if typing.gave_up(&was, next) {
+                self.leave_words(&was, next, kept);
+            }
+            let edits = edits?;
             if let Some(before) = read.as_deref().filter(|_| untouched && !told) {
                 // 앱이 화면을 다시 만들면 이 글로 같은 칸인지 알아본다.
                 if self.stale && !typing.speaks() {

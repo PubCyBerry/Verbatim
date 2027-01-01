@@ -52,7 +52,10 @@ impl LeftOut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{keyboard::Field, state::SegmentState};
+    use crate::{
+        keyboard::{Field, Reading},
+        state::SegmentState,
+    };
 
     fn segment(id: i32, state: SegmentState, text: &str) -> Segment {
         Segment { id, state, text: text.to_owned(), ..Segment::default() }
@@ -101,6 +104,31 @@ mod tests {
         left.leave(&typing, 1, &said(SegmentState::Queued), true, 0);
         assert!(!left.is_ready(&said(SegmentState::Queued), true));
         assert!(left.is_ready(&said(SegmentState::Done), true), "it does not wait for what is being said now");
+    }
+
+    /// 같은 칸이 다시 열렸지만 앞서 넣은 글이 없으면, 다른 칸일 수 있어 말하던 구간을 넣지 않는다. 그 말은 알리고, 이미 일부라도 보이던 말은 알리지 않는다.
+    #[test]
+    fn words_given_up_when_the_field_is_reopened_are_told() {
+        let (part, whole) = (Some((SegmentState::Listening, "뒤의")), Some((SegmentState::Done, "뒤의 말.")));
+        for (before, shown, told) in
+            [("다른 글", None, true), ("다른 글", part, false), ("다른 글", whole, false), ("앞의 말.", None, false)]
+        {
+            let mut typing = Typing::new("", Field::default(), 0);
+            typing.update(&segment(0, SegmentState::Done, "앞의 말."));
+            typing.settle();
+            if let Some((state, text)) = shown {
+                typing.update(&segment(1, state, text));
+            }
+            let mut was = typing.clone();
+            typing.reopen(Field::default(), Reading::Text(before), 2);
+            let mut left = LeftOut::default();
+            if typing.gave_up(&was, 2) {
+                was.settle();
+                left.leave(&was, 2, &[segment(1, SegmentState::Queued, "")], false, 0);
+            }
+            let said = [segment(0, SegmentState::Done, "앞의 말."), segment(1, SegmentState::Done, "뒤의 말.")];
+            assert_eq!(left.is_ready(&said, false), told, "{before} {shown:?}");
+        }
     }
 
     #[test]
