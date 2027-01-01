@@ -248,8 +248,9 @@ fn import(state: &State, height: f32, stack: &mut Stack, room: &mut Room) {
         return;
     }
     // 글자가 커서 옆에 들어가지 않으면 제목의 아래에 놓는다.
+    let (wide, tall) = button.within(stack.width, room);
     let top = stack.y + height + room.dp(S2);
-    stack.items.push(button.place((stack.left, top), None, room));
+    stack.items.push(button.place((stack.left, top), Some(wide), room));
     stack.y += room.dp(S2) + tall;
 }
 
@@ -272,7 +273,9 @@ fn weekdays(today: i64, stack: &mut Stack, room: &mut Room) {
     let names: Vec<_> =
         (0..DAYS as i64).map(|i| Words::single(&weekday(today - DAYS as i64 + 1 + i), CAPTION, room)).collect();
     let widest = names.iter().map(Words::width).fold(0.0, f32::max);
-    let every = ((widest / step).ceil() as usize).max(1);
+    // 끝의 글자는 안쪽으로 옮겨 그리므로 그만큼 더 띄운다.
+    let moved = ((widest - column) / 2.0).max(0.0);
+    let every = (((widest + moved) / step).ceil() as usize).max(1);
     let (height, color) = (room.metrics(CAPTION).line, room.colors.ink_3);
     let look = Look::paint(|painter| {
         for (i, name) in names.iter().enumerate().filter(|(i, _)| (DAYS - 1 - i).is_multiple_of(every)) {
@@ -378,9 +381,9 @@ fn recent(data: &Data, stack: &mut Stack, room: &mut Room) {
     }
     stack.space(32.0, room);
     let ink: Color = room.colors.ink;
-    let title = text(Id::one("recent"), say::home::recent(), (stack.left, stack.y), HEAD, ink, room);
-    stack.y += title.rect.h + room.dp(S2);
-    stack.items.push(title.node(Role::Heading, say::home::recent()));
+    stack.words(Id::one("recent"), say::home::recent(), HEAD, ink, room);
+    stack.last_is_heading();
+    stack.y += room.dp(S2);
     let count = data.records.len().min(RECENT);
     for (i, summary) in data.records[..count].iter().enumerate() {
         let row = record_row(summary, (stack.left, stack.y, stack.width), i + 1 < count, data, room);

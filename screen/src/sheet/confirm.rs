@@ -170,7 +170,7 @@ impl Page for Confirm {
         let Card { width, height, title, text, .. } = card;
         let (pad, gap, inner) = (room.dp(PAD), room.dp(S2), width - room.dp(PAD) * 2.0);
         let middle = above + (room.height - above - below - height) / 2.0;
-        let corner = (((room.width - width) / 2.0).round(), ((room.height - height) / 2.0).round().max(0.0));
+        let corner = (room.centered(width), ((room.height - height) / 2.0).round().max(0.0));
         let corner = (corner.0, if hidden > 0.0 { middle } else { corner.1 });
 
         let (radius, colors) = (room.dp(RADIUS), room.colors);

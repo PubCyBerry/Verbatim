@@ -34,7 +34,7 @@ pub use item::{
     Act, Drag, Enter, Field, Grab, Id, Item, Keys, Live, Look, Node, Order, Press, Role, Selection, TextBlock,
 };
 pub use mark::{Mark, record};
-pub use page::{Chosen, Line, Page, PageName, Plan, Room, Window};
+pub use page::{Chosen, Line, Page, PageName, Plan, Room, Window, most_text};
 pub use reach::reach;
 pub use screen::{Gesture, Laid, Placed, Screen, Shape, Shown, Touch, TouchKind, Widths};
 pub use stage::{Next, ROOT, Stage, Time};

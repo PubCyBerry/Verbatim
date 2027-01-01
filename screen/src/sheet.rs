@@ -189,7 +189,7 @@ fn foot(panel: Rect, buttons: f32, scrolls: bool, room: &Room) -> Item {
 impl Page for Panel {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let width = room.width.min(room.dp(WIDEST));
-        let left = ((room.width - width) / 2.0).round();
+        let left = room.centered(width);
         // 패널이 가려진 곳에 닿을 때만 그만큼 안으로 들인다.
         let covered = |inset: f32, beside: f32| (inset - beside).max(0.0) + room.dp(MARGIN);
         let (inner_left, right) = (covered(room.insets[3], left), covered(room.insets[1], room.width - width - left));

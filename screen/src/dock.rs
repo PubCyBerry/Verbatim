@@ -7,7 +7,7 @@ mod bar;
 mod tests;
 
 use std::{ops::Range, rc::Rc, time::Duration};
-use verbatim_core::tokens::{S2, S3, S4, S5, S8, TALL_BUTTON};
+use verbatim_core::tokens::{REACH, S2, S3, S4, S5, S8, TALL_BUTTON};
 
 use verbatim_core::{
     compare::{Compare, Comparison},
@@ -345,7 +345,10 @@ impl Spots {
     /// 화면의 아래에 떠 있는 막대. 탭 사이에 마이크 버튼이 있다.
     fn below(room: &Room) -> Self {
         let ground = place(room);
-        let (pad, gap) = (room.dp(S2), room.dp(GAP));
+        // 좁은 화면에서는 마이크 버튼의 둘레와 양쪽 끝부터 줄여, 탭이 누르기 어려울 만큼 좁아지지 않게 한다.
+        let spare = ground.w - room.dp(REACH) * 4.0;
+        let gap = room.dp(GAP).min(spare);
+        let pad = room.dp(S2).min((spare - gap) / 2.0);
         let each = (ground.w - 2.0 * pad - gap) / 4.0;
         let tab = |i: usize| {
             let left = ground.x + pad + each * i as f32 + if i > 1 { gap } else { 0.0 };

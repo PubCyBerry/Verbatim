@@ -247,6 +247,7 @@ impl Case {
     ];
 }
 
+#[derive(Clone)]
 pub struct App {
     state: State,
     /// 새것부터 차례로.

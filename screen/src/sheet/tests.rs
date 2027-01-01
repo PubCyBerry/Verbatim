@@ -303,8 +303,8 @@ fn a_long_panel_keeps_its_words_off_the_navigation_buttons() {
 
 #[test]
 fn a_panel_moves_its_words_in_only_where_it_is_covered() {
-    // 카메라가 왼쪽에 있는 가로 화면. 넓으면 패널이 거기까지 가지 않는다.
-    for (width, expected) in [(1318.0, 0.0), (600.0, 30.0), (400.0, 50.0)] {
+    // 카메라가 왼쪽에 있는 가로 화면. 넓으면 막대(88 dp)까지 뺀 나머지의 가운데라 패널이 거기까지 가지 않는다.
+    for (width, bar, expected) in [(1318.0, 138.0, 0.0), (600.0, 0.0, 30.0), (400.0, 0.0, 50.0)] {
         let shape = Shape { width, insets: [24.0, 0.0, 16.0, 50.0], ..SHAPE };
         let rig = Rig::new(Window::Keep, state(), shape, 1.0);
         let title = rig
@@ -314,7 +314,7 @@ fn a_panel_moves_its_words_in_only_where_it_is_covered() {
             .find(|placed| placed.node.role == Role::Heading)
             .expect("the name of the panel")
             .rect;
-        let left = (width - WIDEST).max(0.0) / 2.0;
+        let left = (bar + width - WIDEST).max(0.0) / 2.0;
         assert_eq!(title.x, left + expected + MARGIN, "{width}");
     }
 }

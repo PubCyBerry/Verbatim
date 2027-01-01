@@ -178,15 +178,21 @@ impl Row {
             if inner - gap - size.0 < least {
                 // 글자가 커서 제목의 낱말이 잘리면 버튼을 글의 아래에 놓는다.
                 let button = button.clone();
+                let (wide, tall) = button.within(inner, room);
                 self.tail = Tail::None;
                 let height = self.arrange(at, width, living, room, items) - pad_y + room.dp(S2);
-                items.push(button.place((at.0 + pad_x, at.1 + height), None, room));
-                return height + size.1 + pad_y;
+                items.push(button.place((at.0 + pad_x, at.1 + height), Some(wide), room));
+                return height + tall + pad_y;
             }
         }
         let chevron = room.dp(CHEVRON);
         // 오른쪽 끝에 놓는 것과, 그 앞에 비우는 폭.
         let bar = (inner * 0.45).round();
+        if let Tail::Progress(transfer) = self.tail
+            && inner - gap - bar < narrowest(&self.title, BODY, room).max(narrowest(&self.detail, CAPTION, room))
+        {
+            (self.below, self.tail) = (Some(transfer), Tail::None);
+        }
         let tail = match &self.tail {
             Tail::None | Tail::Slider(_) => 0.0,
             Tail::Open => (chevron * Icon::Right.ink().w / Icon::BOX).ceil() + gap,

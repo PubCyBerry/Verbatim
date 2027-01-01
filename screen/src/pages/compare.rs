@@ -18,7 +18,7 @@ use crate::{
     item::{Act, Id, Item, Look, Order, Press, Role},
     page::{Page, Plan, Room},
     stage::Time,
-    widgets::{BODY, CAPTION, LABEL, Side, Stack, Words, ending},
+    widgets::{BODY, CAPTION, LABEL, Side, Stack, Words, ending, narrowest},
 };
 
 /// 줄의 위와 아래, 줄과 줄 사이, 이름과 글 사이, 글과 시간 사이의 폭(dp).
@@ -70,8 +70,11 @@ impl Compare {
         let marked = self.marked.contains(model.id);
 
         let count = (self.said > 0).then(|| say::home::right(self.count(model), self.said));
-        let count_words = count.as_ref().map(|count| Words::single(count, CAPTION, room));
         let mark = if marked { glyph + gap } else { 0.0 };
+        let count_words = count.as_ref().map(|count| Words::single(count, CAPTION, room)).filter(|words| {
+            // 글자가 커서 이름의 낱말이 잘리면 맨 아래에 적는다.
+            narrowest(model.label(), LABEL, room) <= width - mark - gap - words.width()
+        });
         let beside = mark + count_words.as_ref().map_or(0.0, |words| words.width() + gap);
         let name = Words::new(model.label(), LABEL, width - beside, room);
         let (said, below) = match stage {
@@ -85,7 +88,9 @@ impl Compare {
             }
         };
         let text = said.map(|said| Words::new(said, BODY, width, room));
-        let below_words = below.as_ref().map(|below| Words::new(below, CAPTION, width, room));
+        let last = [count.clone().filter(|_| count_words.is_none()), below.clone()];
+        let last = last.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let below_words = (!last.is_empty()).then(|| Words::new(&last, CAPTION, width, room));
         let at_text = pad + name.height() + room.dp(BELOW_NAME);
         let after_text = text.as_ref().map_or(at_text, |text| at_text + text.height() + room.dp(ABOVE_TIME));
         let height = match (&text, &below_words) {

@@ -40,7 +40,7 @@ words! {
     split_tall { ko: "세로 모드", en: "Portrait", ja: "縦向き", zh: "竖屏" }
     split_wide { ko: "가로 모드", en: "Landscape", ja: "横向き", zh: "横屏" }
     split_both { ko: "항상", en: "Always", ja: "両方", zh: "两者" }
-    capitals { ko: "자동 대문자 전환", en: "Auto-capitalization", ja: "自動で大文字にする", zh: "自动大写" }
+    capitals { ko: "자동 대문자 전환", en: "Auto capitalize", ja: "自動で大文字にする", zh: "自动大写" }
     double_space { ko: "스페이스 두 번 눌러 마침표", en: "Double-space period", ja: "スペース2回でピリオド", zh: "双击空格输入句号" }
     save_screenshots {
         ko: "스크린샷을 클립보드에 저장",
