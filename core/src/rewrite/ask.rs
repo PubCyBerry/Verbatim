@@ -154,7 +154,7 @@ impl Ask {
         bare(&self.target).1
     }
 
-    /// 답 `first`의 문장이 시킨 것보다 많거나, 시키지 않았는데 말투가 달라졌거나, "~고 해 줘"라는 지시를 그대로 적었으면 한 번 더 물을 것. 두 답 가운데 쓸 것은
+    /// 답 `first`에서 시키지 않았는데 말투가 달라졌거나, "~고 해 줘"라는 지시를 그대로 적었으면 한 번 더 물을 것. 두 답 가운데 쓸 것은
     /// [`better`](Self::better)가 고른다.
     ///
     /// 처음부터 덧붙이면 마침표만 지우거나 말투가 바뀌는 답이 있어, 처음에 틀렸을 때만 덧붙인다.
@@ -171,21 +171,8 @@ impl Ask {
             let new = !self.messages.last().is_some_and(|message| message.text.contains(CASUAL_FIRST));
             return new.then(|| self.asking(order));
         }
-        if let Some(manner) = lost.filter(|_| self.writer.asks_again()) {
-            return Some(self.asking(told(self.writer, text, &self.said, Some(manner.plea()))));
-        }
-        // 나누라는 지시에 문장을 이으라고 덧붙이면 거꾸로 시키는 것이다.
-        let splits = ["나눠", "나누", "쪼개"].iter().any(|word| self.said.contains(word));
-        let wanted = wanted_sentences(&self.said).filter(|_| self.writer.asks_again() && !splits)?;
-        if sentences(first).count() <= wanted {
-            return None;
-        }
-        let more = match wanted {
-            1 => "문장을 나누지 말고 '~고', '~는데'로 이어서 하나로 써 줘".to_owned(),
-            2 => "앞의 문장들을 '~고', '~는데'로 이어서 문장이 두 개만 남게 해 줘".to_owned(),
-            _ => format!("앞의 문장들을 '~고', '~는데'로 이어서 문장이 {wanted}개만 남게 해 줘"),
-        };
-        Some(self.asking(told(self.writer, text, &self.said, Some(&more))))
+        let manner = lost.filter(|_| self.writer.asks_again())?;
+        Some(self.asking(told(self.writer, text, &self.said, Some(manner.plea()))))
     }
 
     /// 마지막 지시만 `order`로 바꾼 것. 답은 처음의 지시로 확인한다.
@@ -212,10 +199,8 @@ impl Ask {
         let right = if self.echoes(first) {
             // 그대로 적은 답은 넣지 않으므로 고르지 않는다. 전할 말을 빼고 글만 돌려준 답이 있다.
             !change.parts.is_empty()
-        } else if self.lost(first).is_some() {
-            self.lost(second).is_none()
         } else {
-            Some(sentences(&change.text).count()) == wanted_sentences(&self.said)
+            self.lost(second).is_none()
         };
         // 처음에 없던 값을 지어냈으면 처음의 잘못이 낫다.
         let invents = |text: &str| added(&self.said, self.source(), text).is_some();
@@ -322,46 +307,6 @@ fn only_rewords(said: &str) -> bool {
 fn kept(target: &str, said: &str) -> Option<Manner> {
     let changes = tone::frees(said) || relayed(said).is_some() || translates(said, target);
     if changes { None } else { manner(target) }
-}
-
-/// 지시가 말한 문장의 수. "한 문장으로 줄여 줘" "첫 문장을 두 문장으로"처럼 글의 일부를 말한 것은 글 전체의 수가 아니다.
-fn wanted_sentences(said: &str) -> Option<usize> {
-    let said: String = said.split_whitespace().collect();
-    #[rustfmt::skip]
-    const PARTS: [&str; 14] = [
-        "첫문장", "첫번째", "첫째", "앞문장", "앞의", "앞두", "처음", "둘째", "두번째", "셋째", "세번째", "뒤", "뒷", "마지막",
-    ];
-    if PARTS.iter().any(|part| said.contains(part)) {
-        return None;
-    }
-    let counts = [("한", "하나"), ("두", "두개"), ("세", "세개"), ("네", "네개")];
-    (1..).zip(counts).find_map(|(count, (word, whole))| {
-        let says = [
-            format!("{word}문장으로"),
-            format!("{count}문장으로"),
-            format!("문장{whole}로"),
-            format!("문장{count}개로"),
-        ];
-        says.iter().any(|text| said.contains(text)).then_some(count)
-    })
-}
-
-/// 문장마다 나눈 것. "3.5"의 점은 문장의 끝이 아니다.
-fn sentences(text: &str) -> impl Iterator<Item = &str> {
-    let mut letters = text.char_indices().peekable();
-    let mut from = 0;
-    std::iter::from_fn(move || {
-        while let Some((at, c)) = letters.next() {
-            let stops = matches!(c, '.' | '!' | '?') && letters.peek().is_none_or(|(_, next)| next.is_whitespace());
-            let end = at + c.len_utf8();
-            if (stops || c == '\n' || letters.peek().is_none()) && text[from..end].contains(char::is_alphanumeric) {
-                let sentence = text[from..end].trim();
-                from = end;
-                return Some(sentence);
-            }
-        }
-        None
-    })
 }
 
 /// 고칠 글을 앞, 모델에 넘길 글, 뒤로 나눈 것. 앞뒤에는 공백과 줄바꿈이 있다.
@@ -565,41 +510,6 @@ mod tests {
         assert!(ask(order("나야.", "늦는다고 해 줘")).unwrap().again("늦는다고 해 줘").is_none());
     }
 
-    #[test]
-    fn a_wrong_number_of_sentences_is_asked_once_more() {
-        let text = "오늘 회의는 네 시야. 장소는 5층이야. 늦으면 문자 줘.";
-        let gemma = |said| ask(Order { writer: Writer::Gemma4, think: false, ..order(text, said) }).unwrap();
-        let one = gemma("한 문장으로 줄여 줘");
-        let joined = "오늘 회의는 네 시고 장소는 5층이니 늦으면 문자 줘.";
-        assert!(one.again(joined).is_none());
-        let again = one.again(text).unwrap();
-        assert_eq!(again.messages[..again.fixed], one.messages[..one.fixed]);
-        assert_eq!(
-            last(&again),
-            format!(
-                "글: {text}\n지시: 한 문장으로 줄여 줘. 문장을 나누지 말고 '~고', '~는데'로 이어서 하나로 써 줘. 반말로 써 줘"
-            )
-        );
-        assert_eq!(one.better(text, joined), joined);
-        // 다시 물어도 틀렸거나 막히면 처음의 답을 쓴다.
-        assert_eq!(one.better(text, "오늘 회의는 네 시야. 장소는 5층이니 늦으면 문자 줘."), text);
-        assert_eq!(one.better(text, "오늘 회의는 다섯 시고 장소는 5층이니 늦으면 문자 줘."), text);
-        assert!(gemma("두 문장으로").again(joined).is_none());
-        assert!(gemma("더 공손하게").again(text).is_none());
-        assert!(ask(order(text, "한 문장으로")).unwrap().again(text).is_none());
-        let counts = ["1문장으로", "문장 두 개로", "세 문장으로 나눠", "문장으로"].map(wanted_sentences);
-        assert_eq!(counts, [Some(1), Some(2), Some(3), None]);
-        for part in ["첫 문장을 두 문장으로 나눠 줘", "앞의 두 문장을 한 문장으로 합쳐 줘", "마지막 문장을 두 문장으로"]
-        {
-            assert_eq!(wanted_sentences(part), None, "{part}");
-        }
-        assert!(gemma("두 문장으로 나눠 줘").again(text).is_none());
-        assert_eq!(
-            ["3.5점이야. 좋아", "가자...", "네.\n아니요?", ""].map(|text| sentences(text).count()),
-            [2, 1, 2, 0]
-        );
-    }
-
     /// 반말로 쓴 글을 존댓말로 바꾼 답은 다시 묻고, 또 바꾸면 넣지 않는다.
     #[test]
     fn the_manner_of_the_text_is_kept_unless_the_order_changes_it() {
@@ -615,6 +525,8 @@ mod tests {
         assert!(last(&again).ends_with("끝나는 반말로 써 줘"), "{}", last(&again));
         assert_eq!(gemma.better(polite, casual), casual);
         assert_eq!(gemma.better(polite, polite), polite);
+        // 말투는 맞아도 없던 시각을 지어냈으면 처음의 답을 쓴다.
+        assert_eq!(gemma.better(polite, "내일 세 시에 도서관 앞에서 만나자. 책 세 권 가져갈게."), polite);
         assert_eq!(gemma.answer(polite).refused, Some(Refusal::Tone));
         assert!(gemma.again(casual).is_none());
         let kept = gemma.answer(casual);
