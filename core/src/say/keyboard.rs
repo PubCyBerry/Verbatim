@@ -114,6 +114,14 @@ words! {
         zh: format!("{why}。点按打开应用"),
     }
 
+    /// 자동 완성 서비스의 제안이 나왔음을 화면 낭독기로 알린다.
+    has_offers {
+        ko: "자동 완성 제안이 있습니다",
+        en: "Autofill suggestions available",
+        ja: "自動入力の候補があります",
+        zh: "有自动填充建议",
+    }
+
     // 화면 낭독기가 읽는 이름
     /// 음성 판에서 자판을 여는 버튼. 배열을 고르는 [`key_layout`](super::terms::key_layout)과 영어가 다르다.
     open_keys { ko: "자판", en: "Keyboard", ja: "キーボード", zh: "键盘" }

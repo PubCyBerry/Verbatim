@@ -12,6 +12,7 @@ use jni::{
 };
 use verbatim_core::{
     keyboard::{offering::OfferColors, paint::Rect},
+    say,
     spring::FADE_IN,
 };
 use verbatim_engine::{error, info};
@@ -308,6 +309,10 @@ fn add(env: &mut JNIEnv, ready: &JObject, view: &JObject) -> JniResult<()> {
             let form = "(Landroid/view/View;ILandroid/view/ViewGroup$LayoutParams;)V";
             call(env, &row, "addView", form, &[view.into(), JValue::Int(index), (&place).into()])?;
             fade_in(env, view)?;
+            // 보이지 않아도 나온 것을 알게 한다. 내용은 시스템의 것이라 알 수 없고, 여러 개가 와도 한 번만 알린다.
+            if used == 0 && keyboard.scene.offer_area(super::uptime()).is_some() {
+                keyboard.view.announce(say::keyboard::has_offers());
+            }
             ROW.with(|row| {
                 if let Some(row) = row.borrow_mut().as_mut() {
                     row.used = used + gap + sizes[0];
