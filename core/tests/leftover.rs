@@ -92,6 +92,7 @@ const KEYBOARD: &[Done] = &[
     ("app/src/platform/android/screenshots.rs", &[]),
     ("app/src/platform/android/service.rs", &[]),
     ("app/src/platform/android/screen/selection.rs", &[]),
+    ("core/src/bubble.rs", &[]),
     ("core/src/keyboard.rs", &[]),
     ("core/src/keyboard/asking.rs", &[]),
     ("core/src/keyboard/card.rs", &[]),

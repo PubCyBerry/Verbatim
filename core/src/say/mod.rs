@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod common;
+pub mod desk;
 pub mod fixing;
 pub mod home;
 pub mod keyboard;
@@ -292,6 +293,7 @@ mod tests {
         let modules = [
             app::plain(),
             common::plain(),
+            desk::plain(),
             fixing::plain(),
             home::plain(),
             keyboard::plain(),
