@@ -2200,8 +2200,9 @@ impl Keyboard {
         match self.swap(env, &swap)? {
             Ok(Swapped { text, sure, .. }) => {
                 self.scene.keys().rewritten(&swap.from, &text);
-                self.session.typing.iter_mut().for_each(|typing| typing.take(&offer, &text));
-                controller().tap_offer(&offer);
+                let typing = self.session.typing.as_mut();
+                let segments = typing.map(|typing| typing.take(&offer, &text)).unwrap_or_default();
+                controller().take_typed(&segments, &offer);
                 self.show_undo();
                 if !sure {
                     return self.miss(env, &Miss::Unsure);

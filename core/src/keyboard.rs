@@ -2150,14 +2150,19 @@ impl Typing {
 
     /// 입력란의 글을 [`Self::offering`]으로 바꿨다. `text`는 바꾼 글이다.
     ///
-    /// 앱이 바꾼 낱말과 같게 다룬다. 되돌리면 들은 말이 나오고, 뒤에 글 전체를 정리할 때는 바꾼 말에서 시작한다.
-    pub fn take(&mut self, offer: &Offer, text: &str) {
+    /// 앱이 바꾼 낱말과 같게 다룬다. 되돌리면 들은 말이 나오고, 뒤에 글 전체를 정리할 때는 바꾼 말에서 시작한다. 그 말을 한 구간의 번호를 돌려준다.
+    pub fn take(&mut self, offer: &Offer, text: &str) -> Vec<i32> {
         let rest = self.around.before.strip_suffix(&*self.typed).unwrap_or_default().len();
         self.around.before.truncate(rest);
         self.around.push(text);
         self.typed.change(text, &|said| dictionary::put(said, &[], &offer.places(said)).0);
-        self.spoken.iter_mut().for_each(|spoken| spoken.take(offer));
         self.earlier.clear();
+        let holds = |spoken: &&mut Spoken| !offer.places(&spoken.text).is_empty();
+        let taken = self.spoken.iter_mut().filter(holds).map(|spoken| {
+            spoken.take(offer);
+            spoken.id
+        });
+        taken.collect()
     }
 
     /// 누르지 않고 지나친 제안을 더 보이지 않는다.
@@ -2737,6 +2742,30 @@ mod tests {
         drops_stop: false,
         marks: Marks { stop: false, exclamation: false, ellipsis: false },
     };
+
+    #[test]
+    fn a_word_is_taken_from_a_text_in_the_manner_of_the_user() {
+        let mut manner = Manner::default();
+        (0..30).for_each(|_| ["다 왔오...", "내일 봐용~"].iter().for_each(|text| manner.count(text)));
+        let [heard, text, wrong, right] = ["김민수가", "김민서가", "김민수", "김민서"].map(str::to_owned);
+        let offer = Offer { heard, text, wrong, right };
+        let bare = Field { marks: Marks::ENDS, drops_stop: true, ..SENTENCE };
+        for (field, said) in [(bare, "김민수가 벌써 먹었어"), (SENTENCE, "김민수가 벌써 먹었어.")] {
+            let mut typing = Typing::new("", field, 0);
+            let text = "김민수가 벌써 먹었어.".to_owned();
+            typing.update(&Segment { state: Done, text, offers: vec![offer.clone()], ..Segment::default() });
+            let (swap, held) = typing.wear(&manner).unwrap();
+            typing.retell(&swap.to, held);
+            let swap = typing.offering(&offer).unwrap();
+            assert_eq!(swap.to, "김민서가 벌써 먹었오...");
+            typing.take(&offer, &swap.to);
+            // 말투를 또 바꾸지 않고, 한 번에 들은 그대로 돌아간다.
+            assert_eq!(typing.wear(&manner), None);
+            assert_eq!(typing.untidy().unwrap().to, said);
+            typing.revert();
+            assert_eq!((typing.typed(), typing.wear(&manner)), (said, None));
+        }
+    }
 
     #[test]
     fn finished_speech_is_written_in_the_manner_of_the_user_and_goes_back() {

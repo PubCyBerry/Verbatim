@@ -128,6 +128,7 @@ struct Row {
     width: f32,
     ink: f32,
     strike: f32,
+    dotted: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -173,8 +174,8 @@ impl Para {
                 return Rest { rows: Vec::new(), caret: Caret { x, y, ..caret } };
             }
             let mut rows = Vec::new();
-            rest.draw(Duration::ZERO, |Piece { range, x, y, width, ink, strike, .. }| {
-                rows.push(Row { range, x, y, width, ink, strike });
+            rest.draw(Duration::ZERO, |Piece { range, x, y, width, ink, strike, dotted, .. }| {
+                rows.push(Row { range, x, y, width, ink, strike, dotted });
             });
             Rest { rows, caret }
         })
@@ -208,9 +209,10 @@ impl Para {
             return flow.draw(now, draw);
         }
         let source = &*self.laid.source;
-        for &Row { ref range, x, y, width, ink, strike } in &self.rest().rows {
+        for &Row { ref range, x, y, width, ink, strike, dotted } in &self.rest().rows {
             let (letters, face, range) = (&source.letters, source.face, range.clone());
-            draw(Piece { letters, face, source, range, x, y, width, scale: 1.0, shown: 1.0, alpha: 1.0, ink, strike });
+            let (scale, shown, alpha) = (1.0, 1.0, 1.0);
+            draw(Piece { letters, face, source, range, x, y, width, scale, shown, alpha, ink, strike, dotted });
         }
     }
 

@@ -188,6 +188,8 @@ pub struct Piece<'a> {
     pub ink: f32,
     /// 왼쪽부터 줄이 그어진 폭의 비율.
     pub strike: f32,
+    /// 밑에 점선을 그을지 여부.
+    pub dotted: bool,
     source: &'a Source,
 }
 
@@ -214,6 +216,7 @@ struct Bit {
     alpha: Track,
     ink: Track,
     strike: Track,
+    dotted: bool,
 }
 
 impl Bit {
@@ -233,6 +236,7 @@ impl Bit {
             alpha: one,
             ink,
             strike,
+            dotted: false,
         }
     }
 
@@ -270,6 +274,7 @@ impl Bit {
             alpha: at(&self.alpha).clamp(0.0, 1.0),
             ink: at(&self.ink).clamp(0.0, 1.0),
             strike: at(&self.strike).clamp(0.0, 1.0),
+            dotted: self.dotted,
         }
     }
 
@@ -586,7 +591,7 @@ impl Piece<'_> {
         let gap = self.source.width(&(self.range.start..next.range.start.max(self.range.start)));
         std::ptr::eq(self.source, next.source)
             && self.y == next.y
-            && (self.ink, self.strike) == (next.ink, next.strike)
+            && (self.ink, self.strike, self.dotted) == (next.ink, next.strike, next.dotted)
             && (self.x + gap - next.x).abs() < 0.01
     }
 }
@@ -621,7 +626,7 @@ impl Writer<'_> {
     fn lay(&self, part: &Part, spans: &[Range<usize>]) -> Vec<Word> {
         let word = |(token, span): (&Token, &Range<usize>)| Word {
             start: span.start,
-            bits: self.bits(span.clone(), ink(part, token), token.struck),
+            bits: dotted(self.bits(span.clone(), ink(part, token), token.struck), token),
         };
         part.tokens.iter().zip(spans).map(word).collect()
     }
@@ -650,7 +655,7 @@ impl Writer<'_> {
                     previous = Some(index);
                     let word = old_words[index].take().unwrap_or_default();
                     let before = &old.part.tokens[index];
-                    let mut bits = self.keep(word, before.word(), token, span, ink);
+                    let mut bits = dotted(self.keep(word, before.word(), token, span, ink), token);
                     if before.struck != token.struck {
                         for bit in &mut bits {
                             bit.strike = Track::rest(f32::from(u8::from(token.struck)));
@@ -660,7 +665,7 @@ impl Writer<'_> {
                     bits
                 }
                 None => {
-                    let mut bits = self.bits(span.clone(), ink, token.struck);
+                    let mut bits = dotted(self.bits(span.clone(), ink, token.struck), token);
                     for bit in &mut bits {
                         match () {
                             () if token.struck => bit.unfold(self.beat.start),
@@ -768,6 +773,12 @@ impl Bit {
             && self.end() <= now
             && next.end() <= now
     }
+}
+
+/// 사전의 단어로 바꿀 수 있는 말의 글자에 점선을 표시한다.
+fn dotted(mut bits: Vec<Bit>, token: &Token) -> Vec<Bit> {
+    bits.iter_mut().for_each(|bit| bit.dotted = token.offered);
+    bits
 }
 
 /// 앱이 바로잡은 말의 글자색. 읽기 쉬우면서 옆의 글과 달라 보인다.

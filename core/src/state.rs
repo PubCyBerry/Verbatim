@@ -1,6 +1,6 @@
 //! 화면이 보여 주는 상태.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
@@ -95,8 +95,8 @@ pub struct Segment {
     /// 다듬기 전의 글. 고친 곳이 없으면 `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub said: Option<Said>,
-    /// 사전의 단어로도 들린 말. 잘 들린 것부터 있다. 음성 키보드가 바로 물어보는 데만 쓰고 저장하지 않는다.
-    #[serde(skip)]
+    /// 사전의 단어로도 들린 말. 잘 들린 것부터 있다. 사용자가 고르면 바꾼다. 글에 없는 말이 있을 수 있다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub offers: Vec<Offer>,
     /// 이 구간을 전사한 언어의 코드. 모델이 언어를 정했거나 알 수 없으면 `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -125,6 +125,17 @@ pub struct Heard {
 }
 
 impl Segment {
+    /// 저장할 모습. 사용자가 지운 글이 [`Self::offers`]에 남지 않게, 글에 없는 말은 뺀다.
+    pub fn kept(&self) -> Cow<'_, Self> {
+        let said = self.said.as_ref().map_or("", |said| &said.text);
+        let there = |offer: &Offer| [&self.text, said].iter().any(|text| !offer.places(text).is_empty());
+        if self.offers.iter().all(there) {
+            return Cow::Borrowed(self);
+        }
+        let offers = self.offers.iter().filter(|offer| there(offer)).cloned().collect();
+        Cow::Owned(Self { offers, ..self.clone() })
+    }
+
     pub fn pending(&self) -> bool {
         matches!(self.state, SegmentState::Listening | SegmentState::Queued)
     }

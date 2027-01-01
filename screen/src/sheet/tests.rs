@@ -6,6 +6,7 @@ use verbatim_core::{
     ending::{Question, stops_note},
     import::{Importing, Origin},
     ipc::{Command, Event, Fetch, Notify},
+    mishear::Offer,
     moves::Reach,
     paint::{Colors, Letters},
     play::{Play, Playing},
@@ -665,6 +666,25 @@ fn a_touched_screen_is_busy_until_it_comes_to_rest() {
     assert!(!rig.screen.take_orders().contains(&rested), "it is not known to be at rest before the next frame");
     rig.settle();
     assert!(rig.screen.take_orders().contains(&rested));
+}
+
+#[test]
+fn a_similar_word_is_offered_once_and_changed_when_it_is_tapped() {
+    let mut record = record();
+    let segment = &mut record.segments[0];
+    let (word, id) = (segment.text.split_whitespace().next().unwrap().to_owned(), segment.id);
+    let offer =
+        Offer { heard: word.clone(), text: "헥사곤".to_owned(), wrong: word.clone(), right: "헥사곤".to_owned() };
+    segment.offers = vec![offer.clone(), offer.clone()];
+    let mut rig = Rig::new(Window::Segment { record: RECORD, segment: id }, state(), SHAPE, 1.0);
+    assert!(rig.names().iter().all(|name| name != "사전에 있는 비슷한 말"));
+    rig.screen.apply(Event::Record(Box::new(record)), rig.now);
+    rig.settle();
+    rig.named("사전에 있는 비슷한 말");
+    let rows = rig.names().iter().filter(|name| name.contains(&format!("적힌 말: {word}"))).count();
+    assert_eq!(rows, 1);
+    rig.tap_last("바꾸기");
+    assert_eq!(asked(&mut rig), [Command::TakeOffer { record: RECORD, offer }]);
 }
 
 #[test]

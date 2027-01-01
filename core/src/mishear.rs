@@ -8,6 +8,8 @@
 
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     dictionary::is_common,
     refine::words::{attaches, fit_josa, split_josa},
@@ -51,8 +53,9 @@ pub struct Guess {
     pub right: String,
 }
 
-/// 사용자가 누르면 사전의 단어로 바꿀 말. 글에서의 자리가 아니라 말로 적는다. 글은 그 뒤에 다듬으면서 달라진다.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// 사용자가 누르면 사전의 단어로 바꿀 말. 글에서의 자리가 아니라 말로 적는다. 글은 그 뒤에 다듬으면서 달라진다. 기록 파일에도 저장한다.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Offer {
     /// 글에 적힌 말과 바꿀 말. 조사까지 있고 앞뒤의 부호는 없다.
     pub heard: String,
@@ -70,6 +73,9 @@ impl Offer {
 
     /// `text`에서 이 말이 적힌 자리와 거기에 넣을 글. 다른 낱말의 일부는 보지 않는다. 조사는 다듬으면서 달라졌을 수 있다.
     pub fn places(&self, text: &str) -> Vec<(Range<usize>, String)> {
+        if self.heard.is_empty() || self.wrong.is_empty() {
+            return Vec::new();
+        }
         let inside = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
         let whole = |at: &usize| {
             !inside(text[..*at].chars().next_back()) && !inside(text[at + self.heard.len()..].chars().next())

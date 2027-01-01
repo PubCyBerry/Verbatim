@@ -12,6 +12,8 @@ pub struct Token {
     pub struck: bool,
     /// 앱이 잘못 들은 낱말로 보고 바로잡은 말임을 옅은 색으로 나타내는지 여부.
     pub guessed: bool,
+    /// 사전의 단어로 바꿀 수 있는 말임을 점선으로 나타내는지 여부.
+    pub offered: bool,
 }
 
 impl Token {
@@ -47,7 +49,7 @@ pub fn tokens(text: &str, struck: &[Range<usize>]) -> Vec<Token> {
         let within = struck.iter().any(|range| range.contains(&at));
         match tokens.last_mut().filter(|last| c.is_whitespace() || !ended && last.struck == within) {
             Some(token) => token.text.push(c),
-            None => tokens.push(Token { text: c.to_string(), struck: within, guessed: false }),
+            None => tokens.push(Token { text: c.to_string(), struck: within, guessed: false, offered: false }),
         }
         ended = c.is_whitespace() || unspaced(c);
     }

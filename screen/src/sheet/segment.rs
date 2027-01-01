@@ -7,6 +7,7 @@ use verbatim_core::{
     fix::{self, Guess},
     fmt,
     ipc::Command,
+    mishear::Offer,
     paint::{Face, Icon, Letters, Metrics, Rect, Spot, Tint},
     play::{Play, Playing},
     prose,
@@ -87,6 +88,17 @@ impl Body for Detail {
             stack.group(say::sheets::corrected(), rows, &mut self.living, room);
             stack.space(16.0, room);
         }
+        let similar = offered(segment);
+        if !similar.is_empty() {
+            let row = |(at, offer): (usize, &Offer)| {
+                let row = Row::new(1_000 + at as u64, &offer.right);
+                row.detail(say::sheets::written(&offer.wrong))
+                    .button(say::sheets::change(), Act::Own("take", at as u64))
+            };
+            let rows = similar.into_iter().enumerate().map(row).collect();
+            stack.group(say::sheets::similar_in_dictionary(), rows, &mut self.living, room);
+            stack.space(16.0, room);
+        }
         if let Some(said) = &segment.said {
             let text = SaidText::new(said, width, room);
             if std::mem::take(&mut self.picking) {
@@ -136,6 +148,12 @@ impl Body for Detail {
             let command = Command::RejectGuess { record: self.record, segment: self.id, start, end, old };
             return vec![Act::Do(Order::Ask(command)), Act::Back];
         }
+        if name == "take" {
+            let Some(segment) = self.segment(data) else { return Vec::new() };
+            let Some(offer) = offered(segment).into_iter().nth(number as usize).cloned() else { return Vec::new() };
+            let command = Command::TakeOffer { record: self.record, offer };
+            return vec![Act::Do(Order::Ask(command)), Act::Back];
+        }
         if name == "select" {
             // 자리를 아는 배치할 때 고른다.
             self.picking = true;
@@ -164,6 +182,17 @@ impl Body for Detail {
     fn whole_text(&self, data: &Data) -> Option<String> {
         self.segment(data).map(|segment| segment.said.as_ref().map_or(&segment.text, |said| &said.text).clone())
     }
+}
+
+/// 사전의 단어로 바꿀 수 있는 말. 같은 말이 여러 번 나와도 한 번만 적고, 바꿀 때는 모두 바꾼다.
+fn offered(segment: &Segment) -> Vec<&Offer> {
+    let mut found: Vec<&Offer> = Vec::new();
+    for (_, offer) in fix::offers(segment) {
+        if !found.iter().any(|other| other.is_same(offer)) {
+            found.push(offer);
+        }
+    }
+    found
 }
 
 /// 이 구간부터 듣거나, 들리는 동안 멈추는 줄. 소리에 이 구간이 없으면 두지 않는다. 듣고 멈추는 것이 바뀌는 때를 돌려준다.
