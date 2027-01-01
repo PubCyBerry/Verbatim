@@ -36,6 +36,7 @@ pub mod keyed;
 pub mod keys;
 pub mod language;
 pub mod lessons;
+pub mod minutes;
 pub mod mishear;
 pub mod moves;
 pub mod pack;
