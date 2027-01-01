@@ -160,7 +160,7 @@ struct Panel {
 }
 
 /// 화면을 덮어 뒤를 어둡게 하는 면. 누르면 창을 닫는다.
-fn scrim(room: &Room, alpha: f32) -> Item {
+pub(crate) fn scrim(room: &Room, alpha: f32) -> Item {
     let (rect, color) = (Rect::new(0.0, 0.0, room.width, room.height), room.colors.scrim.fade(alpha));
     let mut item = Item::new(SCRIM, rect, Look::paint(|painter| painter.fill(rect, 0.0, color))).pinned();
     item = item.node(Role::Button, say::sheets::close());

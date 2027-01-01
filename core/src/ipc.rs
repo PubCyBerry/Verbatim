@@ -232,6 +232,8 @@ pub enum Command {
     OpenAutofill,
     /// 찍은 화면을 클립보드에 넣는 설정을 켜고, 사진을 볼 수 있게 허용해 달라고 시스템의 창으로 묻는다.
     AllowImages,
+    /// 처음 쓰는 사람에게 짚어 주는 것을 다시 보여 주지 않는다.
+    StopGuide,
     /// 알림을 허용해 달라고 시스템의 창으로 묻는다.
     AllowNotifications,
     OpenUrl(String),

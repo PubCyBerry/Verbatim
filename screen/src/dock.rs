@@ -215,11 +215,7 @@ impl Dock {
 
     fn lay_bar(&mut self, data: &Data, room: &mut Room, items: &mut Vec<Item>) {
         let (wide, face) = (self.wide(), self.face(data));
-        let [_, right, bottom, left] = room.insets;
-        let between = room.width - left - right;
-        let width = (between - 2.0 * room.dp(BESIDE)).min(room.dp(WIDEST));
-        let (x, tall) = (left + ((between - width) / 2.0).round(), room.dp(TALL));
-        let y = room.height - bottom - room.dp(BELOW) - tall;
+        let Rect { x, y, w: width, h: tall } = place(room);
 
         let top = y - room.dp(VEIL);
         let (veil, below, canvas) = (room.width, room.height - top, room.colors.canvas);
@@ -314,6 +310,25 @@ impl Default for Dock {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 막대의 자리.
+pub(crate) fn place(room: &Room) -> Rect {
+    let [_, right, bottom, left] = room.insets;
+    let between = room.width - left - right;
+    let (width, tall) = ((between - 2.0 * room.dp(BESIDE)).min(room.dp(WIDEST)), room.dp(TALL));
+    Rect::new(left + ((between - width) / 2.0).round(), room.height - bottom - room.dp(BELOW) - tall, width, tall)
+}
+
+/// 마이크만 눌리는 막대. 막대의 면은 부르는 쪽이 그린다.
+pub(crate) fn only_microphone(data: &Data, room: &mut Room) -> Vec<Item> {
+    let mut items = Vec::new();
+    Dock::new().lay_bar(data, room, &mut items);
+    items.retain(|item| item.id == MIC || item.id == Id::one("pill") || item.id.0 == "tab");
+    for item in items.iter_mut().filter(|item| item.id.0 == "tab") {
+        (item.act, item.node) = (None, None);
+    }
+    items
 }
 
 /// 스스로 움직이는 것. 화면에는 화면 키보드에 자리를 비켜 주고 돌아올 때의 투명도만 맡긴다.

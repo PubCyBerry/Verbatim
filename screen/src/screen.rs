@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use verbatim_core::{
     flow::{Track, Way},
+    guide::Step,
     ipc::{Command, Event},
     paint::{Colors, Face, LayerId, Letters, Rect},
     say,
@@ -15,6 +16,7 @@ use crate::{
     cover::At,
     data::{Calendar, Data},
     dock::Dock,
+    guide::Guide,
     item::{Act, Drag, Field, Grab, Id, Item, Node, Order},
     nav::Turn,
     page::{Lines, Measured, Page, PageName, Plan, Room, Window},
@@ -295,6 +297,8 @@ pub struct Screen {
     toast: Toast,
     /// 녹음을 끝낼지 앱이 묻고 있는지 여부.
     asks_end: bool,
+    /// 다음에 누를 것을 짚어 주는 면의 자리와, 마지막으로 짚은 것. 닫은 것은 다음 것으로 넘어갈 때까지 다시 짚지 않는다.
+    guide: (Place, Option<Step>),
     /// 글을 고쳤지만 창이 열려 있어 아직 알리지 않았으면, 알릴 글.
     fixed: Option<String>,
     toast_board: Board,
@@ -351,6 +355,7 @@ impl Screen {
             dock_board,
             toast: Toast::default(),
             asks_end: false,
+            guide: (DOCK, None),
             fixed: None,
             toast_board,
             windows: Vec::new(),
@@ -1001,6 +1006,7 @@ impl Screen {
     pub fn frame(&mut self, now: Time, stage: &mut dyn Stage) -> Next {
         let tinting = self.tint(now);
         self.hold(now);
+        self.show_guide(now);
         for place in self.places() {
             let due = self.board_mut(place).is_some_and(|board| board.wake.take_if(|wake| now >= *wake).is_some());
             if due && let Some((page, data)) = self.page(place) {
@@ -1083,6 +1089,21 @@ impl Screen {
         match wakes.fold(next, |next, at| next.sooner(Next::At(at))) {
             Next::Vsync if self.is_calm(now) => Next::At(now + CALM),
             next => next,
+        }
+    }
+
+    /// 처음 쓰는 사람에게 다음에 누를 것을 짚어 준다. 홈만 보고 있을 때 나온다.
+    fn show_guide(&mut self, now: Time) {
+        let Some(step) = Step::next(&self.data.state) else { return };
+        let (place, last) = self.guide;
+        if self.windows.iter().any(|(_, board)| board.place == place) {
+            self.guide.1 = Some(step);
+        } else if self.windows.is_empty() && self.page_name() == PageName::Home && last != Some(step) {
+            self.cancel_touch(now);
+            let board = self.new_board(Cause::Raise);
+            self.guide = (board.place, Some(step));
+            self.windows.push((Box::new(Guide), board));
+            self.change(Cause::Change);
         }
     }
 
@@ -1377,6 +1398,10 @@ impl Screen {
                 Act::Show(window) => {
                     if self.selecting.is_some() {
                         self.unselect(now);
+                    }
+                    // 안내는 다른 창의 밑에 남지 않는다. 남으면 두 번 어두워지고, 안내가 끝날 때 위의 창도 닫힌다.
+                    if self.windows.last().is_some_and(|(_, board)| board.place == self.guide.0) {
+                        self.close(now);
                     }
                     let page = sheet::open(window, &self.data);
                     let board = self.new_board(Cause::Raise);

@@ -41,6 +41,11 @@ const FACTS: u64 = 2;
 const KEYBOARD: u64 = 3;
 const WRITER: u64 = 4;
 
+/// 처음 쓰는 사람에게 짚어 줄 것.
+pub(crate) const GET: Id = Id::one("get");
+pub(crate) const TURN_ON: Id = Id("row", KEYBOARD);
+pub(crate) const TIDY: Id = Id("row", WRITER);
+
 /// 지난번에 보여 준 값. 홈은 다른 페이지를 보는 동안에도 남아 있어, 돌아왔을 때 달라진 것만 움직인다.
 /// 모델 카드의 바탕.
 const BACK: Id = Id::one("model-back");
@@ -188,7 +193,7 @@ impl Home {
         }
         let bytes = model.size_bytes + if state.suggests_diarizer() { catalog::DIARIZER.size_bytes } else { 0 };
         let get = Act::Do(Order::Ask(Command::Download(model)));
-        stack.button(Button::new(Id::one("get"), download_label(file, bytes), get).kind(Kind::Primary), room);
+        stack.button(Button::new(GET, download_label(file, bytes), get).kind(Kind::Primary), room);
         stack.space(8.0, room);
         let others = Button::new(Id::one("others"), say::home::other_models(), Act::Open(PageName::Models));
         stack.button(others.kind(Kind::Plain), room);
