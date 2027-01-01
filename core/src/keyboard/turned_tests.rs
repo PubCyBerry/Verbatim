@@ -281,7 +281,7 @@ fn a_hint_changed_before_a_turn_is_forgotten() {
         let mut keyboard = Keyboard::new(App::Plain, FIELD, false, (before, ""));
         keyboard.start();
         keyboard.next = 0;
-        keyboard.typing.strange();
+        keyboard.typing().strange();
         keyboard.reopen();
         hear(&mut keyboard, 0, SegmentState::Listening, "");
         keyboard.close(false);

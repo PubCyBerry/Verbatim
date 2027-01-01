@@ -756,10 +756,10 @@ fn one_order() {
                     "{name} {did}: {:?} chosen={:?} typed={:?} composed={:?} stale={} holds={:?} silent={}",
                     k.input.text(),
                     k.input.chosen,
-                    k.typing.typed(),
-                    k.typing.composed(),
-                    k.stale,
-                    k.holds,
+                    k.session.typing.as_ref().map(Typing::typed),
+                    k.session.typing.as_ref().map(Typing::composed),
+                    k.session.stale,
+                    k.session.next(),
                     k.input.silent > k.input.now
                 );
             }

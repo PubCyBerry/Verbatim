@@ -8,17 +8,18 @@ use std::{collections::VecDeque, convert::Infallible, ops::Range};
 use super::{
     BEFORE, Edit, Field, Reading, Site, Typing,
     arranging::Room,
+    fixing::Miss,
     listing::Listing,
     marks::Marks,
-    pen::{Grip, Line, Pen, Written},
-    resuming::Resuming,
+    pen::{Line, Written},
+    session::{Acted, Host, Opening, Session, Swapped, Unsure, Way},
     spacing::{Around, LIST},
-    swap::{Left, Paper, Place, Put, Seen, Swap, pick_behind, reach_end, underline_behind, underline_last_line},
+    swap::{Paper, Place, Put, Seen, Swap, pick_behind, reach_end, underline_behind, underline_last_line},
     tidying::{Answer, Ear, Step, Tidying},
 };
 use crate::{
     fix,
-    keys::{Cursor, Editor, Keys},
+    keys::{Action, Cursor, Editor, Keys},
     state::{Segment, SegmentState},
 };
 
@@ -95,6 +96,10 @@ struct Input {
     /// 키보드가 아직 받지 못한 커서 알림.
     updates: VecDeque<Told>,
     reopens: bool,
+    /// 다시 열 일이 밀려 있는지 여부. 웹의 입력란은 글이 바뀌거나 묶은 일이 끝나야 다시 열고, 그 뒤에 옛 연결로 온 일은 버린다.
+    due: bool,
+    /// 묶은 일을 하는 중인지 여부. 앱의 `Connected`와 같이, [`Line`]의 일은 첫 번째부터 묶는다.
+    batched: bool,
     now: u64,
     /// 이때까지 읽기에 답하지 않는다. 쓰기는 받는다.
     silent: u64,
@@ -144,6 +149,8 @@ impl Input {
             loose: None,
             updates: VecDeque::new(),
             reopens: false,
+            due: false,
+            batched: false,
             now: 1000,
             silent: 0,
             stalls: 0,
@@ -266,6 +273,9 @@ impl Input {
         }
         self.underlined = Some(put).filter(|put| underlined && !put.is_empty());
         self.tell();
+        if !self.batched {
+            self.reopens |= std::mem::take(&mut self.due);
+        }
     }
 
     /// `finishComposingText`. 글과 커서는 그대로다.
@@ -363,21 +373,30 @@ impl Line for Input {
     }
 
     fn commit(&mut self, text: &str) -> Result<(), Infallible> {
+        self.batched = true;
         self.put(text, false);
         Ok(())
     }
 
     fn compose(&mut self, text: &str) -> Result<(), Infallible> {
+        self.batched = true;
         self.put(text, true);
         Ok(())
     }
 
     fn finish(&mut self) -> Result<(), Infallible> {
+        self.batched = true;
+        self.end();
+        Ok(())
+    }
+
+    fn loosen(&mut self) -> Result<(), Infallible> {
         self.end();
         Ok(())
     }
 
     fn delete(&mut self, units: usize) -> Result<(), Infallible> {
+        self.batched = true;
         let end = self.underlined.as_ref().map_or(self.cursor, |range| range.start.min(self.cursor));
         let start = self.letter((self.place(end) - units as i32).max(0)).unwrap_or(end);
         self.erase(end - start);
@@ -450,20 +469,25 @@ impl Paper for Input {
     }
 
     fn end(&mut self) -> Result<(), Infallible> {
+        if std::mem::take(&mut self.batched) {
+            self.reopens |= std::mem::take(&mut self.due);
+        }
         Ok(())
     }
+}
+
+/// 받아쓰는 글. 펜이나 입력란과 함께 빌릴 때 쓴다.
+fn said(typing: &mut Option<Typing>) -> &mut Typing {
+    typing.as_mut().expect("it is always there")
 }
 
 /// 입력란에 하는 일만 옮겨 적은 키보드.
 struct Keyboard {
     input: Input,
-    typing: Typing,
+    session: Session,
     field: Field,
-    stale: bool,
-    composing: String,
     /// 손으로 칠 때 쓰는 자판. 없으면 조합을 이어 가지 않는다.
     keys: Option<Keys>,
-    resuming: Resuming,
     next: i32,
     /// 말이 끝나면 다듬는지 여부.
     tidies: bool,
@@ -473,8 +497,6 @@ struct Keyboard {
     listening: bool,
     /// 중간 결과가 보이는지 여부.
     partials: bool,
-    unheard: Vec<i32>,
-    pen: Pen,
     /// 화면을 돌리는 동안 입력란이 닫혔는지 여부.
     closed: bool,
     /// 닫힌 동안 온 구간.
@@ -487,22 +509,8 @@ struct Keyboard {
     ended: Option<u64>,
     /// 앱이 줄을 나눈 글을 거절하는 것을 알았는지 여부.
     refused: bool,
-    /// 정리한 글을 넣었지만 들어갔는지 읽지 못했으면 그 글과, 넣지 않은 마침표.
-    unsure: Option<(Swap, Option<char>)>,
-    /// `unsure`가 등록한 글인지 여부.
-    called: bool,
-    /// 그것을 읽지 못해도 기다리는 시각.
-    sure_by: u64,
-    /// 듣는 동안 바꾼 글이 들어갔는지 읽을 때까지 이어 말한 글을 넣지 않고 기다리는 시각.
-    holds: Option<u64>,
-    /// `unsure`가 정리한 글을 되돌린 글인지 여부.
-    reverts: bool,
-    /// 부르는 말을 확정했지만 아직 등록한 글로 바꾸지 못했으면 그 말과, 등록한 글과, 그만두는 시각.
-    calling: Option<(String, String, u64)>,
     /// 부르는 말과 등록한 글.
     snippet: Option<(&'static str, &'static str)>,
-    /// 글을 바꾸다가 연결이 끊겼으면, 다시 열린 칸에서 커서를 글의 끝에 둘 것.
-    left: Option<Left>,
     /// 이번에 말한 글에 사용자나 앱이 손을 댔는지 여부.
     handled: bool,
     /// 커서만 옮겨 손댄 것으로 볼 때, 옮기기 전의 글과 커서.
@@ -536,6 +544,89 @@ struct Keyboard {
     broken: Option<String>,
 }
 
+impl Host for Keyboard {
+    type Env<'l> = ();
+    type Error = Infallible;
+    type Line<'l> = Input;
+
+    /// 앱이 글이 바뀐 것을 보고 입력란을 다시 열면 따라 연다.
+    fn with_line<R>(
+        &mut self,
+        (): &mut (),
+        _: R,
+        run: impl FnOnce(&mut Session, &mut Input) -> Result<R, Infallible>,
+    ) -> Result<R, Infallible> {
+        let result = run(&mut self.session, &mut self.input);
+        Paper::end(&mut self.input)?;
+        self.settle_down();
+        result
+    }
+
+    fn wrote(&mut self) {}
+
+    fn let_go(&mut self) {}
+
+    fn session(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    fn now(&self) -> u64 {
+        self.input.now
+    }
+
+    fn breaks(&self) -> bool {
+        self.field.breaks() && !self.refused
+    }
+
+    fn refuse_lines(&mut self) {
+        self.refused = true;
+    }
+
+    fn phrase(&self, segment: &Segment) -> Option<String> {
+        let (name, text) = self.snippet?;
+        (segment.text.trim_end_matches('.') == name && !self.field.password).then(|| text.to_owned())
+    }
+
+    fn is_fixing(&self) -> bool {
+        false
+    }
+
+    fn around(&mut self, (): &mut ()) -> Result<Around, Infallible> {
+        Ok(self.input.around(&self.listing))
+    }
+
+    fn swap(&mut self, (): &mut (), swap: &Swap) -> Result<Result<Swapped, Miss>, Infallible> {
+        Ok(Self::swap(self, swap))
+    }
+
+    fn finish_hand(&mut self, (): &mut ()) -> Result<(), Infallible> {
+        Self::finish_hand(self);
+        Ok(())
+    }
+
+    fn hold_words(&mut self, (): &mut ()) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn phrase_put(&mut self, _: &str, put: &Swapped) {
+        self.listing.forget(&Site::default(), &put.text);
+    }
+
+    fn start_over(&mut self) {
+        self.tidying.forget();
+        self.restarted = true;
+        // 빈 칸에는 손을 댄 글이 없다.
+        self.handled = false;
+        if !self.input.text.is_empty() {
+            self.fail("the speech starts over in a field with text");
+        }
+    }
+
+    fn take_in(&mut self, _: &Segment) {}
+
+    fn show_undo(&mut self) {}
+}
+
 impl Keyboard {
     fn new(app: App, field: Field, tidies: bool, around: (&str, &str)) -> Self {
         let mut input = Input::new(app, around);
@@ -547,35 +638,26 @@ impl Keyboard {
         let around = input.around(&listing);
         Self {
             // 읽을 수 없는 칸에서는 넣기 전에 확인하지 못하므로 다듬지 않는다.
-            typing: Typing::new(around, field, 0).tidy(tidies && app != App::Blind),
+            session: Session {
+                typing: Some(Typing::new(around, field, 0).tidy(tidies && app != App::Blind)),
+                ..Session::default()
+            },
             input,
             field,
-            stale: false,
-            composing: String::new(),
             keys: None,
-            resuming: Resuming::default(),
             next: 0,
             tidies,
             tidying: Tidying::default(),
             question: None,
             listening: true,
             partials: true,
-            unheard: Vec::new(),
-            pen: Pen::default(),
             closed: false,
             missed: Vec::new(),
             voice: true,
             pending: Vec::new(),
             ended: None,
             refused: false,
-            unsure: None,
-            called: false,
-            sure_by: 0,
-            holds: None,
-            reverts: false,
-            calling: None,
             snippet: None,
-            left: None,
             handled: false,
             left_from: None,
             wholes: 0,
@@ -595,6 +677,11 @@ impl Keyboard {
         }
     }
 
+    /// 받아쓰는 글.
+    fn typing(&mut self) -> &mut Typing {
+        said(&mut self.session.typing)
+    }
+
     // 저절로 다듬기 --------------------------------------------------------------
 
     /// 일을 하나 마칠 때마다 부른다.
@@ -602,31 +689,28 @@ impl Keyboard {
         if self.closed {
             return;
         }
-        done(self.pen.catch_up(&mut self.input, false));
-        if self.stale {
-            self.pen.stop_learning();
-        } else {
-            done(self.pen.learn(&mut self.input, &mut self.typing));
-        }
+        done(self.session.pen.catch_up(&mut self.input, false));
+        done(self.learn(&mut ()));
         self.insert_called();
         self.undouble();
-        let speaking = self.listening && !self.unheard.is_empty();
-        let ends = !self.listening && self.pending.is_empty() && !self.typing.is_doubled();
+        let speaking = self.listening && !self.session.unheard.is_empty();
+        let ends = !self.listening && self.pending.is_empty() && !self.typing().is_doubled();
         self.ended = self.ended.filter(|_| ends).or(ends.then_some(self.input.now));
         // 커서가 말한 글의 뒤에 없으면 정리하지 않는다.
         let lines = self.field.breaks() && !self.refused;
-        let room = (!self.stale).then_some(Room { lines, waits: self.field.web });
-        let rests = room.filter(|_| self.pauses && self.listening && !self.typing.is_doubled());
+        let room = (!self.session.stale).then_some(Room { lines, waits: self.field.web });
+        let rests = room.filter(|_| self.pauses && self.listening && !self.typing().is_doubled());
         let end = room.filter(|_| ends);
         let ear = Ear { listening: self.listening, speaking, partials: self.partials, end, rests };
-        let (typing, now) = (&mut self.typing, self.input.now);
-        let tidied = done(self.pen.tidy(&mut self.input, typing, &mut self.tidying, ear, now));
-        self.stale |= tidied.moved;
+        let (typing, now) = (said(&mut self.session.typing), self.input.now);
+        let tidied = done(self.session.pen.tidy(&mut self.input, typing, &mut self.tidying, ear, now));
+        self.session.stale |= tidied.moved;
         for step in tidied.steps {
             match step {
                 Step::Ask { number, text, .. } => {
                     let bare = |text: &str| text.replace(['.', ' '], "");
-                    let whole = format!("{}{}", self.typing.typed(), self.typing.composed());
+                    let typing = said(&mut self.session.typing);
+                    let whole = format!("{}{}", typing.typed(), typing.composed());
                     self.wholes += u32::from(ends && bare(&whole) == bare(&text));
                     self.question = Some((number, text));
                     if self.wholes > 1 && !self.pauses {
@@ -643,22 +727,21 @@ impl Keyboard {
 
     /// 앱이 답하지 않을 때 두 번 적힌 글에서 앞의 것을 지운다.
     fn undouble(&mut self) {
-        if self.stale || self.unsure.is_some() || self.calling.is_some() || self.input.chosen.is_some() {
-            return self.pen.stop_undoubling();
+        let busy = self.session.unsure.is_some() || self.session.is_calling() || self.input.chosen.is_some();
+        if !self.session.must_undouble(busy) {
+            return;
         }
-        if self.input.app == App::Blind || !MENDS.get() {
-            self.typing.leave_doubled();
-        }
-        let Some(swap) = done(self.pen.undouble(&mut self.input, &mut self.typing)) else { return };
+        let readable = self.input.app != App::Blind && MENDS.get();
+        let swap = done(self.session.undouble(&mut self.input, readable));
+        let Some(swap) = swap else { return };
         match self.swap(&swap) {
-            Ok((_, true)) => self.typing.undoubled(),
+            Ok(Swapped { sure: true, .. }) => self.typing().undoubled(),
             // 지웠는지는 다시 읽어 안다.
-            Ok((_, false)) => {}
-            Err(Put::Unanswered) => {}
-            Err(_) => self.typing.leave_doubled(),
+            Ok(_) | Err(Miss::Unanswered) => {}
+            Err(_) => self.typing().leave_doubled(),
         }
-        if !self.typing.is_doubled() || self.unsure.is_some() {
-            self.pen.stop_undoubling();
+        if !self.typing().is_doubled() || self.session.unsure.is_some() {
+            self.session.pen.stop_undoubling();
         }
         self.settle_down();
     }
@@ -669,22 +752,22 @@ impl Keyboard {
 
     /// 확정한 글을 정리한 글로 바꾼다. 말이 끝났고, 손대지 않았고, 그대로 있을 때 한 번만 바꿔야 한다.
     fn arrange(&mut self, swap: &Swap, held: Option<char>) {
-        if self.stale || !done(self.pen.stands(&mut self.input, &swap.from)) {
+        if self.session.stale || !done(self.session.pen.stands(&mut self.input, &swap.from)) {
             return;
         }
-        let before = (self.typing.typed().to_owned(), self.typing.unsaid());
+        let before = (self.typing().typed().to_owned(), self.typing().unsaid());
         let put = self.swap(swap);
         let lines = swap.to.contains('\n');
         if self.refused && lines {
             self.fail("lines are put again in an app that refuses them");
         }
         match put {
-            Ok((text, true)) => self.typing.retell(&text, held),
-            Ok((to, false)) => {
-                (self.unsure, self.reverts) = (Some((Swap { to, ..swap.clone() }, held)), false);
+            Ok(Swapped { text, sure: true, .. }) => self.typing().retell(&text, held),
+            Ok(Swapped { text: to, .. }) => {
+                self.session.unsure = Some(Unsure { from: swap.from.clone(), to, held, reverts: false });
                 self.hold_on();
             }
-            Err(Put::Refused) if lines => return self.refused = true,
+            Err(Miss::Refused) if lines => return self.refused = true,
             Err(_) => return,
         }
         if !self.pauses {
@@ -695,7 +778,7 @@ impl Keyboard {
                 self.fail("the text is arranged before the end");
             }
         }
-        if self.typing.speaks() {
+        if self.typing().speaks() {
             self.fail("the text is arranged while more is spoken");
         }
         if self.handled {
@@ -710,157 +793,51 @@ impl Keyboard {
         self.before = (!self.pauses).then_some(before);
     }
 
-    /// 글을 바꾸는 일. 앱의 `swap`과 같다. 바꾼 글을 다시 읽은 것과, 읽어서 확인했는지 여부를 돌려준다.
-    fn swap(&mut self, swap: &Swap) -> Result<(String, bool), Put> {
-        self.left = None;
-        match done(swap.put(&mut self.input)) {
-            Put::Whole(_, text) => {
-                self.listing.put(&Site::default(), &text);
-                Ok((text, true))
+    /// 글을 바꾸는 일. 앱의 `swap`과 같다.
+    fn swap(&mut self, swap: &Swap) -> Result<Swapped, Miss> {
+        self.session.left = None;
+        let put = match done(swap.put(&mut self.input)) {
+            Put::Whole(end, text) => Swapped { end, text, sure: true },
+            Put::Unsure(end, left) => {
+                self.session.left = Some(*left);
+                Swapped { end, text: swap.to.clone(), sure: false }
             }
-            Put::Unsure(_, left) => {
-                self.left = Some(*left);
-                self.listing.put(&Site::default(), &swap.to);
-                Ok((swap.to.clone(), false))
-            }
-            put => Err(put),
-        }
-    }
-
-    /// 바꾸다가 끊겨 골라진 채 남은 글을 풀고 커서를 그 끝에 둔다. 앱의 `release`와 같다.
-    fn release(&mut self) {
-        if self.left.is_none() {
-            return;
-        }
-        let Some(seen) = done(self.input.seen()) else { return };
-        let Some(left) = self.left.take() else { return };
-        self.left = done(left.settle(&mut self.input, &seen)).1;
-    }
-
-    /// 정리한 글이 들어갔는지 읽지 못했으면, 다시 읽은 커서 앞의 글로 정한다.
-    fn make_sure(&mut self) {
-        let Some(before) = self.input.near().filter(|_| self.unsure.is_some()) else { return };
-        if let Some((Swap { from, to, .. }, held)) = self.unsure.take()
-            && self.typing.typed() == from
-            && (before.ends_with(&to) || before.chars().count() >= BEFORE && to.ends_with(&before))
-        {
-            if self.reverts {
-                self.typing.revert();
-            } else if self.called {
-                self.typing.inserted(&to);
-            } else {
-                self.typing.retell(&to, held);
-            }
-        }
-    }
-
-    /// 구간 전체가 부르는 말이면 앞의 글을 확정하고 등록한 글을 넣는다. 부르는 말로 다루지 않았으면 `false`다.
-    fn call(&mut self, segment: &Segment) -> bool {
-        let called = self.snippet.filter(|(name, _)| segment.text.trim_end_matches('.') == *name);
-        let Some((_, text)) = called.filter(|_| segment.state == SegmentState::Done && !self.field.password) else {
-            return false;
+            Put::Unanswered => return Err(Miss::Unanswered),
+            Put::Refused => return Err(Miss::Refused),
+            Put::Cut => return Err(Miss::Cut),
+            Put::Moved | Put::Gone => return Err(Miss::Moved),
         };
-        let Some(edits) = self.typing.call(segment) else { return false };
-        // 앱이 입력란을 다시 여느라 연결이 끊겼으면 다시 열린 뒤에 바꾼다.
-        let lost = done(self.pen.write(&mut self.input, &mut self.typing, edits)) == Written::Lost;
-        self.stale |= lost;
-        self.calling = Some((self.typing.typed().to_owned(), text.to_owned(), self.input.now + 2000));
-        self.insert_called();
-        self.settle_down();
-        true
+        self.input.tail = put.text.chars().last().or(self.input.tail);
+        self.listing.put(&Site::default(), &put.text);
+        Ok(put)
     }
 
-    /// 바꾼 글이 들어갔는지 읽었거나 그만 기다릴 때가 되었으면, 기다리던 말을 넣는다.
-    fn let_go(&mut self) {
-        if let Some(until) = self.holds {
-            let before = self.input.near();
-            if before.is_some() || self.input.now >= until {
-                self.resume(before.as_deref());
-            }
-        }
-    }
-
-    /// 앱의 `give_in`과 같다.
     fn give_in(&mut self) {
-        if self.holds.is_some() || self.called || self.calling.is_some() {
-            let mut before = self.input.near();
-            if before.is_some() && self.left.is_some() {
-                self.release();
-                before = self.input.near();
-            }
-            self.resume(before.as_deref());
-        }
-    }
-
-    /// 앱의 `resume`과 같다.
-    fn resume(&mut self, before: Option<&str>) {
-        self.make_sure();
-        (self.holds, self.called, self.calling) = (None, false, None);
-        self.typing.let_go();
-        if before.is_some() && self.typing.needs_look() {
-            self.stale |= self.typing.has_left(before);
-        }
-        self.look_around();
-        let edits = self.typing.go_on();
-        self.write(edits);
+        done(Host::give_in(self, &mut ()));
     }
 
     /// 듣는 동안 바꾼 글을 확인하지 못했다. 앱의 `hold_on`과 같다.
     fn hold_on(&mut self) {
         if self.listening {
-            self.typing.hold_on();
-            self.holds = Some(self.input.now + 2000);
+            self.session.hold_on(self.input.now);
         }
     }
 
-    /// 등록한 글을 넣었는지 확인하고, 아직 넣지 못했으면 다시 해 본다. 끝났으면 뒤의 글을 이어 넣는다.
+    /// 두고 온 것을 마무리하고, 바꾼 글이 들어갔는지 읽어 본다.
+    fn make_sure(&mut self) {
+        done(self.release(&mut ()));
+        let before = self.input.near();
+        self.session.make_sure(before.as_deref());
+    }
+
     fn insert_called(&mut self) {
-        self.let_go();
-        if self.called {
-            self.make_sure();
-            if self.unsure.is_none() || self.input.now > self.sure_by {
-                self.called = false;
-                let edits = self.typing.go_on();
-                self.write(edits);
-            }
-        }
-        let Some((from, text, until)) = self.calling.take() else { return };
-        let stands = !self.stale && self.typing.typed() == from && self.input.now <= until;
-        let swap = |keyboard: &Self| keyboard.typing.insertion(&text, keyboard.field.breaks() && !keyboard.refused);
-        if let Some(whole) = swap(self).filter(|_| stands) {
-            let mut put = self.swap(&whole);
-            let mut to = whole;
-            if matches!(put, Err(Put::Refused)) && to.to.contains('\n') {
-                self.refused = true;
-                to = swap(self).expect("it still stands");
-                put = self.swap(&to);
-            }
-            match put {
-                Ok((text, true)) => {
-                    self.listing.forget(&Site::default(), &text);
-                    self.typing.inserted(&text);
-                }
-                Ok((text, false)) => {
-                    self.listing.forget(&Site::default(), &text);
-                    (self.unsure, self.called) = (Some((Swap { to: text, ..to }, None)), true);
-                    self.reverts = false;
-                    self.sure_by = self.input.now + 2000;
-                    return;
-                }
-                Err(Put::Unanswered) if !self.typing.is_kept_out() => {
-                    return self.calling = Some((from, text, until));
-                }
-                Err(_) => {}
-            }
-        }
-        let edits = self.typing.go_on();
-        self.write(edits);
+        done(Host::insert_called(self, &mut ()));
     }
 
     /// 손을 댔다. 아직 보이는 글이 없으면 이번 글에 댄 것이 아니다.
     fn touch(&mut self) {
         self.left_from = None;
-        self.handled |= !self.typing.composed().is_empty() || !self.typing.typed().is_empty();
+        self.handled |= !self.typing().composed().is_empty() || !self.typing().typed().is_empty();
     }
 
     /// 커서만 `at`으로 옮긴다. 글이 그대로일 때 옮기기 전의 자리로 돌아오면 손대지 않은 것과 같다.
@@ -879,64 +856,46 @@ impl Keyboard {
 
     /// 연필로 고친다. 고친 글이 말한 글이 된다.
     fn fix(&mut self) -> bool {
-        let typed = self.typing.typed().to_owned();
-        if self.stale || self.typing.speaks() || !typed.contains(['나', '다']) || !self.is_before(&typed) {
+        let typed = self.typing().typed().to_owned();
+        if self.session.stale || self.typing().speaks() || !typed.contains(['나', '다']) || !self.is_before(&typed) {
             return false;
         }
         self.touch();
         self.before = None;
         let fixed = typed.replace(['나', '다'], "라");
         let swap = Swap { place: Place::Behind, from: typed, to: fixed, end: None, before: None };
-        let Ok((fixed, _)) = self.swap(&swap) else { return false };
-        let held = self.typing.left(&fixed);
-        self.typing.rewrite(&fixed, held);
+        let Ok(Swapped { text: fixed, .. }) = self.swap(&swap) else { return false };
+        let held = self.typing().left(&fixed);
+        self.typing().rewrite(&fixed, held);
         true
     }
 
     fn answer(&mut self, number: u64, answer: Answer) {
         self.question.take_if(|(asked, _)| *asked == number);
         // 닫힌 동안에 온 답은 적어 두었다가 다시 열리면 쓴다.
-        self.pen.answer(number, answer);
+        self.session.pen.answer(number, answer);
         self.tidy();
     }
 
-    fn grip(&mut self) -> Grip {
-        let grip = done(self.pen.grip(&mut self.input, &mut self.typing));
-        self.stale |= grip == Grip::Moved;
-        grip
-    }
-
-    /// 앱의 `let_be`와 같다.
     fn let_be(&mut self) -> bool {
-        let grip = done(self.pen.grip_again(&mut self.input, &mut self.typing));
-        self.stale |= grip == Grip::Moved;
-        if grip != Grip::Unread {
-            return false;
-        }
-        let settled = done(self.pen.let_be(&mut self.input, &mut self.typing));
-        self.settle_down();
-        settled
-    }
-
-    fn confirm(&mut self) {
-        self.stale |= done(self.pen.confirm(&mut self.input, &mut self.typing)) == Written::Lost;
-        self.settle_down();
+        done(Host::let_be(self, &mut ()))
     }
 
     /// 다듬기 전의 글로 되돌린다. 되돌렸으면 그 글이다.
     fn untidy(&mut self) -> Option<String> {
-        let swap = self.typing.untidy().filter(|_| !self.stale)?;
-        let (_, sure) = self.swap(&swap).ok()?;
+        let swap = self.typing().untidy().filter(|_| !self.session.stale)?;
+        let sure = self.swap(&swap).ok()?.sure;
         if !sure && self.listening {
-            self.typing.close();
-            (self.unsure, self.reverts) = (Some((swap.clone(), None)), true);
+            self.typing().close();
+            let Swap { from, to, .. } = swap.clone();
+            self.session.unsure = Some(Unsure { from, to, held: None, reverts: true });
             self.hold_on();
         } else {
-            self.typing.revert();
+            self.typing().revert();
         }
         if let Some((before, held)) = self.before.take()
             && before == swap.to
-            && self.typing.unsaid() != held
+            && self.typing().unsaid() != held
         {
             self.fail("the stop is forgotten when the text comes back");
         }
@@ -954,8 +913,12 @@ impl Keyboard {
         for round in 0.. {
             assert!(round < 200, "it wakes forever");
             let told = self.input.updates.front().map(|told| told.at + LATE);
-            let Some(at) =
-                told.into_iter().chain(self.pen.next(&self.tidying)).chain(self.holds).min().filter(|at| *at <= until)
+            let Some(at) = told
+                .into_iter()
+                .chain(self.session.pen.next(&self.tidying))
+                .chain(self.session.next())
+                .min()
+                .filter(|at| *at <= until)
             else {
                 break;
             };
@@ -972,27 +935,14 @@ impl Keyboard {
 
     /// 바꿀 글이 거기에 없어 넣지 못했으면 `false`.
     fn write(&mut self, edits: Vec<Edit>) -> bool {
-        if !edits.is_empty() {
-            self.loosen();
-        }
-        let lost = done(self.pen.write(&mut self.input, &mut self.typing, edits)) == Written::Lost;
-        self.stale |= lost;
-        self.settle_down();
-        !lost
-    }
-
-    /// 다시 열린 입력란에 남아 있을 수 있는 밑줄을 푼다. 앱의 `loosen`과 같다.
-    fn loosen(&mut self) {
-        if self.resuming.must_loosen() {
-            self.input.end();
-        }
+        done(Host::write(self, &mut (), edits)) != Written::Lost
     }
 
     /// 앱이 글이 바뀐 것을 보고 입력란을 다시 열면 따라 연다.
     fn settle_down(&mut self) {
-        if self.typing.loose && self.input.underlined.is_none() {
+        if self.typing().loose && self.input.underlined.is_none() {
             // 밑줄이 없어진 것으로 잘못 안 채 앞 문장만 확정하면, 아직 확정하지 않은 뒤의 글에도 밑줄이 보이지 않는다.
-            let length = self.typing.composed().chars().count();
+            let length = self.typing().composed().chars().count();
             self.input.loose = Some(self.input.cursor.saturating_sub(length)..self.input.cursor);
         }
         for round in 0.. {
@@ -1003,7 +953,7 @@ impl Keyboard {
             self.input.loosen();
             self.reopen();
             // 앱은 입력란이 열리면 곧바로 이어 간다.
-            self.let_go();
+            self.insert_called();
         }
     }
 
@@ -1023,19 +973,18 @@ impl Keyboard {
     fn reopen(&mut self) {
         self.left_doubled = true;
         self.opened = true;
-        let composing = std::mem::take(&mut self.composing);
-        if self.typing.composed().is_empty() {
+        self.session.pen.open(self.session.typing.as_mut());
+        let composing = std::mem::take(&mut self.session.composing);
+        if self.typing().composed().is_empty() {
             let before = self.input.near().filter(|_| self.input.chosen.is_none());
-            let withheld = self.typing.withholds();
+            let withheld = self.typing().withholds();
             let keys = self.keys.as_mut().filter(|_| !withheld);
-            if keys.is_none() {
-                self.resuming.let_go();
-            }
-            let resumed = keys.map(|keys| done(self.resuming.resume(&mut self.input, keys, before.as_deref())));
+            let resumed = keys.map(|keys| done(self.session.resuming.resume(&mut self.input, keys, before.as_deref())));
             if resumed == Some(true) {
-                self.composing = self.keys.as_ref().map(|keys| keys.composed().to_string()).unwrap_or(composing);
+                self.session.composing =
+                    self.keys.as_ref().map(|keys| keys.composed().to_string()).unwrap_or(composing);
             } else {
-                self.input.end();
+                done(self.leave_hand(&mut ()));
             }
             if let Some(keys) = &mut self.keys {
                 let at = self.input.place(self.input.cursor);
@@ -1043,32 +992,32 @@ impl Keyboard {
                 keys.open(editor(), &before.unwrap_or_default(), Cursor { start: at, end: at, composed: -1 });
             }
         }
-        self.pen.open(Some(&mut self.typing));
-        self.release();
         self.make_sure();
         let before = self.input.near().or_else(|| self.input.told());
         // 앱은 웹의 칸이면 커서의 자리를 보고 다른 빈 칸인지 가린다.
         let reading = match before.as_deref() {
             Some("") if !self.field.web => Reading::Emptied,
-            Some(before) if self.typing.seems_lost(before) && self.typing.is_apart(&self.input.after()) => {
+            Some(before)
+                if said(&mut self.session.typing).seems_lost(before)
+                    && said(&mut self.session.typing).is_apart(&self.input.after()) =>
+            {
                 Reading::Apart(before)
             }
             before => before.map_or(Reading::Failed, Reading::Text),
         };
-        self.typing.restless();
-        let edits = self.typing.reopen(self.field, reading, self.next);
-        self.stale |= self.typing.typed().is_empty() && self.typing.composed().is_empty();
-        done(self.pen.write(&mut self.input, &mut self.typing, edits));
+        let opening = Opening { restless: true, ..self.opening(Way::Again, reading) };
+        let edits = self.session.reopen(opening).expect("it goes on");
+        self.write(edits);
+    }
+
+    fn opening<'a>(&self, way: Way, reading: Reading<'a>) -> Opening<'a> {
+        let (field, named, next) = (self.field, self.named, self.next);
+        Opening { way, field, reading, before: None, after: None, restless: false, strange: false, named, next }
     }
 
     fn compare(&mut self) {
-        let Some(before) = self.input.near() else { return };
-        if let Some(edits) = self.typing.trim_late(&before) {
-            self.stale = false;
-            self.write(edits);
-            return;
-        }
-        self.stale |= !self.typing.is_at(&before);
+        let before = self.input.near();
+        done(Host::compare(self, &mut (), before.as_deref()));
     }
 
     /// 밀린 커서 알림 하나를 받는다.
@@ -1076,34 +1025,18 @@ impl Keyboard {
         let Some(told) = self.input.updates.pop_front() else { return };
         self.see(told);
         // 자판의 로직은 커서가 조합하던 글의 바로 뒤에 없으면 조합을 끝낸다. 앞서 한 일의 늦은 알림은 가려낸다.
-        if self.input.touched && !self.typing.speaks() {
+        if self.input.touched && !self.typing().speaks() {
             self.finish_hand();
         }
         self.input.touched &= !self.input.updates.is_empty();
     }
 
     fn see(&mut self, told: Told) {
-        self.pen.told(told.composed.map_or(-1, |end| end as i32));
-        self.typing.stand();
-        self.release();
-        self.insert_called();
-        if self.called || self.calling.is_some() || self.holds.is_some() {
-            return;
+        self.session.pen.told(told.composed.map_or(-1, |end| end as i32));
+        self.typing().stand();
+        if done(Host::select(self, &mut (), told.composed == Some(told.cursor))) {
+            self.compare();
         }
-        if self.typing.speaks() {
-            let composed = self.typing.composed().to_owned();
-            if composed.is_empty() {
-                return self.compare();
-            }
-            if told.composed == Some(told.cursor) || done(self.pen.stays(&mut self.input, &self.typing)) {
-                return;
-            }
-            // 앱의 `select`와 같다.
-            done(self.pen.leave(&mut self.input, &mut self.typing));
-            self.stale = true;
-        }
-        self.make_sure();
-        self.compare();
     }
 
     /// 화면을 돌린다. 키보드의 화면만 새로 만들어져 같은 입력란이 다시 열린 다음, 앱이 화면을 새로 만들면 닫힌다.
@@ -1114,25 +1047,14 @@ impl Keyboard {
             self.select();
         }
         self.finish_hand();
-        self.pen.open(Some(&mut self.typing));
-        self.release();
+        self.session.pen.open(Some(said(&mut self.session.typing)));
         self.make_sure();
         let read = self.input.near();
         if read.is_none() {
             self.let_be();
         }
-        let edits = self.typing.reopen(self.field, Reading::Untouched, self.next);
-        if let Some(before) = &read {
-            if self.stale && !self.typing.speaks() {
-                self.typing.follow(before.as_str());
-            } else {
-                self.typing.recall(before);
-            }
-        }
-        if read.is_some() || !self.stale {
-            self.typing.turn(self.field, read.as_deref(), self.named);
-        }
-        self.stale |= self.typing.typed().is_empty() && self.typing.composed().is_empty();
+        let opening = Opening { before: read.as_deref(), ..self.opening(Way::Again, Reading::Untouched) };
+        let edits = self.session.reopen(opening).expect("it goes on");
         self.write(edits);
         self.closed = true;
         if let Some(range) = self.input.underlined.clone().filter(|_| forgets) {
@@ -1149,35 +1071,29 @@ impl Keyboard {
     fn turn(&mut self) -> bool {
         self.closed = false;
         // 앱의 `open_field`와 같다.
-        self.composing.clear();
-        self.pen.open(Some(&mut self.typing));
-        self.release();
+        self.session.composing.clear();
+        self.session.pen.open(Some(said(&mut self.session.typing)));
         self.make_sure();
         let read = self.input.near();
         let after = read.is_some().then(|| self.input.after());
         let read = read.or_else(|| self.input.told());
         let reading = read.as_deref().map_or(Reading::Failed, Reading::Text);
-        if self.strange {
-            self.typing.strange();
-        }
-        let edits = match self.restarts {
-            true => Some(self.typing.renew(self.field, reading, after.as_deref(), self.next)),
-            false => self.typing.rejoin(self.field, reading, after.as_deref(), self.next),
-        };
+        let way = if self.restarts { Way::Renewed } else { Way::Anew };
+        let opening = Opening { after: after.as_deref(), strange: self.strange, ..self.opening(way, reading) };
+        let edits = self.session.reopen(opening);
         let goes_on = edits.is_some();
         match edits {
             Some(edits) => {
-                self.stale |= self.typing.typed().is_empty() && self.typing.composed().is_empty();
                 self.input.tail = read.and_then(|before| before.chars().last());
                 self.write(edits);
             }
             None => {
                 // 받아쓰던 것을 멈춘다.
-                self.typing = Typing::default();
-                self.typing.end();
-                (self.listening, self.stale) = (false, true);
+                self.session.typing = Some(Typing::default());
+                self.typing().end();
+                (self.listening, self.session.stale) = (false, true);
                 self.pending.clear();
-                self.unheard.clear();
+                self.session.unheard.clear();
                 self.missed.clear();
             }
         }
@@ -1189,20 +1105,20 @@ impl Keyboard {
 
     /// 마이크를 누른다.
     fn start(&mut self) {
-        self.left_doubled |= self.typing.is_doubled();
+        self.left_doubled |= self.typing().is_doubled();
         self.finish_hand();
         self.give_in();
-        self.confirm();
-        done(self.pen.catch_up(&mut self.input, true));
+        done(Host::confirm(self, &mut ()));
+        done(self.session.pen.catch_up(&mut self.input, true));
         let around = self.around();
-        let held = self.typing.held(&around.before);
-        self.typing =
+        let held = self.typing().held(&around.before);
+        let typing =
             Typing::new(around, self.field, self.next).resume(held).tidy(self.tidies && self.input.app != App::Blind);
-        (self.stale, self.listening, self.voice) = (false, true, true);
+        self.session.typing = Some(typing);
+        (self.session.stale, self.listening, self.voice) = (false, true, true);
         (self.handled, self.wholes, self.puts, self.before) = (false, 0, 0, None);
         self.tidying.speak(None);
-        self.holds = None;
-        self.unheard.clear();
+        self.session.unheard.clear();
     }
 
     fn around(&mut self) -> Around {
@@ -1210,7 +1126,7 @@ impl Keyboard {
     }
 
     fn finish_hand(&mut self) {
-        if !self.composing.is_empty() {
+        if !self.session.composing.is_empty() {
             self.hand("", Hand::Finish);
         }
     }
@@ -1223,62 +1139,8 @@ impl Keyboard {
         if self.closed {
             return self.missed.push(Call::Hear(Box::new(segment.clone())));
         }
-        self.insert_called();
-        let grip = self.grip();
-        if !self.typing.expects(segment.id) {
-            return;
-        }
-        let adds = !segment.text.trim().is_empty() && !self.typing.has_heard(segment.id);
-        let settled = grip == Grip::Unread && adds && self.let_be();
-        let (new, silent) = (!self.typing.shows(segment.id), segment.text.trim().is_empty());
-        self.unheard.retain(|id| *id != segment.id);
-        if silent && segment.pending() {
-            self.unheard.push(segment.id);
-        }
-        if new && silent && segment.state != SegmentState::Queued {
-            self.typing.open(segment.id, &self.composing);
-            return;
-        }
-        if new && silent && !self.composing.is_empty() {
-            if !self.typing.speaks() {
-                let mut around = self.input.around(&self.listing);
-                let rest = around.before.strip_suffix(self.composing.as_str()).unwrap_or_default().len();
-                around.before.truncate(rest);
-                self.typing.adopt(&self.composing, around);
-                self.stale = false;
-            }
-        } else if new && !self.typing.is_held_for(segment.id) || !silent && self.typing.put_hand_first(segment.id) {
-            self.finish_hand();
-        }
-        if !silent && !self.stale && self.typing.needs_look() {
-            // 방금 읽지 못했으면 또 기다리지 않는다.
-            let before = if settled { None } else { self.input.near() };
-            self.stale = self.typing.has_left(before.as_deref());
-        }
-        self.look_around();
-        if self.call(segment) {
-            return;
-        }
-        let edits = self.typing.update(segment);
-        self.write(edits);
-    }
-
-    /// 앱의 `look_around`와 같다.
-    fn look_around(&mut self) {
-        if self.stale && self.typing.composed().is_empty() {
-            self.stale = false;
-            let around = self.around();
-            self.typing.follow(around);
-            if self.typing.starts_over() {
-                self.tidying.forget();
-                self.restarted = true;
-                // 빈 칸에는 손을 댄 글이 없다.
-                self.handled = false;
-                if !self.input.text.is_empty() {
-                    self.fail("the speech starts over in a field with text");
-                }
-            }
-        }
+        done(Host::hear(self, &mut (), segment));
+        self.settle_down();
     }
 
     fn unhear(&mut self, id: i32) {
@@ -1286,65 +1148,34 @@ impl Keyboard {
         if self.closed {
             return self.missed.push(Call::Unhear(id));
         }
-        self.grip();
-        self.unheard.retain(|unheard| *unheard != id);
-        if self.typing.shows(id) {
-            let edits = self.typing.drop(id);
-            self.write(edits);
-        }
+        done(Host::unhear(self, &mut (), id));
     }
 
     fn hand(&mut self, text: &str, hand: Hand) {
-        let begins = self.composing.is_empty() && hand != Hand::Finish;
+        let fresh = self.session.composing.is_empty() && hand != Hand::Finish;
         match hand {
-            Hand::Compose => text.clone_into(&mut self.composing),
-            Hand::Commit | Hand::Finish => self.composing.clear(),
+            Hand::Compose => text.clone_into(&mut self.session.composing),
+            Hand::Commit | Hand::Finish => self.session.composing.clear(),
             Hand::Erase => {}
         }
         if hand != Hand::Finish {
-            self.resuming.typed();
             self.touch();
-            // 앱의 `act`와 같다.
-            self.release();
-            self.give_in();
-            done(self.pen.catch_up(&mut self.input, true));
         }
-        let types = matches!(hand, Hand::Commit | Hand::Compose);
-        let follows = self.grip() == Grip::Unread && types && self.let_be();
-        if self.typing.speaks() || self.typing.withholds() || follows {
-            let edits = match hand {
-                Hand::Commit => Some(self.typing.hand(text, true)),
-                Hand::Compose => Some(self.typing.hand(text, false)),
-                Hand::Finish => Some(self.typing.finish_hand()),
-                Hand::Erase => self.typing.erase(1),
-            };
-            if let Some(edits) = edits {
-                // 말한 글을 잃었어도 친 글은 아래에서 넣는다.
-                if self.write(edits) {
-                    return;
-                }
-            } else {
-                let edits = self.typing.settle();
-                self.write(edits);
-            }
-        } else if hand == Hand::Commit && !self.stale && self.typing.takes(text) {
-            let edits = self.typing.hand(text, true);
-            if self.write(edits) {
-                return;
+        let action = match hand {
+            Hand::Commit => Action::Commit(text.chars().collect()),
+            Hand::Compose => Action::Compose(text.chars().collect()),
+            Hand::Finish => Action::Finish,
+            Hand::Erase => Action::Erase,
+        };
+        if let Acted::Left(_) = done(Host::act(self, &mut (), action, fresh)) {
+            match hand {
+                Hand::Commit => self.input.put(text, false),
+                Hand::Compose => self.input.put(text, true),
+                Hand::Finish => self.input.end(),
+                Hand::Erase => self.input.erase(1),
             }
         }
-        self.typing.moved("");
-        self.stale = true;
-        if begins {
-            self.loosen();
-        }
-        match hand {
-            Hand::Commit => self.input.put(text, false),
-            Hand::Compose => self.input.put(text, true),
-            Hand::Finish => self.input.end(),
-            Hand::Erase => self.input.erase(1),
-        }
-        self.write(Vec::new());
+        self.settle_down();
     }
 }
 
@@ -1570,7 +1401,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             updates: VecDeque::new(),
             ..keyboard.input
         };
-        let composed = keyboard.typing.composed().to_owned();
+        let composed = keyboard.typing().composed().to_owned();
         let (mut by_itself, mut disturbs) = (true, false);
         let arranged = keyboard.arranged;
         let mut call = |keyboard: &mut Keyboard, call: Call| {
@@ -1709,12 +1540,12 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             8 => {
                 by_itself = false;
                 // 조합하던 글자가 다른 글자로 바뀐다.
-                if !keyboard.composing.is_empty() && dice.pick(2) == 0 {
+                if !keyboard.session.composing.is_empty() && dice.pick(2) == 0 {
                     log.push("finish the letter".to_owned());
                     call(&mut keyboard, Call::Finish);
                 } else {
                     // 그 사이에 커서를 옮겼거나 보냈으면 앞의 글자는 남아 있을 수 있다.
-                    if !keyboard.composing.is_empty() && !unsettled {
+                    if !keyboard.session.composing.is_empty() && !unsettled {
                         typed.last_mut().expect("it is being composed").1 = false;
                     }
                     keyboard.voice = false;
@@ -1819,7 +1650,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
                     continue;
                 }
                 log.push("the pencil".to_owned());
-                let text = keyboard.typing.typed().to_owned();
+                let text = keyboard.typing().typed().to_owned();
                 said.iter_mut().filter(|one| text.contains(&one.partial())).for_each(|one| one.fixed = true);
             }
             // 한 문장이나, 쉬어 가며 여러 문장을 말하고 마친다.
@@ -1878,7 +1709,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
                 call(&mut keyboard, segment(id, SegmentState::Listening, one.partial()));
                 call(&mut keyboard, segment(id, SegmentState::Queued, one.partial()));
                 keyboard.voice = false;
-                if !keyboard.composing.is_empty() {
+                if !keyboard.session.composing.is_empty() {
                     call(&mut keyboard, Call::Finish);
                 }
                 let text = letter(&mut typed);
@@ -1893,7 +1724,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
                 }
                 said.push(one);
                 // 받침을 붙인다. 입력란이 다시 열려 조합이 끊겼으면 앞의 글자는 남는다.
-                if !keyboard.composing.is_empty() && !unsettled {
+                if !keyboard.session.composing.is_empty() && !unsettled {
                     typed.last_mut().expect("it is being composed").1 = false;
                 }
                 let text = letter(&mut typed);
@@ -1939,8 +1770,8 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             }
         }
         keyboard.tidy();
-        let speaking = keyboard.listening && !keyboard.unheard.is_empty();
-        let waiting = keyboard.typing.is_unheard().then_some(true).or(speaking.then_some(false));
+        let speaking = keyboard.listening && !keyboard.session.unheard.is_empty();
+        let waiting = keyboard.typing().is_unheard().then_some(true).or(speaking.then_some(false));
         if keyboard.closed || waits.map(|(queued, _)| queued) != waiting {
             waits = waiting.filter(|_| !keyboard.closed).map(|queued| (queued, keyboard.input.now));
         }
@@ -1963,8 +1794,8 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             return wrong("a late answer is there".to_owned());
         }
         // 중간 결과가 보이지 않으면, 말하는 동안 앞의 글을 붙들고 있다.
-        let hearing = keyboard.typing.is_hearing() || speaking && !partials;
-        if let Some(bundle) = keyboard.typing.bundle().filter(|_| !hearing && !keyboard.closed && !unread) {
+        let hearing = keyboard.typing().is_hearing() || speaking && !partials;
+        if let Some(bundle) = keyboard.typing().bundle().filter(|_| !hearing && !keyboard.closed && !unread) {
             let closed = said.iter().find(|one| one.id == bundle.last).and_then(|one| one.closed);
             // 새 구간의 글을 기다리면 그 구간이 열린 때와, 닫혀서 전사를 시작한 때부터 센다.
             let since = closed.max(waits.map(|(_, since)| since)).max(keyboard.ended);
@@ -2073,7 +1904,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             && !text.contains(" 뒷말")
             && !text.contains("앞말 뒷말")
         {
-            let spoken = said.last().is_some_and(|last| last.done) && !keyboard.typing.speaks();
+            let spoken = said.last().is_some_and(|last| last.done) && !keyboard.typing().speaks();
             if spoken && text.contains(&format!("{}뒷말", tidied(&said[said.len() - 1].whole()))) {
                 return wrong("the text is not parted from the next word", &text);
             }
@@ -2224,9 +2055,9 @@ fn turning_with_the_cursor_inside_the_spoken_text_adds_nothing() {
     let segment = |id, state, text: &str| Segment { id, state, text: text.to_owned(), ..Segment::default() };
     keyboard.next = 3;
     keyboard.hear(&segment(0, SegmentState::Done, "가나."));
-    keyboard.confirm();
+    done(keyboard.confirm(&mut ()));
     keyboard.hear(&segment(1, SegmentState::Done, "다라."));
-    keyboard.confirm();
+    done(keyboard.confirm(&mut ()));
     keyboard.hear(&segment(2, SegmentState::Queued, ""));
     let text = keyboard.input.text();
     keyboard.input.touch("가나".chars().count());
@@ -2245,7 +2076,7 @@ fn the_text_behind_the_cursor_is_not_typed_again_after_reopening() {
                 let mut keyboard = Keyboard::new(app, FIELD, false, ("", ahead));
                 keyboard.next = 1;
                 keyboard.hear(&segment(0, SegmentState::Done, "내일 만나요."));
-                keyboard.confirm();
+                done(keyboard.confirm(&mut ()));
                 keyboard.next = 2;
                 keyboard.hear(&segment(1, SegmentState::Listening, "저녁에"));
                 while !keyboard.input.updates.is_empty() {
@@ -2286,7 +2117,7 @@ fn a_long_text_behind_the_cursor_is_not_typed_again() {
             let mut keyboard = Keyboard::new(app, FIELD, false, ("", ahead));
             keyboard.next = 1;
             keyboard.hear(&segment(0, SegmentState::Done, "내일 만나요."));
-            keyboard.confirm();
+            done(keyboard.confirm(&mut ()));
             keyboard.next = 2;
             keyboard.hear(&segment(1, SegmentState::Listening, partial));
             while !keyboard.input.updates.is_empty() {
@@ -2317,14 +2148,14 @@ fn a_lost_text_is_typed_again_even_if_the_text_ahead_starts_like_it() {
             let mut keyboard = Keyboard::new(app, FIELD, false, ("", ahead));
             keyboard.next = 1;
             keyboard.hear(&segment(0, SegmentState::Done, "내일 만나요."));
-            keyboard.confirm();
+            let Ok(()) = keyboard.confirm(&mut ());
             keyboard.next = 2;
             keyboard.hear(&segment(1, SegmentState::Listening, partial));
             while !keyboard.input.updates.is_empty() {
                 keyboard.select();
             }
             // 옛 연결로 가서 없어졌다.
-            let (end, shown) = (keyboard.input.cursor, keyboard.typing.composed().chars().count());
+            let (end, shown) = (keyboard.input.cursor, keyboard.typing().composed().chars().count());
             (keyboard.input.underlined, keyboard.input.loose) = (None, None);
             keyboard.input.cursor = end - shown;
             keyboard.input.text.drain(end - shown..end);
@@ -2350,20 +2181,21 @@ fn starting_again_before_the_arranged_text_is_read_does_not_erase_it() {
     for (id, text) in [(0, "룀나 룁나."), (1, "룂나 룃나.")] {
         keyboard.next = id + 1;
         keyboard.hear(&segment(id, text));
-        keyboard.confirm();
+        done(keyboard.confirm(&mut ()));
         keyboard.tidy();
     }
     keyboard.listening = false;
     keyboard.tidy();
     let (number, text) = keyboard.question.clone().expect("the whole text is asked");
     // 넣자마자 앱이 입력란을 다시 열어 읽지 못한다. 다시 열렸다는 알림보다 마이크를 먼저 누른다.
-    let steps = keyboard.tidying.answered(&mut keyboard.typing, number, Answer::Tidied(listed(&text)), 1000);
+    let steps =
+        keyboard.tidying.answered(said(&mut keyboard.session.typing), number, Answer::Tidied(listed(&text)), 1000);
     for step in steps {
         if let Step::Put { swap, held } = step {
             keyboard.arrange(&swap, held);
         }
     }
-    assert!(keyboard.unsure.is_some(), "{:?}", keyboard.input.text());
+    assert!(keyboard.session.unsure.is_some(), "{:?}", keyboard.input.text());
     keyboard.input.reopens = false;
     keyboard.start();
     keyboard.reopen();
@@ -2432,14 +2264,14 @@ fn speech_goes_on_together_when_the_app_was_late_only_once() {
             };
             hear(&mut keyboard, 0, "하나 저녁에 봐요.");
             keyboard.input.slow = 400;
-            done(keyboard.pen.grip(&mut keyboard.input, &mut keyboard.typing));
+            done(keyboard.session.pen.grip(&mut keyboard.input, said(&mut keyboard.session.typing)));
             keyboard.input.slow = 0;
-            assert!(keyboard.pen.rests(keyboard.input.now));
+            assert!(keyboard.session.pen.rests(keyboard.input.now));
             if sends {
                 keyboard.input.clear();
             }
             hear(&mut keyboard, 1, "둘이에요.");
-            let (shown, text) = (keyboard.typing.composed().to_owned(), keyboard.input.text());
+            let (shown, text) = (keyboard.typing().composed().to_owned(), keyboard.input.text());
             assert_eq!(shown.contains("저녁"), !sends, "{app:?} {sends}: {shown:?}");
             assert_eq!(text, if sends { "둘이에요" } else { "하나 저녁에 봐요. 둘이에요" }, "{app:?}");
         }
@@ -2699,7 +2531,7 @@ fn the_cursor_reaches_the_end_when_the_app_answers_again() {
         keyboard.listening = false;
         keyboard.input.silent = keyboard.input.now + 9000;
         keyboard.wait(8999);
-        assert!(!keyboard.typing.speaks(), "the text is settled while the app is silent");
+        assert!(!keyboard.typing().speaks(), "the text is settled while the app is silent");
         keyboard.input.now += 1;
         keyboard.wait(waits);
         if waits > 0 {
@@ -2796,7 +2628,7 @@ fn a_long_text_after_a_list_is_arranged_by_itself() {
             }
             if settled {
                 keyboard.wait(3000);
-                assert!(!keyboard.typing.speaks(), "{app:?}");
+                assert!(!keyboard.typing().speaks(), "{app:?}");
             }
             keyboard.listening = false;
             keyboard.tidy();
@@ -2843,7 +2675,7 @@ fn every_line_of_an_arranged_list_is_changed_together() {
                 language: language.clone(),
                 ..Segment::default()
             });
-            keyboard.confirm();
+            done(keyboard.confirm(&mut ()));
             keyboard.tidy();
         }
         keyboard.listening = false;
@@ -2864,9 +2696,9 @@ impl Keyboard {
     fn part(&mut self) {
         self.give_in();
         self.finish_hand();
-        self.look_around();
+        done(self.look_around(&mut ()));
         (self.question, self.listening) = (None, false);
-        done(self.pen.part(&mut self.input, &mut self.typing));
+        done(self.session.pen.part(&mut self.input, said(&mut self.session.typing)));
         self.closed = true;
         // 시스템도 밑줄을 없앤다.
         self.input.end();
@@ -2878,9 +2710,9 @@ impl Keyboard {
         let goes_on = match segment.state {
             // 말소리가 아니었던 구간은 없어지기도 한다.
             SegmentState::Empty if segment.id % 2 == 0 => {
-                done(self.pen.unhear_late(&mut self.input, &mut self.typing, segment.id))
+                done(self.session.pen.unhear_late(&mut self.input, said(&mut self.session.typing), segment.id))
             }
-            _ => done(self.pen.hear_late(&mut self.input, &mut self.typing, segment)),
+            _ => done(self.session.pen.hear_late(&mut self.input, said(&mut self.session.typing), segment)),
         };
         self.restart();
         goes_on
@@ -2965,7 +2797,7 @@ fn play_parting(seed: u32, app: App) -> Result<(), String> {
             }
             4 => {
                 if let Some(told) = keyboard.input.updates.pop_front() {
-                    keyboard.pen.told(told.composed.map_or(-1, |end| end as i32));
+                    keyboard.session.pen.told(told.composed.map_or(-1, |end| end as i32));
                 }
             }
             _ if kept.is_none() && dice.pick(3) == 0 && !keyboard.input.text.is_empty() => {
@@ -3463,14 +3295,14 @@ mod review;
 
 /// "지우기"를 누른다. 앱의 `take_back`과 같다.
 fn take_back(keyboard: &mut Keyboard) {
-    keyboard.grip();
-    let mut typing = std::mem::take(&mut keyboard.typing);
-    done(keyboard.pen.take_back(&mut keyboard.input, &mut typing));
+    done(keyboard.grip(&mut ()));
+    let mut typing = std::mem::take(keyboard.typing());
+    done(keyboard.session.pen.take_back(&mut keyboard.input, &mut typing));
     // 앱은 다음에 말할 때 받아쓰기를 새로 만든다.
     let around = keyboard.input.around(&keyboard.listing);
     let tidies = keyboard.tidies && keyboard.input.app != App::Blind;
-    keyboard.typing = Typing::new(around, keyboard.field, 0).tidy(tidies);
-    keyboard.stale = false;
+    keyboard.session.typing = Some(Typing::new(around, keyboard.field, 0).tidy(tidies));
+    keyboard.session.stale = false;
     keyboard.wait(300);
 }
 
@@ -3710,7 +3542,7 @@ fn a_turn_after_typing_does_not_stop_when_the_text_before_is_partly_known() {
                     let mut calls = Calls::new(app, FIELD, true, (before, ""), "가나은행 123-45");
                     calls.keyboard.next = 1;
                     // 앞의 글을 고쳐 다음에 말할 때 다시 읽게 한다. 그때 앱이 답하지 않는다.
-                    calls.keyboard.stale = true;
+                    calls.keyboard.session.stale = true;
                     calls.keyboard.input.silent = calls.keyboard.input.now + 400;
                     calls.hear(0, SegmentState::Listening, "우리 집");
                     calls.keyboard.voice = false;
@@ -3770,7 +3602,7 @@ fn a_word_typed_before_speaking_stays_before_the_speech() {
                     let text = calls.text();
                     let case = format!("{app:?} {whole:?} second={second} partials={partials} wait={wait}: {text:?}");
                     assert!(text.contains(&format!("안녕 {put}")), "{case}");
-                    assert!(calls.keyboard.composing.is_empty(), "{case}");
+                    assert!(calls.keyboard.session.composing.is_empty(), "{case}");
                 }
             }
         }
@@ -3793,7 +3625,7 @@ fn a_letter_typed_on_after_the_segment_opened_is_not_cut() {
             calls.keyboard.tidy();
             let state = if whole.is_empty() { SegmentState::Empty } else { SegmentState::Done };
             calls.hear(0, state, whole);
-            assert_eq!(calls.keyboard.composing, "도", "{app:?} {whole:?}");
+            assert_eq!(calls.keyboard.session.composing, "도", "{app:?} {whole:?}");
             calls.keyboard.wait(3000);
             let expected = if whole.is_empty() { "앞말도" } else { "앞말 우리 집에 가요도" };
             assert_eq!(calls.text(), expected, "{app:?} {whole:?}");
@@ -3822,7 +3654,7 @@ fn a_letter_typed_while_speaking_stays_behind_the_speech() {
                 let state = if whole.is_empty() { SegmentState::Empty } else { SegmentState::Done };
                 calls.hear(0, state, whole);
                 let case = format!("{app:?} before={before:?} {whole:?}");
-                assert_eq!(calls.keyboard.composing, "코", "{case}");
+                assert_eq!(calls.keyboard.session.composing, "코", "{case}");
                 calls.keyboard.wait(3000);
                 assert_eq!(calls.text(), format!("{put}코"), "{case}");
             }
@@ -3884,12 +3716,12 @@ fn speech_of_an_abandoned_field_is_not_put() {
         // 하나는 다 말했고, 하나는 말하는 중이다.
         hear(&mut keyboard, 0, SegmentState::Queued, "");
         hear(&mut keyboard, 1, SegmentState::Listening, "");
-        assert!(keyboard.typing.is_unseen());
+        assert!(keyboard.typing().is_unseen());
         let next = keyboard.next;
         keyboard.input = Input { now: keyboard.input.now, ..Input::new(App::Plain, (other, "")) };
         keyboard.reopen();
         hear(&mut keyboard, 2, SegmentState::Listening, "");
-        keyboard.typing.abandon(next);
+        keyboard.typing().abandon(next);
         for (id, text) in [(0, "하나 저녁에 봐요."), (1, "둘째 저녁에 봐요."), (2, "셋째 저녁에 봐요.")]
         {
             hear(&mut keyboard, id, SegmentState::Done, text);
@@ -4230,7 +4062,7 @@ fn everything_said_is_taken_back_at_once() {
                     keyboard.wait(if state == SegmentState::Done { 5000 } else { 0 });
                 }
                 let why = format!("{app:?} {around:?} {first}");
-                let typing = &keyboard.typing;
+                let typing = keyboard.typing();
                 assert!(!typing.typed().is_empty() && !typing.composed().is_empty(), "{why}");
                 take_back(&mut keyboard);
                 let left = keyboard.input.text();
@@ -4722,7 +4554,7 @@ fn words_said_before_the_model_opened_go_before_letters_typed_meanwhile() {
             for said in [&["가방 사기."][..], &["가방 사기.", "나무 심기."], &[]] {
                 let mut keyboard = Keyboard::new(app, FIELD, false, ("메모 ", ""));
                 keyboard.start();
-                keyboard.typing.hold(1000);
+                keyboard.typing().hold(1000);
                 keyboard.hand("퓀", Hand::Commit);
                 // 글이 바뀔 때마다 입력란을 다시 여는 앱에서는 자판이 처음부터 다시 조합한다.
                 let goes_on = app != App::Restless;
@@ -4741,9 +4573,9 @@ fn words_said_before_the_model_opened_go_before_letters_typed_meanwhile() {
                     keyboard.wait(50);
                 }
                 keyboard.hand("퓁", if composes { Hand::Compose } else { Hand::Commit });
-                let edits = keyboard.typing.let_in();
+                let edits = keyboard.typing().let_in();
                 keyboard.write(edits);
-                assert!(!keyboard.typing.speaks(), "{app:?} {composes} {said:?}");
+                assert!(!keyboard.typing().speaks(), "{app:?} {composes} {said:?}");
                 keyboard.next = 1000;
                 keyboard.hear(&segment(1000, SegmentState::Done, "다리 건너기."));
                 keyboard.wait(5000);
@@ -4761,4 +4593,18 @@ fn words_said_before_the_model_opened_go_before_letters_typed_meanwhile() {
             }
         }
     }
+}
+
+/// 여러 줄로 바꾸다 입력란이 다시 열려 나머지를 마저 바꾸면, 마지막에 보낸 조각은 글의 끝이 아니다. 읽지 못할 때 앞의 글로 보는 글자는 바꾼 글의
+/// 끝이어야 한다. 아니면 다음 말의 띄어쓰기를 그 조각의 끝 글자로 정한다.
+#[test]
+fn the_end_of_the_whole_text_is_known_after_the_rest_is_changed() {
+    let (from, to) = ("가나\n다라\n마바", "1. 가나\n2. 다라\n3. 마바");
+    let mut keyboard = Keyboard::new(App::Restless, FIELD, false, (from, ""));
+    let swap = Swap { place: Place::Behind, from: from.to_owned(), to: to.to_owned(), end: None, before: None };
+    keyboard.swap(&swap).expect("the field takes the text");
+    assert!(keyboard.session.left.is_some(), "the rest is left: {:?}", keyboard.input.text());
+    keyboard.settle_down();
+    assert_eq!(keyboard.input.text(), to);
+    assert_eq!(keyboard.input.tail, Some('바'));
 }

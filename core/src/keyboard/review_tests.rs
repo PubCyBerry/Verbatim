@@ -50,10 +50,10 @@ fn reply(keyboard: &mut Keyboard, answer: Option<&str>) {
 
 /// "지우기"를 누른다. 앱의 `take_back`과 같다.
 fn take_back(keyboard: &mut Keyboard) {
-    keyboard.grip();
-    let mut typing = std::mem::take(&mut keyboard.typing);
-    done(keyboard.pen.take_back(&mut keyboard.input, &mut typing));
-    keyboard.stale = true;
+    done(keyboard.grip(&mut ()));
+    let mut typing = std::mem::take(keyboard.typing());
+    done(keyboard.session.pen.take_back(&mut keyboard.input, &mut typing));
+    keyboard.session.stale = true;
     keyboard.wait(300);
 }
 
@@ -83,7 +83,7 @@ fn a_typed_stop_stops_the_arranging() {
         keyboard.listening = false;
         keyboard.tidy();
         keyboard.wait(300);
-        assert!(keyboard.question.is_some() && !keyboard.typing.speaks());
+        assert!(keyboard.question.is_some() && !keyboard.typing().speaks());
         keyboard.hand(mark, Hand::Commit);
         keyboard.tidy();
         keyboard.wait(300);
@@ -805,7 +805,7 @@ fn speech_after_a_typed_item_starts_a_new_line_whenever_it_was_typed() {
                 if settled {
                     keyboard.wait(3000);
                 }
-                assert_ne!(keyboard.typing.speaks(), settled);
+                assert_ne!(keyboard.typing().speaks(), settled);
                 for letter in typed.chars() {
                     keyboard.hand(&letter.to_string(), Hand::Commit);
                 }
@@ -838,7 +838,7 @@ fn turning_keeps_a_text_of_several_lines() {
                 hear(&mut keyboard, 0, SegmentState::Queued, "");
                 hear(&mut keyboard, 1, SegmentState::Listening, "내일은");
                 hear(&mut keyboard, 0, SegmentState::Done, "셋째, 우유.");
-                assert!(keyboard.typing.composed().trim_start().contains('\n'), "{:?}", keyboard.typing.composed());
+                assert!(keyboard.typing().composed().trim_start().contains('\n'), "{:?}", keyboard.typing().composed());
                 keyboard.close(forgets);
                 keyboard.wait(300);
                 assert!(keyboard.turn(), "{app:?} {forgets}");

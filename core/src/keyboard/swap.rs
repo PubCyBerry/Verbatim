@@ -128,6 +128,7 @@ pub trait Paper {
     /// `[처음, 끝]`을 고른다. 둘이 같으면 커서를 그 자리에 둔다.
     fn select(&mut self, range: [i32; 2]) -> Result<(), Self::Error>;
     /// 고른 글을 `text`로 바꾼다.
+    /// 바꾸는 글의 한 조각일 수 있으므로, 커서 앞의 마지막 글자로 기억하지 않는다.
     fn commit(&mut self, text: &str) -> Result<(), Self::Error>;
     /// 밑줄을 `[처음, 끝]`으로 옮긴다. 글은 그대로다.
     fn underline(&mut self, range: [i32; 2]) -> Result<(), Self::Error>;
