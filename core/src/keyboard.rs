@@ -38,6 +38,7 @@ pub mod scene;
 mod scene_tests;
 pub mod sending;
 pub mod session;
+mod sliding;
 pub mod spacing;
 #[cfg(test)]
 mod sudden_tests;

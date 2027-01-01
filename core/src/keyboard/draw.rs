@@ -5,7 +5,7 @@
 use super::{
     Face,
     card::{Card, Ink, window},
-    fading::{Part, finish, finish_behind, finish_below, finish_row, show},
+    fading::{Part, finish, finish_behind, finish_below, finish_buttons, finish_row, show},
     fan::{PIECES, bulb},
     moving::Moving,
     paint::{Align, Canvas, Color, Faded, Icon, Rect, Type},
@@ -140,13 +140,23 @@ impl Scene {
     // 위의 줄 ------------------------------------------------------------------
 
     fn draw_strip(&self, canvas: &mut dyn Canvas, now: u64) {
-        self.draw_strip_words(canvas, now);
-        self.draw_fix(canvas, now);
-        if !self.voice() {
-            finish_row(&self.fades, canvas, self.still, now);
+        if self.voice() {
+            self.slid.set(None);
+            // 마이크 버튼은 고리의 것이 되어 날아간다.
+            self.fades.borrow_mut().hand_over(Part::Mic, if self.from_left { TWIN } else { "" });
+            return self.draw_strip_leaving(canvas, now);
         }
-        if !self.voice() && !self.emojis_open() && self.mic_above() {
-            self.draw_mic(canvas, self.strip_seen(now), now);
+        let [voice, mic, emojis] = self.slide(now);
+        let room = self.draw_strip_words(canvas, now);
+        self.draw_fix(canvas, now);
+        finish_row(&self.fades, canvas, self.still, now);
+        if let Some(room) = room {
+            self.draw_voice_button(canvas, voice, room, now);
+            self.draw_emojis_button(canvas, emojis, room, now);
+        }
+        finish_buttons(&self.fades, canvas, self.still, now);
+        if !self.emojis_open() && self.mic_above() {
+            self.draw_mic(canvas, mic, self.strip_seen(now), now);
         }
     }
 
@@ -156,18 +166,14 @@ impl Scene {
         1.0 - part(taken, 0.0, 0.35)
     }
 
-    fn draw_strip_words(&self, canvas: &mut dyn Canvas, now: u64) {
-        if self.voice() {
-            // 마이크 버튼은 고리의 것이 되어 날아간다.
-            self.fades.borrow_mut().hand_over(Part::Mic, if self.from_left { TWIN } else { self.strip_name() });
-            return self.draw_strip_leaving(canvas, now);
-        }
+    /// 위의 줄에서 버튼이 아닌 것을 그린다. 음성 키보드와 이모지 버튼이 있으면 그것이 보이는 정도를 돌려준다.
+    fn draw_strip_words(&self, canvas: &mut dyn Canvas, now: u64) -> Option<f32> {
         let room = self.strip_seen(now);
         let emojis = self.emojis_open().then(|| self.strip_name());
         self.fades.borrow_mut().clear_row(emojis);
         if self.emojis_open() {
             self.draw_groups(canvas, room, now);
-            return self.draw_emojis_button(canvas, room, now);
+            return Some(room);
         }
         if let Some(caption) = self.fixing.as_ref().filter(|_| !self.docked()) {
             let x = match self.mic_twin() {
@@ -176,24 +182,13 @@ impl Scene {
                 None => self.strip().x,
             };
             let strip = Rect { x, w: self.tail() - x, ..self.strip() }.inset(self.dp(TIGHT));
-            return self.draw_caption(canvas, caption, strip, [self.theme.ink, self.theme.ink_2], 1.0, now);
+            self.draw_caption(canvas, caption, strip, [self.theme.ink, self.theme.ink_2], 1.0, now);
+            return None;
         }
         // 판이 바뀌면 새 판의 버튼이 뒤따라 나타난다.
         let room = if self.voices() { room * part(self.turn.at(now), 0.3, 1.0) } else { room };
         // 같은 자리에 있던 버리기가 사라진 뒤에 나타난다.
         let room = room * (1.0 - self.fades.borrow().going(Part::Discard, now));
-        if self.opens_voice() {
-            if !self.voices() {
-                // 음성 판에서 누른 자국이 새 자리에 남지 않게 한다.
-                self.draw_touch(canvas, self.first(), Target::Board, now);
-            }
-            // 옆으로 납작한 그림이라 다른 버튼보다 조금 크게 그려야 같은 크기로 보인다.
-            let ink = self.theme.ink_2.fade(room);
-            self.show(canvas, (Part::Voice, self.strip_name()), None, now, &mut |canvas| {
-                canvas.icon(Icon::Voice, self.first().center(), self.dp(27.0), ink);
-            });
-        }
-        self.draw_emojis_button(canvas, room, now);
         if let Some(text) = self.notice_shown().filter(|_| !self.docked()) {
             let left = self.lead() + self.dp(S1);
             // 마이크 버튼에는 여백이 이미 있다.
@@ -203,9 +198,10 @@ impl Scene {
             if let Some(area) = self.ask_area() {
                 self.draw_touch(canvas, area, Target::Ask, now);
             }
-            return self.show(canvas, (Part::Notice, &format!("{left:.0} {text}")), None, now, &mut |canvas| {
+            self.show(canvas, (Part::Notice, &format!("{left:.0} {text}")), None, now, &mut |canvas| {
                 self.draw_lines(canvas, text, room_for, ink.fade(room));
             });
+            return Some(room);
         }
         self.draw_clip(canvas, [self.theme.fill, self.theme.press], (room, 0.0), now);
         if self.previewed().is_none() && (self.paste_shown() || self.paste_lingers()) {
@@ -217,12 +213,31 @@ impl Scene {
         if self.undo_shown() {
             self.draw_undo(canvas, room, now);
         }
+        Some(room)
+    }
+
+    /// 자판의 위의 줄에서 음성 판을 여는 버튼.
+    fn draw_voice_button(&self, canvas: &mut dyn Canvas, button: Rect, room: f32, now: u64) {
+        if !self.opens_voice() || self.emojis_open() {
+            return;
+        }
+        self.cover(canvas, button, now);
+        if !self.voices() {
+            // 음성 판에서 누른 자국이 새 자리에 남지 않게 한다.
+            self.draw_touch(canvas, button, Target::Board, now);
+        }
+        // 옆으로 납작한 그림이라 다른 버튼보다 조금 크게 그려야 같은 크기로 보인다.
+        let ink = self.theme.ink_2.fade(room);
+        self.show(canvas, (Part::Voice, ""), None, now, &mut |canvas| {
+            canvas.icon(Icon::Voice, button.center(), self.dp(27.0), ink);
+        });
     }
 
     /// 위의 줄의 마이크 버튼. 자리를 옮기는 동안 다른 것의 위를 지나가므로 나중에 그린다.
-    fn draw_mic(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
+    fn draw_mic(&self, canvas: &mut dyn Canvas, mic: Rect, room: f32, now: u64) {
+        self.cover(canvas, mic, now);
         let twin = self.mic_twin().map(|twin| (twin, TWIN));
-        for (button, name) in twin.into_iter().chain([(self.mic_drawn(now), self.strip_name())]) {
+        for (button, name) in twin.into_iter().chain([(mic, "")]) {
             // 막대가 돌아오는 쪽만 막대에 자리를 내어 준다.
             let lands = !self.docked() && (name == TWIN) == self.from_left;
             let room = if lands { room * (1.0 - self.shown.at(now)) } else { room };
@@ -364,15 +379,15 @@ impl Scene {
         });
     }
 
-    fn draw_emojis_button(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
+    fn draw_emojis_button(&self, canvas: &mut dyn Canvas, button: Rect, room: f32, now: u64) {
         if !self.emojis_shown() {
             return;
         }
-        let button = self.emojis_button();
         let icon = if self.emojis_open() { Icon::Keyboard } else { Icon::Smile };
         self.draw_touch(canvas, button, Target::Emojis, now);
-        let (name, ink) = (format!("{} {}", self.emojis_open(), self.strip_name()), self.theme.ink_2);
-        self.show(canvas, (Part::Emojis, &name), None, now, &mut |canvas| {
+        let (name, ink) = (if self.emojis_open() { "open" } else { "" }, self.theme.ink_2);
+        self.show(canvas, (Part::Emojis, name), None, now, &mut |canvas| {
+            self.cover(canvas, button, now);
             canvas.icon(icon, button.center(), self.dp(ICON_M), ink.fade(room));
         });
     }
@@ -821,9 +836,17 @@ impl Scene {
     }
 
     fn draw_suggestions(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
-        if !self.suggestions_shown() {
-            return;
+        if self.suggestions_shown() {
+            self.show(canvas, (Part::Suggestions, self.strip_name()), None, now, &mut |canvas| {
+                self.draw_suggestions_at(canvas, room, now);
+            });
+        } else {
+            // 치는 동안에는 낱말이 바로 나오고 바로 없어져야 한다.
+            self.fades.borrow_mut().hand_over(Part::Suggestions, self.strip_name());
         }
+    }
+
+    fn draw_suggestions_at(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
         for (i, word) in self.suggested.iter().enumerate() {
             let rect = self.suggestion(i);
             self.draw_touch(canvas, rect, Target::Suggestion(i), now);
