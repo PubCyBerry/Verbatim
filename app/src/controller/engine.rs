@@ -1,8 +1,12 @@
 //! NPU를 찾고 모델을 열고 닫는다. 모두 모델을 맡은 스레드에서 실행한다.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, atomic::Ordering},
-    time::Instant,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 use verbatim_core::{
@@ -36,6 +40,15 @@ pub(super) const ROOM_AFTER_SAVING: u64 = 1 << 30;
 
 /// 확인을 통과한 모델을 NPU로 잇달아 이만큼 열지 못하면 실패로 저장하고 더 시도하지 않는다.
 const MOST_MISSES: u32 = 3;
+
+/// 시험에서 모델을 늦게 여는 시간(ms).
+static OPENS_AFTER: AtomicU64 = AtomicU64::new(0);
+
+/// 이제부터 모델을 이만큼 늦게 연다. 여는 데 오래 걸리는 PC를 흉내 낸다. 제어부를 만들기 전에 부른다.
+#[cfg(windows)]
+pub fn open_later(wait: Duration) {
+    OPENS_AFTER.store(wait.as_millis() as u64, Ordering::Relaxed);
+}
 
 /// 열려 있는 전사 모델과 그 모델로 받아쓰는 데 필요한 것.
 ///
@@ -176,6 +189,7 @@ impl Controller {
             s.engine = state::Engine::Loading { model, checking: false };
             !cpu_only && s.npu.is_some() && s.model(model).fits_npu()
         });
+        thread::sleep(Duration::from_millis(OPENS_AFTER.load(Ordering::Relaxed)));
         let opened = self.open_model(&settings, on_npu).and_then(|(asr, load_ms)| self.equip(asr, load_ms, &settings));
         match opened {
             Ok((engine, ready)) => {

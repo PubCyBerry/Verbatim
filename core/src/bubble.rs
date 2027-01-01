@@ -79,14 +79,21 @@ struct Words {
 impl Words {
     fn new(text: &str, face: Face, width: f32, most: usize, ruler: &mut dyn Ruler) -> Self {
         let measure = |text: &str, ruler: &mut dyn Ruler| {
-            let letters = Letters::from(text);
+            let letters = Letters::from(&*text.replace('\n', " "));
             let mut widths = Vec::new();
             ruler.widths(&letters, face, &mut widths);
-            let lines = wrap(text, &widths, width + 0.5);
+            // 줄바꿈의 자리에는 빈칸을 두었다. 그 앞뒤를 따로 나눈다.
+            let mut lines = Vec::new();
+            let mut start = 0;
+            for part in text.split('\n') {
+                let end = start + part.encode_utf16().count();
+                let wrapped = wrap(part, &widths[start..end], width + 0.5).into_iter();
+                lines.extend(wrapped.map(|line| Line { start: line.start + start, end: line.end + start, ..line }));
+                start = end + 1;
+            }
             (letters, lines)
         };
-        let text = text.replace('\n', " ");
-        let (mut letters, mut lines) = measure(&text, ruler);
+        let (mut letters, mut lines) = measure(text, ruler);
         if lines.len() > most {
             // 넘치는 글은 말줄임표가 들어갈 때까지 뒤에서 한 글자씩 뺀다.
             let units: Vec<u16> = text.encode_utf16().take(lines[most - 1].end).collect();
@@ -694,5 +701,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 정리하며 나눈 줄이 한 줄로 이어지면 무엇을 복사하는지 알 수 없다.
+    #[test]
+    fn lines_of_the_text_that_is_left_stay_apart() {
+        let height = |text: &str| settled(Show::Left { why: "까닭".into(), text: text.into() }).2.1;
+        let line = height("가 나") - height("가");
+        assert_eq!(line, 0);
+        assert!(height("가\n나") > height("가"));
+        assert_eq!(height("가\n나\n다") - height("가\n나"), height("가\n나") - height("가"));
     }
 }
