@@ -1,7 +1,7 @@
 //! 모델 하나를 다루는 패널의 내용과, 모델의 목록에서도 쓰는 값.
 
 use verbatim_core::{
-    catalog::{DIARIZER_MAX_SPEAKERS, Model, NO_NPU_FILE, NpuSpec, PACKED_NAME, PACKED_NOTE, PART_NAME, PART_NOTE},
+    catalog::{DIARIZER_MAX_SPEAKERS, Model, NpuSpec},
     device::Device,
     fmt,
     ipc::Command,
@@ -112,7 +112,7 @@ impl Detail {
             return row.enabled(!transfer.verifying);
         }
         if !npu.can_download() {
-            return row.detail(NO_NPU_FILE);
+            return row.detail(say::models::no_npu_file());
         }
         let row = row.detail(say::home::no_encoder());
         row.button(download_label(file, npu.transfer_bytes()), ask(Command::DownloadNpu(model)))
@@ -175,8 +175,20 @@ impl Body for Detail {
             stack.space(16.0, room);
         }
         let spare = [
-            (5, PART_NAME, PART_NOTE, state.part_bytes(model), Command::DeletePart(model)),
-            (4, PACKED_NAME, PACKED_NOTE, state.spare_bytes(model), Command::DeletePacked(model)),
+            (
+                5,
+                say::models::part_name(),
+                say::models::part_note(),
+                state.part_bytes(model),
+                Command::DeletePart(model),
+            ),
+            (
+                4,
+                say::models::packed_name(),
+                say::models::packed_note(),
+                state.spare_bytes(model),
+                Command::DeletePacked(model),
+            ),
         ];
         for (number, name, note, bytes, command) in spare {
             let Some(bytes) = bytes else { continue };

@@ -43,7 +43,7 @@ pub fn language() -> Choices<Option<String>> {
         title: terms::language(),
         options: LANGUAGES
             .iter()
-            .map(|language| (language.code.map(str::to_owned), language.label.to_owned()))
+            .map(|language| (language.code.map(str::to_owned), language.label().to_owned()))
             .collect(),
         read: |state| state.settings.language.clone(),
         change: |_, value| Change::Language(value),

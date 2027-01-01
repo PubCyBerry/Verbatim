@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::say::models;
+
 /// 고른 언어 모델의 상태. 기기에 있는지는 [`State::writer_model`](crate::state::State::writer_model)로 안다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,22 +66,19 @@ pub enum Failure {
     Broken(String),
 }
 
-/// 파일이 상한 것으로 보이지만 확실하지 않아 지우지 않을 때 보여 줄 글.
-pub const SUSPECT: &str = "언어 모델 파일이 상한 것 같습니다. 지우고 다시 받아 주세요";
-
 impl Failure {
     /// 화면에 보여 줄 글.
     pub fn text(&self) -> &'static str {
         match self {
-            Self::NoModel => "글을 고치는 모델이 없습니다. 모델 화면에서 받아 주세요",
-            Self::Damaged => "모델 파일이 깨져 지웠습니다. 모델 화면에서 다시 받아 주세요",
-            Self::Suspect => SUSPECT,
-            Self::Newer => "모델 파일이 이 앱보다 새로운 앱에서 만든 것입니다. 앱을 업데이트해 주세요",
-            Self::Outdated => "이 앱에서 쓸 수 없는 모델 파일입니다. 모델 화면에서 지우고 다시 받아 주세요",
-            Self::NoMemory => "메모리가 모자랍니다. 최근 앱에서 쓰지 않는 앱을 닫고 다시 해 주세요",
-            Self::Stopped => "고치기를 멈췄습니다",
-            Self::TooLong => "글이 길어 고치지 못했습니다. 나눠서 고쳐 주세요",
-            Self::Broken(_) => "모델을 실행하지 못했습니다",
+            Self::NoModel => models::writer_missing(),
+            Self::Damaged => models::writer_damaged(),
+            Self::Suspect => models::writer_suspect(),
+            Self::Newer => models::writer_newer(),
+            Self::Outdated => models::writer_outdated(),
+            Self::NoMemory => models::writer_no_memory(),
+            Self::Stopped => models::writer_stopped(),
+            Self::TooLong => models::writer_too_long(),
+            Self::Broken(_) => models::writer_broken(),
         }
     }
 }

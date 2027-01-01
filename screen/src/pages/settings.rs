@@ -7,7 +7,6 @@ use verbatim_core::{
     record::{Keep, describe_tape},
     say::{self, terms},
     settings::Change,
-    state::TidyNeed,
 };
 
 use crate::{
@@ -68,7 +67,10 @@ impl Page for Settings {
         // 켜 두었지만 언어 모델로는 정리하지 못하면, 할 수 있게 하는 곳을 연다.
         rows.extend(state.tidy_need().map(|need| {
             let models = Act::OpenAt(PageName::Models, WRITERS);
-            Row::new(TIDY, TidyNeed::TITLE).detail(TidyNeed::DETAIL).value(need.label()).opens(models)
+            Row::new(TIDY, say::models::tidy_title())
+                .detail(say::models::tidy_detail())
+                .value(need.label())
+                .opens(models)
         }));
         if state.keyboard != Setup::Unsupported {
             rows.push(

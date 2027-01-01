@@ -630,7 +630,7 @@ impl Scene {
 
     /// 고리에 적는, 말하는 언어의 짧은 이름.
     fn speech_mark(&self) -> String {
-        let code = LANGUAGES.iter().find(|language| language.label == self.speech).and_then(|language| language.code);
+        let code = LANGUAGES.iter().find(|language| language.label() == self.speech).and_then(|language| language.code);
         match code {
             None => say::terms::korean_and_english_short().to_owned(),
             Some("ko") => "한".to_owned(),
@@ -1249,10 +1249,10 @@ impl Scene {
             let cell = cell.scaled(mix(0.96, 1.0, fade) * mix(1.0, PRESSED, pressed));
             let draw = |canvas: &mut dyn Canvas, back: Color, ink: Color| {
                 canvas.round_rect(cell, self.radius(), back.mix(self.theme.press, pressed).fade(fade));
-                canvas.text(language.label, cell.center(), Align::Center, self.label(), ink.fade(fade));
+                canvas.text(language.label(), cell.center(), Align::Center, self.label(), ink.fade(fade));
             };
             draw(canvas, self.theme.key, self.theme.ink);
-            if language.label == self.speech {
+            if language.label() == self.speech {
                 self.show(canvas, (Part::Chosen, self.speech), None, now, &mut |canvas| {
                     draw(canvas, self.theme.ink, self.theme.on_ink);
                 });

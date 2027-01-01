@@ -20,9 +20,10 @@ use verbatim_core::{
     inflate::sha256,
     polish::{self, Tongue},
     rewrite::{self, Ask, Writer as Kind},
+    say,
     settings::Change,
     state::{Ready, Second, State},
-    writer::{Done, Failure, Reply, SUSPECT, Status, Step},
+    writer::{Done, Failure, Reply, Status, Step},
 };
 use verbatim_engine::{
     asr::Unsaved,
@@ -830,7 +831,7 @@ impl Controller {
         self.prefs.note_writer_check(model, WriterCheck { at, suspect: true });
         self.view.update(|s| self.refresh_models(s));
         if !told {
-            self.view.notice(SUSPECT);
+            self.view.notice(say::models::writer_suspect());
         }
     }
 
@@ -1240,7 +1241,7 @@ mod tests {
         for _ in 0..2 {
             controller.prepare_tidier();
             finish_jobs(controller);
-            assert_eq!(*notices.lock().unwrap(), [SUSPECT]);
+            assert_eq!(*notices.lock().unwrap(), [say::models::writer_suspect()]);
             assert!(bundle.exists() && controller.view.read(|s| s.model(model).file.suspect));
         }
         // 말할 때마다 다시 읽지 않는다.
@@ -1438,7 +1439,7 @@ mod tests {
         answer();
         assert!(controller.view.wait_within(Duration::from_secs(60), |s| s.model(model).file.suspect));
         settle();
-        assert_eq!(*notices.lock().unwrap(), [SUSPECT]);
+        assert_eq!(*notices.lock().unwrap(), [say::models::writer_suspect()]);
         assert!(bundle.exists() && controller.files.bundled(model));
         // 계속 쓸 수 있고, 다음 확인에서 또 다르게 읽혀도 다시 알리지 않는다.
         let check_again = || {

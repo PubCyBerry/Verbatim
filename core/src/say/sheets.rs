@@ -57,7 +57,6 @@ words! {
         ja: "NPU用encoderを削除しますか？",
         zh: "要删除 NPU 用 encoder 吗？",
     }
-    discard_title { ko: "받아쓴 글을 버릴까요?", en: "Discard this text?", ja: "この文章を破棄しますか？", zh: "要放弃这段文字吗？" }
 
     // 기록 하나에 하는 일
     this_record { ko: "이 기록", en: "This transcript", ja: "この記録", zh: "此记录" }
@@ -388,4 +387,41 @@ words! {
         zh: "仅截去了文字。其他记录也在使用该录音",
     }
     trimmed { ko: "뒷부분을 지웠습니다", en: "Ending deleted", ja: "後ろの部分を削除しました", zh: "已删除后半部分" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::say::every_value_is_written;
+
+    #[test]
+    fn every_value_is_written_in_every_language() {
+        every_value_is_written(&[
+            (&["X"], || trim_title("X")),
+            (&["X"], || heard("X")),
+            (&["X"], || trim_text("X")),
+            (&["X"], || delete_model_title("X")),
+            (&["X"], || about("X")),
+            (&["X"], || fixed_together("X")),
+            (&["X"], || always_change("X")),
+            (&["X"], || merged_into("X")),
+            (&["X"], || merge_with_whom("X")),
+            (&["X"], || all_of("X")),
+            (&["X"], || changed_to("X")),
+            (&["X"], || now_of("X")),
+            (&["X", "Y"], || trim_note("X", "Y")),
+            (&["X", "Y", "W"], || again_note("X", "Y", "W")),
+            (&["X", "Y", "Z", "W"], || again_note_timed("X", "Y", "Z", "W")),
+            (&["3", "7"], || pick_right(3, 7)),
+            (&["0.42"], || spent(0.42)),
+            (&["X", "1.5"], || word_at("X", "1.5")),
+            (&["7"], || places(7)),
+            (&["7"], || fix_places(7)),
+            (&["7"], || paragraphs(7)),
+            (&["7"], || fixed_more(7)),
+            (&["7"], || fixed_places(7)),
+            (&["7"], || speakers_now(7)),
+            (&["7"], || places_changed(7)),
+        ]);
+    }
 }

@@ -252,3 +252,30 @@ words! {
         zh: "需要允许访问所有照片",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::say::every_value_is_written;
+
+    #[test]
+    fn every_value_is_written_in_every_language() {
+        every_value_is_written(&[
+            (&["1.5"], || decimal_seconds(1.5)),
+            (&["7"], || seconds(7)),
+            (&["7"], || minutes(7)),
+            (&["7", "38"], || minutes_seconds(7, 38)),
+            (&["7"], || hours(7)),
+            (&["7", "38"], || hours_minutes(7, 38)),
+            (&["12 MB"], || each_second("12 MB")),
+            (&["7"], || speaker(7)),
+            (&["7"], || new_speaker(7)),
+            (&["1"], || delete_records_title(1)),
+            (&["7"], || delete_records_title(7)),
+            (&["7 days"], || delete_older("7 days")),
+            (&["7:05"], || stops_in_the_morning(7, 5)),
+            (&["7:05"], || stops_in_the_afternoon(7, 5)),
+            (&["38"], || transcribing_file(38)),
+        ]);
+    }
+}

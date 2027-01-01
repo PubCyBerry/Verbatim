@@ -1021,7 +1021,7 @@ fn tapping_on_does_not_paste() {
 fn a_picture_can_be_pasted_right_after_speaking() {
     for width in [320.0, 360.0, 412.0, 780.0] {
         for font in [1.0, 1.3, 2.0] {
-            for speech in LANGUAGES.map(|language| language.label) {
+            for speech in LANGUAGES.map(|language| language.label()) {
                 let mut scene = open(TEXT, true);
                 scene.resize(Shape { width, font, ..SHAPE });
                 scene.set_speech(speech);

@@ -361,7 +361,7 @@ words! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::say::{Locale, within};
+    use crate::say::{Locale, every_value_is_written, within};
 
     #[test]
     fn values_are_written_in_every_language() {
@@ -403,5 +403,10 @@ mod tests {
                 assert!(values[0].contains("Z3"), "{locale:?}: {values:?}");
             });
         }
+    }
+
+    #[test]
+    fn every_value_is_written_in_every_language() {
+        every_value_is_written(&[(&["1"], || tidying_undone_but(1)), (&["7"], || tidying_undone_but(7))]);
     }
 }

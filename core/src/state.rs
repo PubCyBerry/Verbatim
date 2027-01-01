@@ -17,7 +17,7 @@ use crate::{
     play::Playing,
     record::Source,
     refine::{self, Around, Edit, Next, Piece, Refined, Rules},
-    say::Locale,
+    say::{self, Locale, models, terms},
     settings::Settings,
     speaker::{self, Cast, SpeakerRun, SpeakerTurn, Word},
     tidy::Before,
@@ -71,9 +71,6 @@ impl Said {
         self.edits.iter().filter(move |edit| !before.is_some_and(|before| before.edits.contains(edit)))
     }
 }
-
-/// [`Segment::cut_short`]인 글에 붙여 알리는 말.
-pub const CUT_SHORT: &str = "뒤가 빠졌거나 틀렸을 수 있습니다";
 
 /// VAD가 나눈 구간 하나. 기록 파일에도 저장하므로, 없는 필드는 기본값으로 읽는다.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -441,8 +438,8 @@ impl Wait {
     /// 진행 상황에 적는 글.
     pub fn text(self) -> &'static str {
         match self {
-            Self::Connection => "연결을 기다리는 중",
-            Self::Free => "Wi-Fi를 기다리는 중",
+            Self::Connection => models::waits_for_connection(),
+            Self::Free => models::waits_for_wifi(),
         }
     }
 }
@@ -609,9 +606,9 @@ impl Unheard {
     pub fn text(self) -> &'static str {
         match self {
             Self::Opening => "",
-            Self::Slow => "마이크 여는 중",
-            Self::Taken => "다른 앱이 마이크 쓰는 중",
-            Self::Blocked => "마이크를 쓸 수 없음",
+            Self::Slow => models::microphone_opening(),
+            Self::Taken => models::microphone_taken(),
+            Self::Blocked => models::microphone_blocked(),
         }
     }
 }
@@ -635,11 +632,11 @@ impl Second {
     pub fn note(self) -> &'static str {
         match self {
             Self::Closed => "",
-            Self::Ready => "쉬지 않고 이어 말한 문장은 다시 받아쓰지 않을 수 있습니다",
-            Self::Opening => "모델을 여는 중입니다",
-            Self::Short => "메모리가 모자라 지금은 쓰지 않습니다",
-            Self::Slow => "너무 오래 걸려 지금은 쓰지 않습니다",
-            Self::Failed => "모델을 열지 못했습니다",
+            Self::Ready => models::second_ready(),
+            Self::Opening => models::second_opening(),
+            Self::Short => models::second_short(),
+            Self::Slow => models::second_slow(),
+            Self::Failed => models::second_failed(),
         }
     }
 }
@@ -659,17 +656,11 @@ impl TidyNeed {
     /// 설정의 줄에 적는, 해야 하는 일이나 하고 있는 일.
     pub fn label(self) -> String {
         match self {
-            Self::Download => "받기".to_owned(),
+            Self::Download => terms::download().to_owned(),
             Self::Downloading(percent) => format!("{percent}%"),
-            Self::Waiting => "기다리는 중".to_owned(),
+            Self::Waiting => models::waiting().to_owned(),
         }
     }
-
-    /// 그 줄의 제목.
-    pub const TITLE: &str = "언어 모델로 더 정리하기";
-
-    /// 제목 아래의 설명. 앱에서 받아쓴 글에는 언어 모델을 쓰지 않는다.
-    pub const DETAIL: &str = "음성 키보드로 말한 글에만 씁니다";
 }
 
 impl State {
@@ -791,16 +782,13 @@ impl State {
         let own = fmt::bytes(self.stored_bytes(model));
         let Some((npu, bytes)) = self.npu_left_by(model) else {
             let again = fmt::bytes(model.size_bytes);
-            let kept =
-                self.npu_shared_by(model).map(|other| format!(" NPU용 encoder는 {}도 쓰므로 남깁니다.", other.title()));
-            let kept = kept.unwrap_or_default();
-            return format!("파일 {own}를 기기에서 지웁니다. 다시 쓰려면 {again}를 새로 받아야 합니다.{kept}");
+            let kept = self.npu_shared_by(model).map(|other| models::encoder_stays(&other.title()));
+            return say::join(
+                &[Some(models::delete_file(&own, &again)), kept].into_iter().flatten().collect::<Vec<_>>(),
+            );
         };
         let again = fmt::bytes(model.size_bytes + npu.transfer_bytes());
-        format!(
-            "파일 {own}와 NPU용 encoder {}를 기기에서 지웁니다. 다시 쓰려면 {again}를 새로 받아야 합니다.",
-            fmt::bytes(bytes)
-        )
+        models::delete_file_and_encoder(&own, &fmt::bytes(bytes), &again)
     }
 
     /// 모델을 지우면 쓸 모델이 없어 함께 지울 NPU용 파일과 그 크기. 받는 중이면 지우지 않는다.
@@ -845,22 +833,22 @@ impl State {
         if !file.installed || file.transfer.is_some() {
             return None;
         }
-        let status = if self.npu.is_none() {
-            "NPU를 쓰지 않아 CPU로 실행합니다"
+        let note = if self.npu.is_none() {
+            models::encoder_unused
         } else if check.as_ref().is_some_and(|check| !check.passed()) {
-            "검증에 실패해 CPU로 실행합니다"
+            models::encoder_failed
         } else {
-            "NPU로 실행합니다"
+            models::encoder_used
         };
-        Some(format!("{status}. 용량 {}", fmt::bytes(*stored_bytes)))
+        Some(note(&fmt::bytes(*stored_bytes)))
     }
 
     /// 모델의 NPU용 encoder를 지울지 물을 때 적는 글. 같은 파일을 NPU에서 쓰는 다른 모델이 있으면 함께 적는다.
     pub fn delete_npu_note(&self, model: Model) -> String {
         let bytes = self.model(model).npu.as_ref().map_or(0, |npu| npu.stored_bytes);
         let again = match self.npu_of(model).filter(|npu| npu.can_download()) {
-            Some(npu) => format!("다시 쓰려면 {}를 새로 받아야 합니다.", fmt::bytes(npu.transfer_bytes())),
-            None => "다시 쓰려면 PC에서 변환해 넣어야 합니다.".to_owned(),
+            Some(npu) => models::encoder_again(&fmt::bytes(npu.transfer_bytes())),
+            None => models::encoder_from_pc().to_owned(),
         };
         let shares = |other: &&ModelState| {
             other.model != model
@@ -870,12 +858,11 @@ impl State {
         };
         let others = self.models.iter().filter(|_| self.npu.is_some()).filter(shares);
         let others: Vec<_> = others.map(|other| other.model.title()).collect();
-        let also = if others.is_empty() {
-            String::new()
-        } else {
-            format!(" 함께 CPU로 바뀌는 모델: {}.", others.join(", "))
-        };
-        format!("파일 {}를 지웁니다. {again}{also}", fmt::bytes(bytes))
+        let mut sentences = vec![models::delete_encoder(&fmt::bytes(bytes)), again];
+        if !others.is_empty() {
+            sentences.push(models::also_on_cpu(&others.join(", ")));
+        }
+        say::join(&sentences)
     }
 
     /// 받고 있는 파일들이 앞으로 더 쓸 저장 공간.
@@ -920,17 +907,14 @@ impl State {
     /// 때다.
     pub fn file_note(&self, model: Model) -> Option<String> {
         if self.model(model).file.suspect {
-            return Some(writer::SUSPECT.to_owned());
+            return Some(models::writer_suspect().to_owned());
         }
         let short = self.model(model).file.short_bytes;
         let small = model.writer.filter(|_| short > 0)?.bundle_bytes;
-        let gain = if small < model.size_bytes {
-            format!("이 모델이 {}로 줄고 여는 시간도 짧아집니다", fmt::bytes(small))
-        } else {
-            // 바꾼 파일이 받은 파일보다 조금 큰 모델도 있다.
-            "이 모델을 여는 시간이 짧아집니다".to_owned()
-        };
-        Some(format!("저장 공간 {}를 더 비우면 {gain}", fmt::bytes(short)))
+        // 바꾼 파일이 받은 파일보다 조금 큰 모델도 있다.
+        let shrinks = small < model.size_bytes;
+        let (short, small) = (fmt::bytes(short), fmt::bytes(small));
+        Some(if shrinks { models::room_to_shrink(&short, &small) } else { models::room_to_hurry(&short) })
     }
 
     /// 모델은 두고 지울 수 있는, 빨리 열기 위한 파일의 크기. 없거나 지금 전사에 쓰는 모델이면 `None`이다. 열려 있는 전사 모델은
@@ -957,8 +941,8 @@ impl State {
             .filter(|segment| !segment.text.is_empty())
             .partition(|segment| segment.started_at >= self.recording_since);
         (!new.is_empty()).then_some(match old.is_empty() {
-            true => ("받아쓴 글을 버릴까요?", ""),
-            false => ("이번에 말한 글을 버릴까요?", "이어서 말하기 전의 글은 남습니다."),
+            true => (models::discard_title(), ""),
+            false => (models::discard_new_title(), models::discard_new_note()),
         })
     }
 
@@ -1225,7 +1209,7 @@ mod tests {
         state.model_mut(bigger).file.short_bytes = 361_000_000;
         assert_eq!(state.file_note(bigger).unwrap(), "저장 공간 361 MB를 더 비우면 이 모델을 여는 시간이 짧아집니다");
         state.model_mut(bigger).file.suspect = true;
-        assert_eq!(state.file_note(bigger).unwrap(), writer::SUSPECT);
+        assert_eq!(state.file_note(bigger).unwrap(), models::writer_suspect());
         // 작은 파일로 바꾼 언어 모델은 그 크기를 센다.
         state.model_mut(writer).file.own_bytes = 100;
         assert_eq!(state.stored_bytes(writer), 105);

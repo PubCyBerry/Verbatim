@@ -7,6 +7,7 @@ pub mod common;
 pub mod fixing;
 pub mod home;
 pub mod keyboard;
+pub mod models;
 pub mod records;
 pub mod settings;
 pub mod sheets;
@@ -142,6 +143,15 @@ macro_rules! words {
 }
 pub(crate) use words;
 
+/// 문장들을 이은 글. 한국어와 영어는 문장 사이를 띄우고, 일본어와 중국어는 띄우지 않는다.
+pub fn join(sentences: &[String]) -> String {
+    let space = match locale() {
+        Locale::Korean | Locale::English => " ",
+        Locale::Japanese | Locale::Chinese => "",
+    };
+    sentences.join(space)
+}
+
 /// 영어에서 센 것. 예: "1 place", "3 places"
 pub fn many(count: usize, one: &str, more: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { more })
@@ -166,6 +176,30 @@ pub fn josa(word: &str, shape: &str) -> String {
         other => other,
     };
     fit_josa(word, shape).unwrap_or_else(|| both.to_owned())
+}
+
+#[cfg(test)]
+fn hangul(text: &str) -> bool {
+    text.chars().any(|letter| matches!(letter, '가'..='힣' | 'ㄱ'..='ㅣ'))
+}
+
+/// 넣은 값과, 그 값을 넣어 만드는 글.
+#[cfg(test)]
+pub(crate) type Said<'a> = (&'a [&'a str], fn() -> String);
+
+/// 값이 들어가는 글을 언어마다 만들어, 넣은 값이 모두 나오는지 본다. 한 언어에서만 빠뜨린 인자는 컴파일러가 찾지 못한다.
+///
+/// 파일마다 자기 글을 시험한다. 한곳에 모으면 글을 더하는 브랜치마다 부딪힌다.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn every_value_is_written(all: &[Said]) {
+    for (values, say) in all {
+        for locale in Locale::ALL {
+            let said = within(locale, say);
+            assert!(values.iter().all(|value| said.contains(value)), "{locale:?}: {said}");
+            assert!(locale == Locale::Korean || !hangul(&said), "{locale:?}: {said}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -252,90 +286,6 @@ mod tests {
         assert_eq!([josa("Hexagon", "을"), josa("Hexagon", "으로")], ["을(를)", "(으)로"]);
     }
 
-    /// 한 언어에서만 빠뜨린 인자는 컴파일러가 찾지 못한다. 넣은 값이 네 언어에 모두 나와야 한다.
-    #[test]
-    fn every_value_is_written_in_every_language() {
-        type Said = (&'static [&'static str], fn() -> String);
-        let all: [Said; 65] = [
-            (&["1.5"], || common::decimal_seconds(1.5)),
-            (&["7"], || common::seconds(7)),
-            (&["7"], || common::minutes(7)),
-            (&["7", "38"], || common::minutes_seconds(7, 38)),
-            (&["7"], || common::hours(7)),
-            (&["7", "38"], || common::hours_minutes(7, 38)),
-            (&["12 MB"], || common::each_second("12 MB")),
-            (&["7"], || common::speaker(7)),
-            (&["7"], || common::new_speaker(7)),
-            (&["1"], || common::delete_records_title(1)),
-            (&["7"], || common::delete_records_title(7)),
-            (&["7 days"], || common::delete_older("7 days")),
-            (&["7:05"], || common::stops_in_the_morning(7, 5)),
-            (&["7:05"], || common::stops_in_the_afternoon(7, 5)),
-            (&["38"], || common::transcribing_file(38)),
-            (&["1"], || fixing::tidying_undone_but(1)),
-            (&["7"], || fixing::tidying_undone_but(7)),
-            (&["Nano"], || home::welcome_note("Nano")),
-            (&["38%"], || home::dividing_at(38)),
-            (&["38%"], || home::writing_at(38)),
-            (&["1.5 s"], || home::loaded_in("1.5 s")),
-            (&["12 MB"], || home::memory_used("12 MB")),
-            (&["7"], || home::up_to(7)),
-            (&["NPU"], || home::time_on("NPU")),
-            (&["12 MB"], || home::download_size("12 MB")),
-            (&["12 MB"], || home::resume_size("12 MB")),
-            (&["12 MB"], || home::delete_size("12 MB")),
-            (&["3/7"], || home::right(3, 7)),
-            (&["0.15"], || settings::hold_time(150)),
-            (&["7"], || settings::buzz_level(7)),
-            (&["7", "2027"], || records::date_of(2027, 1, 7)),
-            (&["7"], || records::date(1, 7)),
-            (&["X"], || records::on_weekday("X", 6)),
-            (&["X", "7:05", "38"], || records::heading("X", "7:05", "38")),
-            (&["1"], || records::speakers(1)),
-            (&["7"], || records::speakers(7)),
-            (&["7"], || records::tidied_places(7)),
-            (&["7:05"], || records::written_until("7:05")),
-            (&["X"], || records::play("X")),
-            (&["X"], || records::forget("X")),
-            (&["X"], || sheets::trim_title("X")),
-            (&["X"], || sheets::trim_text("X")),
-            (&["X"], || sheets::delete_model_title("X")),
-            (&["X"], || sheets::about("X")),
-            (&["X"], || sheets::fixed_together("X")),
-            (&["X"], || sheets::always_change("X")),
-            (&["X"], || sheets::merged_into("X")),
-            (&["X"], || sheets::merge_with_whom("X")),
-            (&["X"], || sheets::all_of("X")),
-            (&["X"], || sheets::changed_to("X")),
-            (&["X"], || sheets::now_of("X")),
-            (&["X", "Y"], || sheets::trim_note("X", "Y")),
-            (&["X", "Y", "W"], || sheets::again_note("X", "Y", "W")),
-            (&["X", "Y", "Z", "W"], || sheets::again_note_timed("X", "Y", "Z", "W")),
-            (&["3", "7"], || sheets::pick_right(3, 7)),
-            (&["0.42"], || sheets::spent(0.42)),
-            (&["X", "1.5"], || sheets::word_at("X", "1.5")),
-            (&["7"], || sheets::places(7)),
-            (&["7"], || sheets::fix_places(7)),
-            (&["7"], || sheets::paragraphs(7)),
-            (&["7"], || sheets::fixed_more(7)),
-            (&["7"], || sheets::fixed_places(7)),
-            (&["7"], || sheets::speakers_now(7)),
-            (&["7"], || sheets::places_changed(7)),
-            (&["X"], || sheets::heard("X")),
-        ];
-        for (values, say) in all {
-            for locale in Locale::ALL {
-                let said = within(locale, say);
-                assert!(values.iter().all(|value| said.contains(value)), "{locale:?}: {said}");
-                assert!(locale == Locale::Korean || !hangul(&said), "{locale:?}: {said}");
-            }
-        }
-    }
-
-    fn hangul(text: &str) -> bool {
-        text.chars().any(|letter| matches!(letter, '가'..='힣' | 'ㄱ'..='ㅣ'))
-    }
-
     /// 인자가 있는 글은 넣을 값을 알 수 없어 보지 않는다.
     #[test]
     fn nothing_is_left_blank_or_in_korean() {
@@ -345,6 +295,7 @@ mod tests {
             fixing::plain(),
             home::plain(),
             keyboard::plain(),
+            models::plain(),
             records::plain(),
             settings::plain(),
             sheets::plain(),
