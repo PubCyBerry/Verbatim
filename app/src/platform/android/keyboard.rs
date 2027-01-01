@@ -571,18 +571,18 @@ pub(super) fn try_post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResul
     sent.is_ok()
 }
 
-/// 휴대폰을 옆으로 빠르게 돌리면 음성 판의 고리를 그쪽으로 옮긴다. `rotation`은 화면이 돌아간 방향이다.
+/// 휴대폰을 빠르게 돌렸다가 되돌리면 버튼을 반대쪽으로 옮긴다. `rotation`은 화면이 돌아간 방향이다.
 fn watch_flicks(rotation: i32) -> Option<Motion> {
     // 한 번 돌리는 데 0.1초 넘게 걸린다. 몇 개씩 모아 받아 CPU를 덜 깨운다.
     const RATE: Rate = Rate { period: 10_000, batch: 50_000 };
     let mut flicks = Flicks::default();
     watch_sensors(&[GYROSCOPE], RATE, move |_, at, turning| {
-        if let Some(side) = flicks.feed(at / 1_000_000, upright(rotation, turning)) {
+        if let Some(hand) = flicks.feed(at / 1_000_000, upright(rotation, turning)) {
             post(0, move |env| {
                 with_keyboard(env, |keyboard, env| {
                     // 그사이에 화면을 돌려 들었으면 어느 쪽인지 알 수 없다.
                     if keyboard.view.rotation(env)? == Some(rotation) {
-                        keyboard.scene.flick(side, uptime());
+                        keyboard.scene.flick(hand, uptime());
                     }
                     keyboard.follow(env)
                 });
