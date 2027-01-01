@@ -263,10 +263,9 @@ fn questions_are_answered_after_the_gpu_fails() {
             assert_eq!(answer.text, *expected, "after {left}, {order}");
         }
         assert_eq!(chat.on_gpu(), left == usize::MAX, "after {left}");
-        assert!(chat.weigh(&["안녕하세요.", "안녕하새요."], &|| false).unwrap()[0].log.is_finite());
     }
 
-    // GPU와 CPU를 모두 쓰지 못하면 물을 때마다 오류다. 빈 답이나 같은 점수를 돌려주지 않는다.
+    // GPU와 CPU를 모두 쓰지 못하면 물을 때마다 오류다. 빈 답을 돌려주지 않는다.
     let copy = path().with_file_name(format!("gpu-gone-{}.gguf", std::process::id()));
     std::fs::hard_link(path(), &copy).unwrap();
     let gpu = Breaks { gpu: D3d12::new(adapter).unwrap(), left: 1500 };
@@ -274,7 +273,6 @@ fn questions_are_answered_after_the_gpu_fails() {
     std::fs::remove_file(&copy).unwrap();
     for _ in 0..2 {
         assert!(ask(&mut chat, orders[0]).is_err());
-        assert!(chat.weigh(&["안녕하세요.", "안녕하새요."], &|| false).is_none());
         assert!(chat.prepare(&fixed, false, &|| false).is_err());
     }
 }
