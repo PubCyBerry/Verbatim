@@ -285,6 +285,7 @@ impl Controller {
         controller.tidy_records();
         let reading = spawn("verbatim-records", move || {
             controller.read_records();
+            controller.begin_guide();
             controller.fill_sounds();
         });
         if cfg!(test) {
@@ -523,10 +524,18 @@ impl Controller {
         }
     }
 
-    /// 시스템에서 음성 키보드를 켜고 골랐는지 다시 읽는다.
+    /// 처음 쓰는 사람이면 다음에 누를 것을 짚어 준다. 기록이 있으면 이미 쓰는 사람이다.
+    fn begin_guide(&self) {
+        if self.records.lock().unwrap().summaries().is_empty() && !self.prefs.guide_stopped() {
+            self.view.update(|s| s.guide = true);
+        }
+    }
+
+    /// 시스템에서 음성 키보드를 켜고 골랐는지, 녹음을 허용했는지 다시 읽는다.
     pub fn refresh_keyboard(&self) {
         let (setup, autofill) = (platform::keyboard_setup(), platform::autofill_name());
-        self.view.update(|s| (s.keyboard, s.autofill) = (setup, autofill));
+        let hears = platform::allowed(Permission::Microphone);
+        self.view.update(|s| (s.keyboard, s.autofill, s.hears) = (setup, autofill, hears));
         self.refresh_images();
     }
 
@@ -700,6 +709,10 @@ impl Controller {
                 platform::set_up_keyboard();
             }
             Command::OpenAutofill => platform::open_autofill(),
+            Command::StopGuide => {
+                self.prefs.stop_guide();
+                self.view.update(|s| s.guide = false);
+            }
             Command::AllowNotifications => platform::ask_for(vec![Permission::Notifications]),
             Command::AllowImages => {
                 self.change([Change::Screenshots(true)]);

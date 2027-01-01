@@ -12,6 +12,7 @@ use std::{
     thread,
 };
 
+use verbatim_core::guide::Step;
 use verbatim_core::{
     compare::Compare,
     ipc::Command,
@@ -956,7 +957,11 @@ fn every_page_and_window_is_listed() {
         Case::Failed => 5,
         Case::Again => 6,
         Case::Dividing => 7,
+        Case::Guided(Step::Model) => 8,
+        Case::Guided(Step::Microphone) => 9,
+        Case::Guided(Step::Keyboard) => 10,
+        Case::Guided(Step::Writer) => 11,
     };
     let listed: BTreeSet<_> = Case::ALL.iter().map(|(.., name)| case(name)).collect();
-    assert_eq!(listed, (0..8).collect());
+    assert_eq!(listed, (0..12).collect());
 }

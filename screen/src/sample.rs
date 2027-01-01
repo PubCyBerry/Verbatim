@@ -11,6 +11,7 @@ use verbatim_core::{
     device::Device,
     dictionary::Entry,
     fix,
+    guide::Step as Guide,
     import::{Importing, Origin, Step},
     ipc::{Command, Event, Fetch, Level, Notify},
     keyboard::Setup,
@@ -208,6 +209,8 @@ pub enum Case {
     Crowded,
     /// 앱을 처음 열어 받은 모델과 기록이 없다.
     Fresh,
+    /// 처음 쓰는 사람에게 다음에 누를 것을 짚어 준다.
+    Guided(Guide),
     /// 모델을 열어 NPU를 확인하는 중이고, 다른 모델을 받는 중이다.
     Opening,
     /// 음성 파일을 받아쓰고 있다. 두는 기간이 "남기지 않음"이다.
@@ -222,10 +225,14 @@ pub enum Case {
 
 impl Case {
     /// 이름과 제목.
-    pub const ALL: [(&'static str, &'static str, Self); 8] = [
+    pub const ALL: [(&'static str, &'static str, Self); 12] = [
         ("usual", "보통", Self::Usual),
         ("crowded", "기록과 화자가 많음", Self::Crowded),
         ("fresh", "처음 엶", Self::Fresh),
+        ("guided-model", "음성 모델 받기를 짚어 줌", Self::Guided(Guide::Model)),
+        ("guided-microphone", "마이크를 짚어 줌", Self::Guided(Guide::Microphone)),
+        ("guided-keyboard", "음성 키보드 켜기를 짚어 줌", Self::Guided(Guide::Keyboard)),
+        ("guided-writer", "언어 모델 받기를 짚어 줌", Self::Guided(Guide::Writer)),
         ("opening", "모델을 여는 중", Self::Opening),
         ("importing", "음성 파일을 받아쓰는 중", Self::Importing),
         ("again", "녹음을 다시 받아씀", Self::Again),
@@ -296,9 +303,17 @@ impl App {
         match case {
             Case::Usual => {}
             Case::Crowded => app.crowd(now),
-            Case::Fresh => {
+            Case::Guided(step @ (Guide::Microphone | Guide::Keyboard | Guide::Writer)) => {
+                app.state.guide = true;
+                app.state.hears = step != Guide::Microphone;
+                app.state.keyboard = if step == Guide::Writer { Setup::Chosen } else { Setup::Off };
+                catalog::WRITERS.iter().for_each(|&writer| app.state.model_mut(writer).file = FileState::default());
+                (app.records, app.dictionary, app.lessons, app.phrases) = Default::default();
+            }
+            Case::Fresh | Case::Guided(Guide::Model) => {
                 let mut state = State::new(app.state.settings.clone());
                 (state.max_threads, state.keyboard) = (app.state.max_threads, Setup::Off);
+                state.guide = case != Case::Fresh;
                 app = Self {
                     state,
                     records: Vec::new(),

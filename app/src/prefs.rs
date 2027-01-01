@@ -35,6 +35,7 @@ pub const TOLD_TAPE: &str = "told-recording.json";
 pub const TOLD_MANNER: &str = "told-manner.json";
 const DOWNLOADS: &str = "downloads.json";
 const DROPPED: &str = "dropped-models.json";
+const GUIDE_STOPPED: &str = "guide-stopped.json";
 
 /// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱을 다시 설치하거나 업데이트하면 다시 확인한다.
 #[derive(Default, Serialize, Deserialize)]
@@ -289,6 +290,15 @@ impl Prefs {
         if changed && let Err(e) = write(&self.dir.join(DROPPED), &all) {
             error!("Verbatim", "could not note the deleted model: {e}");
         }
+    }
+
+    /// 처음 쓰는 사람에게 짚어 주는 것을 그만 보겠다고 했는지 여부.
+    pub fn guide_stopped(&self) -> bool {
+        self.dir.join(GUIDE_STOPPED).exists()
+    }
+
+    pub fn stop_guide(&self) {
+        let _ = write(&self.dir.join(GUIDE_STOPPED), &true);
     }
 
     /// `notice`를 알린 적이 없으면 알린 것으로 적고 true를 돌려준다.

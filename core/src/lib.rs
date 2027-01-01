@@ -27,6 +27,7 @@ pub mod flow;
 pub mod fmt;
 pub mod ghost;
 pub mod guard;
+pub mod guide;
 pub mod habits;
 pub mod haptic;
 pub mod import;

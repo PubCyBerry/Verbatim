@@ -12,6 +12,7 @@ pub mod cover;
 pub mod data;
 pub mod dock;
 pub mod fake;
+mod guide;
 pub mod item;
 pub mod nav;
 pub mod page;

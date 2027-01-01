@@ -26,6 +26,33 @@ words! {
     /// [`invite_top`]의 다음 줄.
     invite_bottom { ko: "말해 보세요", en: "and start talking", ja: "話してみましょう", zh: "开始说话" }
 
+    // 처음 쓰는 사람에게 다음에 누를 것을 짚어 줄 때
+    guide_model {
+        ko: "받는 동안 음성 키보드를 켤 수 있습니다",
+        en: "You can turn on the voice keyboard meanwhile",
+        ja: "その間に音声キーボードをオンにできます",
+        zh: "下载时可以启用语音键盘",
+    }
+    guide_microphone {
+        ko: "누르고 말해 보세요",
+        en: "Tap and start talking",
+        ja: "タップして話してみましょう",
+        zh: "点按后开始说话",
+    }
+    guide_keyboard {
+        ko: "다른 앱에서도 말로 적을 수 있습니다",
+        en: "Type with your voice in other apps too",
+        ja: "ほかのアプリでも声で入力できます",
+        zh: "在其他应用中也能用语音输入",
+    }
+    guide_writer(size: &str) {
+        ko: format!("{size}라 오래 걸립니다. 받는 동안 다른 일을 해도 됩니다"),
+        en: format!("It's {size} and takes a while. You can do other things meanwhile"),
+        ja: format!("{size}あるため時間がかかります。その間にほかの操作もできます"),
+        zh: format!("大小为 {size}，需要较长时间。下载时可以做其他事"),
+    }
+    guide_stop { ko: "그만 보기", en: "Skip these tips", ja: "今後表示しない", zh: "不再显示" }
+
     // 사용량
     week { ko: "지난 7일 동안 받아쓴 시간", en: "Transcribed in the last 7 days", ja: "過去7日間に文字起こしした時間", zh: "过去7天的转写时长" }
     days {
@@ -227,6 +254,7 @@ mod tests {
     fn every_value_is_written_in_every_language() {
         every_value_is_written(&[
             (&["Nano"], || welcome_note("Nano")),
+            (&["3.35 GB"], || guide_writer("3.35 GB")),
             (&["38%"], || dividing_at(38)),
             (&["38%"], || writing_at(38)),
             (&["1.5 s"], || loaded_in("1.5 s")),

@@ -555,6 +555,10 @@ pub struct State {
     pub autofill: Option<String>,
     /// 찍은 화면을 알아차릴 수 있게 사진을 모두 볼 수 있는지 여부.
     pub sees_images: bool,
+    /// 녹음 권한이 있는지 여부.
+    pub hears: bool,
+    /// 처음 쓰는 사람에게 다음에 누를 것을 짚어 줄지 여부. 무엇을 짚을지는 [`crate::guide::Step`]이 정한다.
+    pub guide: bool,
     /// 녹음을 끝낼지 묻고 있는 것.
     pub asks_end: Option<Question>,
     /// 뒷부분을 잘랐고 아직 되돌릴 수 있는 기록.
@@ -695,6 +699,8 @@ impl State {
             keyboard: Setup::default(),
             autofill: None,
             sees_images: false,
+            hears: false,
+            guide: false,
             asks_end: None,
             trimmed: None,
             learned: false,
