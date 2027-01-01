@@ -13,7 +13,10 @@ use std::{
 
 use verbatim_core::{
     audio::{CHUNK_SAMPLES, SAMPLE_RATE, level, samples_to_ms},
-    dictionary, fmt,
+    dictionary,
+    english::Swap,
+    fix::{self, By},
+    fmt,
     ipc::Level,
     keyboard::Field,
     language,
@@ -23,7 +26,7 @@ use verbatim_core::{
     say,
     settings::Settings,
     speaker::Word,
-    state::{Engine, SegmentState, State, Unheard},
+    state::{Engine, Segment, SegmentState, State, Unheard},
 };
 use verbatim_engine::{
     asr::{AsrOptions, Transcript},
@@ -732,8 +735,9 @@ impl Controller {
             self.loggable(&result.text)
         );
         let (failure, truncated) = (result.failure(), result.truncated());
-        let has_words = !result.words.is_empty();
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
+        let has_words = !result.words.is_empty();
+        let (heard, swaps) = (result.text.clone(), self.wanted_english(&result.text, result.swaps));
         let (said, words) = self.correct(result.text, result.words);
         // 그 사이에 버리거나 지운 구간이면 결과를 쓰지 않는다.
         let Some(mut owner) = self.owner(id) else { return };
@@ -774,6 +778,7 @@ impl Controller {
             s.state = state;
             s.note = note.map(str::to_owned);
             (s.text, s.words) = (said.clone(), words);
+            swap_english(s, &heard, &swaps);
             s.set_refined(refined);
             (s.audio_ms, s.wall_ms) = (audio_ms, wall_ms);
             s.language.clone_from(&owner.language);
@@ -841,6 +846,19 @@ impl Controller {
         if self.view.read(|s| s.replaying) { text } else { "-" }
     }
 
+    /// 음성 모델이 적은 글 `heard`의 `swaps`에서, 사용자가 되돌린 적이 있는 짝을 뺀 것.
+    pub(super) fn wanted_english(&self, heard: &str, mut swaps: Vec<Swap>) -> Vec<Swap> {
+        if !swaps.is_empty() {
+            let words: Vec<&str> = heard.split_whitespace().collect();
+            let rejected = |swap: &Swap| {
+                let wrong = words.get(swap.words.clone()).unwrap_or_default().join(" ");
+                self.learned.lessons(|lessons| lessons.is_rejected(&wrong, &swap.text, &self.learned.key))
+            };
+            swaps.retain(|swap| !rejected(swap));
+        }
+        swaps
+    }
+
     /// 사전의 단어와, 사용자가 고친 낱말에서 배운 말로 고친다.
     pub(super) fn correct(&self, text: String, words: Vec<Word>) -> (String, Vec<Word>) {
         let records = self.records.lock().unwrap();
@@ -896,6 +914,11 @@ impl Controller {
     }
 }
 
+/// 한글로 적힌 영어를 바꾼 것을 아직 다듬지 않은 `segment`에 적는다. `heard`는 음성 모델이 적은 글이다.
+pub(super) fn swap_english(segment: &mut Segment, heard: &str, swaps: &[Swap]) {
+    fix::swap(segment, heard, swaps.iter().map(|swap| (swap.words.clone(), swap.text.as_str())), By::English);
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, sync::Mutex, thread, time::Duration};
@@ -905,6 +928,7 @@ mod tests {
         autotest::{Extra, Extras},
         ipc::Event,
         keys::Keys,
+        lessons,
         settings::Change,
     };
 
@@ -981,6 +1005,34 @@ mod tests {
         let segments = controller.view.segments();
         let languages: Vec<_> = segments[1..].iter().map(|s| s.language.as_deref()).collect();
         assert_eq!(languages, [Some("en"), Some("ko")]);
+        controller.discard(Source::App);
+    }
+
+    #[test]
+    fn english_swapped_for_hangul_can_be_put_back() {
+        let (controller, _dir) = controller();
+        controller.begin(false, Source::App, false, 0);
+        controller.start_segment(0, 0);
+        let mut result = Transcript::written("음 커스터머 피드백을 봐요.", 2_000, 10);
+        result.swaps = vec![Swap { words: 1..2, text: "customer".to_owned() }];
+        controller.on_final(0, result, Vec::new());
+        let segments = controller.view.segments();
+        // 자동 포맷도 함께 적용된다.
+        assert_eq!(segments[0].text, "customer 피드백을 봐요.");
+        let guesses = fix::guesses(&segments[0]);
+        assert_eq!(guesses.iter().map(|guess| guess.said.as_str()).collect::<Vec<_>>(), ["커스터머"]);
+        // 다음 구간을 받아쓸 때는 음성 모델이 적은 글을 앞의 글로 쓴다.
+        assert_eq!(controller.fixed_text(0), None);
+        // 되돌린 짝은 조사가 달라도 다시 바꾸지 않는다.
+        let swap = || vec![Swap { words: 0..1, text: "customer가".to_owned() }];
+        assert_eq!(controller.wanted_english("커스터머가 왔어요.", swap()), swap());
+        controller.reject_words(&[("커스터머".to_owned(), "customer".to_owned())]);
+        assert!(controller.wanted_english("커스터머가 왔어요.", swap()).is_empty());
+        // 사용자가 두 번 고쳐서 배운 말은 음성 모델에 넘겨, 사전의 말처럼 바꾸지 않게 한다.
+        let said = "오늘 새 디플로이멘트가 모두 끝났어요.";
+        let changes = lessons::changes(said, &said.replace("이멘트", "이먼트"));
+        (0..2).for_each(|_| controller.learn_fixes(&changes));
+        assert_eq!(controller.options(controller.view.settings(), false).learned, ["디플로이먼트"]);
         controller.discard(Source::App);
     }
 

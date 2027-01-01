@@ -4,6 +4,7 @@
 //! 메모리가 모자라면 기다리지 않고 처음 글로 확정한다.
 
 use std::{
+    cell::Cell,
     sync::{Arc, Mutex, MutexGuard, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
@@ -17,7 +18,7 @@ use verbatim_core::{
     state,
 };
 use verbatim_engine::{
-    asr::{Abort, Asr, AsrOptions, Placement, Transcript},
+    asr::{Abort, Asr, AsrOptions, Placement, Transcript, may_have_english},
     error, info,
 };
 
@@ -34,12 +35,17 @@ const PATIENCE: Duration = Duration::from_secs(6);
 /// (docs/benchmarks/2026-12-24-s25-packed-weights.md).
 const RESCUER: Model = catalog::DEFAULT;
 
+/// 한글로 적힌 영어를 찾는 데 이만큼에 음성 길이의 4분의 1을 더한 시간이 걸리면 그만두고 바꾸지 않은 글을 쓴다. PC의 CPU에서 가장 오래 걸린
+/// 것은 1.3초였다.
+const ENGLISH_PATIENCE: Duration = Duration::from_secs(3);
+
 /// 다시 받아쓰는 모델의 속도를 재기 전에, 앞에 한 말까지 합쳐 함께 듣는 길이.
 const FIRST_JOINED_MS: u64 = 5_000;
 
 /// 음성을 글로 바꾸는 것. 시험에서는 모델 없이 순서만 본다.
 pub(super) trait Transcriber {
     fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript;
+    fn find_english(&mut self, pcm: &[f32], said: &mut Transcript, options: &AsrOptions);
     fn on_npu(&self) -> bool;
     fn on_gpu(&self) -> bool;
     fn set_threads(&mut self, threads: usize);
@@ -48,6 +54,10 @@ pub(super) trait Transcriber {
 }
 
 impl Transcriber for Asr {
+    fn find_english(&mut self, pcm: &[f32], said: &mut Transcript, options: &AsrOptions) {
+        Asr::find_english(self, pcm, said, options);
+    }
+
     fn transcribe(&mut self, pcm: &[f32], options: &AsrOptions) -> Transcript {
         self.transcribe(pcm, options)
     }
@@ -255,9 +265,8 @@ impl Controller {
         });
     }
 
-    /// 전사 스레드가 끝난 구간의 글을 얻은 뒤에 부른다. 다시 받아쓰는 모델이 열려 있으면 그 글로 바꾼다. 열려 있지 않아도 말소리에서 글이
-    /// 나오지 않았으면 [`RESCUER`]를 그 구간에만 연다. `begin`은 [`AsrWorker::rewriting`]의
-    /// 것이다.
+    /// 전사 스레드가 끝난 구간의 글을 얻은 뒤에 부른다. [`write_again`](Self::write_again)으로 글을 바꾸고, 한글로 적힌 영어를 찾는다.
+    /// `begin`은 [`AsrWorker::rewriting`]의 것이다.
     ///
     /// [`AsrWorker::rewriting`]: verbatim_engine::worker::AsrWorker::rewriting
     pub(super) fn rewrite_segment(
@@ -269,19 +278,48 @@ impl Controller {
         options: &AsrOptions,
         begin: &dyn Fn(&Transcript) -> bool,
     ) -> Transcript {
+        // 처음 글은 한 번만 알린다.
+        let begun = Cell::new(None);
+        let begin = |said: &Transcript| {
+            let begun_now = begun.get().unwrap_or_else(|| begin(said));
+            begun.set(Some(begun_now));
+            begun_now
+        };
+        let (mut result, writer) = self.write_again(first, abort, said, pcm, options, &begin);
+        let wanted = result.model.is_some_and(|model| model.hangul_english);
+        if !wanted || !may_have_english(pcm, &result, options) || !begin(&result) || abort.is_set() {
+            return result;
+        }
+        let writer = writer.as_deref().unwrap_or(first);
+        find_english(writer, abort, pcm, &mut result, options, ENGLISH_PATIENCE);
+        result
+    }
+
+    /// 다시 받아쓰는 모델이 열려 있으면 그 글로 바꾼다. 바꿨으면 그 모델도 돌려준다. 열려 있지 않아도 말소리에서 글이 나오지 않았으면 [`RESCUER`]를
+    /// 그 구간에만 연다.
+    fn write_again(
+        &'static self,
+        first: &Mutex<Asr>,
+        abort: &Abort,
+        said: Transcript,
+        pcm: &[f32],
+        options: &AsrOptions,
+        begin: &dyn Fn(&Transcript) -> bool,
+    ) -> (Transcript, Option<Arc<Mutex<Asr>>>) {
         if !said.unwritten && !worth_rewriting(&said, options) {
-            return said;
+            return (said, None);
         }
         let options = &self.with_corrected(options, true);
         let Some((model, second)) = self.second.open() else {
-            return if said.unwritten { self.rescue(first, abort, said, pcm, options, begin) } else { said };
+            let rescued = said.unwritten;
+            return (if rescued { self.rescue(first, abort, said, pcm, options, begin) } else { said }, None);
         };
         if platform::available_memory() < SPARE_MEMORY {
             self.give_up_second(state::Second::Short, Some(&second));
-            return said;
+            return (said, None);
         }
         if !begin(&said) {
-            return said;
+            return (said, None);
         }
         let blank = self.leaves_nothing();
         let (result, slow) =
@@ -289,7 +327,8 @@ impl Controller {
         if slow {
             self.give_up_second(state::Second::Slow, Some(&second));
         }
-        result
+        let writer = (result.model == Some(model)).then_some(second);
+        (result, writer)
     }
 
     /// 다시 받아쓰는 구간에서, 다듬으면 글이 남지 않는 글인지 여부.
@@ -406,6 +445,24 @@ fn rewrite(
     (result, slow)
 }
 
+/// `said`에서 바꿀 영어를 찾는다. 너무 오래 걸리면 그만두고 바꾸지 않는다.
+fn find_english(
+    writer: &Mutex<impl Transcriber>,
+    abort: &Abort,
+    pcm: &[f32],
+    said: &mut Transcript,
+    options: &AsrOptions,
+    patience: Duration,
+) {
+    let limit = patience + Duration::from_millis(said.audio_ms / 4);
+    let mut writer = writer.lock().unwrap();
+    let ((), slow) = within(limit, abort, || writer.find_english(pcm, said, options));
+    if slow {
+        info!("Verbatim", "listening in English took too long: audio={}ms", said.audio_ms);
+        said.swaps.clear();
+    }
+}
+
 /// `run`이 `limit` 안에 끝나지 않으면 `abort`를 켜서 그만두게 한다. 그랬는지 여부도 돌려준다.
 fn within<T>(limit: Duration, abort: &Abort, run: impl FnOnce() -> T) -> (T, bool) {
     let (done, waiting) = mpsc::channel::<()>();
@@ -431,6 +488,7 @@ mod tests {
     use verbatim_core::{
         check::DeviceCheck,
         device::Device,
+        english::Swap,
         settings::Change,
         state::{Ready, WordSource},
     };
@@ -466,6 +524,13 @@ mod tests {
                 thread::sleep(Duration::from_millis(1));
             }
             self.answer.clone()
+        }
+
+        fn find_english(&mut self, _: &[f32], said: &mut Transcript, _: &AsrOptions) {
+            while self.stuck && !self.abort.is_set() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            said.swaps = self.answer.swaps.clone();
         }
 
         fn on_npu(&self) -> bool {
@@ -628,6 +693,19 @@ mod tests {
         let abort = Abort::default();
         assert_eq!(within(Duration::from_secs(60), &abort, || 7), (7, false));
         assert!(!abort.is_set());
+    }
+
+    #[test]
+    fn listening_in_english_for_too_long_changes_nothing() {
+        for stuck in [false, true] {
+            let abort = Abort::default();
+            let mut writer = Fake { stuck, abort: abort.clone(), ..fake("", false) };
+            writer.answer.swaps = vec![Swap { words: 0..1, text: "customer".to_owned() }];
+            let mut said = Transcript::written("커스터머", 20, 5);
+            let patience = if stuck { Duration::from_millis(20) } else { Duration::from_secs(60) };
+            find_english(&Mutex::new(writer), &abort, &[0.0; 320], &mut said, &AsrOptions::default(), patience);
+            assert_eq!((said.text.as_str(), said.swaps.is_empty(), abort.is_set()), ("커스터머", stuck, stuck));
+        }
     }
 
     #[test]

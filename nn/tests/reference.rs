@@ -775,3 +775,60 @@ fn two_languages_in_one_segment_are_both_written() {
         assert_eq!((stopped.stop, stopped.text.as_str()), (Stop::Aborted, ""));
     }
 }
+
+#[test]
+#[ignore = "needs model files"]
+fn listening_in_english_does_not_change_the_doubts() {
+    let cases = cohere_cases();
+    let go = AtomicBool::new(false);
+    let (mut found, mut heard) = (0, 0);
+    let mut session = Session::open(&cases[0].model, THREADS, None, None).unwrap();
+    for case in cases.iter().filter(|case| case.model == cases[0].model && case.language == "ko") {
+        let pcm = case.pcm();
+        // 소음을 섞어 헷갈리게 한다.
+        let mut seed = 7_u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as f32 / 32_768.0 - 1.0
+        };
+        let pcm: Vec<f32> = pcm.iter().map(|x| x + 0.005 * noise()).collect();
+        let mut run = |least: Option<f32>, asked: bool| {
+            session.trim();
+            let options = Options {
+                language: Some("ko"),
+                candidates: &[],
+                split: false,
+                said: "",
+                said_samples: 0,
+                style: case.style,
+                words: false,
+            };
+            let text = session.transcribe(&pcm, &options, &go).unwrap().text;
+            if asked {
+                // 사전의 단어를 먼저 되물으면 decoder의 상태가 글의 도중까지만 남는다.
+                let last = text.rfind(' ').map_or(0, |at| at + 1);
+                session.recheck(&text, &[(last..text.len(), "사전".to_owned())], &go);
+            }
+            if let Some(least) = least {
+                let again = session.again(&pcm, &text, ["ko", "en"], case.style, least, &go).unwrap();
+                assert!(again.is_none() || least < 0.0);
+                heard += usize::from(again.is_some());
+            }
+            session.doubts(&text, &[], &go)
+        };
+        let plain = run(None, false);
+        println!("{}: {} doubts", case.name(), plain.len());
+        found += plain.len();
+        // 끝까지 들었을 때와, 언어의 점수만 보고 그만두었을 때
+        for (least, asked) in [(f32::MIN, false), (f32::MAX, false), (f32::MIN, true), (f32::MAX, true)] {
+            let after = run(Some(least), asked);
+            assert_eq!(plain.len(), after.len());
+            for (a, b) in plain.iter().zip(&after) {
+                assert_eq!((&a.range, a.others.len()), (&b.range, b.others.len()));
+                assert!((a.margin - b.margin).abs() < 1e-3, "{a:?} {b:?}");
+            }
+        }
+    }
+    println!("{found} doubts, {heard} heard in English");
+    assert!(found > 0 && heard > 0);
+}

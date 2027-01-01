@@ -8,6 +8,7 @@ mod encoder;
 mod gpu;
 mod heads;
 mod language;
+mod second;
 mod session;
 
 pub use align::{Labels, Scores, Targets};
@@ -19,4 +20,5 @@ pub use gpu::load_on_gpu;
 pub use gpu::{GpuEncoder, load_gpu_decoder};
 pub use heads::{Boundary, Ctc};
 pub use language::LONG;
+pub use second::Second;
 pub use session::{External, ExternalEncoder, Options, Output, Session};

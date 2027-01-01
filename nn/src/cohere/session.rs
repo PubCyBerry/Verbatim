@@ -102,9 +102,9 @@ pub struct External {
 /// decoder의 초안으로 쓴다.
 pub struct Session {
     gguf: Arc<Gguf>,
-    config: Config,
-    pools: Pools,
-    tokenizer: Tokenizer,
+    pub(super) config: Config,
+    pub(super) pools: Pools,
+    pub(super) tokenizer: Tokenizer,
     labels: Labels,
     mel: Mel,
     /// 음성의 일부만 계산할 때 쓴다. `mel`은 이어지는 음성에서 앞의 계산을 다시 쓴다.
@@ -120,13 +120,13 @@ pub struct Session {
     on_external: bool,
     /// decoder도 `external`과 같은 장치에서 실행하도록 열었는지 여부.
     decodes_outside: bool,
-    decoder: Decoding,
+    pub(super) decoder: Decoding,
     ctc: Ctc,
     /// CPU에서 실행하는 단어 경계 head. 처음 필요할 때 읽는다.
     boundary: Option<Boundary>,
-    history: History,
+    pub(super) history: History,
     features: Vec<f32>,
-    output: Output,
+    pub(super) output: Output,
     /// `output`과 `features`가 앞에서 전사한 음성의 어느 부분에서 나왔는지와, 중간 출력도 있는지 여부. 같은 음성을 언어만 바꿔 다시
     /// 전사할 때 encoder를 다시 실행하지 않는다.
     encoded: Option<(Range<usize>, bool)>,
@@ -135,16 +135,16 @@ pub struct Session {
     /// 지금 음성의 창마다 구한 언어의 점수와, 그때의 후보. 아직 보지 않은 창은 `None`이다.
     windows: (Vec<u32>, Vec<Option<Vec<f32>>>),
     /// 마지막으로 쓴 글. decoder의 상태가 그 음성의 것일 때만 있다.
-    written: Option<Written>,
+    pub(super) written: Option<Written>,
 }
 
 /// 음성 하나를 듣고 쓴 글.
-struct Written {
+pub(super) struct Written {
     /// 글을 쓰기 전에 decoder의 상태에 있던 토큰의 수와 그 마지막 토큰.
-    start: (usize, u32),
-    tokens: Vec<u32>,
-    /// [`Session::recheck`]를 불렀으면, 그 전에 적어 둔 것과 decoder의 상태에 남은 토큰의 수.
-    kept: Option<(Vec<Near>, usize)>,
+    pub(super) start: (usize, u32),
+    pub(super) tokens: Vec<u32>,
+    /// 글을 쓴 뒤에 [`Session::recheck`]나 [`Session::again`]으로 decoder의 상태를 바꿨으면, 그 전에 적어 둔 것과 decoder의 상태에 남은 토큰의 수.
+    pub(super) kept: Option<(Vec<Near>, usize)>,
 }
 
 /// 따로 전사할 조각.
@@ -296,8 +296,18 @@ impl Session {
         language::choose(&scores, samples)
     }
 
+    /// decoder를 쓴 뒤에 부른다. 생긴 실패를 옮기고, CPU가 이어받지 못했으면 오류를 돌려준다.
+    pub(super) fn settle_decoder(&mut self) -> Result<()> {
+        self.failures.append(&mut self.decoder.failures);
+        // 장치 하나를 함께 쓰므로 한쪽이 실패했으면 다른 쪽도 놓는다. 하나라도 붙잡고 있으면 잃은 장치를 다시 열 수 없다.
+        if self.decodes_outside && !self.decoder.has_external() {
+            self.external = None;
+        }
+        self.decoder.check()
+    }
+
     /// decoder가 읽고 있는 음성에서 후보마다의 점수.
-    fn scores_of(&mut self, prompt: &[u32], candidates: &[(&str, u32)]) -> Vec<f32> {
+    pub(super) fn scores_of(&mut self, prompt: &[u32], candidates: &[(&str, u32)]) -> Vec<f32> {
         let before = &prompt[..prompt.len() - 1];
         self.decoder.advance(self.pools.of(before.len()), before, None, before.len() - 1);
         let logits = self.decoder.logits(0);
@@ -453,17 +463,12 @@ impl Session {
             let mut draft = Previous::new(self.history.draft(index));
             // 빠르게 말한 글도 이 한도의 절반쯤이다. 닿으면 같은 말을 되풀이하고 있는 것이다.
             let fresh = part.len() - if index == 0 { options.said_samples.min(part.len()) } else { 0 };
-            let output = MIN_OUTPUT + fresh * OUTPUT_PER_SECOND / 16_000;
+            let output = most_output(fresh);
             let limits = Limits { tokens: prompt.len().max(rest.len()) + output, stop_repeats: false };
             let start = self.decoder.len() + rest.len();
             let mut generated = generate(&mut self.decoder, &mut self.pools, &rest, None, &mut draft, limits, &aborted);
             leave_repeats(&mut self.decoder, &mut self.pools, start, limits, &mut generated, &aborted);
-            self.failures.append(&mut self.decoder.failures);
-            // 장치 하나를 함께 쓰므로 한쪽이 실패했으면 다른 쪽도 놓는다. 하나라도 붙잡고 있으면 잃은 장치를 다시 열 수 없다.
-            if self.decodes_outside && !self.decoder.has_external() {
-                self.external = None;
-            }
-            self.decoder.check()?;
+            self.settle_decoder()?;
             self.history.keep(index, &generated);
             out.times.decoder += started.elapsed();
             out.passes += generated.passes;
@@ -567,7 +572,7 @@ impl Session {
     }
 
     /// 글의 토큰마다 적어 둔 것. 되풀이한 말을 지워 글과 상태가 다르면 비어 있다.
-    fn near(&self, written: &Written) -> Vec<Near> {
+    pub(super) fn near(&self, written: &Written) -> Vec<Near> {
         let near = self.decoder.near(written.start.0 - 1);
         near.get(..written.tokens.len()).unwrap_or_default().to_vec()
     }
@@ -622,7 +627,7 @@ impl Session {
     }
 
     /// 앞에서 전사한 음성과 이어지지 않으면 남겨 둔 mel과 초안을 버린다.
-    fn continue_from(&mut self, pcm: &[f32]) {
+    pub(super) fn continue_from(&mut self, pcm: &[f32]) {
         if !self.history.is(pcm) {
             self.encoded = None;
         }
@@ -635,7 +640,7 @@ impl Session {
     }
 
     /// `pcm`에서 `part`의 mel과 encoder를 계산한다. 바로 앞에서 계산한 것이면 그대로 쓴다. 도중에 멈췄으면 false.
-    fn encode(
+    pub(super) fn encode(
         &mut self,
         pcm: &[f32],
         part: Range<usize>,
@@ -772,6 +777,11 @@ fn tidy(own: &str, mut others: Vec<Other>) -> Vec<Other> {
     });
     others.sort_by(|a, b| a.gap.total_cmp(&b.gap));
     others
+}
+
+/// 음성 `samples`개의 글에 쓸 토큰의 한도.
+pub(super) fn most_output(samples: usize) -> usize {
+    MIN_OUTPUT + samples * OUTPUT_PER_SECOND / 16_000
 }
 
 /// 어휘에 없는 한글은 UTF-8 바이트로 적고, 이 바이트들로 시작한다. 첫 바이트가 다른 토큰에 밀려 있어도 거기로 갈라지면 나머지는 거의 언제나

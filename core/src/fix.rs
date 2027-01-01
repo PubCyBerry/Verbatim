@@ -114,9 +114,15 @@ pub fn merge(edits: &[Edit], fixes: &[Fix]) -> Vec<Edit> {
 }
 
 /// 사용자가 고친 말을 말한 그대로의 글에 넣은 것과 그 단어 타임스탬프. 자동 포맷이 뺀 말은 남아 있다. 고친 곳이 없으면 `None`.
+///
+/// 한글로 적힌 영어를 바꾼 것은 넣지 않는다. 음성 모델이 다음 구간을 받아쓸 때 앞의 글로 쓰는 것이라, 모델이 적은 대로 둔다.
 pub fn spoken(segment: &Segment) -> Option<(String, Vec<Word>)> {
-    let said = segment.said.as_ref().filter(|said| !said.fixes.is_empty())?;
-    let edits = merge(&[], &said.fixes);
+    let said = segment.said.as_ref()?;
+    let fixes: Vec<Fix> = said.fixes.iter().filter(|fix| fix.by != By::English).cloned().collect();
+    if fixes.is_empty() {
+        return None;
+    }
+    let edits = merge(&[], &fixes);
     Some((refine::apply(&said.text, &edits), refine::follow(&said.text, &said.words, &edits)))
 }
 

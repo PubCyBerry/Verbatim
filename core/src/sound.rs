@@ -207,6 +207,99 @@ pub fn distance(a: &[Syllable], b: &[Syllable]) -> u32 {
     row[b.len()]
 }
 
+/// 소리마디인 한글인지 여부.
+pub fn is_hangul(c: char) -> bool {
+    matches!(c, '가'..='힣')
+}
+
+/// 한글로 적은 영어와 영어의 소리가 비슷한 정도. 0부터 1까지다.
+///
+/// 자음만 본다. 한글로 적으면 모음은 늘거나 바뀌고, ㅂ과 ㅍ과 ㅍ으로 적는 f처럼 자음도 하나로 모인다. 한글에는 r이 빠질 때가 많아 r과 l과 h는
+/// 달라도 조금만 뺀다.
+pub fn like_english(hangul: &str, english: &str) -> f32 {
+    let (a, b) = (hangul_consonants(hangul), english_consonants(english));
+    let cost = |c: u8| if matches!(c, b'L' | b'H') { 0.4 } else { 1.0 };
+    let mut row: Vec<f32> = vec![0.0; b.len() + 1];
+    for j in 1..=b.len() {
+        row[j] = row[j - 1] + cost(b[j - 1]);
+    }
+    for &x in &a {
+        let mut corner = row[0];
+        row[0] += cost(x);
+        for j in 1..=b.len() {
+            let swap = corner + if x == b[j - 1] { 0.0 } else { 1.0 };
+            corner = row[j];
+            row[j] = (row[j] + cost(x)).min(row[j - 1] + cost(b[j - 1])).min(swap);
+        }
+    }
+    1.0 - row[b.len()] / a.len().max(b.len()).max(1) as f32
+}
+
+/// 한글의 자음을 소리가 비슷한 것끼리 묶은 것. 첫소리 ㅇ은 소리가 없다. 이어지는 같은 소리는 하나로 본다.
+fn hangul_consonants(text: &str) -> Vec<u8> {
+    /// 첫소리의 묶음. `-`는 소리가 없다.
+    const FIRSTS: &[u8; 19] = b"KKNTTLMPPSS-SSSKTPH";
+    /// 받침의 묶음
+    const LASTS: &[u8; 28] = b"-KKKNNNTLKMPLLPHMPPSSNSSKTPH";
+    let mut out = Vec::new();
+    for at in text.chars().filter(|c| is_hangul(*c)).map(|c| (c as u32 - FIRST) as usize) {
+        out.extend([FIRSTS[at / (VOWELS * FINALS) as usize], LASTS[at % FINALS as usize]]);
+    }
+    out.retain(|&c| c != b'-');
+    out.dedup();
+    out
+}
+
+/// 영어의 자음을 [`hangul_consonants`]와 같게 묶은 것. 소리와 적는 법이 다른 것은 자주 나오는 것만 본다.
+fn english_consonants(text: &str) -> Vec<u8> {
+    const SPELLED: [(&str, &str); 22] = [
+        ("tion", "Sn"),
+        ("sion", "Sn"),
+        ("ture", "Sr"),
+        ("sch", "Sk"),
+        ("ough", ""),
+        ("igh", ""),
+        ("ph", "f"),
+        ("sh", "S"),
+        ("ch", "S"),
+        ("ck", "k"),
+        ("th", "T"),
+        ("wh", "w"),
+        ("kn", "n"),
+        ("wr", "r"),
+        ("qu", "k"),
+        ("x", "ks"),
+        ("ce", "s"),
+        ("ci", "s"),
+        ("cy", "s"),
+        ("ge", "S"),
+        ("dg", "S"),
+        ("mb", "m"),
+    ];
+    let mut out = Vec::new();
+    for word in text.split(|c: char| !c.is_ascii_alphabetic()) {
+        let mut word = word.to_ascii_lowercase();
+        for (spelled, sound) in SPELLED {
+            word = word.replace(spelled, sound);
+        }
+        out.extend(word.bytes().filter_map(|c| {
+            Some(match c {
+                b'b' | b'p' | b'f' | b'v' => b'P',
+                b'd' | b't' | b'T' => b'T',
+                b'c' | b'k' | b'g' | b'q' => b'K',
+                b's' | b'z' | b'j' | b'S' => b'S',
+                b'r' | b'l' => b'L',
+                b'm' => b'M',
+                b'n' => b'N',
+                b'h' => b'H',
+                _ => return None,
+            })
+        }));
+    }
+    out.dedup();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,5 +377,23 @@ mod tests {
         }
         assert_eq!(read("가a".chars()), None);
         assert_eq!(read("".chars()), Some(Vec::new()));
+    }
+
+    #[test]
+    fn english_in_hangul_sounds_like_english() {
+        for (hangul, english) in [
+            ("엑스피어런스", "experience"),
+            ("커스터머", "customer"),
+            ("퍼포먼스", "performance"),
+            ("리퀘스트", "request"),
+            ("풀리퀘스트", "pull request"),
+            ("샌드미더", "send me the"),
+        ] {
+            assert!(like_english(hangul, english) >= 0.7, "{hangul} {}", like_english(hangul, english));
+        }
+        for (hangul, english) in [("정하기로", "next week"), ("회의실", "customer"), ("문화", "that")] {
+            assert!(like_english(hangul, english) < 0.7, "{hangul} {}", like_english(hangul, english));
+        }
+        assert!((like_english("", "") - 1.0).abs() < 1e-6);
     }
 }

@@ -291,6 +291,9 @@ impl Controller {
         let own = asr.abort();
         asr.obey(abort);
         let mut result = asr.transcribe(pcm, options);
+        if model.hangul_english {
+            asr.find_english(pcm, &mut result, options);
+        }
         asr.obey(&own);
         result.model = Some(model);
         if other.is_some() && result.usable() && !result.text.trim().is_empty() && result.words.is_empty() {
