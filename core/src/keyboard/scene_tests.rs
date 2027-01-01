@@ -156,6 +156,7 @@ fn tapping_the_microphone_twice_only_listens() {
         if listening {
             scene.set_face(LISTENING, now);
         }
+        scene.take_renamed(now);
         scene.down(0, x, y, now);
         scene.up(0, x, y, now + 60);
     }
@@ -1533,21 +1534,21 @@ fn a_button_left_by_the_finger_does_nothing() {
 #[test]
 fn a_screen_reader_hears_about_new_names_only() {
     let mut scene = open(TEXT, false);
-    assert!(scene.take_renamed());
+    assert!(scene.take_renamed(0));
     let letter = key(&mut scene, Code::Char('ㅋ'));
     // "ㅋㅋ"부터는 제안이 없어 이름이 바뀌지 않는다.
     press(&mut scene, letter, 0, 30);
     press(&mut scene, letter, 500, 30);
-    let _ = scene.take_renamed();
+    let _ = scene.take_renamed(0);
     press(&mut scene, letter, 1000, 30);
-    assert!(!scene.take_renamed());
+    assert!(!scene.take_renamed(0));
     for (i, code) in [Code::Shift, Code::Layer(Layer::Symbols)].into_iter().enumerate() {
         let target = key(&mut scene, code);
         press(&mut scene, target, 2000 + 1000 * i as u64, 30);
-        assert!(scene.take_renamed(), "{code:?}");
+        assert!(scene.take_renamed(0), "{code:?}");
     }
     scene.set_face(LISTENING, 5000);
-    assert!(scene.take_renamed());
+    assert!(scene.take_renamed(0));
 }
 
 #[test]
@@ -1879,9 +1880,11 @@ fn a_finger_meant_for_the_bar_starts_nothing() {
             scene.set_fixing(Some(Caption::Target("목요일".to_owned())), 0);
         }
         scene.set_face(LISTENING, 0);
+        scene.take_renamed(0);
         let [discard, middle] = [rect(&scene, Target::Discard, 1000).center(), (180.0, 88.0)];
-        scene.set_fixing(None, 0);
+        scene.set_fixing(None, 1000);
         scene.set_face(Face::Ready, 1000);
+        scene.take_renamed(1000);
         // 버리기를 두 번 눌렀거나, 스스로 끝난 직후에 눌렀다.
         let mut touch = |(x, y): (f32, f32), now| {
             scene.down(0, x, y, now);
@@ -1926,11 +1929,49 @@ fn a_double_tap_on_a_starting_button_keeps_listening() {
             scene.take_orders()
         };
         let ends = |orders: &[Order]| has(orders, &Order::Stop) || has(orders, &Order::Discard);
+        scene.take_renamed(0);
         assert!(has(&tap(&mut scene, 0), &order));
         // 마이크 버튼은 같은 자리가 완료로 바뀐다. 고치기 버튼의 자리에는 아무것도 없다.
         scene.set_face(LISTENING, 60);
+        scene.take_renamed(60);
         assert!(!ends(&tap(&mut scene, 180)), "{target:?}");
         assert_eq!(ends(&tap(&mut scene, 700)), target == Target::Mic);
+    }
+}
+
+/// 추천을 누르려는 순간 손이 바뀐 것을 알아내거나 휴대폰을 휙 돌려 마이크가 그 자리로 왔다. 바로 누른 것은 받지 않는다.
+#[test]
+fn a_finger_going_for_a_word_does_not_listen_when_the_microphone_comes() {
+    for (flicked, side) in [(false, 1.0), (false, -1.0), (true, 1.0), (true, -1.0)] {
+        for (late, listens) in [(200, false), (600, true)] {
+            let mut scene = gripped(Grip::Auto, false);
+            scene.set_gestures(Gestures { grip: Grip::Auto, flick: true, ..Gestures::default() }, 0);
+            let mut now = 1000;
+            type_with(&mut scene, &mut now, side);
+            tap_key(&mut scene, &mut now, Code::Char('ㅂ'), 0.5);
+            let (mic, mut before) = (rect(&scene, Target::Mic, now), Vec::new());
+            let word = ['ㅂ', 'ㅐ', 'ㄷ', 'ㅑ', 'ㅈ'].map(Code::Char).into_iter().chain([Code::Space]);
+            for code in word.cycle().take(100) {
+                scene.take_renamed(now);
+                before = scene.nodes(now);
+                if flicked {
+                    now += 2000;
+                    scene.flick(Side::Left, now);
+                } else {
+                    tap_key(&mut scene, &mut now, code, 0.5 - 0.35 * side);
+                }
+                if rect(&scene, Target::Mic, now) != mic {
+                    break;
+                }
+            }
+            scene.take_renamed(now);
+            scene.take_orders();
+            let (x, y) = rect(&scene, Target::Mic, now).center();
+            let was = before.iter().find(|node| node.rect.contains(x, y)).map(|node| node.target);
+            assert!(matches!(was, Some(Target::Suggestion(_))), "{flicked} {side} {was:?}");
+            scene.down(0, x, y, now + late);
+            assert_eq!(!scene.take_orders().is_empty(), listens, "{flicked} {side} {late}");
+        }
     }
 }
 
@@ -1942,6 +1983,7 @@ fn a_late_finger_does_not_stop_the_order_just_given() {
         scene.set_fixable(true, false);
         scene.set_fixing(Some(Caption::Target("내일 봐".to_owned())), 0);
         scene.set_face(LISTENING, 0);
+        scene.take_renamed(0);
         let tap = |scene: &mut Scene, now| {
             scene.down(0, 180.0, 88.0, now);
             scene.up(0, 180.0, 88.0, now + 40);
@@ -1952,6 +1994,7 @@ fn a_late_finger_does_not_stop_the_order_just_given() {
         }
         scene.set_face(Face::Ready, 1080);
         scene.think("공손하게".to_owned(), 1080);
+        scene.take_renamed(1080);
         assert!(!has(&tap(&mut scene, 1200), &Order::Cease), "{pressed}");
         scene.tick(1600);
         assert!(has(&tap(&mut scene, 1700), &Order::Cease), "{pressed}");
@@ -3206,8 +3249,10 @@ fn the_ring_sends_but_not_right_after_discarding() {
     let sends = |orders: &[Order]| orders.iter().any(|order| matches!(order, Order::Type(_)));
     assert!(sends(&press(&mut scene, send, 0, 30)));
     scene.set_face(LISTENING, 1000);
+    scene.take_renamed(1000);
     press(&mut scene, Target::Discard, 3000, 30);
     scene.set_face(Face::Ready, 3050);
+    scene.take_renamed(3050);
     for (now, sent) in [(3700, false), (4200, true)] {
         scene.down(0, x, y, now);
         scene.up(0, x, y, now + 30);
@@ -3763,12 +3808,15 @@ fn a_finger_going_for_stop_does_not_send_the_text() {
             let mut scene = open(TEXT, true);
             if thinks {
                 scene.think("공손하게".to_owned(), 1000);
+                scene.take_renamed(1000);
                 scene.set_fixing(None, 5000);
                 scene.rest(5000);
             } else {
                 scene.set_face(LISTENING, 1000);
+                scene.take_renamed(1000);
                 scene.set_face(Face::Ready, 5000);
             }
+            scene.take_renamed(5000);
             assert_eq!(sends(&mut scene, 5000 + late), sent, "{thinks} {late}");
         }
     }
@@ -3975,10 +4023,12 @@ fn a_split_board_has_a_microphone_at_both_ends() {
         assert!(scene.lead() >= one.x + one.w && scene.tail() <= other.x);
         let (x, y) = if left { one } else { other }.center();
         scene.take_orders();
+        scene.take_renamed(1000);
         scene.down(0, x, y, 1000);
         scene.up(0, x, y, 1040);
         assert!(has(&scene.take_orders(), &Order::Listen));
         scene.set_face(LISTENING, 1050);
+        scene.take_renamed(1050);
         // 막대는 누른 쪽에서 늘어난다.
         assert_eq!(scene.bar(1050).center().0 < 659.0, left);
         // 곧바로 다시 누른 것은 두 번 누른 것이다.
