@@ -1127,6 +1127,9 @@ impl Keyboard {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let picture = screenshots::picture(at);
         let pictured = picture.is_some();
+        if !pictured && !is_sensitive(env, &self.service)? {
+            screenshots::open(at);
+        }
         self.view.set_picture(env, picture)?;
         // 받는지 모르는 입력란에서는 낱말의 제안보다 먼저 나오지 않는다.
         let recent = way == Some(Paste::Image) && now.saturating_sub(at) <= screenshot::RECENT_SECONDS * 1000;
@@ -1142,7 +1145,7 @@ impl Keyboard {
         let fresh = |at: u64| self.pasted != Some(at) && now.saturating_sub(at) <= FRESH;
         let Some((kinds, _)) = copied.filter(|(_, at)| fresh(*at)) else { return Ok(None) };
         if kinds.iter().any(|kind| clip::is_image(kind)) {
-            let name = if screenshots::picture(copied.map_or(0, |(_, at)| *at)).is_some() {
+            let name = if screenshots::is_shot(copied.map_or(0, |(_, at)| *at)) {
                 say::app::screenshot()
             } else {
                 say::keyboard::image()
@@ -3618,7 +3621,7 @@ fn accepted_kinds(env: &mut JNIEnv, info: &JObject) -> JniResult<Vec<String>> {
 }
 
 /// 클립보드에 있는 주소. 내용은 열지 않는다.
-fn copied_uri<'a>(env: &mut JNIEnv<'a>, context: &JObject) -> JniResult<Option<JObject<'a>>> {
+pub(super) fn copied_uri<'a>(env: &mut JNIEnv<'a>, context: &JObject) -> JniResult<Option<JObject<'a>>> {
     let clipboard = system_service(env, context, "clipboard")?;
     let clip = env.call_method(&clipboard, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
     if clip.is_null() {
@@ -4441,7 +4444,7 @@ extern "system" fn on_destroy(mut env: JNIEnv, service: JObject) {
     run_parent(&mut env, &service, "onDestroy", "()V", &[]);
 }
 
-/// 찍은 화면의 작은 그림이 준비되었다.
+/// 클립보드에 있는 그림의 작은 그림이 준비되었다.
 pub fn look_again() {
     post(0, |env| {
         with_keyboard(env, |keyboard, env| {
