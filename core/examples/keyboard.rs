@@ -2,6 +2,8 @@
 //!
 //! `cargo run -p verbatim-core --example keyboard -- keyboard.html`
 
+mod svg;
+
 use std::{env, fmt::Write, fs};
 
 use verbatim_core::{
@@ -10,7 +12,7 @@ use verbatim_core::{
     keyboard::{
         Face,
         card::Card,
-        paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
+        paint::Type,
         scene::{Caption, Enter, Scene, Shape, Target},
     },
     keys::{Code, Cursor, Editor, Gestures, Grip, Layer, Shared, Switch},
@@ -19,94 +21,11 @@ use verbatim_core::{
     state::Unheard,
 };
 
-struct Svg {
-    text: String,
-    /// 파일 하나에 모은 그림들이 서로 다른 이름을 쓰게 하는 번호.
-    clips: usize,
-}
+use svg::Svg;
 
-fn fill(color: Color) -> String {
-    format!("#{:06x}{:02x}", color.0 & 0xff_ffff, color.0 >> 24)
-}
-
-impl Canvas for Svg {
-    fn round_rect(&mut self, Rect { x, y, w, h }: Rect, radius: f32, color: Color) {
-        let (w, h) = (w.max(0.0), h.max(0.0));
-        let radius = radius.min(w / 2.0).min(h / 2.0);
-        let fill = fill(color);
-        let _ = write!(self.text, r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" fill="{fill}"/>"#);
-    }
-
-    fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, color: Color) {
-        let mut path = String::new();
-        for step in icon.steps() {
-            let _ = match step {
-                Step::Move(x, y) => write!(path, "M{x} {y}"),
-                Step::Line(x, y) => write!(path, "L{x} {y}"),
-                Step::Curve([a, b, c, d, e, f]) => write!(path, "C{a} {b} {c} {d} {e} {f}"),
-                Step::Close => write!(path, "Z"),
-            };
-        }
-        let (scale, half, width, stroke) = (size / Icon::BOX, Icon::BOX / 2.0, Icon::STROKE, fill(color));
-        let _ = write!(
-            self.text,
-            r#"<path transform="translate({x} {y}) scale({scale}) translate(-{half} -{half})" d="{path}" fill="none" stroke="{stroke}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"#,
-        );
-    }
-
-    fn shape(&mut self, steps: &[Step], round: f32, color: Color) {
-        let mut path = String::new();
-        for step in steps {
-            let _ = match step {
-                Step::Move(x, y) => write!(path, "M{x} {y}"),
-                Step::Line(x, y) => write!(path, "L{x} {y}"),
-                Step::Curve([a, b, c, d, e, f]) => write!(path, "C{a} {b} {c} {d} {e} {f}"),
-                Step::Close => write!(path, "Z"),
-            };
-        }
-        let (fill, wide) = (format!("#{:06x}", color.0 & 0xff_ffff), 2.0 * round);
-        let fade = (color.0 >> 24) as f32 / 255.0;
-        let _ = write!(
-            self.text,
-            r#"<path d="{path}Z" fill="{fill}" stroke="{fill}" stroke-width="{wide}" stroke-linejoin="round" opacity="{fade}"/>"#,
-        );
-    }
-
-    /// 예제에는 그림이 없으므로 자리만 보인다.
-    fn picture(&mut self, rect: Rect, radius: f32, alpha: f32) {
-        self.round_rect(rect, radius, Color(0xff8a_b4f8).fade(alpha));
-    }
-
-    fn text(&mut self, text: &str, (x, y): (f32, f32), align: Align, kind: Type, color: Color) {
-        let anchor = match align {
-            Align::Start => "start",
-            Align::Center => "middle",
-            Align::End => "end",
-        };
-        let (y, size, weight) = (y + kind.size * 0.36, kind.size, if kind.medium { 500 } else { 400 });
-        let text = text.replace('&', "&amp;").replace('<', "&lt;");
-        let fill = fill(color);
-        let _ = write!(
-            self.text,
-            r#"<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}" fill="{fill}">{text}</text>"#,
-        );
-    }
-
-    /// 글꼴 없이 어림한 폭.
-    fn width(&mut self, text: &str, kind: Type) -> f32 {
-        text.chars().map(|c| if c.is_ascii() { 0.55 } else { 0.92 }).sum::<f32>() * kind.size
-    }
-
-    fn clipped(&mut self, Rect { x, y, w, h }: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
-        self.clips += 1;
-        let id = self.clips;
-        let _ = write!(
-            self.text,
-            r#"<clipPath id="c{id}"><rect x="{x}" y="{y}" width="{w}" height="{h}"/></clipPath><g clip-path="url(#c{id})">"#
-        );
-        draw(self);
-        self.text += "</g>";
-    }
+/// 글꼴 없이 어림한 폭.
+fn guess(text: &str, kind: Type) -> f32 {
+    text.chars().map(|c| if c.is_ascii() { 0.55 } else { 0.92 }).sum::<f32>() * kind.size
 }
 
 const NONE: Cursor = Cursor { start: 0, end: 0, composed: -1 };
@@ -130,7 +49,7 @@ impl Show {
         scene.open(Editor::from_editor(input_type, 4), "", NONE, Enter::Send, voice);
         run(&mut scene);
         for &now in at {
-            let mut svg = Svg { text: String::new(), clips: self.html.len() };
+            let mut svg = Svg::new(self.html.len(), &guess);
             scene.draw(&mut svg, now);
             let (w, head) = (self.shape.width, scene.headroom());
             // 고리를 띄우면 뒤에 있는 앱이 보인다.
@@ -448,7 +367,7 @@ impl Show {
                     scene.set_undo(true);
                     scene.show_card(Some(Card { text: text.to_owned(), parts, note: None }), 0);
                     // 높이는 한 번 그린 뒤에 정해진다.
-                    scene.draw(&mut Svg { text: String::new(), clips: 0 }, 8000);
+                    scene.draw(&mut Svg::new(0, &guess), 8000);
                 });
             }
             self.add(&format!("마이크: {name}, 음성 판에서 듣는 중"), 0x1, true, late, move |scene| {

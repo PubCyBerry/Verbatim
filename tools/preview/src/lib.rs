@@ -4,9 +4,12 @@
 
 #![cfg(target_family = "wasm")]
 
+mod board;
 mod canvas;
 mod design;
 mod shots;
+#[path = "../../../core/examples/svg/mod.rs"]
+mod svg;
 
 use std::{
     cell::{Cell, RefCell},
