@@ -1,7 +1,7 @@
 //! 글자를 조합하는 중에 앱이 입력란을 다시 열어도 이어서 조합하는지 본다. 자판은 앱과 같은 [`Keys`]를 쓴다.
 
 use super::*;
-use crate::keys::{Action, Code, Memory};
+use crate::keys::{Action, Code, Language, Memory};
 
 /// 두벌식의 글쇠와, 다시 열리지 않으면 적히는 글.
 const WORDS: [(&str, &str); 5] = [
@@ -664,5 +664,51 @@ fn nothing_else_is_covered_when_a_lost_letter_is_looked_for() {
                 (text.chars().take(cursor).collect(), text.chars().skip(cursor).collect());
             assert_eq!(keyboard.input.text(), format!("{head}ㅋ{tail}"), "{before:?} {cursor}");
         }
+    }
+}
+
+/// 닫힌 동안 글을 버린 자판과 버리지 않은 자판이, 다시 연 뒤에 같은 글을 적고 같은 낱말을 제안한다.
+#[test]
+fn forgetting_the_text_while_closed_changes_nothing_after_opening() {
+    let mut dice = dice(852);
+    for round in 0..500 {
+        let (cheonjiin, latin) = (round % 4 == 3, round % 4 == 1);
+        let letters = if latin { "helotahnsw  ..X".chars().collect() } else { letters(cheonjiin) };
+        let before = ["", "앞말 ", "앞", "Hello ", "우리 집 ", "끝. "][dice(6)];
+        let steps: Vec<(char, bool)> =
+            (0..4 + dice(12)).map(|_| (letters[dice(letters.len())], dice(4) == 0)).collect();
+        let speak_latin = |keys: &mut Keys| {
+            if latin && keys.language() != Language::Latin {
+                keys.switch_language(0);
+            }
+        };
+        let run = |forgets: bool| {
+            let mut keyboard = typist(App::Plain, (before, ""), cheonjiin);
+            let keys = keyboard.keys.as_mut().unwrap();
+            keys.set_helps(true, true);
+            speak_latin(keys);
+            let mut seen = Vec::new();
+            for (key, closes) in &steps {
+                press(&mut keyboard, *key);
+                if *closes {
+                    act(&mut keyboard, |keys| keys.finish().to_vec());
+                    let near = keyboard.input.near().unwrap_or_default();
+                    let at = keyboard.input.place(keyboard.input.cursor);
+                    keyboard.resuming = Resuming::default();
+                    let keys = keyboard.keys.as_mut().unwrap();
+                    keys.leave();
+                    keys.leave_aside();
+                    if forgets {
+                        keys.forget_text();
+                    }
+                    keys.open(editor(), &near, Cursor { start: at, end: at, composed: -1 });
+                    speak_latin(keys);
+                }
+                let keys = keyboard.keys.as_ref().unwrap();
+                seen.push((keyboard.input.text(), keys.suggestions().to_vec(), keys.shift()));
+            }
+            seen
+        };
+        assert_eq!(run(true), run(false), "{before:?} {steps:?}");
     }
 }

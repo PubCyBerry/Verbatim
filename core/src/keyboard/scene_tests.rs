@@ -3733,3 +3733,13 @@ fn the_icons_of_the_ring_are_centered() {
         assert!((middle - scene.fan().spot(index).center().1).abs() < 1.0, "{wanted:?} {middle}");
     }
 }
+
+/// 키보드가 닫힌 뒤에 복사한 글이 남지 않는다.
+#[test]
+fn a_copied_text_is_not_kept_after_it_is_forgotten() {
+    let mut scene = open(1, false);
+    scene.set_copied(true);
+    scene.set_preview(Some(Preview::Line("복사한 글".to_owned())));
+    scene.forget_text();
+    assert_eq!(scene.preview, None);
+}

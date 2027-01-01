@@ -1153,7 +1153,7 @@ impl Keyboard {
     fn select(&mut self, env: &mut JNIEnv, cursor: Cursor) -> JniResult<()> {
         let had = std::mem::replace(&mut self.selected, length(cursor)).is_some();
         self.blank &= cursor.start == 0;
-        if self.selected.is_some() != had {
+        if self.selected.is_some() != had && !self.closed {
             // 글을 고르면 그림을 받는지 모르는 앱에는 붙여넣지 않는다.
             self.look_for_copied(env);
         }
@@ -1210,6 +1210,10 @@ impl Keyboard {
             self.make_sure(typing.as_mut(), before.as_deref());
             self.typing = typing;
             self.show_undo();
+        }
+        if self.closed {
+            // 자판은 입력란을 열 때 다시 읽는다. 닫힌 동안 읽으면 그 글이 다음에 열 때까지 메모리에 남는다.
+            return Ok(());
         }
         if self.scene.keys().selected(cursor) {
             let length = self.scene.keys().reading();
