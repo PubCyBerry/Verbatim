@@ -581,7 +581,10 @@ impl Desk {
                 Ok(Told::Seen(seen)) => self.see(seen),
                 Ok(Told::Pressed(press)) => self.press(press),
                 Ok(Told::Open) => self.open_window(),
-                Ok(Told::Closed) => self.window = None,
+                Ok(Told::Closed) => {
+                    self.window = None;
+                    self.picked(None);
+                }
                 Ok(Told::Pick) => {
                     self.close();
                     (self.picking, self.watch) = (true, None);
