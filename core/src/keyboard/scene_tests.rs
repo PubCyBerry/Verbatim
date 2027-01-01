@@ -3960,6 +3960,8 @@ fn a_copied_text_is_not_kept_after_it_is_forgotten() {
     let mut scene = open(1, false);
     scene.set_copied(true);
     scene.set_preview(Some(Preview::Line("복사한 글".to_owned())));
+    scene.draw(&mut Texts::default(), 0);
+    assert!(scene.clip.holds_text());
     scene.forget_text();
-    assert_eq!(scene.preview, None);
+    assert!(scene.preview.is_none() && !scene.clip.holds_text());
 }

@@ -74,6 +74,16 @@ impl Default for Clip {
 }
 
 impl Clip {
+    /// 사라지는 동안 그리려고 남긴 글을 버린다.
+    pub fn forget(&self) {
+        self.last.replace(None);
+    }
+
+    #[cfg(test)]
+    pub fn holds_text(&self) -> bool {
+        self.last.borrow().is_some()
+    }
+
     pub fn begin(&self) {
         self.unseen.set(true);
     }

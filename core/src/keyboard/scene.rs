@@ -3745,6 +3745,7 @@ impl Scene {
         self.keys.forget_text();
         self.suggested.clear();
         self.set_preview(None);
+        self.clip.forget();
     }
 
     /// 시스템이 이 손가락만 취소했다. 손바닥이 닿은 것으로 본 것이다.
