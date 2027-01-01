@@ -29,7 +29,7 @@ pub fn run(controller: &'static Controller, request: &Request, run: &Rewrite, st
     }
     let writer = model.writer.ok_or("not a language model")?.kind;
     let think = controller.view.settings().thinks(model);
-    let ask = rewrite::ask(Order { target: &run.text, said: &run.said, before: &[], dictionary: &[], writer, think })
+    let ask = rewrite::ask(Order { target: &run.text, said: &run.said, before: &[], writer, think })
         .map_err(|e| format!("cannot ask: {e:?}"))?;
     info!("Verbatim", "AUTOTEST_REWRITE_BEGIN model={} think={think} said={}", model.id, run.said);
     if run.prepare {
@@ -66,7 +66,7 @@ pub fn run(controller: &'static Controller, request: &Request, run: &Rewrite, st
             Reply::Step(step) => info!("Verbatim", "AUTOTEST_REWRITE_STEP {step:?} at={seconds:.2}s"),
             Reply::Failed(failure) => return Err(format!("the writer failed: {failure:?}")),
             Reply::Done(done) => {
-                let answer = if done.again { ask.answer_again(&done.text) } else { ask.answer(&done.text) };
+                let answer = ask.answer(&done.text);
                 info!(
                     "Verbatim",
                     "AUTOTEST_REWRITE thinking={}ms total={}ms cut={} refused={:?} noted={:?} rss={}MB text={}",

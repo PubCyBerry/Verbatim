@@ -2478,14 +2478,8 @@ impl Keyboard {
         };
         let turns: Vec<rewrite::Turn> = self.fixed.iter().map(|fixed| fixed.turn.clone()).collect();
         let since = uptime();
-        let stop = match (unread.place(), &self.typing) {
-            (Place::Behind, Some(typing)) if typing.holds() => {
-                self.text_before(env, Fixing::reach(unread.target()))?.and_then(|before| typing.held(&before))
-            }
-            _ => None,
-        };
-        let asking = match Asking::new(unread, model, &turns, &self.words, since) {
-            Ok(asking) => asking.with_stop(stop),
+        let asking = match Asking::new(unread, model, &turns, since) {
+            Ok(asking) => asking,
             Err(miss) => return self.miss(env, &miss),
         };
         self.scene.clear_notice();
@@ -2501,7 +2495,7 @@ impl Keyboard {
         if let Some(answer) = script {
             // 시험용 답이 오는 데 걸리는 시간.
             const SCRIPTED: u64 = 3000;
-            Self::later(SCRIPTED, move |keyboard, env| keyboard.answered(env, since, Ok((answer, false, told()))));
+            Self::later(SCRIPTED, move |keyboard, env| keyboard.answered(env, since, Ok((answer, told()))));
             return Ok(());
         }
         // 언어 모델의 스레드에서 불린다.
@@ -2515,7 +2509,7 @@ impl Keyboard {
                     });
                 }
                 Reply::Done(done) if done.cut => Err(Miss::Failed(say::keyboard::answer_cut().to_owned())),
-                Reply::Done(done) => Ok((done.text, done.again, told())),
+                Reply::Done(done) => Ok((done.text, told())),
                 Reply::Failed(failure) => Err(Miss::Failed(failure.text().to_owned())),
             };
             Self::later(0, move |keyboard, env| keyboard.answered(env, since, answer));
@@ -2580,15 +2574,10 @@ impl Keyboard {
     /// `since`에 맡긴 지시의 답이 왔다. 그 사이에 멈췄거나 다른 지시를 맡겼으면 버린다.
     ///
     /// `answer`는 생각을 뺀 답과, 한 번 더 물어서 받은 답인지 여부와, 넣은 뒤에 보여 줄 짧은 글이다.
-    fn answered(
-        &mut self,
-        env: &mut JNIEnv,
-        since: u64,
-        answer: Result<(String, bool, String), Miss>,
-    ) -> JniResult<()> {
+    fn answered(&mut self, env: &mut JNIEnv, since: u64, answer: Result<(String, String), Miss>) -> JniResult<()> {
         let Some(asking) = self.asking.take_if(|asking| asking.since() == since) else { return Ok(()) };
         self.end_asking(env)?;
-        let proposal = match answer.and_then(|(text, again, summary)| asking.answer(&text, again, summary)) {
+        let proposal = match answer.and_then(|(text, summary)| asking.answer(&text, summary)) {
             Ok(proposal) => proposal,
             Err(miss) => return self.miss(env, &miss),
         };

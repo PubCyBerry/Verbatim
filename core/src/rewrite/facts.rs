@@ -23,8 +23,6 @@ pub enum Value {
     Address(String),
     /// "내일", "다음 주", "화요일"
     Day(&'static str),
-    /// 늘거나(`true`) 줄었다는 말. 무엇이 늘었는지 견줄 때만 쓴다.
-    Trend(bool),
 }
 
 /// 값과 그 말이 있는 낱말의 자리.
@@ -54,10 +52,6 @@ pub struct Word<'a> {
 impl Word<'_> {
     pub fn stem(&self) -> &str {
         split_josa(&self.core).0
-    }
-
-    pub fn josa(&self) -> &str {
-        split_josa(&self.core).1
     }
 }
 
@@ -958,10 +952,6 @@ mod tests {
             assert!(!values(list).contains(&daily), "{list}");
         }
         assert!(values("약은 일 3회 드세요.").contains(&daily));
-        // 연필로 "목록으로 정리해 줘"라고 시켰을 때의 답
-        let said = "오늘 할 일은 2시에 회의하고 4시에 병원 가고 저녁에 장 보는 거야.";
-        let answer = "오늘 할 일:\n- 2시에 회의하기\n- 4시에 병원 가기\n- 저녁에 장 보기";
-        assert_eq!(super::super::faults("목록으로 정리해 줘", said, answer, &[]), []);
     }
 
     #[test]

@@ -50,7 +50,7 @@ okf_version: "0.2"
 
 * [받은 언어 모델을 엔진의 파일 하나로 바꾸고 원본 삭제](decisions/0014-replace-downloaded-language-model.md) - 언어 모델이 저장 공간을 두 벌 쓰지 않도록 받은 GGUF를 엔진이 바로 여는 파일로 바꾸고 GGUF를 지우기로 한 결정, 파일의 형식과 다시 받아야 하는 때 (accepted)
 
-* [시킨 대로 고친 답은 의심스러워도 묻지 않고 넣고 달라진 것을 알림](decisions/0015-insert-doubtful-rewrites-and-tell.md) - 고치기 버튼으로 시켜 언어 모델이 고친 글을 확인이 의심해도 바로 넣고, 무엇이 달라졌는지 알리게 한 결정 (accepted)
+* [시킨 대로 고친 답은 의심스러워도 묻지 않고 넣고 달라진 것을 알림](decisions/0015-insert-doubtful-rewrites-and-tell.md) - 고치기 버튼으로 시켜 언어 모델이 고친 글을 확인이 의심해도 바로 넣고, 무엇이 달라졌는지 알리게 한 결정 (superseded by ADR-0028)
 
 * [변환한 NPU용 encoder를 Hugging Face에 공개하고 앱에서 받게 함](decisions/0016-publish-converted-npu-encoders.md) - Cohere Transcribe 2와 Qwen3-ASR의 encoder를 QNN context binary로 변환한 파일을 공개하기로 한 결정, 라이선스마다 지킬 것과 남는 위험 (accepted)
 
@@ -75,6 +75,8 @@ okf_version: "0.2"
 * [손으로 친 글에서 말끝의 표기와 끝의 부호를 세어, 메신저에 받아쓴 글을 규칙으로 바꿈](decisions/0026-write-dictation-in-own-manner.md) - 받아쓴 글에 사용자의 말투를 반영할 때 셀 것과 저장할 것, 바꾸는 말끝과 바꾸지 않는 말끝, 되돌리고 지우는 방법, 틀리게 바꾸는지 재는 방법을 정한 결정 (accepted)
 
 * [음성 모델이 헷갈린 낱말만 언어 모델의 확률로 고름](decisions/0027-pick-misheard-words-by-context.md) - 잘못 들은 낱말을 언어 모델에 고쳐 쓰게 하지 않고 음성 모델이 쓸 뻔한 말 가운데서 고르게 한 결정, 바꾸는 기준과 보여 주는 방법, 처음 보는 문장에서 효과가 작아 코드를 지운 까닭과 다시 만드는 조건 (deprecated)
+
+* [시킨 대로 고친 답의 뜻을 추측하지 않고 새로 생긴 것만 적음](decisions/0028-tell-only-added-values-after-rewrites.md) - 고치기 버튼으로 시켜 언어 모델이 고친 글은 글이 아닌 답만 막고, 원래 글에도 지시에도 없던 숫자, 때, 금액, 주소, 부정하는 말이 생겼을 때만 적게 한 결정과 그래서 적지 않게 된 것 (accepted)
 
 # docs/development
 

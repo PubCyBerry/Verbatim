@@ -194,168 +194,15 @@ words! {
         zh: "混入了正文以外的内容，因此保持不变",
     }
 
-    // 넣은 뒤에 적는 주의. 틀릴 수 있는 판단이므로 그럴 수 있다고 적는다.
-    half_day(word: &str) {
-        ko: format!("오전과 오후가 바뀌었을 수 있습니다: {word}"),
-        en: format!("AM and PM may be switched: {word}"),
-        ja: format!("午前と午後が入れ替わった可能性があります: {word}"),
-        zh: format!("上午和下午可能颠倒了：{word}"),
+    // 넣은 뒤에 적는 것
+    /// `now`는 원래 글에도 지시에도 없던 값이다.
+    value_new(now: &str) {
+        ko: format!("새로 생긴 것: {now}"),
+        en: format!("Added: {now}"),
+        ja: format!("新しく入ったもの: {now}"),
+        zh: format!("新增：{now}"),
     }
-    dropped(word: &str) {
-        ko: format!("빠진 것이 있습니다: {word}"),
-        en: format!("Something is missing: {word}"),
-        ja: format!("抜けているものがあります: {word}"),
-        zh: format!("有内容缺失：{word}"),
-    }
-    /// 시킨 것과 문장의 수가 다르다.
-    sentences(count: usize) {
-        ko: match count {
-            1 => "한 문장입니다".to_owned(),
-            2 => "두 문장입니다".to_owned(),
-            3 => "세 문장입니다".to_owned(),
-            _ => format!("{count}문장입니다"),
-        },
-        en: format!("This has {}", many(count, "sentence", "sentences")),
-        ja: format!("{count}文です"),
-        zh: format!("共 {count} 句"),
-    }
-    mostly_gone {
-        ko: "글이 거의 다 빠졌습니다",
-        en: "Most of the text is gone",
-        ja: "文章がほとんどなくなりました",
-        zh: "文字几乎全部缺失",
-    }
-    much_longer {
-        ko: "글이 많이 길어졌습니다",
-        en: "The text got much longer",
-        ja: "文章がかなり長くなりました",
-        zh: "文字变长了很多",
-    }
-    chatter(word: &str) {
-        ko: format!("글이 아닌 말이 섞였을 수 있습니다: {word}"),
-        en: format!("The model may have added a comment: {word}"),
-        ja: format!("文章以外の言葉が混ざった可能性があります: {word}"),
-        zh: format!("可能混入了正文以外的内容：{word}"),
-    }
-    still_there(word: &str) {
-        ko: format!("빼라고 한 말이 남아 있습니다: {word}"),
-        en: format!("What you asked to remove is still there: {word}"),
-        ja: format!("削除するはずの言葉が残っています: {word}"),
-        zh: format!("要求删除的内容仍然保留：{word}"),
-    }
-    emoji_gone { ko: "이모지가 빠졌습니다", en: "An emoji is missing", ja: "絵文字が抜けました", zh: "表情缺失" }
-    other_language {
-        ko: "다른 언어로 바뀌었습니다",
-        en: "The text is now in another language",
-        ja: "別の言語に変わりました",
-        zh: "已变为其他语言",
-    }
-    not_in_original(word: &str) {
-        ko: format!("원래 글에 없던 말이 생겼습니다: {word}"),
-        en: format!("This wasn't in your text: {word}"),
-        ja: format!("元の文章にない言葉が入りました: {word}"),
-        zh: format!("出现了原文没有的内容：{word}"),
-    }
-    name_gone(word: &str) {
-        ko: format!("이름이 빠졌거나 바뀌었을 수 있습니다: {word}"),
-        en: format!("A name may be missing or changed: {word}"),
-        ja: format!("名前が抜けたか変わった可能性があります: {word}"),
-        zh: format!("名字可能缺失或改变：{word}"),
-    }
-    name_new(word: &str) {
-        ko: format!("없던 이름이 생겼을 수 있습니다: {word}"),
-        en: format!("A new name may have appeared: {word}"),
-        ja: format!("元の文章にない名前が入った可能性があります: {word}"),
-        zh: format!("可能出现了原文没有的名字：{word}"),
-    }
-    name_changed(word: &str) {
-        ko: format!("이름이 달라졌을 수 있습니다: {word}"),
-        en: format!("A name may have changed: {word}"),
-        ja: format!("名前が変わった可能性があります: {word}"),
-        zh: format!("名字可能改变：{word}"),
-    }
-    negation {
-        ko: "하지 않는다는 말이 빠졌거나 생겼을 수 있습니다",
-        en: "A 'not' may have been lost or added",
-        ja: "否定の言葉が抜けたか加わった可能性があります",
-        zh: "否定的说法可能缺失或多出",
-    }
-    answered {
-        ko: "글을 고치지 않고 대답했을 수 있습니다",
-        en: "The model may have answered instead of editing",
-        ja: "文章を直さずに答えた可能性があります",
-        zh: "模型可能是在回答，而不是修改文字",
-    }
-    asked {
-        ko: "말한 것이 묻는 말로 바뀌었을 수 있습니다",
-        en: "A statement may have become a question",
-        ja: "述べた文が質問に変わった可能性があります",
-        zh: "陈述可能变成了提问",
-    }
-    rewritten {
-        ko: "맞춤법이 아닌 말도 바뀌었을 수 있습니다",
-        en: "More than the spelling may have changed",
-        ja: "表記以外の言葉も変わった可能性があります",
-        zh: "拼写以外的内容也可能改变",
-    }
-    condition { ko: "조건이 빠졌을 수 있습니다", en: "A condition may be missing", ja: "条件が抜けた可能性があります", zh: "条件可能缺失" }
     tone { ko: "말투가 달라졌을 수 있습니다", en: "The tone may have changed", ja: "口調が変わった可能性があります", zh: "语气可能改变" }
-    promise(word: &str) {
-        ko: format!("말하지 않은 약속이 생겼을 수 있습니다: {word}"),
-        en: format!("This may promise something you didn't say: {word}"),
-        ja: format!("話していない約束が入った可能性があります: {word}"),
-        zh: format!("可能出现了没有说过的承诺：{word}"),
-    }
-    roles(word: &str) {
-        ko: format!("누가 하는 일인지 달라졌을 수 있습니다: {word}"),
-        en: format!("Who does what may have changed: {word}"),
-        ja: format!("誰がすることかが変わった可能性があります: {word}"),
-        zh: format!("由谁来做可能改变：{word}"),
-    }
-    /// 번역한 글이라 값의 종류를 알 수 없다.
-    number_unsure(word: &str) {
-        ko: format!("숫자가 빠졌거나 바뀌었을 수 있습니다: {word}"),
-        en: format!("A number may be missing or changed: {word}"),
-        ja: format!("数字が抜けたか変わった可能性があります: {word}"),
-        zh: format!("数字可能缺失或改变：{word}"),
-    }
-    reversed(word: &str) {
-        ko: format!("뜻이 거꾸로 바뀌었을 수 있습니다: {word}"),
-        en: format!("The meaning may be reversed: {word}"),
-        ja: format!("意味が逆になった可能性があります: {word}"),
-        zh: format!("意思可能相反：{word}"),
-    }
-    /// `what`은 아래에 적은 값의 종류다.
-    value_changed(what: &str, was: &str, now: &str) {
-        ko: format!("{} 바뀌었을 수 있습니다: {was} → {now}", attach(what, "이")),
-        en: format!("The {what} may have changed: {was} → {now}"),
-        ja: format!("{what}が変わった可能性があります: {was} → {now}"),
-        zh: format!("{what}可能改变：{was} → {now}"),
-    }
-    value_gone(what: &str, was: &str) {
-        ko: format!("{} 빠졌을 수 있습니다: {was}", attach(what, "이")),
-        en: format!("The {what} may be missing: {was}"),
-        ja: format!("{what}が抜けた可能性があります: {was}"),
-        zh: format!("{what}可能缺失：{was}"),
-    }
-    value_new(what: &str, now: &str) {
-        ko: format!("{} 새로 생겼을 수 있습니다: {now}", attach(what, "이")),
-        en: format!("A new {what} may have been added: {now}"),
-        ja: format!("{what}が新しく入った可能性があります: {now}"),
-        zh: format!("可能新增了{what}：{now}"),
-    }
-    value_misplaced(word: &str) {
-        ko: format!("숫자나 때가 다른 말에 붙었을 수 있습니다: {word}"),
-        en: format!("A number or time may be in the wrong place: {word}"),
-        ja: format!("数字や時が別の言葉に付いた可能性があります: {word}"),
-        zh: format!("数字或时间可能放错了位置：{word}"),
-    }
-    amount { ko: "금액", en: "amount", ja: "金額", zh: "金额" }
-    date { ko: "날짜", en: "date", ja: "日付", zh: "日期" }
-    time { ko: "시각", en: "time", ja: "時刻", zh: "时间" }
-    day { ko: "날", en: "day", ja: "日", zh: "日子" }
-    address { ko: "주소", en: "address", ja: "アドレス", zh: "地址" }
-    number { ko: "숫자", en: "number", ja: "数字", zh: "数字" }
 }
 
 #[cfg(test)]
@@ -365,42 +212,20 @@ mod tests {
 
     #[test]
     fn values_are_written_in_every_language() {
-        let one: [fn(&str) -> String; 19] = [
+        let one: [fn(&str) -> String; 6] = [
             not_found,
             transcribed_again,
             foreign_answer,
-            half_day,
-            dropped,
-            chatter,
-            still_there,
-            not_in_original,
-            name_gone,
-            name_new,
-            name_changed,
-            promise,
-            roles,
-            number_unsure,
-            reversed,
-            value_misplaced,
+            value_new,
             |word| changed_to(word, 1),
             |word| removed(word, 1),
-            |word| value_gone(word, word),
         ];
-        let count: [fn(usize) -> String; 6] = [
-            in_many_places,
-            too_long,
-            changed_places,
-            sentences,
-            |count| changed_to("X1", count),
-            |count| removed("X1", count),
-        ];
+        let count: [fn(usize) -> String; 5] =
+            [in_many_places, too_long, changed_places, |count| changed_to("X1", count), |count| removed("X1", count)];
         for locale in Locale::ALL {
             within(locale, || {
                 assert!(one.iter().all(|text| text("X1").contains("X1")), "{locale:?}");
                 assert!(count.iter().all(|text| text(37).contains("37")), "{locale:?}");
-                let values = [value_changed("X1", "Y2", "Z3"), value_new("X1", "Y2"), value_gone("X1", "Y2")];
-                assert!(values.iter().all(|text| text.contains("X1") && text.contains("Y2")), "{locale:?}: {values:?}");
-                assert!(values[0].contains("Z3"), "{locale:?}: {values:?}");
             });
         }
     }

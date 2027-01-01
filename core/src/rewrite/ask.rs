@@ -4,7 +4,7 @@
 
 use super::{
     change::Change,
-    check::{Refusal, Verdict, judge, translates, without_request},
+    check::{Refusal, added, refuse, translates, without_request},
     diff::diff,
     prompt::{CASUAL_FIRST, Writer},
     relay::{echoed, plainly, relayed},
@@ -12,6 +12,7 @@ use super::{
     tongue::tongue,
     wish::plainer,
 };
+use crate::say::fixing;
 
 /// 모델과 생각의 설정이 같으면 늘 같은 앞부분. 묻기 전에 미리 읽어 둘 수 있다.
 pub fn opening(writer: Writer, think: bool) -> Vec<Message> {
@@ -47,8 +48,6 @@ pub struct Order<'a> {
     pub said: &'a str,
     /// 이 글을 앞서 고친 것. 오래된 것부터 차례로. 그 뒤에 글이 달라졌으면 쓰지 않는다.
     pub before: &'a [Turn],
-    /// 사전의 단어.
-    pub dictionary: &'a [String],
     pub writer: Writer,
     /// 모델이 답하기 전에 생각하게 할지 여부.
     pub think: bool,
@@ -90,9 +89,6 @@ pub struct Ask {
     pub thought: Option<usize>,
     target: String,
     said: String,
-    dictionary: Vec<String>,
-    /// 고칠 글의 뒤에 넣지 않은 마침표.
-    stop: Option<char>,
 }
 
 /// 모델에 맡길 수 없는 까닭.
@@ -112,17 +108,11 @@ pub struct Answer {
     /// 답을 글로 볼 수 없어 넣지 않으면 그 까닭.
     pub refused: Option<Refusal>,
     /// 넣고 사용자에게 알려야 하는 것. `refused`가 있으면 비어 있다.
-    pub noted: Option<Refusal>,
-}
-
-impl Answer {
-    fn is_doubtful(&self) -> bool {
-        Verdict { refused: self.refused.clone(), noted: self.noted.clone() }.doubt().is_some()
-    }
+    pub noted: Option<String>,
 }
 
 pub fn ask(order: Order) -> Result<Ask, Unfit> {
-    let Order { target, said, before, dictionary, writer, think } = order;
+    let Order { target, said, before, writer, think } = order;
     let (text, said) = (bare(target).1, said.trim());
     let length = text.chars().count();
     if text.is_empty() || said.is_empty() {
@@ -145,17 +135,10 @@ pub fn ask(order: Order) -> Result<Ask, Unfit> {
         thought: think.then_some(THOUGHT),
         target: target.to_owned(),
         said: said.to_owned(),
-        dictionary: dictionary.to_vec(),
-        stop: None,
     })
 }
 
 impl Ask {
-    /// 고칠 글의 뒤에 넣지 않은 마침표가 있다. 그것이 없으면 말한 것이 물음으로 바뀌었는지 알 수 없다.
-    pub fn with_stop(self, stop: Option<char>) -> Self {
-        Self { stop, ..self }
-    }
-
     /// 앞의 지시를 뺀 것. 넘긴 앞의 지시가 없으면 `None`.
     pub fn alone(&self) -> Option<Self> {
         let last = self.messages.len() - 1;
@@ -222,7 +205,7 @@ impl Ask {
         echoed(&self.said, self.source(), answer).is_some()
     }
 
-    /// 처음의 답과 다시 물은 답 가운데 쓸 것. 다시 물은 답은 의심스러운 데가 없고, 처음에 틀린 것이 맞을 때만 쓴다.
+    /// 처음의 답과 다시 물은 답 가운데 쓸 것. 다시 물은 답은 넣을 수 있고, 처음에 틀린 것이 맞을 때만 쓴다.
     pub fn better<'a>(&self, first: &'a str, second: &'a str) -> &'a str {
         let answer = self.answer(second);
         let change = &answer.change;
@@ -234,43 +217,26 @@ impl Ask {
         } else {
             Some(sentences(&change.text).count()) == wanted_sentences(&self.said)
         };
-        if right && !answer.is_doubtful() { second } else { first }
-    }
-
-    /// 한 번 더 물어서 받은 답을 확인한다.
-    ///
-    /// 전할 말을 다시 물을 때는 원래 글을 남기라고 한다. 남지 않은 문장이 있으면 뜻이 바뀌었을 수 있어 알린다.
-    pub fn answer_again(&self, text: &str) -> Answer {
-        let mut answer = self.answer(text);
-        if relayed(&self.said).is_some() && answer.refused.is_none() && answer.noted.is_none() {
-            // 문장 부호와 띄어쓰기만 다른 것은 남은 것이다.
-            let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
-            let now = letters(&answer.change.text);
-            let gone = sentences(bare(&self.target).1).find(|sentence| !now.contains(&letters(sentence)));
-            answer.noted = gone.map(|gone| Refusal::Dropped(gone.trim_end_matches(['.', '!', '?']).to_owned()));
-        }
-        answer
+        if right && answer.refused.is_none() { second } else { first }
     }
 
     /// 모델의 답을 확인한다. `text`는 생각을 뺀 답이다.
     pub fn answer(&self, text: &str) -> Answer {
         let (head, source, tail) = bare(&self.target);
         let answer = unstopped(tidy(text, source, &self.said), source, &self.said);
-        let ended = self.stop.map_or(source.to_owned(), |stop| format!("{source}{stop}"));
-        let Verdict { refused, noted } = judge(&self.said, &ended, answer, &self.dictionary);
-        // "전해 주세요"처럼 말끝만 바꿔 적으면 지시와 글자가 달라 [`judge`]가 놓친다.
-        let refused = refused.or_else(|| echoed(&self.said, source, answer).map(Refusal::Chatter));
-        let noted = noted.filter(|_| refused.is_none());
+        let lost = self.lost(answer);
         // 섞어 쓴 말투는 어느 문장이 어떻게 바뀌었는지 가리기 어려워 알리기만 한다. 다시 묻지 않는 모델은 말투를 자주 바꾸므로, 넣지 않으면
         // 고칠 수 있는 글이 거의 없다.
-        let (refused, noted) = match self.lost(answer).filter(|_| refused.is_none()) {
-            Some(manner) if manner != Manner::Mixed && self.writer.asks_again() => (Some(Refusal::Tone), None),
-            Some(_) => (None, noted.or(Some(Refusal::Tone))),
-            None => (refused, noted),
+        let firm = lost.is_some_and(|manner| manner != Manner::Mixed) && self.writer.asks_again();
+        let refused = refuse(&self.said, source, answer)
+            .or_else(|| echoed(&self.said, source, answer).map(Refusal::Chatter))
+            .or_else(|| firm.then_some(Refusal::Tone));
+        let noted = || {
+            added(&self.said, source, answer)
+                .map(|value| fixing::value_new(&value))
+                .or_else(|| lost.map(|_| fixing::tone().to_owned()))
         };
-        let count = sentences(answer).count();
-        let wrong = wanted_sentences(&self.said).is_some_and(|wanted| wanted != count);
-        let noted = noted.or_else(|| (wrong && refused.is_none()).then_some(Refusal::Sentences(count)));
+        let noted = if refused.is_none() { noted() } else { None };
         // 모델에 넘기지 않은 앞뒤를 되돌려 놓는다. 없으면 앞 문장과 붙는다.
         Answer { change: diff(&self.target, format!("{head}{answer}{tail}")), refused, noted }
     }
@@ -434,7 +400,7 @@ fn unstopped<'a>(answer: &'a str, source: &str, said: &str) -> &'a str {
     answer.strip_suffix('.').filter(|rest| bare && !asked && rest.ends_with(char::is_alphanumeric)).unwrap_or(answer)
 }
 
-/// 답을 감싼 따옴표와, 글 앞에 붙인 이름을 뺀 것. 고칠 글에도 있던 것은 두며, 나머지 군말은 [`judge`]가 막는다.
+/// 답을 감싼 따옴표와, 글 앞에 붙인 이름을 뺀 것. 고칠 글에도 있던 것은 두며, 나머지 군말은 [`refuse`]가 막는다.
 fn tidy<'a>(answer: &'a str, source: &str, said: &str) -> &'a str {
     let mut answer = answer.trim();
     for label in ["고친 글:", "글:", "답:", "Text:"] {
@@ -463,7 +429,7 @@ mod tests {
     const MEET: &str = "내일 세 시에 회의실에서 봐. 자료는 내가 가져갈게.";
 
     fn order<'a>(target: &'a str, said: &'a str) -> Order<'a> {
-        Order { target, said, before: &[], dictionary: &[], writer: Writer::Lfm3, think: true }
+        Order { target, said, before: &[], writer: Writer::Lfm3, think: true }
     }
 
     fn turn(target: &str, said: &str, result: &str) -> Turn {
@@ -572,7 +538,7 @@ mod tests {
         assert_eq!(told(Writer::Lfm3, "오늘 좀 늦어.", "짧게"), "짧게");
         // 확인은 사용자가 말한 지시로 한다.
         let ask = ask(Order { writer: Writer::Gemma4, ..order("어제 3만 원 썼어. 내일 봐.", "짧게") }).unwrap();
-        assert_eq!(ask.answer("내일 봐.").noted, Some(Refusal::Dropped("3만 원".to_owned())));
+        assert_eq!(ask.answer("내일 봐.").noted.as_deref(), None);
     }
 
     #[test]
@@ -592,18 +558,12 @@ mod tests {
         let other = "할머니, 저예요. 설에 내려간다고 말해 줘.";
         assert_eq!(one.better(echo, other), echo);
         assert_eq!(one.better(echo, "할머니, 저예요. 김치 잘 먹고 있어요."), echo);
-        // 원래 글의 문장이 남지 않은 것은 다시 물은 답에서만 알린다.
-        assert_eq!(one.answer_again(right).noted, None);
-        assert_eq!(one.answer_again("할머니 저예요! 김치, 잘 먹고있어요. 설에 내려가요.").noted, None);
-        let changed = "할머니, 저예요. 김치 먹고 설에 내려가요.";
-        assert_eq!(one.answer(changed).noted, None);
-        assert_eq!(one.answer_again(changed).noted, Some(Refusal::Dropped("김치 잘 먹고 있어요".to_owned())));
         // 답이 느린 모델은 다시 묻지 않는다.
         assert!(ask(order("나야.", "늦는다고 해 줘")).unwrap().again("늦는다고 해 줘").is_none());
     }
 
     #[test]
-    fn a_wrong_number_of_sentences_is_asked_once_more_and_told() {
+    fn a_wrong_number_of_sentences_is_asked_once_more() {
         let text = "오늘 회의는 네 시야. 장소는 5층이야. 늦으면 문자 줘.";
         let gemma = |said| ask(Order { writer: Writer::Gemma4, think: false, ..order(text, said) }).unwrap();
         let one = gemma("한 문장으로 줄여 줘");
@@ -620,10 +580,6 @@ mod tests {
         assert_eq!(one.better(text, joined), joined);
         // 다시 물어도 틀렸거나 막히면 처음의 답을 쓴다.
         assert_eq!(one.better(text, "오늘 회의는 네 시야. 장소는 5층이니 늦으면 문자 줘."), text);
-        assert_eq!(one.better(text, "오늘 회의는 다섯 시고 장소는 5층이니 늦으면 문자 줘."), text);
-        assert_eq!(one.answer(text).noted, Some(Refusal::Sentences(3)));
-        assert_eq!(one.answer(joined).noted, None);
-        assert_eq!(gemma("두 문장으로").answer(joined).noted, Some(Refusal::Sentences(1)));
         assert!(gemma("두 문장으로").again(joined).is_none());
         assert!(gemma("더 공손하게").again(text).is_none());
         assert!(ask(order(text, "한 문장으로")).unwrap().again(text).is_none());
@@ -638,18 +594,6 @@ mod tests {
             ["3.5점이야. 좋아", "가자...", "네.\n아니요?", ""].map(|text| sentences(text).count()),
             [2, 1, 2, 0]
         );
-    }
-
-    #[test]
-    fn a_statement_whose_stop_was_left_out_is_not_turned_into_a_question() {
-        let answer =
-            |target: &str, said: &str, stop, text: &str| ask(order(target, said)).unwrap().with_stop(stop).answer(text);
-        // 부호가 없으면 물음일 수도 있다.
-        assert_eq!(answer("내일 회의가 있어요", "더 공손하게", None, "내일 회의가 있나요?").refused, None);
-        let asked = answer("내일 회의가 있어요", "더 공손하게", Some('.'), "내일 회의가 있나요?");
-        assert_eq!((asked.refused, asked.noted), (None, Some(Refusal::Asked)));
-        let right = answer("내일 회의가 있어요", "더 공손하게", Some('.'), "내일 회의가 있습니다.");
-        assert_eq!((right.refused, right.noted, right.change.text.as_str()), (None, None, "내일 회의가 있습니다"));
     }
 
     /// 반말로 쓴 글을 존댓말로 바꾼 답은 다시 묻고, 또 바꾸면 넣지 않는다.
@@ -680,11 +624,11 @@ mod tests {
         // 섞어 쓴 글과 다시 묻지 않는 모델의 답은 넣고 알린다.
         let mixed = asked(Writer::Gemma4, "나 내일 못 가. 선생님께는 제가 말씀드릴게요.", "다듬어 줘");
         let answer = mixed.answer("저는 내일 못 가요. 선생님께는 제가 말씀드릴게요.");
-        assert_eq!((answer.refused, answer.noted), (None, Some(Refusal::Tone)));
+        assert_eq!((answer.refused, answer.noted), (None, Some(fixing::tone().to_owned())));
         let ask = asked(Writer::Raon1, text, "다듬어 줘");
         assert!(last(&ask).ends_with("지시: 친구한테 하는 반말로 다듬어 줘") && ask.again(polite).is_none());
         let raon = ask.answer(polite);
-        assert_eq!((raon.refused, raon.noted), (None, Some(Refusal::Tone)));
+        assert_eq!((raon.refused, raon.noted), (None, Some(fixing::tone().to_owned())));
         // 내용을 바꾸는 지시에는 답의 말투가 달라졌을 때 붙인다.
         let ask = asked(Writer::Raon1, text, "세 권을 두 권으로 고쳐 줘");
         assert!(last(&ask).ends_with("지시: 세 권을 두 권으로 고쳐 줘"));
@@ -756,8 +700,6 @@ mod tests {
         assert_eq!(told(text, "한국어로 바꿔 줘"), "한국어로 바꿔 줘");
         assert_eq!(told(text, "일본어로 번역해 줘"), "일본어로 번역해 줘");
         assert_eq!(told("내일 meeting이 있어.", "더 공손하게"), "더 공손하게");
-        let answer = ask(order(text, "더 공손하게")).unwrap().answer("금요일까지 보고서를 보내 주세요.");
-        assert!(matches!(answer.noted, Some(Refusal::Language(_))), "{:?}", answer.noted);
     }
 
     #[test]
@@ -777,22 +719,14 @@ mod tests {
         assert_eq!(ask.answer(good).change.text, good);
         let wrong = "내일 세 시에 회의실에서 뵙겠습니다. 자료는 가져가지 않겠습니다.";
         let answer = ask.answer(wrong);
-        assert_eq!((answer.refused, answer.noted), (None, Some(Refusal::Negation)));
+        assert_eq!((answer.refused, answer.noted), (None, Some("새로 생긴 것: 않겠습니다".to_owned())));
         assert_eq!(answer.change.text, wrong);
         assert!(!answer.change.parts.is_empty());
         let answer = ask.answer("내일 네 시에 회의실에서 뵙겠습니다. 자료는 제가 가져가겠습니다.");
-        assert!(matches!(answer.noted, Some(Refusal::Value(_))), "{:?}", answer.noted);
+        assert_eq!(answer.noted.as_deref(), Some("새로 생긴 것: 네 시"));
         // 글로 볼 수 없는 답은 넣지 않는다.
         assert_eq!(ask.answer("").refused, Some(Refusal::Empty));
         assert!(matches!(ask.answer("내일 세 시에 會議室에서 뵙겠습니다.").refused, Some(Refusal::Language(_))));
-    }
-
-    #[test]
-    fn what_was_left_out_while_shortening_is_told() {
-        let ask = ask(order("어제 3만 원 내고 표를 두 장 샀어. 공연은 금요일이야.", "짧게")).unwrap();
-        let answer = ask.answer("표 두 장 샀어. 공연은 금요일이야.");
-        assert_eq!((answer.refused, answer.noted), (None, Some(Refusal::Dropped("3만 원".to_owned()))));
-        assert_eq!(answer.change.text, "표 두 장 샀어. 공연은 금요일이야.");
     }
 
     #[test]

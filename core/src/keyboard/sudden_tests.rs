@@ -319,9 +319,7 @@ const EVENTS: [Event; 53] = [
     ("생각하기", |scene, now| scene.think("네 시로 바꿔 줘".to_owned(), now)),
     ("고치기 끝", |scene, now| scene.set_fixing(None, now)),
     ("카드", |scene, now| scene.show_card(Some(card(None)), now)),
-    ("까닭이 있는 카드", |scene, now| {
-        scene.show_card(Some(card(Some(&fixing::value_changed(fixing::time(), "세 시", "네 시")))), now)
-    }),
+    ("까닭이 있는 카드", |scene, now| scene.show_card(Some(card(Some(&fixing::value_new("네 시")))), now)),
     ("카드 치움", |scene, now| scene.show_card(None, now)),
     ("고친 글", |scene, now| scene.set_fixed(Some(fixing::changed_to("네 시", 1)), now)),
     ("고친 글 치움", |scene, now| scene.set_fixed(None, now)),

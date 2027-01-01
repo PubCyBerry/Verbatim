@@ -68,7 +68,7 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < words.len() {
-        let fact = facts.iter().find(|fact| fact.from == at && !matches!(fact.value, Value::Trend(_)));
+        let fact = facts.iter().find(|fact| fact.from == at);
         let to = fact.map_or(at + 1, |fact| fact.to);
         let (first, last) = (&words[at], &words[to - 1]);
         let (start, end) = (place(first.raw), place(last.raw) + last.raw.len());

@@ -405,7 +405,7 @@ fn repaired(parts: &[Part], from: usize, to: usize) -> bool {
         return false;
     }
     if let (Some(a), Some(b)) = (&was.value, &now.value) {
-        let named = |value: &Value| !matches!(value, Value::Code(_) | Value::Address(_) | Value::Trend(_));
+        let named = |value: &Value| !matches!(value, Value::Code(_) | Value::Address(_));
         // 조사가 새로 붙었으면 자리를 알려 주는 것뿐이어야 한다. "오늘 아니 내일이라도"
         let plain = ["", "에", "에는", "로", "으로", "이", "가", "은", "는", "을", "를"].contains(&now.josa());
         let fits = josa(was) == josa(now) || josa(now).is_empty() || josa(was).is_empty() && plain;
