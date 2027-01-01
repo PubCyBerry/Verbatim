@@ -23,6 +23,7 @@ use super::{
 use crate::platform::android::{
     describe, is_dark, load_class,
     reader::{self, Entry, Focus},
+    system_service,
 };
 use verbatim_engine::error;
 
@@ -269,12 +270,24 @@ pub fn read_shape(env: &mut JNIEnv, service: &JObject) -> JniResult<(Shape, bool
     let form = "()Landroid/content/res/Configuration;";
     let configuration = env.call_method(&resources, "getConfiguration", form, &[])?.l()?;
     let night = is_dark(env, &configuration)?;
+    // 앱을 나눈 창에서 써도 키보드는 화면 전체에 놓인다. 시스템 막대가 잠시 숨어 있어도 창은 그 아래에 있다.
+    let windows = system_service(env, service, "window")?;
+    let form = "()Landroid/view/WindowMetrics;";
+    let whole = env.call_method(&windows, "getMaximumWindowMetrics", form, &[])?.l()?;
+    let bounds = env.call_method(&whole, "getBounds", "()Landroid/graphics/Rect;", &[])?.l()?;
+    let insets = env.call_method(&whole, "getWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
+    const TYPES: &str = "android/view/WindowInsets$Type";
+    let kinds = env.call_static_method(TYPES, "statusBars", "()I", &[])?.i()?
+        | env.call_static_method(TYPES, "displayCutout", "()I", &[])?.i()?;
+    let form = "(I)Landroid/graphics/Insets;";
+    let covered = env.call_method(&insets, "getInsetsIgnoringVisibility", form, &[JValue::Int(kinds)])?.l()?;
     let shape = Shape {
         width: env.get_field(&metrics, "widthPixels", "I")?.i()? as f32,
         insets: [0.0; 3],
         dp: env.get_field(&metrics, "density", "F")?.f()?,
         font: env.get_field(&configuration, "fontScale", "F")?.f()?,
-        screen: env.get_field(&metrics, "heightPixels", "I")?.i()? as f32,
+        screen: env.call_method(&bounds, "height", "()I", &[])?.i()? as f32,
+        top: env.get_field(&covered, "top", "I")?.i()? as f32,
     };
     Ok((shape, night))
 }
@@ -335,14 +348,13 @@ extern "system" fn on_draw(mut env: JNIEnv, _: JObject, canvas: JObject) {
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_KeyboardView_onMeasure")]
-extern "system" fn on_measure(mut env: JNIEnv, this: JObject, width: jint, tall: jint) {
+extern "system" fn on_measure(mut env: JNIEnv, this: JObject, width: jint, _: jint) {
     // MeasureSpec의 크기 부분.
     const SIZE: i32 = 0x3fff_ffff;
-    let (width, tall) = (width & SIZE, tall & SIZE);
+    let width = width & SIZE;
     let mut height = 0;
     with_keyboard(&mut env, |keyboard, _| {
         keyboard.shape.width = width as f32;
-        keyboard.scene.set_room((tall > 0).then_some(tall as f32));
         keyboard.scene.resize(keyboard.shape);
         keyboard.scene.lay();
         height = (keyboard.scene.height() + keyboard.scene.headroom()) as i32;

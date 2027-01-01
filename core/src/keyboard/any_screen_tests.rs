@@ -17,6 +17,9 @@ use crate::{
 /// 누를 수 있는 것의 가장 작은 크기(dp).
 const LEAST: f32 = 40.0;
 
+/// 높이가 660 dp보다 낮은 화면에서는 고리를 줄이므로, 거기에 있는 버튼도 작다.
+const LEAST_OF_LOW_RING: f32 = 30.0;
+
 /// 화면 하나와, 그것을 어떻게 내주는지.
 #[derive(Clone, Copy, Debug)]
 struct Case {
@@ -39,7 +42,7 @@ impl Case {
             font: [1.0, 1.3, 2.0][pick("글자", 3)],
             // 짧은 변이 600 dp 이상인 기기에서만 창을 필요한 만큼만 둔다.
             snug: size.width.min(size.height) >= 600.0 && pick("창", 2) == 1,
-            bar: [24.0, 30.0, 40.0, 52.0][pick("막대", 4)],
+            bar: [0.0, 24.0, 30.0, 48.0, 60.0][pick("막대", 5)],
             side: [None, Some(Side::Left), Some(Side::Right)][pick("쪽", 3)],
         }
     }
@@ -53,21 +56,15 @@ impl Case {
             dp: self.dp,
             font: self.font,
             screen: (height * self.dp).round(),
+            top: (self.bar * self.dp).round(),
         }
     }
 
-    /// 화면의 크기를 알린다. 시스템이 창에 높이를 내주고 배치하게 하는 차례까지 한다.
+    /// 화면의 크기를 알리고 배치한다.
     fn fit(&self, scene: &mut Scene) {
         scene.set_snug(self.snug);
         scene.resize(self.shape());
-        self.lay(scene);
-    }
-
-    fn lay(&self, scene: &mut Scene) {
-        let most = (self.shape().screen - self.bar * self.dp).round();
         scene.lay();
-        let tall = if self.snug { (scene.height() + scene.headroom()).min(most) } else { most };
-        scene.set_room(Some(tall));
     }
 
     fn scene(&self, voice: bool, floats: bool) -> Scene {
@@ -91,7 +88,7 @@ impl Case {
             }
             scene.footprint(*now);
             if scene.is_misfit() {
-                self.lay(scene);
+                scene.lay();
             }
             seen = Seen::new(self.shape().width);
             scene.draw(&mut seen, *now);
@@ -120,7 +117,12 @@ impl Case {
                 found.push((format!("옆으로 나감: {}", name(mark, scene)), format!("{over:.0} dp")));
             }
         }
-        for (a, b) in clashes(&seen.marks) {
+        // 작은 글자를 키의 위에 적으면 글의 줄은 닿아도 글자는 닿지 않는다.
+        let mut marks = seen.marks.clone();
+        for mark in marks.iter_mut().filter(|mark| matches!(mark.what, What::Text(_))) {
+            mark.shown = mark.shown.inset_by(0.0, mark.shown.h * 0.15);
+        }
+        for (a, b) in clashes(&marks) {
             found.push((format!("겹침: {} + {}", name(a, scene), name(b, scene)), String::new()));
         }
         let nodes = scene.nodes(now);
@@ -155,7 +157,13 @@ impl Case {
                 (1..200).map(|step| step as f32 * dp).take_while(|&step| inside(step)).last().unwrap_or(0.0) / dp
             };
             let [wide, tall] = [(1.0, 0.0), (0.0, 1.0)].map(|(dx, dy)| reach(dx, dy) + reach(-dx, -dy) + 1.0);
-            if wide.min(tall) < LEAST - 1.5 {
+            let least = match node.target {
+                // 좁은 화면에서는 이모지의 묶음이 한 줄을 똑같이 나눠 쓴다.
+                Target::Group(_) => LEAST.min(shape.width / dp / 10.5),
+                _ if scene.voice() && self.size.height < 660.0 => LEAST_OF_LOW_RING,
+                _ => LEAST,
+            };
+            if wide.min(tall) < least - 1.5 {
                 found.push((format!("누르는 곳이 작음: {}", kind(node)), format!("{wide:.0}x{tall:.0} dp")));
             }
         }
@@ -172,39 +180,37 @@ fn single(target: Target) -> Target {
     }
 }
 
+/// 어긋난 것마다 처음 나온 경우.
 #[derive(Default)]
-struct Found(BTreeMap<String, (usize, BTreeMap<String, usize>, String)>);
+struct Found(BTreeMap<String, String>);
 
 impl Found {
-    fn add(&mut self, faults: Vec<(String, String)>, size: Size, case: &str) {
+    fn add(&mut self, faults: Vec<(String, String)>, case: &str) {
         for (what, how) in faults {
-            let entry = self.0.entry(what).or_insert_with(|| (0, BTreeMap::new(), format!("{how} [{case}]")));
-            entry.0 += 1;
-            *entry.1.entry(size.name.to_owned()).or_default() += 1;
+            self.0.entry(what).or_insert_with(|| format!("{how} [{case}]"));
         }
     }
 
-    fn tell(&self, name: &str) {
-        println!("## {name}: {}가지", self.0.len());
-        for (what, (times, sizes, first)) in &self.0 {
-            let mut sizes: Vec<_> = sizes.iter().collect();
-            sizes.sort_by_key(|(_, times)| std::cmp::Reverse(**times));
-            let some: Vec<_> = sizes.iter().take(4).map(|(name, times)| format!("{name} {times}")).collect();
-            println!("F {times:5} | {what} | 화면 {}가지: {} | {first}", sizes.len(), some.join(", "));
-        }
+    #[track_caller]
+    fn check(&self) {
+        assert!(self.0.is_empty(), "{:#?}", self.0);
     }
 }
 
 fn sizes() -> Vec<Size> {
-    SIZES.into_iter().chain((0..40).map(random)).collect()
+    // 앱을 나눈 창에서 써도 키보드는 화면 전체에 놓이므로, 좁으면서 낮은 것은 없다.
+    let real = |size: &Size| size.width.max(size.height) >= 560.0;
+    SIZES.into_iter().chain((0..60).map(random)).filter(real).collect()
 }
+
+/// 판의 이름, 음성 판인지 여부, 고리를 띄우는지 여부.
+const BOARDS: [(&str, bool, bool); 3] = [("자판", false, true), ("띄운 고리", true, true), ("내린 고리", true, false)];
 
 #[test]
 fn every_state_fits_any_screen() {
     let mut found = Found::default();
     for (i, size) in sizes().into_iter().enumerate() {
-        for (board, voice, floats) in [("자판", false, true), ("띄운 고리", true, true), ("내린 고리", true, false)]
-        {
+        for (board, voice, floats) in BOARDS {
             for (state, act) in std::iter::once(("그대로", (|_, _| {}) as fn(&mut Scene, u64))).chain(EVENTS) {
                 let case = Case::new(size, dice((i, board, state)));
                 let locale = if dice((i, state)) % 2 == 0 { Locale::Korean } else { Locale::English };
@@ -216,15 +222,13 @@ fn every_state_fits_any_screen() {
                     let faults = case.faults(&scene, &seen, now);
                     let faults =
                         faults.into_iter().map(|(what, how)| (format!("{board} | {state} | {what}"), how)).collect();
-                    found.add(faults, size, &format!("{case:?} {locale:?}"));
+                    found.add(faults, &format!("{case:?} {locale:?}"));
                 });
             }
         }
     }
-    found.tell("한 가지 상태");
+    found.check();
 }
-
-const BOARDS: [(&str, bool, bool); 3] = [("자판", false, true), ("띄운 고리", true, true), ("내린 고리", true, false)];
 
 /// 여러 상태를 겹친다. 사용자가 쓰는 동안에는 한 가지만 있는 때가 드물다.
 #[test]
@@ -245,35 +249,30 @@ fn states_on_top_of_each_other_fit_any_screen() {
                 path.push(event);
                 act(&mut scene, now);
                 let seen = case.wait(&mut scene, &mut now, 900);
-                found.add(
-                    case.faults(&scene, &seen, now),
-                    size,
-                    &format!("{board} {} {case:?} {locale:?}", path.join(" > ")),
-                );
+                found
+                    .add(case.faults(&scene, &seen, now), &format!("{board} {} {case:?} {locale:?}", path.join(" > ")));
             }
         });
     }
-    found.tell("겹친 상태");
+    found.check();
 }
 
 /// 고리를 화면의 위 끝과 아래 끝, 양옆까지 끌어 본다.
 #[test]
 fn the_ring_can_be_taken_anywhere_on_any_screen() {
-    let (mut found, mut rows) = (Found::default(), Vec::new());
+    let mut found = Found::default();
     for (i, size) in sizes().into_iter().enumerate() {
         for seed in 0..4_u64 {
             let case = Case::new(size, dice((i, seed)));
             let (shape, dp) = (case.shape(), case.dp);
             let (mut scene, mut now) = (case.scene(true, true), 1_000);
             case.wait(&mut scene, &mut now, 900);
-            // 입력란이 화면의 맨 아래에 있다.
-            let foot = scene.height() - shape.insets[2];
-            // 입력란이 화면의 맨 아래에 있거나 맨 위에 있다.
+            // 입력란이 화면의 맨 아래에 있거나 상태 막대의 바로 아래에 있다. 더 내려오면 낮은 화면에서는 고리가 가리지 않으려고 덜 내려간다.
             let low = seed % 2 == 0;
-            let top = scene.height() - shape.screen + (case.bar + 56.0) * dp;
+            let foot = scene.height() - shape.insets[2];
+            let top = scene.height() - shape.screen + shape.top;
             scene.set_editor(if low { (foot - 56.0 * dp, foot) } else { (top, top + 56.0 * dp) }, None, now);
             case.wait(&mut scene, &mut now, 900);
-            let mut ends = Vec::new();
             for (way, by) in [("위", -3.0), ("아래", 3.0)] {
                 let (x, y) = scene.fan().disc().center();
                 scene.down(0, x, y, now);
@@ -284,26 +283,21 @@ fn the_ring_can_be_taken_anywhere_on_any_screen() {
                 scene.up(0, x, y + by * shape.screen, now);
                 scene.take_orders();
                 let seen = case.wait(&mut scene, &mut now, 1_500);
+                let mut faults = case.faults(&scene, &seen, now);
                 let ring = scene.fan().area();
-                let screen = scene.height() - shape.screen;
-                ends.push((
-                    (ring.y - screen) / dp,
-                    (scene.height() - ring.y - ring.h) / dp,
-                    (scene.height() + scene.headroom()) / dp,
-                ));
-                found.add(case.faults(&scene, &seen, now), size, &format!("{way}로 끎 {case:?}"));
+                // 입력란을 가리지 않는 쪽으로는 상태 막대의 바로 아래와 내비게이션 막대의 바로 위까지 간다.
+                let gap = match by < 0.0 {
+                    true => ring.y - (scene.height() - shape.screen + shape.top),
+                    false => foot - ring.y - ring.h,
+                };
+                if low == (by < 0.0) && !(8.0..=14.0).contains(&(gap / dp)) {
+                    faults.push((format!("{way} 끝까지 가지 않음"), format!("{:.0} dp 남음", gap / dp)));
+                }
+                found.add(faults, &format!("{way}로 끎 {case:?}"));
             }
-            rows.push((size, case, low, ends));
         }
     }
-    for (size, case, editor, ends) in &rows {
-        let [(up, _, tall), (_, low, _)] = ends[..] else { unreachable!() };
-        println!(
-            "R {} {}x{} 입력란이 아래 {editor} 막대 {} 작은 창 {} | 위로 끌면 화면의 위에서 {up:.0} dp | 아래로 끌면 화면의 아래에서 {low:.0} dp | 창 {tall:.0} dp",
-            size.name, size.width, size.height, case.bar, case.snug
-        );
-    }
-    found.tell("옮긴 고리");
+    found.check();
 }
 
 /// 쓰는 도중에 접거나 펴고, 돌리고, 나눈다. 앱이 키보드를 새로 만들지 않고 크기만 바꾸는 때와, 새로 만들어 이어받는 때를 모두 본다.
@@ -347,8 +341,8 @@ fn a_screen_that_changes_midway_keeps_what_was_going_on() {
             if was != is {
                 faults.push(("상태가 달라짐".to_owned(), format!("{was:?} -> {is:?}")));
             }
-            found.add(faults, to, &case);
+            found.add(faults, &case);
         });
     }
-    found.tell("도중에 바뀐 화면");
+    found.check();
 }

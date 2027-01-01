@@ -20,7 +20,7 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::{document, svg::Svg};
 
-const SHAPE: Shape = Shape { width: 360.0, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen: 780.0 };
+const SHAPE: Shape = Shape { width: 360.0, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen: 780.0, top: 30.0 };
 
 /// 그리는 때(ms). 앞의 움직임이 모두 끝나 있다.
 const LATE: u64 = 9000;

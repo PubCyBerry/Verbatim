@@ -111,11 +111,8 @@ const LIFT: f32 = 84.0;
 /// 입력란의 자리를 알면 입력란과 고리의 사이에 두는 높이(dp). 보내기 버튼은 대개 입력란의 옆에 있다.
 const ABOVE: f32 = 10.0;
 
-/// 고리의 아래에 두는 가장 작은 높이와, 가로로 든 휴대폰에서 가장 큰 높이(dp).
-const LIFTS: [f32; 2] = [12.0, 76.0];
-
-/// 고리를 가장 높이 올렸을 때 화면의 위 끝과의 사이(dp). 상태 막대를 가리지 않는다.
-const CEILING: f32 = 40.0;
+/// 고리의 아래에 두는 가장 작은 높이(dp).
+const LOWEST: f32 = 12.0;
 
 /// 시스템이 뒤로 가기 손짓을 받지 않게 해 주는 가장 큰 높이(dp).
 const CLAIMED: f32 = 200.0;
@@ -195,6 +192,8 @@ pub struct Shape {
     pub font: f32,
     /// 화면의 높이(px).
     pub screen: f32,
+    /// 화면의 위에서 상태 막대나 파인 곳이 가리는 높이(px). 시스템은 키보드의 창에 그 아래만 내준다.
+    pub top: f32,
 }
 
 /// 누를 수 있는 것.
@@ -636,8 +635,6 @@ pub struct Scene {
     placing: Option<((f32, f32), u64)>,
     /// 고리를 이보다 높이 두면 위에 있는 입력란을 가린다.
     ceiling: f32,
-    /// 시스템이 키보드의 창에 내주는 높이.
-    room: f32,
     /// 떠 있는 카드의 높이. 줄의 수는 그릴 때 알 수 있다.
     card_tall: Cell<f32>,
     /// 키보드가 열려 나타난 정도와, 다음에 그릴 때부터 나타나게 할지 여부.
@@ -803,7 +800,6 @@ impl Scene {
             bar_height: None,
             placing: None,
             ceiling: f32::MAX,
-            room: f32::MAX,
             card_tall: Cell::new(0.0),
             seen: Cell::new(Moving::rest(1.0)),
             arrives: Cell::new(false),
@@ -999,32 +995,18 @@ impl Scene {
         foot - (self.foot() - under)
     }
 
-    /// 고리의 아래에 두는 가장 큰 높이. 화면의 거의 맨 위까지 올릴 수 있다. 가로로 든 휴대폰은 화면이 낮아 조금만 띄운다.
+    /// 고리의 아래에 두는 가장 큰 높이. 상태 막대의 바로 아래까지 올릴 수 있다.
     pub(super) fn most_clearance(&self) -> f32 {
-        if self.low() {
-            return self.dp(LIFTS[1]);
-        }
         let ring = 2.0 * (self.ring_room().h / 2.0).min(self.dp(RING));
-        let most = self.screen() - self.shape.insets[2] - self.dp(CEILING) - ring;
-        most.max(self.dp(LIFT))
-    }
-
-    /// 쓸 수 있는 화면의 높이. 시스템이 키보드의 창에 내주는 높이가 더 작으면 그만큼이다. 창을 필요한 만큼만 두면 그 높이는 이 값으로 정한 것이므로
-    /// 다시 줄이지 않는다.
-    fn screen(&self) -> f32 {
-        if self.snug { self.shape.screen } else { self.shape.screen.min(self.room) }
-    }
-
-    /// 시스템이 키보드의 창에 내주는 높이(px)를 정한다. 정해 주지 않았으면 화면의 높이를 쓴다.
-    pub fn set_room(&mut self, room: Option<f32>) {
-        self.room = room.unwrap_or(f32::MAX);
+        let most = self.shape.screen - self.shape.top - self.shape.insets[2] - self.dp(SHADE) - ring;
+        most.max(self.dp(LOWEST))
     }
 
     /// 고리의 아래에 둘 높이. 끌어다 둔 곳이 있으면 거기에 두되, 입력란을 가리지 않는 데까지만 그렇게 한다.
     fn wanted_clearance(&self) -> f32 {
         let height = self.keys.gestures().height;
         let [lowest, highest] = self.clearances();
-        match height > 0 && !self.low() {
+        match height > 0 {
             true => self.dp(f32::from(height)).clamp(lowest, highest),
             false => self.usual_clearance(),
         }
@@ -1033,7 +1015,7 @@ impl Scene {
     /// 끌어다 두지 않았을 때 고리의 아래에 두는 높이. 입력란이 여러 줄로 늘어나면 그만큼 더 띄운다.
     fn usual_clearance(&self) -> f32 {
         let known = self.bar_height.map(|height| height + self.dp(ABOVE));
-        known.unwrap_or(self.dp(LIFT)).clamp(self.dp(LIFTS[0]), self.most_clearance())
+        known.unwrap_or(self.dp(LIFT)).clamp(self.dp(LOWEST), self.most_clearance())
     }
 
     /// 입력란을 가리지 않고 고리를 둘 수 있는 가장 낮은 곳과 가장 높은 곳.
@@ -1049,7 +1031,7 @@ impl Scene {
         let near = self.dp(DOCKED);
         let shown = if bottom - top <= self.dp(TALL) { Some((top, bottom)) } else { caret };
         // 고리를 가장 낮게 두었을 때 가리면 그 위로 올린다. 고리의 위쪽은 둥글어 조금 겹쳐도 가리지 않는다.
-        let ring = foot - self.dp(LIFTS[0] - S6) - self.fan().area().h;
+        let ring = foot - self.dp(LOWEST - S6) - self.fan().area().h;
         let around = match shown {
             Some((top, bottom)) if bottom > ring => (foot - top, f32::MAX),
             // 고리보다 위에 있다. 끌어다 둔 높이가 그 입력란을 가리지 않게 한다.
@@ -1104,9 +1086,7 @@ impl Scene {
         }
         let room = self.ring_room();
         let top = room.center().1 - (room.h / 2.0).min(self.dp(RING)) - self.rise(self.most_clearance());
-        // 낮은 화면에서는 알림을 고리의 위에 적을 자리도 둔다.
-        let above = if self.low() { SHADE + BUBBLE + 8.0 } else { SHADE };
-        (self.dp(above) - top).max(0.0).ceil()
+        (self.dp(SHADE) - top).max(0.0).ceil()
     }
 
     /// 앱이 쓸 수 있는 자리의 아래 끝. 고리를 띄우면 내비게이션 막대만 가린다.
@@ -1367,7 +1347,6 @@ impl Scene {
     pub(super) fn leans_to(&self) -> f32 {
         let card = self.card_shown().is_some();
         let side = match self.voice() {
-            true if self.low() && !card => None,
             true => self.toward().or(card.then_some(Side::Right)),
             false => self.strip_side(),
         };
@@ -1961,9 +1940,11 @@ impl Scene {
         Rect { x: strip.x + strip.w - w, w, ..strip }
     }
 
-    /// 위의 줄에서 되돌리기 버튼의 폭. 바꿀 말을 보이는 알약이 있으면 그 말이 다 보이게 그림만 둔다.
+    /// 위의 줄에서 되돌리기 버튼의 폭. 바꿀 말을 보이는 알약이 있거나 한쪽에 모은 버튼이 줄에 다 들어가지 않으면 그림만 둔다.
     fn undo_width(&self) -> f32 {
-        if self.hinted().is_some() { self.dp(SEAT) } else { self.named() }
+        let taken = self.kept_width() + 2.0 * self.dp(SEAT) + self.named();
+        let narrow = self.strip_side().is_some() && taken > self.strip().w;
+        if narrow || self.hinted().is_some() { self.dp(SEAT) } else { self.named() }
     }
 
     /// 받아쓴 글을 지우거나 되돌리는 버튼. 붙여넣기 버튼이 없어도 그 자리를 비워 두어, 누르려는 사이에 옮겨지지 않는다.
@@ -2107,7 +2088,10 @@ impl Scene {
             return None;
         }
         if self.voice() {
-            return Some(self.status_room());
+            let room = self.status_room();
+            // 판의 맨 아래에 적은 글은 낮다. 글의 위와 판의 아래까지 눌린다.
+            let more = if self.lifts() { 0.0 } else { self.dp(BELOW) };
+            return Some(room.inset_by(0.0, -more));
         }
         let x = self.lead();
         Some(Rect { x, w: self.tail() - x, ..self.strip() })
@@ -2352,6 +2336,9 @@ impl Scene {
     pub fn resize(&mut self, shape: Shape) {
         if self.shape != shape {
             self.shape = shape;
+            // 끌던 거리는 앞의 화면에서 잰 것이다. 손가락이 더 움직이면 새 화면에서 다시 끌기 시작한다.
+            self.carry = None;
+            self.pull.set(Moving::rest(0.0));
             self.fit();
             self.place_bar(true, 0);
         }
@@ -3459,7 +3446,10 @@ impl Scene {
             if self.mic_shown() && (on(self.mic_button()) || self.mic_twin().is_some_and(on)) {
                 return Some(Target::Mic);
             }
-            if self.fixing.is_some() {
+            if self.picking {
+                return on(self.speech_button()).then_some(Target::Speech);
+            }
+            if self.fixing.is_some() && !self.emojis_open() {
                 return None;
             }
             if self.emojis_shown() && on(self.emojis_button()) {
@@ -3657,7 +3647,7 @@ impl Scene {
         // 지우기는 누르고 있으면 되풀이해 지우므로 거기에서는 끌지 않는다.
         let fan = self.fan();
         let ring = fan.at(x, y).is_some_and(|index| index != ERASE || !self.opened());
-        let grabs = self.lifts() && !self.low() && (fan.is_disc(x, y) || ring);
+        let grabs = self.lifts() && (fan.is_disc(x, y) || ring);
         self.fingers.retain(|finger| finger.id != id);
         self.fingers.push(Finger { id, target, since: now, y, slides: false, ringed: None, grabs, x, starts: false });
         if slides {
@@ -4002,6 +3992,13 @@ impl Scene {
             for (i, group) in emoji::GROUPS.iter().enumerate() {
                 nodes.add(Target::Group(i + 1), self.group(i + 1), (group.name)());
             }
+        } else if self.picking {
+            // 목록이 판을 덮는다. 그 밑의 버튼은 누를 수 없다.
+            nodes.add(Target::Speech, self.speech_button(), &say::keyboard::spoken_language(self.speech));
+            for (i, language) in LANGUAGES.iter().enumerate() {
+                nodes.add(Target::Language(i), self.language(i), language.label());
+            }
+            return nodes.0;
         } else if self.fixing.is_some() && self.voice() {
             nodes.add(Target::Board, self.first(), say::keyboard::open_keys());
         } else if self.fixing.is_none() {
@@ -4038,12 +4035,6 @@ impl Scene {
             for (i, word) in self.suggested.iter().enumerate().filter(|_| !self.voice() && self.suggestions_shown()) {
                 nodes.add(Target::Suggestion(i), self.suggestion(i), word);
             }
-        }
-        if self.picking {
-            for (i, language) in LANGUAGES.iter().enumerate() {
-                nodes.add(Target::Language(i), self.language(i), language.label());
-            }
-            return nodes.0;
         }
         if self.fix_shown() {
             nodes.add(Target::Fix, self.fix_button(), say::terms::fix_by_voice());
