@@ -3,7 +3,7 @@
 //! 글이 아닌 답만 넣지 않는다([`refuse`]). 넣은 답은 바뀐 곳을 카드에 보여 주고 한 번에 되돌릴 수 있으므로, 시킨 대로인지 추측하지 않는다.
 //! 대신 눈으로 찾기 어렵고 가장 위험한 것, 말한 적이 없는 숫자나 때나 부정하는 말이 생겼으면 그것을 적는다([`added`]).
 
-use super::facts::{Fact, Value, Word, facts, words};
+use super::facts::{Fact, Value, Word, facts, half_day, words};
 use crate::refine::words::{has_hangul, is_hangul, split_josa};
 use crate::say::fixing;
 
@@ -43,22 +43,31 @@ pub fn refuse(order: &str, source: &str, answer: &str) -> Option<Refusal> {
     if length(answer) * 10 > length(source) * 22 + 400 {
         return Some(Refusal::TooLong);
     }
+    // 부호와 띄어쓰기만 바뀌었으면 섞인 말이 없다. "회의를 따옴표로 묶어 줘"
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    if letters(source) == letters(answer) {
+        return None;
+    }
     // "3월 4일(수)"의 괄호는 모델의 설명이 아니다.
     chatter(order, &weekdays(source), &weekdays(answer)).or_else(|| foreign(order, source, answer))
 }
 
-/// 시키지 않은 한자나 가나가 섞였는지 본다. 로마자나 우리말로 적은 것은 읽을 수 있으므로 막지 않는다.
+/// 시키지 않은 한자나 가나처럼 읽을 수 없는 글자가 섞였는지 본다. 로마자와 우리말은 읽을 수 있으므로 막지 않는다.
 fn foreign(order: &str, source: &str, answer: &str) -> Option<Refusal> {
     // 이름의 한자를 적어 달라고 했으면 한자가 있어야 한다.
     const SCRIPTS: [&str; 7] = ["한자", "가나", "일본", "중국", "일어", "외국어", "원어"];
     if translates(order, source) || SCRIPTS.iter().any(|script| order.contains(script)) {
         return None;
     }
+    let readable = |c: char| {
+        !c.is_alphabetic() || c.is_ascii() || is_hangul(c) || matches!(c, 'ㄱ'..='ㅣ' | 'À'..='ɏ' | 'Ḁ'..='ỿ' | 'ℓ')
+    };
     let kana = |c: char| matches!(c, 'ぁ'..='ヿ');
-    let script = |c: char| kana(c) || matches!(c, '一'..='鿿');
+    let han = |c: char| matches!(c, '一'..='鿿');
     // 일본어 글에는 다른 가나와 한자를, 중국어 글에는 다른 한자를 쓸 수 있다.
-    let c =
-        answer.chars().find(|&c| script(c) && !source.contains(|old| if kana(c) { kana(old) } else { script(old) }))?;
+    let fits =
+        |c: char| !has_hangul(source) && source.contains(|old| kana(old) && (kana(c) || han(c)) || han(old) && han(c));
+    let c = answer.chars().find(|&c| !readable(c) && !source.contains(c) && !fits(c))?;
     Some(Refusal::Language(c.to_string()))
 }
 
@@ -76,7 +85,13 @@ pub fn added(order: &str, source: &str, answer: &str) -> Option<String> {
     let known =
         |fact: &Fact| before.iter().chain(&facts(&asked)).any(|old| alike(&fact.value, &old.value, &after, &before));
     let denial = |words: &[Word]| (0..words.len()).find(|&at| denies(words, at));
-    after.iter().find(|fact| !known(fact)).map(|fact| bare(&fact.text)).or_else(|| {
+    // "오전 9시"가 "오후 9시"가 되었으면 "9시"만으로는 무엇이 바뀌었는지 알 수 없다.
+    let written = |fact: &Fact| {
+        let half = fact.from.checked_sub(1).map(|at| new[at].raw);
+        let half = half.filter(|half| matches!(fact.value, Value::Time { .. }) && half_day(half).is_some());
+        half.map_or_else(|| bare(&fact.text), |half| format!("{half} {}", bare(&fact.text)))
+    };
+    after.iter().find(|fact| !known(fact)).map(written).or_else(|| {
         let at = denial(&new).filter(|_| denial(&old).is_none() && denial(&asked).is_none())?;
         Some(new[at].core.clone())
     })
@@ -447,6 +462,7 @@ mod tests {
             ("더 공손하게", "화요일에 봐.", "수요일에 봬요.", Some("수요일")),
             ("더 공손하게", "택시비는 50달러야.", "택시비는 50유로예요.", Some("50유로")),
             ("더 공손하게", "내일 봐.", "내일 세 시에 봬요.", Some("세 시")),
+            ("더 공손하게", "오전 9시에 봐.", "오후 9시에 봬요.", Some("오후 9시")),
             // 계산한 값도 글이나 지시에는 없던 것이다.
             ("한 시간 미뤄 줘", "내일 세 시에 봐.", "내일 네 시에 봐.", Some("네 시")),
             ("더 공손하게", "내일 봐.", "내일 봬요.", None),
@@ -486,6 +502,25 @@ mod tests {
         ] {
             assert_eq!(refuse(order, source, answer), None, "{order}");
         }
+        // 부호만 바꾼 것
+        for (order, source, answer) in [
+            ("회의를 따옴표로 묶어 줘", "제목은 회의로 바꿔요", "제목은 \"회의\"로 바꿔요"),
+            ("쉼표를 슬래시로 바꿔 줘", "사과, 배, 감", "사과 / 배 / 감"),
+            ("회의를 굵게 해 줘", "내일 회의 있어요", "내일 **회의** 있어요"),
+        ] {
+            assert_eq!(refuse(order, source, answer), None, "{answer}");
+        }
+        // 읽을 수 없는 글자. 원래 글에 다른 한자가 있어도 막는다.
+        for (source, answer) in [
+            (source, "내일 встреча에서 봬요."),
+            (source, "내일 ｶｲｷﾞ에서 봬요."),
+            (source, "내일 㐂에서 봬요."),
+            ("오늘 会議 있어.", "오늘 会議 中止입니다."),
+        ] {
+            assert!(matches!(refuse("더 공손하게", source, answer), Some(Refusal::Language(_))), "{answer}");
+        }
+        assert_eq!(refuse("더 공손하게", "오늘 会議 있어.", "오늘 会議 있습니다."), None);
+        assert_eq!(refuse("더 공손하게", "明日行く", "明日会議に行きます"), None);
         // 목록으로 줄이며 괄호에 넣은 말은 설명이 아니다.
         let day = "은행에 갔는데 문 닫기 10분 전에 겨우 도착했어. 서류를 두 번이나 다시 썼어.";
         let list = "- 은행 방문 (문 닫기 10분 전 도착)\n- 서류 재작성 (두 번이나 다시 작성)";
