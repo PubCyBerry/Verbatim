@@ -548,6 +548,7 @@ mod tests {
             hold_ms: 250,
             erase: Pace::Slow,
             switch: Switch::Swipe,
+            flick: true,
             grip: Grip::Left,
             height: 180,
             space: false,

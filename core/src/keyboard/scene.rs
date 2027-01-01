@@ -1358,6 +1358,30 @@ impl Scene {
         self.seat.follow(self.hands.side())
     }
 
+    /// 휴대폰을 옆으로 돌린 것을 보아야 하는지 여부. 자판에서는 손을 뗀 채로 옮길 것이 거의 없고 누르는 모양으로 손을 알 수 있으므로, 음성
+    /// 판에서만 본다. 낮은 화면에서는 고리를 옮기지 않는다.
+    pub fn watches_flicks(&self) -> bool {
+        let gestures = self.keys.gestures();
+        self.voice() && gestures.flick && gestures.grip == Grip::Auto && !self.low()
+    }
+
+    /// 휴대폰을 옆으로 빠르게 돌렸다. 고리를 던진 것처럼 그쪽으로 보낸다. 이미 그쪽에 있어도 알아들은 것을 알 수 있게 울린다.
+    pub fn flick(&mut self, side: Side, now: u64) {
+        if !self.watches_flicks() || !self.fingers.is_empty() || self.carry.is_some() {
+            return;
+        }
+        self.seat.tell(side);
+        self.hands.recall(Some(side));
+        let mut lean = self.lean.get();
+        send(&mut lean, self.leans_to(), SLIDE, self.still, now);
+        self.lean.set(lean);
+        (self.dirty, self.renamed) = (true, true);
+        // 듣는 동안에는 진동이 마이크에 들어간다.
+        if !self.hears() {
+            self.orders.push(Order::Feel(Haptic::Threshold));
+        }
+    }
+
     /// 손이 바뀌어 버튼을 옮길 시각. 글을 치는 동안에는 옮기지 않는다. 음성 판에는 치던 자판이 보이지 않으므로 옮겨도 된다.
     fn hand_moves(&self) -> Option<u64> {
         let waits = self.typing && !self.voice() || !self.fingers.is_empty() || self.carry.is_some();

@@ -23,6 +23,7 @@ const ERASE: u64 = 4;
 const BUZZ: u64 = 5;
 const SWITCH: u64 = 6;
 const GRIP: u64 = 7;
+const FLICK: u64 = 8;
 
 #[derive(Default)]
 pub struct Gestures {
@@ -43,7 +44,7 @@ impl Page for Gestures {
             show: keys::Gestures::hold_label,
         };
         let cursor = keys::Gestures::cursor_label;
-        let rows = vec![
+        let mut rows = vec![
             Row::new(SWITCH, terms::switch_languages())
                 .detail(gestures.switch.label())
                 .opens(Act::Show(Window::Switch)),
@@ -53,6 +54,10 @@ impl Page for Gestures {
             Row::new(HOLD, say::settings::hold_delay()).slider_below(hold),
             Row::new(ERASE, terms::erase_speed()).detail(gestures.erase.label()).opens(Act::Show(Window::Pace)),
         ];
+        if gestures.grip == keys::Grip::Auto {
+            let flick = Row::new(FLICK, say::settings::flick()).detail(say::settings::flick_note());
+            rows.insert(2, flick.switch(gestures.flick));
+        }
         stack.group(say::settings::keys(), rows, living, room);
         stack.space(16.0, room);
         let note = say::settings::hold_floor();
@@ -78,6 +83,7 @@ impl Page for Gestures {
         let on = match number {
             SLIDE => &mut gestures.slide,
             SPACE => &mut gestures.space,
+            FLICK => &mut gestures.flick,
             _ => return Vec::new(),
         };
         *on = !*on;

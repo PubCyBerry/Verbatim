@@ -2999,6 +2999,73 @@ fn a_ring_put_by_hand_follows_only_when_the_hand_changes() {
     assert!(types(&mut scene, now, 320, 0.2) < 60.0);
 }
 
+/// 음성 판을 열고, 휴대폰을 돌려 고리를 옮길지 정한 키보드.
+fn flicked_by(grip: Grip, flick: bool) -> Scene {
+    let mut scene = open(TEXT, true);
+    scene.set_gestures(Gestures { grip, flick, ..Gestures::default() }, 0);
+    scene
+}
+
+#[test]
+fn a_flick_sends_the_ring_to_that_hand() {
+    let place = |scene: &Scene, now| scene.footprint(now).expect("it floats")[0].center().0;
+    let mut scene = flicked_by(Grip::Auto, true);
+    scene.flick(Side::Left, 1000);
+    assert!(has(&scene.take_orders(), &Order::Feel(Haptic::Threshold)));
+    // 뛰지 않고 이어서 간다.
+    let mut last = scene.bar(1000).center().0;
+    for now in (1000..2000).step_by(8) {
+        let at = scene.bar(now).center().0;
+        assert!((at - last).abs() < 24.0, "{now}: {last} {at}");
+        last = at;
+    }
+    assert!(place(&scene, 3000) < 60.0);
+    // 듣는 동안에도 옮기지만 마이크에 들어가지 않게 울리지 않고, 듣기는 이어진다.
+    scene.set_face(LISTENING, 4000);
+    scene.take_orders();
+    scene.flick(Side::Right, 5000);
+    assert_eq!(scene.take_orders(), []);
+    assert!(place(&scene, 7000) > 300.0);
+    // 다음에 열 때도 기억하고, 시간이 지나도 저절로 돌아가지 않는다.
+    scene.tick(9000);
+    assert_eq!(scene.seat().hand(), Some(Side::Right));
+    let mut again = open(TEXT, true);
+    again.recall_seat(scene.seat());
+    assert!(place(&again, 0) > 300.0);
+}
+
+#[test]
+fn a_flick_does_nothing_where_the_ring_should_stay() {
+    let place = |scene: &Scene| scene.footprint(9000).map(|ring| ring[0].center().0);
+    let flicked = |scene: &mut Scene| {
+        let before = place(scene);
+        scene.flick(Side::Left, 1000);
+        assert!(!scene.watches_flicks() || !scene.take_orders().is_empty());
+        place(scene) != before
+    };
+    assert!(flicked(&mut flicked_by(Grip::Auto, true)));
+    assert!(!flicked(&mut flicked_by(Grip::Auto, false)));
+    assert!(!flicked(&mut flicked_by(Grip::Right, true)));
+    assert!(!flicked(&mut flicked_by(Grip::Off, true)));
+    assert!(!flicked(&mut open(TEXT, true)), "it starts turned off");
+    let mut letters = open(TEXT, false);
+    letters.set_gestures(Gestures { flick: true, ..Gestures::default() }, 0);
+    assert!(!flicked(&mut letters));
+    // 넓은 화면에서도 되고, 낮은 화면에서는 고리를 옮길 자리가 없다.
+    for (width, screen, moves) in [(1280.0, 800.0, true), (673.0, 841.0, true), (780.0, 360.0, false)] {
+        let mut scene = flicked_by(Grip::Auto, true);
+        scene.resize(Shape { width, screen, ..SHAPE });
+        assert_eq!(flicked(&mut scene), moves, "{width} x {screen}");
+    }
+    // 고리에 손가락이 닿아 있으면 누르려던 버튼이 움직이지 않는다.
+    let mut held = flicked_by(Grip::Auto, true);
+    let (x, y) = rect(&held, Target::Board, 500).center();
+    held.down(0, x, y, 900);
+    let before = place(&held);
+    held.flick(Side::Left, 1000);
+    assert_eq!(place(&held), before);
+}
+
 #[test]
 fn a_side_chosen_in_the_settings_does_not_follow_the_hand() {
     let mut scene = gripped(Grip::Left, true);

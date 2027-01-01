@@ -42,6 +42,11 @@ impl Seat {
         *self = Self { hand: None, placed: Some(Placed { side, hand: None }) };
     }
 
+    /// 사용자가 휴대폰을 돌려 `side`의 손으로 쓴다고 알렸다. 누르는 모양으로 다른 손을 알아낼 때까지 그대로 둔다.
+    pub fn tell(&mut self, side: Side) {
+        *self = Self { hand: Some(side), placed: Some(Placed { side: Some(side), hand: Some(side) }) };
+    }
+
     /// 끌어다 둔 자리를 버린다.
     pub fn forget_place(&mut self) {
         self.placed = None;
