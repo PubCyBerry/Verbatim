@@ -38,7 +38,7 @@ impl Record {
 
     /// 아직 받지 못했거나 다른 기록이면 비어 있다.
     fn source(id: u64, data: &Data) -> Source<'_> {
-        let record = data.record.as_ref().filter(|record| record.id == id);
+        let record = data.known(id);
         let (segments, names) = record.map_or((&[][..], &[][..]), |record| (&record.segments, &record.names));
         Source { record: id, segments, names, me: data.me(id), live: false, unheard: None, heard: None }
     }
@@ -48,8 +48,8 @@ impl Page for Record {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         // 아래에 탭이 있는 막대가 있다.
         let foot = room.insets[2] + room.dp(FOOT);
-        self.paper.ready = data.record.as_ref().is_some_and(|record| record.id == self.id);
-        let record = data.record.as_ref().filter(|record| record.id == self.id);
+        let record = data.known(self.id);
+        self.paper.ready = record.is_some();
         let file: Option<&Origin> = record.and_then(|record| record.file.as_ref());
         let tape_ms = record.map_or(0, |record| record.tape_ms);
         let sound = self.paper.ear.sound(self.id, file, tape_ms, data, room.now);
@@ -96,13 +96,12 @@ impl Page for Record {
         let working = data.state.importing.as_ref().is_some_and(|file| file.record == self.id);
         let was = std::mem::replace(&mut self.working, working);
         self.told = matches!(event, Event::Notice(_)) || self.told && was;
-        let silent = data.record.as_ref().is_some_and(|record| {
-            record.id == self.id && record.segments.iter().all(|segment| segment.text.trim().is_empty())
-        });
+        let record = data.known(self.id);
+        let silent = record.is_some_and(|record| record.segments.iter().all(|segment| segment.text.trim().is_empty()));
         if was && !working && silent {
             let notice = Act::Notice { text: say::records::nothing_heard().to_owned(), undo: None };
             // 글이 없으면 앱이 기록을 남기지 않는다. 글이 없던 녹음을 받아쓴 것이면 녹음은 남는다.
-            let gone = data.record.as_ref().is_none_or(|record| record.tape_ms == 0);
+            let gone = record.is_none_or(|record| record.tape_ms == 0);
             return (!self.told).then_some(notice).into_iter().chain(gone.then_some(Act::Back)).collect();
         }
         Vec::new()

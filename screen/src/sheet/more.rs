@@ -83,7 +83,7 @@ impl Body for More {
             let note = say::sheets::divide_note();
             lines.push(("divide", Icon::People, terms::divide_again(), note));
         }
-        if !self.listed && data.record.as_ref().is_some_and(|r| r.id == self.record && r.divided.is_some()) {
+        if !self.listed && data.known(self.record).is_some_and(|record| record.divided.is_some()) {
             let note = say::sheets::undivide_note();
             lines.push(("undivide", Icon::Undo, say::sheets::undivide(), note));
         }

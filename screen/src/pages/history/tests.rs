@@ -2,6 +2,7 @@ use verbatim_core::{
     paint::{Bounds, LayerId, Letter, Pose, Ruler, Spot},
     record::Record,
     settings::Settings,
+    state,
     state::{Session, State},
 };
 
@@ -306,6 +307,37 @@ fn a_record_unfolds_and_the_current_one_can_be_continued() {
     rig.send(Event::Record(Box::new(Record { id: other, ..Record::default() })));
     rig.settle();
     assert!(more(&rig).clicks && more(&rig).node.enabled);
+}
+
+#[test]
+fn a_record_changed_by_the_app_does_not_empty_the_one_being_read() {
+    let all = records(3);
+    let (read, changed) = (all[1].id, all[0].id);
+    let mut rig = Rig::new(all);
+    rig.tap("1번");
+    rig.settle();
+    let PageName::Record(open) = rig.screen.page_name() else { panic!("{:?}", rig.screen.page_name()) };
+    let (read, changed) =
+        if open == read { (read, changed) } else { (open, if open == changed { read } else { changed }) };
+    let record = |id, text: &str| {
+        let segment = state::Segment {
+            state: state::SegmentState::Done,
+            text: text.to_owned(),
+            audio_ms: 1_000,
+            ..Default::default()
+        };
+        Event::Record(Box::new(Record { id, segments: vec![segment], ..Record::default() }))
+    };
+    rig.send(record(read, "읽고 있는 글."));
+    rig.settle();
+    // 시켜 둔 "화자 다시 나누기"가 다른 기록에서 끝났다.
+    rig.send(record(changed, "다른 글."));
+    rig.settle();
+    let names: Vec<String> = rig.screen.nodes().iter().map(|placed| placed.node.name.clone()).collect();
+    assert!(names.iter().any(|name| name.contains("읽고 있는 글")), "{names:?}");
+    assert!(!names.iter().any(|name| name.contains("다른 글")), "{names:?}");
+    let more = rig.screen.nodes().iter().find(|placed| placed.node.name == "더 보기").unwrap().clone();
+    assert!(more.clicks && more.node.enabled);
 }
 
 #[test]

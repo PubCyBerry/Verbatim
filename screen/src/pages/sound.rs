@@ -107,7 +107,7 @@ impl Ear {
                 _ if file.dividing => say::records::dividing_again().to_owned(),
                 Some(origin) if origin.again.is_some() => say::records::transcribing_again().to_owned(),
                 // 이름이 없으면 음성 파일인지 녹음인지 기록을 받아야 안다. 그동안 자리만 비워 둔다.
-                None if file.name.is_empty() && data.record.as_ref().is_none_or(|record| record.id != id) => {
+                None if file.name.is_empty() && data.known(id).is_none() => {
                     return Some(Sound::Silent);
                 }
                 _ => file.name.clone(),
@@ -161,7 +161,7 @@ pub fn act(name: &str, record: u64, data: &Data) -> Option<Vec<Act>> {
         "stop-import" => Command::StopImport,
         "again" => return Some(again::ask(record, data)),
         "before" => {
-            let origin = data.record.as_ref().filter(|known| known.id == record)?.file.as_ref();
+            let origin = data.known(record)?.file.as_ref();
             return before(record, origin, data).map(open_file);
         }
         _ => return None,
