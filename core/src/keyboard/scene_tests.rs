@@ -152,7 +152,7 @@ fn tapping_the_microphone_twice_only_listens() {
     // 듣는 동안의 막대는 이 자리에서 음성 판을 연다.
     let mut scene = open(TEXT, false);
     let (x, y) = rect(&scene, Target::Mic, 0).center();
-    for (now, listening) in [(0, false), (150, false), (400, true), (800, false)] {
+    for (now, listening) in [(0, false), (150, false), (400, true), (650, false)] {
         if listening {
             scene.set_face(LISTENING, now);
         }
@@ -1943,7 +1943,7 @@ fn a_double_tap_on_a_starting_button_keeps_listening() {
 #[test]
 fn a_finger_going_for_a_word_does_not_listen_when_the_microphone_comes() {
     for (flicked, side) in [(false, 1.0), (false, -1.0), (true, 1.0), (true, -1.0)] {
-        for (late, listens) in [(200, false), (600, true)] {
+        for (late, listens) in [(200, false), (400, true)] {
             let mut scene = gripped(Grip::Auto, false);
             scene.set_gestures(Gestures { grip: Grip::Auto, flick: true, ..Gestures::default() }, 0);
             let mut now = 1000;
