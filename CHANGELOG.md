@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.20.0](https://github.com/PubCyBerry/Verbatim/compare/v0.19.0...v0.20.0) (2027-01-01)
+
+
+### Features
+
+* **keyboard:** 태블릿에서 더 크고 누르기 쉬운 자판과 Ctrl, Del 키 ([491e3ee](https://github.com/PubCyBerry/Verbatim/commit/491e3eedb70ea538861e0d4951f63c317aa12a2c)), refs [#1021](https://github.com/PubCyBerry/Verbatim/issues/1021)
+* **screen:** 작은 버튼의 둘레까지 48 dp로 눌리는 앱의 화면 ([5ea8f5b](https://github.com/PubCyBerry/Verbatim/commit/5ea8f5b6bb754334892c093477443648777267e2)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+
+
+### Bug Fixes
+
+* **keyboard:** 높이 올려 둔 고리가 판을 바꿀 때 순간이동하지 않는 움직임 ([a085aef](https://github.com/PubCyBerry/Verbatim/commit/a085aefc406489848dd56385a46f46135e8e4ffe)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+* **screen:** 좁거나 낮은 화면에서 넘치고 겹치던 글과 버튼 ([eee953d](https://github.com/PubCyBerry/Verbatim/commit/eee953d658988e262c1162d40c4158fa81408212)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+
 ## [0.19.0](https://github.com/PubCyBerry/Verbatim/compare/v0.18.1...v0.19.0) (2027-01-01)
 
 
