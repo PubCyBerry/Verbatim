@@ -1079,6 +1079,47 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_word_is_forgotten_when_it_is_put_back_even_if_its_particle_changed() {
+        let words = [("김민수", "김민준"), ("턱바지", "턱받침")];
+        let particles = [("는", "은"), ("가", "이"), ("를", "을"), ("와", "과"), ("로", "으로"), ("", "")];
+        for ((a, b), (open, closed)) in words.into_iter().flat_map(|pair| particles.map(|particle| (pair, particle))) {
+            // 받침이 생기는 짝과 없어지는 짝을 모두 본다.
+            for ((wrong, old), (right, new)) in [((a, open), (b, closed)), ((b, closed), (a, open))] {
+                let (heard, text) = (format!("{wrong}{old}"), format!("{right}{new}"));
+                let offer = Offer { heard: heard.clone(), text, wrong: wrong.to_owned(), right: right.to_owned() };
+                for keyboard in [false, true] {
+                    let (controller, _dir) = controller();
+                    (0..2).for_each(|_| controller.tap_offer(&offer));
+                    dictate(controller, Source::App, 0, &["안녕하세요."]);
+                    controller.start_segment(1, 0);
+                    let mut result = Transcript::written(&format!("어제 {heard} 어땠어요?"), 2_000, 100);
+                    result.offers = vec![offer.clone()];
+                    controller.on_final(1, result, Vec::new());
+                    controller.recording.lock().unwrap().take().unwrap().finish();
+                    let record = controller.saved_records().remove(0);
+                    let segment = &record.segments[1];
+                    assert_eq!(segment.text, format!("어제 {} 어땠어요?", offer.text));
+                    if keyboard {
+                        let mut typing =
+                            verbatim_core::keyboard::Typing::new("", verbatim_core::keyboard::Field::default(), 0);
+                        typing.update(segment);
+                        controller.undo_swaps(typing.swaps().cloned());
+                    } else {
+                        let guess = fix::guesses(segment).remove(0);
+                        let (start, end, old) = (guess.range.start, guess.range.end, offer.text.clone());
+                        let command =
+                            verbatim_core::ipc::Command::RejectGuess { record: record.id, segment: 1, start, end, old };
+                        controller.act(command);
+                        assert_eq!(controller.saved_records()[0].segments[1].text, format!("어제 {heard} 어땠어요?"));
+                    }
+                    let past = controller.learned.lessons(|all| all.past(wrong, right, &controller.learned.key));
+                    assert_eq!(past, Past::New, "{heard} {keyboard}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_suggestion_is_learned_when_it_is_tapped_twice_and_left_when_it_is_passed() {
         let (controller, _dir) = controller();
         let offer = |wrong: &str, right: &str| {

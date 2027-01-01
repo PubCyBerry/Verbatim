@@ -69,6 +69,9 @@ pub struct Fix {
     pub tail: bool,
     #[serde(default, skip_serializing_if = "By::is_user")]
     pub by: By,
+    /// 제안을 골라 바꾼 것이면 그 제안의 들은 말과 사전의 단어. 조사는 없다. 되돌리면 고를 때 센 바로 이 짝을 잊는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<(String, String)>,
 }
 
 /// 앱이 바로잡은 낱말.
@@ -78,6 +81,8 @@ pub struct Guess {
     pub range: Range<usize>,
     /// 음성 모델이 적은 말.
     pub said: String,
+    /// [`Fix::pair`]
+    pub pair: Option<(String, String)>,
 }
 
 impl Fix {
@@ -138,7 +143,15 @@ pub fn swap<'a>(segment: &mut Segment, heard: &str, swaps: impl IntoIterator<Ite
     let text = segment.said.as_ref().map_or(&segment.text, |said| &said.text);
     let mut fixes: Vec<Fix> = carry(heard, swaps, text)
         .into_iter()
-        .map(|(range, text)| Fix { start: range.start, end: range.end, text, head: false, tail: false, by: by.clone() })
+        .map(|(range, text)| Fix {
+            start: range.start,
+            end: range.end,
+            text,
+            head: false,
+            tail: false,
+            by: by.clone(),
+            pair: None,
+        })
         .collect();
     fixes.sort_by_key(|fix| fix.start);
     fixes.dedup_by(|next, before| next.start < before.end);
@@ -184,7 +197,8 @@ fn shown_guesses(segment: &Segment) -> Vec<(usize, Guess)> {
         if let Some(at) = guessed(&edit)
             && segment.text.get(range.clone()) == Some(edit.text.as_str())
         {
-            found.push((at, Guess { range, said: said.text[edit.start..edit.end].to_owned() }));
+            let pair = said.fixes[at].pair.clone();
+            found.push((at, Guess { range, said: said.text[edit.start..edit.end].to_owned(), pair }));
         }
     }
     found
@@ -214,7 +228,8 @@ pub fn take(segment: &mut Segment, offer: &Offer) -> usize {
     let places = offer.places(&segment.text);
     // 뒤에서부터 바꿔야 앞의 자리가 그대로다.
     let taken = places.into_iter().rev().filter(|(range, _)| there.contains(range));
-    taken.filter(|(range, text)| apply_by(segment, range.clone(), text, By::Listed)).count()
+    let pair = || Some((offer.wrong.clone(), offer.right.clone()));
+    taken.filter(|(range, text)| change(segment, range.clone(), text, By::Listed, pair())).count()
 }
 
 /// 앱이 보이는 글의 `range`에 바로잡은 낱말을 음성 모델이 적은 말로 되돌린다. 그런 낱말이 없으면 `false`다.
@@ -236,6 +251,10 @@ pub fn apply(segment: &mut Segment, range: Range<usize>, text: &str) -> bool {
 
 /// [`apply`]와 같고, `by`가 고친다.
 pub fn apply_by(segment: &mut Segment, range: Range<usize>, text: &str, by: By) -> bool {
+    change(segment, range, text, by, None)
+}
+
+fn change(segment: &mut Segment, range: Range<usize>, text: &str, by: By, pair: Option<(String, String)>) -> bool {
     let shown = segment.text.clone();
     if range.is_empty() || shown.get(range.clone()).is_none_or(|old| old == text) {
         return false;
@@ -267,6 +286,7 @@ pub fn apply_by(segment: &mut Segment, range: Range<usize>, text: &str, by: By) 
         // 자동 포맷이나 앞에서 고친 말의 일부만 고쳤으면 그 말의 나머지도 넣는다.
         text: format!("{}{text}{}", &shown[place.shown.start..range.start], &shown[range.end..place.shown.end]),
         by,
+        pair,
     };
     let inside = |old: &Fix| {
         if old.start == old.end { fix.start < old.start && old.start < fix.end } else { fix.meets(old.start, old.end) }
