@@ -54,7 +54,7 @@ impl From<By> for String {
 }
 
 impl By {
-    fn is_user(&self) -> bool {
+    pub fn is_user(&self) -> bool {
         *self == Self::User
     }
 }

@@ -128,7 +128,31 @@ pub fn correct_refined(said: &Said, entries: &[Entry]) -> Option<Said> {
     let text = replace(&said.text, &fixes);
     let words = rewrite(&said.text, &text, &said.words, &fixes);
     let edit = |edit: &Edit| Edit { start: moved(edit.start, &fixes), end: moved(edit.end, &fixes), ..edit.clone() };
-    Some(Said { edits: said.edits.iter().map(edit).collect(), text, words, ..said.clone() })
+    let edits = said.edits.iter().map(edit).collect();
+    Some(Said { edits, text, words, fixes: carry_fixes(&said.fixes, &fixes), ..said.clone() })
+}
+
+/// 말한 그대로의 글을 사전의 단어로 고치고, 앱이 바꾼 낱말의 자리를 고친 글에 맞춰 옮긴다. 사전이 고친 낱말은 사전을 따른다. 고칠 것이 없으면
+/// `None`. 다듬은 곳은 버린다.
+pub fn correct_said(said: &Said, entries: &[Entry]) -> Option<Said> {
+    let fixes = find(&said.text, entries);
+    if fixes.is_empty() {
+        return None;
+    }
+    let text = replace(&said.text, &fixes);
+    let words = rewrite(&said.text, &text, &said.words, &fixes);
+    Some(Said { text, words, fixes: carry_fixes(&said.fixes, &fixes), ..Said::default() })
+}
+
+/// 글을 `fixes`로 고친 뒤의 `swapped`의 자리. 고친 곳과 겹치는 것은 뺀다.
+fn carry_fixes(swapped: &[crate::fix::Fix], fixes: &[Fix]) -> Vec<crate::fix::Fix> {
+    let clear = |swap: &&crate::fix::Fix| !fixes.iter().any(|fix| swap.start < fix.end && fix.start < swap.end);
+    let moved = |swap: &crate::fix::Fix| crate::fix::Fix {
+        start: moved(swap.start, fixes),
+        end: moved(swap.end, fixes),
+        ..swap.clone()
+    };
+    swapped.iter().filter(clear).map(moved).collect()
 }
 
 /// `text`의 자리들을 새 말로 바꾼 글과, 그 글에 맞춘 단어 타임스탬프. 자리는 서로 겹치지 않고 글의 차례대로 있어야 한다.

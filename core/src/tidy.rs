@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    dictionary::{Entry, correct, correct_refined},
+    dictionary::{Entry, correct, correct_refined, correct_said},
     refine::Rules,
     rewrite::diff::diff,
     say::fixing,
@@ -122,12 +122,19 @@ pub fn can_undo(segments: &[Segment]) -> bool {
 }
 
 fn is_free(segment: &Segment) -> bool {
-    let touched = |said: &Said| said.kept || said.plain || !said.fixes.is_empty();
+    let touched = |said: &Said| said.kept || said.plain || said.fixes.iter().any(|fix| fix.by.is_user());
     segment.state == SegmentState::Done && !segment.said.as_ref().is_some_and(touched)
 }
 
-/// 앞서 다듬은 것을 버리고, 말한 그대로의 글을 사전으로 고친다.
+/// 앞서 다듬은 것을 버리고, 말한 그대로의 글을 사전으로 고친다. 앱이 바꾼 낱말은 그대로 둔다.
 fn start_over(segment: &mut Segment, entries: &[Entry]) {
+    if let Some(said) = segment.said.take_if(|said| !said.fixes.is_empty()) {
+        let plain =
+            Said { text: said.text.clone(), words: said.words.clone(), fixes: said.fixes.clone(), ..Said::default() };
+        segment.said = Some(correct_said(&said, entries).unwrap_or(plain));
+        segment.show_said();
+        return;
+    }
     if let Some(said) = segment.said.take() {
         (segment.text, segment.words) = (said.text, said.words);
     }
@@ -225,6 +232,40 @@ mod tests {
             turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 4_000 }],
             ..Segment::default()
         }
+    }
+
+    /// 앱이 낱말을 바꾼 구간도 다시 정리하고, 바꾼 낱말은 남는다.
+    #[test]
+    fn a_segment_with_words_the_app_swapped_is_tidied_too() {
+        let said = "음 다온텍에서 커스터머 얘기를 했어요.";
+        let mut one = segment(0, said, 1);
+        fix::swap(&mut one, said, [(2..3, "customer")], fix::By::English);
+        one.set_refined(refine(said, &one.words.clone(), Some("ko"), Rules { fillers: false, ..Rules::ALL }));
+        assert_eq!(one.text, "음 다온텍에서 customer 얘기를 했어요.");
+        let guess = |segment: &Segment| fix::guesses(segment).into_iter().map(|guess| guess.said).collect::<Vec<_>>();
+        for (rules, text) in [
+            (Rules::ALL, "다온테크에서 customer 얘기를 했어요."),
+            (Rules::NONE, "음 다온테크에서 customer 얘기를 했어요."),
+        ] {
+            let mut segments = vec![one.clone()];
+            let tidied = tidy(&segments, &[entry("다온테크", "다온텍")], rules);
+            put(&mut segments, tidied.changed);
+            assert_eq!((segments[0].text.as_str(), guess(&segments[0])), (text, vec!["커스터머".to_owned()]));
+            // 정리하기 전으로 돌아가도 바꾼 낱말을 안다.
+            let undone = undo(&segments);
+            put(&mut segments, undone.changed);
+            assert_eq!((&segments[0].text, guess(&segments[0]).len()), (&one.text, 1));
+        }
+        // 바꾼 낱말을 사전에 넣었으면 사전을 따른다.
+        let mut segments = vec![one.clone()];
+        let tidied = tidy(&segments, &[entry("고객", "커스터머")], Rules::ALL);
+        put(&mut segments, tidied.changed);
+        assert_eq!((segments[0].text.as_str(), guess(&segments[0]).len()), ("다온텍에서 고객 얘기를 했어요.", 0));
+        // 사용자가 고친 구간은 전처럼 그대로 둔다.
+        let mut fixed = one.clone();
+        let at = fixed.text.find("얘기").unwrap();
+        assert!(fix::apply(&mut fixed, at..at + "얘기".len(), "이야기"));
+        assert!(tidy(&[fixed], &[entry("다온테크", "다온텍")], Rules::ALL).changed.is_empty());
     }
 
     /// 간투어를 빼지 않던 때에 받아쓴 기록.
