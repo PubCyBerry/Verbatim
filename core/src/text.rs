@@ -5,21 +5,20 @@ use unicode_script::{Script, UnicodeScript};
 /// 구간별 글을 이어 본문 하나로 만든다. 빈 글은 건너뛰고, 줄바꿈으로 시작하는 글은 줄을 바꿔 잇는다.
 pub fn join<'a>(pieces: impl IntoIterator<Item = &'a str>) -> String {
     let mut out = String::new();
-    for piece in pieces {
-        let text = piece.trim();
-        let gap = &piece[..piece.len() - piece.trim_start().len()];
-        if gap.contains('\n') && !out.is_empty() && !text.is_empty() {
-            out += gap;
-            out += text;
-            continue;
-        }
-        let piece = text;
-        if out.chars().last().is_some_and(|last| needs_space(last, piece)) {
-            out.push(' ');
-        }
-        out.push_str(piece);
-    }
+    pieces.into_iter().for_each(|piece| append(&mut out, piece));
     out
+}
+
+/// [`join`]으로 이은 글 `out`의 뒤에 하나를 더 잇는다.
+pub fn append(out: &mut String, piece: &str) {
+    let text = piece.trim();
+    let gap = &piece[..piece.len() - piece.trim_start().len()];
+    if gap.contains('\n') && !out.is_empty() && !text.is_empty() {
+        *out += gap;
+    } else if out.chars().last().is_some_and(|last| needs_space(last, text)) {
+        out.push(' ');
+    }
+    *out += text;
 }
 
 /// `before`로 끝나는 글 뒤에 `text`를 이을 때 띄어야 하는지 여부.
