@@ -13,7 +13,12 @@ use std::{
 };
 
 use verbatim_core::{
-    audio::samples_to_ms, catalog::Model, dictionary, fmt, inflate, language, mishear, say, speaker::Word,
+    audio::samples_to_ms,
+    catalog::Model,
+    dictionary,
+    english::{self, Swap},
+    fmt, inflate, language, mishear, say,
+    speaker::Word,
 };
 pub use verbatim_nn::{
     Unsaved,
@@ -100,6 +105,8 @@ pub struct Transcript {
     pub words: Vec<Word>,
     /// 전사한 언어의 코드. 모델이 정한 언어를 그대로 썼으면 `None`.
     pub language: Option<String>,
+    /// 한글로 적힌 영어를 바꿀 낱말. `text`는 모델이 적은 글 그대로이고, 앱이 구간에 적을 때 바꾼다.
+    pub swaps: Vec<Swap>,
     /// 같은 구간의 다음 전사도 `language`로 해야 하는지 여부. 언어를 바꿔 다시 전사했을 때만 true다.
     pub keep_language: bool,
     /// 말하는 언어가 바뀐 곳에서 나눠 전사했는지 여부. 그러면 글에 여러 언어가 섞여 있다.
@@ -131,6 +138,7 @@ impl Transcript {
         decode_ms: 0.0,
         words: Vec::new(),
         language: None,
+        swaps: Vec::new(),
         keep_language: false,
         mixed: false,
         unwritten: false,
@@ -162,6 +170,7 @@ impl Transcript {
             mixed,
             unwritten: false,
             languages: Vec::new(),
+            swaps: Vec::new(),
             stop: self.stop,
             before_ms: 0,
             keep_language: self.keep_language,
@@ -235,6 +244,16 @@ impl Transcript {
         {
             self.language = Some(other.clone());
         }
+    }
+
+    /// 글의 낱말 가운데 `words`에 있는 것의 `swaps`. 자리는 `words`의 처음부터 센다.
+    pub(crate) fn swaps_in(&self, words: Range<usize>) -> Vec<Swap> {
+        let inside = |swap: &&Swap| words.start <= swap.words.start && swap.words.end <= words.end;
+        let moved = |swap: &Swap| Swap {
+            words: swap.words.start - words.start..swap.words.end - words.start,
+            text: swap.text.clone(),
+        };
+        self.swaps.iter().filter(inside).map(moved).collect()
     }
 
     /// `start_ms`부터 `end_ms`까지는 `other`로 말했다고 적는다.
@@ -319,6 +338,30 @@ impl Transcript {
 
 /// TinyASR의 모델 파일을 푼 크기의 한도. 가장 큰 모델도 45 MB가 안 된다.
 const MOST_TINY_BYTES: u64 = 64 << 20;
+/// 이보다 짧은 말(샘플 수)에서는 한글로 적힌 영어를 찾지 않는다. 짧은 한국어는 영어로 들으면 그럴듯한 영어가 되기도 한다. "알겠어"는
+/// "guess"가 된다.
+const LEAST_ENGLISH: usize = 16_000 * 3 / 2;
+/// 큰 소리와 조용한 때의 차이(dB)가 이보다 작으면 소음이 크다고 보고 한글로 적힌 영어를 찾지 않는다. 소음이 크면 한국어도 많이 틀려서 거의 모든
+/// 구간을 다시 듣게 되고, 틀린 한국어를 영어로 바꾸기도 한다.
+const QUIET: f32 = 20.0;
+/// 영어의 점수가 한국어보다 이만큼까지 낮으면 영어가 섞였는지 들어 본다. 한국어만 또렷하게 말하면 대부분 이보다 낮다.
+const ENGLISH_NEAR: f32 = -12.0;
+/// 영어로 받아쓴 글의 로그 확률이 한국어로 받아쓴 글보다 이만큼까지 낮으면 믿는다. 한국어만 말한 것을 영어로 받아쓰면 훨씬 낮다.
+const ENGLISH_GAIN: f32 = -2.0;
+/// 낱말의 가장 낮은 로그 확률이 이보다 높으면 모델이 헷갈리지 않은 것으로 본다.
+const SURE: f32 = -0.2;
+
+/// 한글로 적힌 영어를 찾아볼 만한지 여부.
+pub fn may_have_english(pcm: &[f32], said: &Transcript, options: &AsrOptions) -> bool {
+    let korean = said.language.as_deref() == Some("ko") && options.candidates.iter().any(|code| code == "en");
+    korean
+        && !said.mixed
+        && said.usable()
+        && !said.truncated()
+        && pcm.len() >= LEAST_ENGLISH
+        && english::is_suspected(&said.text)
+        && missed::contrast(pcm) >= QUIET
+}
 
 /// 이보다 긴 글만 다시 받아쓴 글과 길이를 견준다. 한글 20자다. 짧은 글은 "음" 같은 말만 빠져도 크게 짧아진다.
 const LONG_TEXT: usize = 40;
@@ -679,6 +722,34 @@ impl Asr {
         said
     }
 
+    /// 한글로 적힌 영어를 찾아 `said`에 바꿀 낱말을 적는다. `said`는 이 모델이 `pcm`을 받아쓴 것이다. 글은 그대로 둔다.
+    ///
+    /// 영어로 한 번 더 받아쓰므로 글을 보여 준 뒤에 부른다. 한글로 적힌 영어로 의심할 낱말이 없으면 모델을 실행하지 않는다.
+    pub fn find_english(&mut self, pcm: &[f32], said: &mut Transcript, options: &AsrOptions) {
+        if !may_have_english(pcm, said, options) {
+            return;
+        }
+        let Backend::Cohere(session) = &mut self.backend else { return };
+        let style = if options.clean { Style::Clean } else { Style::Verbatim };
+        let started = Instant::now();
+        let again = session.again(pcm, &said.text, ["ko", "en"], style, ENGLISH_NEAR, &self.abort.0);
+        let again = again.inspect_err(|e| error!("verbatim-native", "listening in English failed: {e}"));
+        let again = again.unwrap_or_default();
+        said.swaps = again.as_ref().filter(|again| again.gain > ENGLISH_GAIN).map_or_else(Vec::new, |again| {
+            let sure: Vec<bool> = again.lowest.iter().map(|&chance| chance > SURE).collect();
+            english::swaps(&said.text, &again.text, &sure, &[&options.vocabulary[..], &options.learned].concat())
+        });
+        let took = started.elapsed().as_millis() as u64;
+        info!(
+            "verbatim-native",
+            "English in Hangul: audio={}ms took={took}ms listened={} swapped={}",
+            said.audio_ms,
+            again.is_some(),
+            said.swaps.len()
+        );
+        (said.wall_ms, said.retry_ms) = (said.wall_ms + took, said.retry_ms + took);
+    }
+
     /// `said`에 빠진 말을 다른 언어로 다시 듣고 끼워 넣는다.
     fn fill(&mut self, said: &mut Transcript, pcm: &[f32], loud: &Loud, options: &AsrOptions) {
         let Some(other) = language::other(&said.text, &options.candidates).map(str::to_owned) else { return };
@@ -916,6 +987,37 @@ mod tests {
         assert_eq!(part(4_000, &[(0, 400), (700, 1_900)]), ("ko".to_owned(), true));
         // 글이 없는 구간은 전체의 언어를 따른다.
         assert_eq!(part(2_000, &[]), ("ko".to_owned(), false));
+    }
+
+    #[test]
+    fn a_part_has_its_own_swaps() {
+        let swap = |words: Range<usize>, text: &str| Swap { words, text: text.to_owned() };
+        let swaps = vec![swap(1..2, "customer"), swap(3..5, "user experience")];
+        let whole = Transcript {
+            swaps, ..Transcript::written("그 커스터머 의견은 유저 엑스피어런스", 9_000, 60)
+        };
+        assert_eq!(whole.swaps_in(0..3), [swap(1..2, "customer")]);
+        assert_eq!(whole.swaps_in(3..5), [swap(0..2, "user experience")]);
+        // 두 구간에 걸친 것은 어느 쪽에서도 바꾸지 않는다.
+        assert!(whole.swaps_in(4..5).is_empty());
+    }
+
+    #[test]
+    fn only_long_enough_korean_is_heard_again_in_english() {
+        let options = AsrOptions { candidates: ["ko", "en"].map(str::to_owned).to_vec(), ..AsrOptions::default() };
+        let said = |text: &str| Transcript { language: Some("ko".to_owned()), ..Transcript::written(text, 2_000, 60) };
+        let hangul = said("유저 엑스피어런스가 별로야.");
+        let sound = |quiet: f32| -> Vec<f32> {
+            (0..LEAST_ENGLISH).map(|at| if at < LEAST_ENGLISH / 2 { quiet } else { 0.3 }).collect()
+        };
+        let long = sound(0.0);
+        assert!(!may_have_english(&sound(0.1), &hangul, &options));
+        assert!(may_have_english(&long, &hangul, &options));
+        assert!(!may_have_english(&long[1..], &hangul, &options));
+        assert!(!may_have_english(&long, &said("오늘 저녁에 학교에 가요."), &options));
+        assert!(!may_have_english(&long, &hangul, &AsrOptions::default()));
+        assert!(!may_have_english(&long, &Transcript { mixed: true, ..hangul.clone() }, &options));
+        assert!(!may_have_english(&long, &Transcript { language: Some("en".to_owned()), ..hangul }, &options));
     }
 
     #[test]

@@ -22,9 +22,12 @@ pub fn transcribe(
         let whole = run(&pack.pcm(), None)?;
         let sound = whole.usable() && !whole.truncated();
         if let Some(parts) = sound.then(|| pack.split(&whole.text, &whole.words)).flatten() {
-            let mut start = 0;
-            let part = |((text, words), piece): (_, &Piece)| {
-                let part = whole.part(text, words, samples_to_ms(start) as i64, piece.pcm.len());
+            let (mut start, mut word) = (0, 0);
+            let part = |((text, words), piece): ((String, _), &Piece)| {
+                let count = text.split_whitespace().count();
+                let mut part = whole.part(text, words, samples_to_ms(start) as i64, piece.pcm.len());
+                part.swaps = whole.swaps_in(word..word + count);
+                word += count;
                 start += piece.pcm.len();
                 part
             };

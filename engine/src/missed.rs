@@ -17,6 +17,17 @@ const LEAST: usize = 90;
 /// 단어의 앞뒤로 이만큼(프레임 수)은 그 단어의 소리로 본다. 단어의 시각은 소리보다 조금 짧게 나온다.
 const EDGE: i64 = 15;
 
+/// 큰 소리와 조용한 때의 차이(dB). 소음이 크면 작다. 조용한 곳에서 말하면 30보다 크고, 신호 대 잡음비가 15 dB이면 19쯤이다.
+pub fn contrast(pcm: &[f32]) -> f32 {
+    // 완전히 조용한 음성에서도 셀 수 있게, 16비트 소리의 가장 작은 크기를 더한다.
+    const LEAST: f32 = 1.0 / (32_768.0 * 32_768.0);
+    let mean = |frame: &[f32]| frame.iter().map(|x| x * x).sum::<f32>() / FRAME as f32 + LEAST;
+    let mut power: Vec<f32> = pcm.as_chunks::<FRAME>().0.iter().map(|frame| mean(frame)).collect();
+    power.sort_by(f32::total_cmp);
+    let at = |percent: usize| power.get((power.len().max(1) - 1) * percent / 100).copied().unwrap_or(LEAST);
+    10.0 * (at(95) / at(10)).log10()
+}
+
 /// 프레임마다 말소리로 볼 만큼 큰지 여부.
 pub struct Loud(Vec<bool>);
 
@@ -143,6 +154,15 @@ mod tests {
         assert!(found(&[word("가", 300, 1_800), word("나", 2_000, 3_600)]).is_empty());
         // 앞이 빠졌다.
         assert_eq!(found(&[word("나", 2_000, 3_600)]), [(0, 1_850)]);
+    }
+
+    #[test]
+    fn noise_lowers_the_contrast() {
+        let quiet = sound(&[(0.0, 300), (0.3, 1_000), (0.0, 300)]);
+        let noisy: Vec<f32> =
+            quiet.iter().enumerate().map(|(i, x)| x + if i % 3 == 0 { 0.09 } else { -0.045 }).collect();
+        assert!(contrast(&quiet) > 60.0 && contrast(&noisy) < 20.0, "{} {}", contrast(&quiet), contrast(&noisy));
+        assert!(contrast(&[]).abs() < 0.1);
     }
 
     #[test]

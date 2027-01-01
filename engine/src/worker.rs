@@ -1397,6 +1397,36 @@ mod tests {
 
     /// 언어가 자동이어도, 미리 받아쓴 것을 쓴 구간과 그 뒤의 구간은 미리 받아쓰지 않을 때와 같은 언어로 받아쓴다.
     #[test]
+    fn what_was_written_early_is_rewritten_only_once_when_it_is_settled() {
+        let rewrites = Arc::new(Mutex::new(Vec::new()));
+        let (count, (event, events)) = (rewrites.clone(), mpsc::channel());
+        let transcribe = |pcm: &[f32], _: &AsrOptions| Transcript::fake("말", pcm.len() as u64, 1, false);
+        let rewrite = move |said: Transcript, pcm: &[f32], _: &AsrOptions, _: &dyn Fn(&Transcript) -> bool| {
+            count.lock().unwrap().push(pcm.len());
+            said
+        };
+        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
+            if let AsrEvent::Final { id, .. } = e {
+                event.send(id).unwrap();
+            }
+        });
+        let early = |length| {
+            worker.offer_early(1, None, pcm(length), korean(), true);
+            while !worker.is_idle() {
+                thread::yield_now();
+            }
+        };
+        // 다시 말해서 버린 것은 고치지 않는다.
+        early(5);
+        worker.drop_early();
+        early(9);
+        assert!(rewrites.lock().unwrap().is_empty());
+        worker.submit_final(1, None, pcm(9), korean());
+        assert_eq!(events.recv_timeout(PATIENCE), Ok(1));
+        assert_eq!((rewrites.lock().unwrap().as_slice(), worker.early_runs()), (&[9][..], (2, 1)));
+    }
+
+    #[test]
     fn writing_early_does_not_change_the_languages() {
         // 긴 음성은 일본어로, 짧은 음성은 한국어로 고르고, 50보다 짧으면 영어로 바꿔 다시 전사한 엔진.
         let transcribe = |pcm: &[f32], options: &AsrOptions| {

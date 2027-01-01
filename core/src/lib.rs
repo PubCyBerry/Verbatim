@@ -19,6 +19,7 @@ pub mod divide;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
 pub mod ending;
+pub mod english;
 pub mod fingerprint;
 pub mod fix;
 pub mod flow;

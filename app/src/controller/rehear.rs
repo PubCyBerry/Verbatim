@@ -161,6 +161,7 @@ impl Controller {
     fn reheard(&self, old: &Segment, result: Transcript, asked: Option<String>) -> Segment {
         let note = result.truncated().then(|| say::app::cut_short().to_owned());
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
+        let (heard, swaps) = (result.text.clone(), self.wanted_english(&result.text, result.swaps));
         let (said, words) = self.correct(result.text, result.words);
         let language = language::of_segment(asked, result.language, &said);
         let owner = Owner { record: 0, source: Source::Keyboard, speakers: 0, language };
@@ -180,6 +181,7 @@ impl Controller {
             words,
             ..Segment::default()
         };
+        super::recording::swap_english(&mut segment, &heard, &swaps);
         segment.set_refined(refined);
         segment
     }

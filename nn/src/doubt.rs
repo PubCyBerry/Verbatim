@@ -152,7 +152,7 @@ fn weigh(model: &mut dyn Model, pools: &mut Pools, before: u32, tokens: &[u32], 
 }
 
 /// `token`의 로그 확률.
-fn chance(logits: &[f32], token: u32) -> f32 {
+pub(crate) fn chance(logits: &[f32], token: u32) -> f32 {
     let best = logits[vec::argmax(logits)];
     let total: f32 = logits.iter().map(|logit| (logit - best).exp()).sum();
     logits[token as usize] - best - total.ln()

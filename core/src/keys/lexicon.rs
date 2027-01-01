@@ -60,6 +60,17 @@ pub(crate) fn share(level: u8, korean: bool) -> f32 {
     uses(level) / all[usize::from(korean)]
 }
 
+/// 대소문자를 가리지 않고 목록에 있는 낱말인지 여부.
+pub fn knows(word: &str) -> bool {
+    let same = |strokes: Strokes| {
+        let whole = strokes.get();
+        starting(whole)
+            .take_while(|(listed, _)| Strokes::of(listed).is_some_and(|s| s.get() == whole))
+            .any(|(listed, _)| listed.eq_ignore_ascii_case(word))
+    };
+    Strokes::of(word).filter(|strokes| !strokes.get().is_empty()).is_some_and(same)
+}
+
 /// 글쇠가 `start`로 시작하는 낱말.
 pub(crate) fn starting(start: &[u8]) -> impl Iterator<Item = (&'static str, u8)> + use<> {
     // 한글의 글쇠는 최상위 비트가 켜져 있다.

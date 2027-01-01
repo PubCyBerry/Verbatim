@@ -163,6 +163,9 @@ pub struct ModelSpec {
     /// 음성 파일의 구간을 묶어 전사할 때, 말하는 언어가 바뀐 곳에서 나눠 받아쓸지 여부. 1초마다 3초의 음성을 더 계산하므로 빠른 모델에서만
     /// 켠다.
     pub language_split: bool,
+    /// 한국어 글에 한글로 적힌 영어를, 같은 음성을 영어로 한 번 더 받아써 바꿀지 여부. Cohere Transcribe 2 Nano도 할 수 있지만, 처음 보는
+    /// 문장에서 바로잡은 것이 없어 켜지 않는다.
+    pub hangul_english: bool,
     /// 음성 길이와 무관하게 전사 한 번에 같은 시간을 쓰는 모델인지 여부.
     /// Whisper는 음성을 30초 길이로 채워 encoder에 넣으므로 2초짜리 음성도 30초짜리와 같은 시간이 걸린다.
     pub fixed_cost: bool,
@@ -458,6 +461,7 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
     word_timestamps: true,
     language_scores: true,
     language_split: false,
+    hangul_english: true,
     fixed_cost: false,
     npus: &COHERE_NPU,
     writer: None,
@@ -483,6 +487,7 @@ static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     word_timestamps: true,
     language_scores: true,
     language_split: false,
+    hangul_english: true,
     fixed_cost: false,
     npus: &COHERE_NPU,
     writer: None,
@@ -508,6 +513,7 @@ static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     word_timestamps: true,
     language_scores: true,
     language_split: true,
+    hangul_english: false,
     fixed_cost: false,
     npus: &COHERE_NANO_NPU,
     writer: None,
@@ -533,6 +539,7 @@ static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
     word_timestamps: false,
     language_scores: false,
     language_split: false,
+    hangul_english: false,
     fixed_cost: false,
     npus: &QWEN3_ASR_1_7B_NPU,
     writer: None,
@@ -558,6 +565,7 @@ static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
     word_timestamps: false,
     language_scores: false,
     language_split: false,
+    hangul_english: false,
     fixed_cost: false,
     npus: &QWEN3_ASR_1_7B_NPU,
     writer: None,
@@ -583,6 +591,7 @@ static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
     word_timestamps: false,
     language_scores: false,
     language_split: false,
+    hangul_english: false,
     fixed_cost: false,
     npus: &QWEN3_ASR_0_6B_NPU,
     writer: None,
@@ -609,6 +618,7 @@ static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     word_timestamps: false,
     language_scores: false,
     language_split: false,
+    hangul_english: false,
     fixed_cost: true,
     npus: &WHISPER_NPU,
     writer: None,
@@ -635,6 +645,7 @@ static TINYASR_KO: ModelSpec = ModelSpec {
     word_timestamps: true,
     language_scores: false,
     language_split: false,
+    hangul_english: false,
     fixed_cost: false,
     npus: &[],
     writer: None,
@@ -660,6 +671,7 @@ static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     word_timestamps: false,
     language_scores: false,
     language_split: false,
+    hangul_english: false,
     fixed_cost: false,
     npus: &[],
     writer: None,
@@ -685,6 +697,7 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
     word_timestamps: false,
     language_scores: false,
     language_split: false,
+    hangul_english: false,
     fixed_cost: false,
     npus: &[],
     writer: Some(&WriterSpec {
@@ -721,6 +734,7 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
     word_timestamps: false,
     language_scores: false,
     language_split: false,
+    hangul_english: false,
     fixed_cost: false,
     npus: &[],
     writer: Some(&WriterSpec {
@@ -757,6 +771,7 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
     word_timestamps: false,
     language_scores: false,
     language_split: false,
+    hangul_english: false,
     fixed_cost: false,
     npus: &[],
     writer: Some(&WriterSpec {
@@ -793,6 +808,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
     word_timestamps: false,
     language_scores: false,
     language_split: false,
+    hangul_english: false,
     fixed_cost: false,
     npus: &[],
     writer: Some(&WriterSpec {
