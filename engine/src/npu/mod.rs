@@ -6,22 +6,16 @@
 mod cohere_encoder;
 #[cfg(any(qnn, test))]
 mod known;
-#[cfg(any(qnn, test))]
-mod layout;
 pub(crate) mod length;
 #[cfg(qnn)]
 mod qnn;
-#[cfg(qnn)]
-mod qwen_encoder;
-#[cfg(qnn)]
-mod whisper_encoder;
 
 #[cfg(qnn)]
 pub use qnn::run_graph;
 
 use std::path::Path;
 
-use verbatim_nn::{cohere, qwen, whisper};
+use verbatim_nn::cohere;
 
 use self::length::Lengths;
 use crate::Result;
@@ -51,18 +45,6 @@ pub(crate) fn cohere_encoder(dir: &Path) -> Result<(Box<dyn cohere::ExternalEnco
     Ok((Box::new(encoder), lengths))
 }
 
-/// `dir`에 있는 Qwen3-ASR의 encoder를 연다.
-#[cfg(qnn)]
-pub(crate) fn qwen_encoder(dir: &Path) -> Result<Box<dyn qwen::ExternalEncoder>> {
-    Ok(Box::new(qwen_encoder::Encoder::open(dir)?))
-}
-
-/// `dir`에 있는 Whisper의 encoder를 연다.
-#[cfg(qnn)]
-pub(crate) fn whisper_encoder(dir: &Path) -> Result<Box<dyn whisper::ExternalEncoder>> {
-    Ok(Box::new(whisper_encoder::Encoder::open(dir)?))
-}
-
 #[cfg(not(qnn))]
 const UNSUPPORTED: &str = "this build has no NPU support";
 
@@ -73,15 +55,5 @@ pub fn init(_library_dir: &Path) -> Result<&'static Found> {
 
 #[cfg(not(qnn))]
 pub(crate) fn cohere_encoder(_dir: &Path) -> Result<(Box<dyn cohere::ExternalEncoder>, Lengths)> {
-    Err(UNSUPPORTED.to_owned())
-}
-
-#[cfg(not(qnn))]
-pub(crate) fn qwen_encoder(_dir: &Path) -> Result<Box<dyn qwen::ExternalEncoder>> {
-    Err(UNSUPPORTED.to_owned())
-}
-
-#[cfg(not(qnn))]
-pub(crate) fn whisper_encoder(_dir: &Path) -> Result<Box<dyn whisper::ExternalEncoder>> {
     Err(UNSUPPORTED.to_owned())
 }

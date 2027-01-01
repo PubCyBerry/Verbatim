@@ -1,6 +1,6 @@
 # NPU용 encoder 변환
 
-Cohere Transcribe 2와 Qwen3-ASR GGUF의 encoder, Cohere Transcribe 2의 단어 경계 head를 Snapdragon NPU(Hexagon HTP)가 실행하는 QNN context binary로 바꾸는 도구입니다. Whisper large-v3-turbo는 Qualcomm AI Hub Models가 배포하는 변환본을 앱이 직접 받으므로 변환하지 않습니다.
+Cohere Transcribe 2 GGUF의 encoder와 단어 경계 head를 Snapdragon NPU(Hexagon HTP)가 실행하는 QNN context binary로 바꾸는 도구입니다.
 
 ```mermaid
 flowchart LR
@@ -18,9 +18,8 @@ flowchart LR
 |---|---|
 | Docker | 메모리 20 GB 이상 할당 권장 |
 | Cohere Transcribe 2의 GGUF | [cohere-transcribe-2.0-nano-gguf](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf), [cohere-transcribe-2.0-gguf](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf)의 `-F16.gguf` |
-| Qwen3-ASR의 GGUF | 앱이 쓰는 `-Q8_0.gguf`. `cargo xtask model qwen3-asr-1.7b-q8_0 qwen3-asr-0.6b-q8_0`으로 받음 |
 | QAIRT SDK 2.53.0 | `cargo xtask qairt`로 `.toolchain/qnn`에 내려받음(약 3.1 GB). 내려받으면 Qualcomm의 SDK license에 동의하는 것임 |
-| 디스크 | Nano 약 3 GB, Cohere Transcribe 2 약 16 GB, Qwen3-ASR 0.6B 약 1.5 GB, 1.7B 약 2.6 GB (중간 파일 포함) |
+| 디스크 | Nano 약 3 GB, Cohere Transcribe 2 약 16 GB (중간 파일 포함) |
 
 ## 변환
 
@@ -32,9 +31,9 @@ cargo npu convert models/cohere-transcribe-2.0-nano-F16.gguf models/npu/cohere-t
 
 | 옵션 | 기본값 | 의미 |
 |---|---|---|
-| `--seconds` | 30 | 그래프가 한 번에 받는 음성의 최대 길이. 여러 개를 쉼표로 나열할 수 있음(Cohere Transcribe 2만). 가장 긴 것보다 긴 구간은 앱이 CPU로 실행 |
-| `--parts` | 1 | encoder의 block을 나눠 담을 context binary의 수. Cohere Transcribe 2에만 씀 |
-| `--decoder` | 없음 | encoder 대신 decoder를 변환. 앱은 쓰지 않음. 한 번에 계산하는 토큰의 수를 쉼표로 나열. Cohere Transcribe 2에만 씀 |
+| `--seconds` | 30 | 그래프가 한 번에 받는 음성의 최대 길이. 여러 개를 쉼표로 나열할 수 있음. 가장 긴 것보다 긴 구간은 앱이 CPU로 실행 |
+| `--parts` | 1 | encoder의 block을 나눠 담을 context binary의 수 |
+| `--decoder` | 없음 | encoder 대신 decoder를 변환. 앱은 쓰지 않음. 한 번에 계산하는 토큰의 수를 쉼표로 나열 |
 | `--soc-model`, `--dsp-arch` | 69, v79 | 대상 SoC. 기본값은 Snapdragon 8 Elite(Galaxy S25). Snapdragon 8 Gen 3는 57, v75 |
 | `--optimization` | 3 | 그래프를 최적화하는 수준. 높을수록 변환이 오래 걸림 |
 | `--boundary` | 없음 | encoder 대신 단어 경계 head를 변환. `--seconds`는 encoder와 같게 줌 |
@@ -54,20 +53,12 @@ cargo npu convert models/cohere-transcribe-2.0-F16.gguf models/npu/cohere-transc
 cargo npu convert models/cohere-transcribe-2.0-nano-F16.gguf models/npu/cohere-transcribe-2.0-nano-npu --boundary --seconds 5,10,20,30
 ```
 
-Qwen3-ASR은 encoder가 작아 context binary 하나에 담습니다. decoder(언어 모델)는 변환하지 않고 CPU에 둡니다.
-
-```bash
-cargo npu convert models/Qwen3-ASR-1.7B-Q8_0.gguf models/npu/qwen3-asr-1.7b-npu
-```
-
 | 모델 | 옵션 | 결과 | 걸린 시간 (Xeon W-2245) |
 |---|---|---|---|
 | Cohere Transcribe 2 Nano | 기본값 | `encoder_0.bin` 755 MB | 5분 22초 |
 | Cohere Transcribe 2 Nano | `--seconds 5,10,20,30`, `--cpus 3` | `encoder_0.bin` 780 MB | 23분 39초 |
 | Cohere Transcribe 2 Nano | `--boundary --seconds 5,10,20,30` | `boundary.bin` 5 MB | 재지 않음 |
 | Cohere Transcribe 2 | `--parts 3` | `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | 25분 41초 |
-| Qwen3-ASR 0.6B | 기본값 | `encoder_0.bin` 390 MB | 2분 33초 |
-| Qwen3-ASR 1.7B | 기본값 | `encoder_0.bin` 660 MB | 4분 36초 |
 
 ### Snapdragon 8 Gen 3
 
@@ -75,10 +66,7 @@ context binary는 Hexagon의 세대마다 다릅니다. v79로 만든 파일을 
 
 ```bash
 cargo npu convert models/cohere-transcribe-2.0-nano-F16.gguf models/npu/cohere-transcribe-2.0-nano-npu-v75 --seconds 5,10,20,30 --soc-model 57 --dsp-arch v75
-cargo npu convert models/Qwen3-ASR-1.7B-Q8_0.gguf models/npu/qwen3-asr-1.7b-npu-v75 --soc-model 57 --dsp-arch v75 --optimization 2
 ```
-
-Qwen3-ASR은 `--optimization 2`로 변환합니다. 0.6B를 3으로 변환하니 20분이 지나도 끝나지 않아 멈췄고, 2로는 context binary를 만드는 데 0.6B가 70초, 1.7B가 153초 걸렸습니다.
 
 ## 앱의 표에 추가
 
@@ -90,17 +78,14 @@ cargo npu describe models/npu/cohere-transcribe-2.0-nano-npu/encoder_0.bin engin
 
 ## 기기로 복사
 
-Snapdragon 8 Elite에서는 Cohere Transcribe 2, Cohere Transcribe 2 Nano, Qwen3-ASR의 파일을, Snapdragon 8 Gen 3에서는 Cohere Transcribe 2 Nano의 파일을 앱의 모델 목록에서 받을 수 있습니다. 공개한 파일을 [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders)에서 PC로 받아 복사해도 됩니다. 직접 변환한 파일을 쓰려면 `encoder_*.bin`과 `boundary.bin`을 기기의 모델 폴더 아래 NPU 폴더에 넣습니다. 양자화 수준만 다른 모델(Q8_0, Q4_K_M)은 같은 폴더를 씁니다.
+Snapdragon 8 Elite에서는 Cohere Transcribe 2와 Cohere Transcribe 2 Nano의 파일을, Snapdragon 8 Gen 3에서는 Cohere Transcribe 2 Nano의 파일을 앱의 모델 목록에서 받을 수 있습니다. 공개한 파일을 [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders)에서 PC로 받아 복사해도 됩니다. 직접 변환한 파일을 쓰려면 `encoder_*.bin`과 `boundary.bin`을 기기의 모델 폴더 아래 NPU 폴더에 넣습니다. 양자화 수준만 다른 모델(Q8_0, Q4_K_M)은 같은 폴더를 씁니다.
 
 | 모델 | NPU 폴더 |
 |---|---|
 | Cohere Transcribe 2 | `cohere-transcribe-2.0-npu` |
 | Cohere Transcribe 2 Nano | `cohere-transcribe-2.0-nano-npu` |
-| Qwen3-ASR 1.7B | `qwen3-asr-1.7b-npu` |
-| Qwen3-ASR 0.6B | `qwen3-asr-0.6b-npu` |
-| Whisper large-v3-turbo | `whisper-large-v3-turbo-npu` (앱의 모델 목록에서 받음) |
 
-Snapdragon 8 Gen 3에서는 폴더 이름의 끝에 `-v75`를 붙입니다(예: `cohere-transcribe-2.0-nano-npu-v75`). Whisper는 이 세대의 파일을 쓰지 않습니다.
+Snapdragon 8 Gen 3에서는 폴더 이름의 끝에 `-v75`를 붙입니다(예: `cohere-transcribe-2.0-nano-npu-v75`).
 
 ```powershell
 $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
@@ -139,18 +124,7 @@ NPU는 입력 크기가 고정된 그래프만 실행하고 연산을 fp16으로
 | 위치와 mask | 자리마다 위치와 볼 수 있는 자리, frame을 입력으로 받음 |
 | 음성 뒤의 frame | encoder의 출력이 모두 0일 수 있어 key를 정규화할 때 0으로 나누지 않게 함 |
 
-`src/boundary.rs`는 단어 경계 head를 옮깁니다. GroupNorm이 쓰는 평균은 음성의 길이에 따라 달라지므로, 그래프 전체 길이로 구한 평균에 길이의 비율(`scale`)을 곱합니다.
-
-`src/qwen.rs`는 Qwen3-ASR의 encoder(`src/arch/qwen3_asr/encoder.cpp`)를 옮깁니다. 입력은 `mel`과 유효한 token을 표시한 `mask`, 출력은 decoder에 넣는 `enc_out`입니다.
-
-| 항목 | 처리 |
-|---|---|
-| chunk | 원래 encoder는 mel을 1초(100 frame) chunk로 나눠 chunk마다 convolution 3단을 따로 계산함. 그래프는 chunk 사이에 0인 열 4개를 끼워 한 줄로 이은 뒤 한 번에 계산하고, 각 단 뒤에 그 열을 다시 0으로 만듦. stride 2인 convolution 3단을 지나면 chunk마다 token 13개가 나옴 |
-| 길이 | mel을 최대 길이까지 0으로 채움. 음성이 끝난 뒤의 token은 `mask`로 attention에서 가림 |
-| 위치 정보 | chunk마다 0번부터 시작하는 sinusoidal 값을 상수로 넣음 |
-| LayerNorm | 평균을 뺀 뒤 축의 최댓값으로 나눠 제곱해 fp16 범위를 넘지 않게 함 |
-| GELU | 입력을 -5와 5 사이로 자른 값에 GELU를 적용하고, 5를 넘는 부분은 그대로 더함. HTP의 fp16 GELU는 입력이 크면 값이 틀리고, 0.6B는 block 14에서 입력이 58까지 커짐. `x * 0.5 * (1 + erf(x / sqrt(2)))`의 연산 순서로 쓰면 변환기가 GELU 하나로 합침 |
-| attention | key의 bias를 뺌. softmax 결과는 같고 점수의 최댓값이 0.6B에서 243에서 28로 줄어듦 |
+`src/boundary.rs`는 단어 경계 head를 옮깁니다. GroupNorm이 쓰는 평균은 음성의 길이에 따라 달라지므로, 그래프 전체 길이로 구한 평균에 길이의 비율(`scale`)을 곱합니다. HTP의 fp16 GELU는 입력이 크면 값이 틀리므로 -5와 5 사이로 자른 값에 GELU를 적용하고, 5를 넘는 부분은 그대로 더합니다.
 
 ## 검증
 
@@ -162,7 +136,6 @@ NPU는 입력 크기가 고정된 그래프만 실행하고 연산을 fp16으로
 | `cargo npu check-decoder` | decoder의 그래프를 dump의 글로 실행해 다음 토큰을 비교 |
 | `cargo npu describe` | context binary의 그래프와 입출력을 앱의 표(`engine/assets/npu-graphs.txt`)에 추가 |
 | `cargo npu inputs` | 그래프에 넣는 값을 파일로 씀. `run_graph`로 그래프 하나만 실행할 때 씀 |
-| `cargo npu f32` | GGUF의 encoder 가중치 가운데 Q8_0인 것을 F32로 풀어 쓴 사본을 만듦. Qwen3-ASR의 기준값을 낼 때 씀 |
 
 ### decoder
 
@@ -177,10 +150,10 @@ cargo npu check-decoder work/decoder ref --prompt 13764,7,4,5,221,110
 `engine/tests/npu.rs`는 앱의 실행 코드로 CPU와 시뮬레이터에서 같은 음성을 전사해 글과 단어 시각을 비교합니다. `models`의 모델 파일과 `models/npu`의 NPU용 encoder를 씁니다.
 
 ```bash
-cargo npu simulate cargo test --locked -p verbatim-engine --release --test npu -- --ignored --nocapture qwen3_asr
+cargo npu simulate cargo test --locked -p verbatim-engine --release --test npu -- --ignored --nocapture
 ```
 
-시험은 `cohere_transcribe_2`(Nano), `qwen3_asr`(0.6B), `whisper` 세 가지입니다. 시뮬레이터는 실제 NPU보다 매우 느립니다. encoder를 한 번 실행하는 데 Nano는 약 4분, Qwen3-ASR 0.6B는 약 5분, Whisper는 약 26분이 걸립니다.
+시뮬레이터는 실제 NPU보다 매우 느립니다. Nano의 encoder를 한 번 실행하는 데 약 4분이 걸립니다.
 
 ### encoder의 출력
 
@@ -196,22 +169,6 @@ cargo npu simulate cargo run --locked -p verbatim-engine --release --example run
 cargo npu check out/work/onnx ref --outputs out/htp
 ```
 
-컨테이너는 저장소의 루트에서 명령을 실행하므로 `out`은 저장소 안의 상대 경로여야 합니다. Qwen3-ASR의 입력은 `mel`과 `mask`입니다.
-
-Qwen3-ASR의 그래프는 Q8_0 GGUF를 CPU로 실행한 dump와 정확히 같지 않습니다. transcribe.cpp의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 양자화하고, convolution을 F16으로 계산하기 때문입니다. 그래프가 원래 encoder와 같은 계산을 하는지는 두 차이를 없앤 뒤 비교합니다.
-
-```bash
-# encoder 가중치를 F32로 푼 사본을 만들고, 이 사본을 transcribe-cli로 실행해 dump(ref32)를 냄
-cargo npu f32 models/Qwen3-ASR-0.6B-Q8_0.gguf work/Qwen3-ASR-0.6B-encF32.gguf
-# convolution의 입력과 kernel을 F16으로 반올림한 그래프를 만들어 비교
-cargo npu export models/Qwen3-ASR-0.6B-Q8_0.gguf work/f16conv --f16-conv
-cargo npu check work/f16conv ref32
-```
-
-| 비교 | 0.6B의 가장 큰 상대 오차 | 1.7B의 가장 큰 상대 오차 |
-|---|---:|---:|
-| 변환에 쓰는 그래프와 Q8_0 GGUF의 dump | 3.0e-1 | 9.1e-2 |
-| 변환에 쓰는 그래프와 F32 사본의 dump | 5.5e-2 | 4.6e-3 |
-| `--f16-conv` 그래프와 F32 사본의 dump | 5.5e-3 | 1.3e-4 |
+컨테이너는 저장소의 루트에서 명령을 실행하므로 `out`은 저장소 안의 상대 경로여야 합니다.
 
 시뮬레이터는 session이 하나라서 합계가 3.75 GB를 넘는 Cohere Transcribe 2의 context binary 세 개를 한 번에 올리지 못합니다. 이때는 `run_graph`로 하나씩 실행하고 앞 구간의 출력 `hidden_out.raw`를 다음 구간의 입력 `hidden_in`으로 넘깁니다.

@@ -22,8 +22,7 @@ use verbatim_nn::{
 
 enum Model {
     Vad(Box<Vad>),
-    /// 음성을 늘려 받는 모델이면 그 길이가 함께 있다.
-    Mel(Box<Mel>, usize),
+    Mel(Box<Mel>),
 }
 
 fn open(path: &str) -> Result<Model> {
@@ -32,8 +31,7 @@ fn open(path: &str) -> Result<Model> {
     if architecture == "silero_vad" {
         return Ok(Model::Vad(Box::new(Vad::new())));
     }
-    let length = if architecture == "whisper" { gguf.size("stt.frontend.n_samples")? } else { 0 };
-    Ok(Model::Mel(Box::new(Mel::new(MelConfig::read(&gguf)?)?), length))
+    Ok(Model::Mel(Box::new(Mel::new(MelConfig::read(&gguf)?)?)))
 }
 
 fn read(path: &str) -> Result<Vec<f32>> {
@@ -44,7 +42,7 @@ fn run(model: Model, pcm: &[f32]) -> Result<Vec<f32>> {
     let mut out = Vec::new();
     match model {
         Model::Vad(mut vad) => vad.feed(pcm, |p| out.push(p))?,
-        Model::Mel(mut mel, length) => _ = mel.compute(pcm, length, &mut out)?,
+        Model::Mel(mut mel) => _ = mel.compute(pcm, 0, &mut out)?,
     }
     Ok(out)
 }
@@ -70,18 +68,18 @@ fn bench(model: Model, pcm: &[f32]) {
             let frames = (pcm.len() / FRAME) as f64;
             println!("{:.2} us per frame, {:.1} us per second of audio", us / frames, us / seconds);
         }
-        Model::Mel(mut mel, length) => {
+        Model::Mel(mut mel) => {
             let mut out = Vec::new();
             let whole = fastest(30, || {
                 mel.reset();
-                mel.compute(pcm, length, &mut out).unwrap();
+                mel.compute(pcm, 0, &mut out).unwrap();
             });
             println!("{whole:.0} us at once, {:.1} us per second of audio", whole / seconds);
             let mut last = 0.0;
             let growing = fastest(30, || {
                 mel.reset();
                 for end in (9_600..=pcm.len()).step_by(9_600) {
-                    last = fastest(1, || _ = mel.compute(&pcm[..end], length, &mut out).unwrap());
+                    last = fastest(1, || _ = mel.compute(&pcm[..end], 0, &mut out).unwrap());
                 }
             });
             println!("{growing:.0} us in steps of 600 ms, {last:.0} us for the last step");

@@ -114,7 +114,7 @@ mod tests {
         check::DeviceCheck,
         device::Device,
         english::Swap,
-        state::{self, Ready, WordSource},
+        state::{self, Ready},
     };
 
     use super::*;
@@ -197,7 +197,6 @@ mod tests {
                 load_ms: 1,
                 threads: 4,
                 supports_style: true,
-                words: WordSource::Model,
             });
         });
         let device = || controller.view.read(|s| s.ready().unwrap().device);

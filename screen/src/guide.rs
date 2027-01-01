@@ -141,7 +141,7 @@ mod tests {
         ipc::Notify,
         keyboard::Setup,
         settings::Settings,
-        state::{Engine, Ready, State, Transfer, WordSource},
+        state::{Engine, Ready, State, Transfer},
     };
 
     use super::*;
@@ -216,7 +216,6 @@ mod tests {
             load_ms: 0,
             threads: 1,
             supports_style: true,
-            words: WordSource::Model,
         })
     }
 

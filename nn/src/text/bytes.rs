@@ -1,4 +1,4 @@
-//! Qwen, Whisper, LFM, Raon이 쓰는 byte 단위 BPE tokenizer.
+//! Qwen, LFM, Raon이 쓰는 byte 단위 BPE tokenizer.
 
 use super::{
     tokenizer::Vocabulary,
@@ -10,8 +10,6 @@ use crate::{Result, gguf::Gguf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rule {
     Qwen,
-    /// Whisper.
-    Gpt2,
     /// LFM3. `Qwen`과 같고 숫자를 세 개까지 묶는다.
     Lfm,
     /// Raon. 공백 하나로 이어진 낱말들을 나누지 않는다.
@@ -31,7 +29,6 @@ impl ByteTokenizer {
     pub fn load(gguf: &Gguf) -> Result<Self> {
         let rule = match gguf.text("tokenizer.ggml.pre")? {
             "qwen2" => Rule::Qwen,
-            "gpt2" => Rule::Gpt2,
             "lfm2" => Rule::Lfm,
             "raon" => Rule::Raon,
             _ => return Err("unsupported tokenizer".into()),
@@ -60,7 +57,7 @@ impl ByteTokenizer {
     /// 글에 제어 토큰의 이름이 있어도 보통 글자로 읽는다.
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let mut ids = Vec::new();
-        // Whisper와 LFM은 글을 정규화하지 않고 배웠다.
+        // LFM은 글을 정규화하지 않고 배웠다.
         let text = if matches!(self.rule, Rule::Qwen | Rule::Raon) { nfc(text) } else { text.into() };
         for part in split(&text, self.rule) {
             let symbols: Vec<u32> = part.bytes().map(|byte| self.bytes[usize::from(byte)]).collect();
@@ -122,7 +119,6 @@ fn letters() -> Vec<char> {
 ///
 /// - `Qwen`: `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
 /// - `Lfm`: `Qwen`에서 `\p{N}`을 `\p{N}{1,3}`으로 바꾼 것
-/// - `Gpt2`: `'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`
 /// - `Raon`: ` ?H+| ?W+(?: W+)*|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+`.
 ///   `H`는 한자와 가나이고, `W`는 그 밖의 글자 하나와 뒤에 붙은 `\p{M}*`이다.
 fn split(text: &str, rule: Rule) -> Vec<&str> {
@@ -149,21 +145,10 @@ fn first(text: &str, rule: Rule) -> usize {
     }
     if let Some(rest) = text.strip_prefix('\'') {
         for ending in ["s", "t", "re", "ve", "m", "ll", "d"] {
-            if rest
-                .get(..ending.len())
-                .is_some_and(|start| start == ending || rule != Rule::Gpt2 && start.eq_ignore_ascii_case(ending))
-            {
+            if rest.get(..ending.len()).is_some_and(|start| start.eq_ignore_ascii_case(ending)) {
                 return 1 + ending.len();
             }
         }
-    }
-    if rule == Rule::Gpt2 {
-        let space = usize::from(text.starts_with(' '));
-        let kinds: [&dyn Fn(char) -> bool; 3] = [&is_letter, &is_number, &is_mark];
-        if let Some(len) = kinds.iter().map(|kind| run(&text[space..], kind)).find(|&len| len > 0) {
-            return space + len;
-        }
-        return blank(text);
     }
     let mut chars = text.chars();
     let c = chars.next().unwrap_or_default();
@@ -271,15 +256,6 @@ mod tests {
         ];
         for (text, parts) in cases {
             assert_eq!(split(text, Rule::Raon), parts);
-        }
-        let cases: [(&str, &[&str]); 4] = [
-            ("I'll GO'LL, 3.14", &["I", "'ll", " GO", "'", "LL", ",", " 3", ".", "14"]),
-            (" 김하늘, 2026년", &[" 김하늘", ",", " 2026", "년"]),
-            ("a  b\n\nc ", &["a", " ", " b", "\n", "\n", "c", " "]),
-            ("(말) ...", &["(", "말", ")", " ..."]),
-        ];
-        for (text, parts) in cases {
-            assert_eq!(split(text, Rule::Gpt2), parts);
         }
     }
 

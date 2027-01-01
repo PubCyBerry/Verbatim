@@ -21,8 +21,6 @@ pub enum Pad {
 pub enum Normalize {
     /// 자연로그. mel마다 평균을 0, 표준편차를 1로 맞춘다(Cohere Transcribe 2).
     PerFeature,
-    /// 상용로그. 가장 큰 값보다 8 넘게 작은 값을 자르고 `(x + 4) / 4`로 옮긴다(Whisper, Qwen3-ASR).
-    PerUtterance,
     /// 자연로그를 그대로 쓴다(Nemotron 3 Diarization).
     None,
 }
@@ -50,7 +48,6 @@ impl MelConfig {
         let (n_fft, n_mels) = (size("n_fft")?, size("num_mels")?);
         let normalize = match gguf.text(&key("normalize"))? {
             "per_feature" => Normalize::PerFeature,
-            "per_utterance" | "whisper_logmel" => Normalize::PerUtterance,
             "none" => Normalize::None,
             other => return Err(format!("unsupported mel normalization: {other}").into()),
         };
@@ -85,8 +82,6 @@ pub fn by_mel(frames: &[f32], n_mels: usize, out: &mut Vec<f32>) {
 
 /// 2^-24. 자연로그를 구하기 전에 더한다.
 const LOG_GUARD: f32 = 5.960_464_5e-8;
-/// 상용로그를 구하기 전의 최솟값.
-const LOG_FLOOR: f32 = 1e-10;
 const STD_GUARD: f64 = 1e-5;
 
 /// 소리가 없을 때의 자연로그. log-mel은 이 값보다 작아지지 않는다.
@@ -131,12 +126,11 @@ struct Stats {
     ///
     /// 침묵에 가까우면 모든 값이 가장 작은 값에 몰린다. 그 값을 빼지 않고 더하면 분산을 구할 때 유효 숫자가 사라진다.
     sums: Vec<[f64; 2]>,
-    max: f32,
 }
 
 impl Stats {
     fn new(n_mels: usize) -> Self {
-        Self { sums: vec![[0.0; 2]; n_mels], max: f32::NEG_INFINITY }
+        Self { sums: vec![[0.0; 2]; n_mels] }
     }
 
     fn add(&mut self, frames: &[f32], normalize: Normalize) {
@@ -150,11 +144,6 @@ impl Stats {
                         *squares += x * x;
                     }
                 }
-            }
-            Normalize::PerUtterance => {
-                let (frames, rest) = frames.as_chunks::<LANES>();
-                let max = frames.iter().fold(F32x4::splat(self.max), |max, x| max.max(F32x4::load(x)));
-                self.max = rest.iter().copied().fold(max.highest(), f32::max);
             }
             Normalize::None => {}
         }
@@ -240,11 +229,7 @@ impl Mel {
             let count = LANES.min(voiced - first);
             out.extend_from_slice(&self.block[..count * self.n_mels]);
         }
-        let silence = match self.normalize {
-            Normalize::PerUtterance => LOG_FLOOR.log10(),
-            _ => lowest() as f32,
-        };
-        out.resize(frames * self.n_mels, silence);
+        out.resize(frames * self.n_mels, lowest() as f32);
 
         let fresh = &out[known * self.n_mels..settled * self.n_mels];
         self.done.extend_from_slice(fresh);
@@ -297,17 +282,13 @@ impl Mel {
         }
         self.fft.power(&mut self.power);
 
-        let (guard, floor, scale) = match self.normalize {
-            Normalize::PerUtterance => (0.0, LOG_FLOOR, std::f32::consts::LOG10_E),
-            _ => (LOG_GUARD, 0.0, 1.0),
-        };
-        let [guard, floor, scale] = [guard, floor, scale].map(F32x4::splat);
+        let guard = F32x4::splat(LOG_GUARD);
         for (m, filters) in self.filters.as_chunks::<LANES>().0.iter().enumerate() {
             let rows = transpose(std::array::from_fn(|i| {
                 let weights = &self.weights[filters[i].weights.clone()];
                 let power = &self.power[filters[i].bin..][..weights.len()];
                 let sum = weights.iter().zip(power).fold(guard, |sum, (&w, &x)| sum.plus(w, x));
-                sum.max(floor).ln().mul(scale)
+                sum.ln()
             }));
             for (t, row) in rows.into_iter().enumerate() {
                 let (to, _) = self.block[t * self.n_mels + m * LANES..].as_chunks_mut::<LANES>();
@@ -329,10 +310,6 @@ impl Mel {
                 for frame in out.chunks_exact_mut(self.n_mels) {
                     frame.iter_mut().zip(&scale).for_each(|(x, [mean, inverse])| *x = (*x - mean) * inverse);
                 }
-            }
-            Normalize::PerUtterance => {
-                let floor = stats.max - 8.0;
-                out.iter_mut().for_each(|x| *x = (x.max(floor) + 4.0) * 0.25);
             }
             Normalize::None => {}
         }
@@ -365,10 +342,7 @@ mod tests {
     const N_MELS: usize = 8;
 
     fn config(normalize: Normalize) -> MelConfig {
-        let (n_fft, pre_emphasis, pad) = match normalize {
-            Normalize::PerUtterance => (400, 0.0, Pad::Reflect),
-            _ => (512, 0.97, Pad::Zero),
-        };
+        let (n_fft, pre_emphasis, pad) = (512, 0.97, Pad::Zero);
         let bins = n_fft / 2 + 1;
         let triangle = |m: usize, k: usize| (1.0 - (k as f32 / 20.0 - m as f32 - 1.0).abs()).max(0.0) * 0.02;
         MelConfig {
@@ -428,10 +402,7 @@ mod tests {
             let power: Vec<f64> = (0..=c.n_fft / 2).map(power).collect();
             for filter in c.filterbank.chunks_exact(power.len()) {
                 let sum: f64 = filter.iter().zip(&power).map(|(&w, p)| f64::from(w) * p).sum();
-                out.push(match c.normalize {
-                    Normalize::PerUtterance => sum.max(1e-10).log10(),
-                    _ => (sum + 2f64.powi(-24)).ln(),
-                });
+                out.push((sum + 2f64.powi(-24)).ln());
             }
         }
         match c.normalize {
@@ -444,16 +415,12 @@ mod tests {
                     out.iter_mut().skip(m).step_by(c.n_mels).for_each(|x| *x = scaled(*x));
                 }
             }
-            Normalize::PerUtterance => {
-                let max = out.iter().copied().fold(f64::MIN, f64::max);
-                out.iter_mut().for_each(|x| *x = (x.max(max - 8.0) + 4.0) / 4.0);
-            }
             Normalize::None => {}
         }
         out
     }
 
-    const ALL: [Normalize; 3] = [Normalize::PerFeature, Normalize::PerUtterance, Normalize::None];
+    const ALL: [Normalize; 2] = [Normalize::PerFeature, Normalize::None];
 
     #[test]
     fn values_match_the_definition() {

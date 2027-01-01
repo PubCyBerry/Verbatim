@@ -224,7 +224,7 @@ mod tests {
             let language = options.language.as_deref().unwrap_or("auto");
             Transcript::fake(language, samples_to_ms(pcm.len()), 1, false)
         };
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |event| {
+        let worker = AsrWorker::new(transcribe, Abort::default(), move |event| {
             if let AsrEvent::Final { id, result, .. } = event {
                 results.lock().unwrap().push(format!("final {id} {} {}", result.text, result.audio_ms));
             }
@@ -277,7 +277,7 @@ mod tests {
         let log = Arc::new(Mutex::new((Vec::new(), Vec::new())));
         let results = log.clone();
         let transcribe = |pcm: &[f32], _: &AsrOptions| Transcript::fake("ko", samples_to_ms(pcm.len()), 100, false);
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |event| match event {
+        let worker = AsrWorker::new(transcribe, Abort::default(), move |event| match event {
             AsrEvent::Partial { id, .. } => results.lock().unwrap().0.push(id),
             AsrEvent::Final { id, result, .. } => results.lock().unwrap().1.push((id, result.audio_ms)),
             _ => {}
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn numbers_can_be_skipped_between_and_inside_segments() {
-        let worker = AsrWorker::new(|_, _| Transcript::fake("", 0, 0, false), Abort::default(), false, |_| {});
+        let worker = AsrWorker::new(|_, _| Transcript::fake("", 0, 0, false), Abort::default(), |_| {});
         let (mut vad, config) = (Vad::new(), Settings::default().vad_config());
         let mut log = Vec::new();
         let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 3, |event| match event {
@@ -342,7 +342,7 @@ mod tests {
     fn silence_opens_no_segment() {
         let mut vad = Vad::new();
         let transcribe = |_: &[f32], _: &AsrOptions| Transcript::fake("", 0, 0, false);
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, |_| {});
+        let worker = AsrWorker::new(transcribe, Abort::default(), |_| {});
         let config = Settings::default().vad_config();
         let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 3, |event| {
             assert!(matches!(event, SessionEvent::Audio(_)), "{event:?}");
@@ -372,7 +372,7 @@ mod tests {
             }
             said
         };
-        let worker = AsrWorker::rewriting(transcribe, rewrite, abort, false, move |event| match event {
+        let worker = AsrWorker::rewriting(transcribe, rewrite, abort, move |event| match event {
             AsrEvent::First { id, .. } => told.lock().unwrap().push(format!("first {id}")),
             AsrEvent::Final { id, .. } => told.lock().unwrap().push(format!("final {id}")),
             _ => {}

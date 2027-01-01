@@ -17,7 +17,7 @@ description: PC와 CI가 실행하는 검사, 에뮬레이터에서 확인한 �
 | 형식과 lint | `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- --deny warnings` | 경고 없음 |
 | 다른 target의 lint | `cargo clippy --locked --package verbatim-preview --target wasm32-unknown-unknown -- --deny warnings`, `cargo clippy --locked --package verbatim-app --package verbatim-engine --target aarch64-linux-android -- --deny warnings` | 미리 보기와 Android에서만 컴파일되는 코드에 경고 없음 |
 | 단위 시험 | `cargo test --locked --workspace` | 구간 분할, 중간 결과의 규칙, 화자별 글 나누기, NPU 결과 검증의 기준, 설정과 검증 결과의 저장, 파일 받기, 측정과 변환 도구 |
-| 모델로 하는 시험 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | 모델 일곱 개의 전사 결과가 기준 글과 같음. 정렬 모델의 단어 타임스탬프, 화자 구분, 화면 없이 실행한 앱의 받아쓰기 과정 |
+| 모델로 하는 시험 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | 전사 결과가 기준 글과 같음. 화자 구분, 화면 없이 실행한 앱의 받아쓰기 과정 |
 | NPU 실행 코드 | `cargo npu simulate`로 `engine/tests/npu.rs` 실행 | [NPU 실행](../reference/npu.md#npu-실행)의 시뮬레이터 표 |
 
 모델 파일이 필요 없는 앞의 세 검사와 APK 빌드는 PR마다 CI(`.github/workflows/ci.yml`)가 job 다섯으로 나눠 함께 실행합니다. 단위 시험은 `core`, `screen`, 나머지로 나눕니다. 새 crate의 시험은 나머지에 저절로 들어갑니다. 의존성의 빌드 결과는 `main`에서만 저장하고, 의존성이나 빌드 설정이 바뀌어 `main`에 들어가면 새로 저장합니다.
@@ -35,10 +35,6 @@ Android 15 x86_64 에뮬레이터(6코어, 호스트 Xeon W-2245)에 release APK
 | Cohere Transcribe 2 Q8_0 | | 미국 지질조사국 천문지질학팀 및 아리조나주 플래그스태프의 노던 아리조나 대학 소속인 글렌 쿠싱은 이러한 열적 거동은 일정한 온도를 유지하는 지구의 큰 동굴만큼 안정적이지는 않지만 지표면의 깊은 구멍에 일치한다고 말했습니다. |
 | Cohere Transcribe 2 Q4_K_M | | 위와 같음 |
 | Cohere Transcribe 2 Nano Q8_0 | | 위와 같음 |
-| Qwen3-ASR 1.7B Q8_0 | 1.5 | "플래그스태프"를 "플래그스테프"로 적음. 나머지는 첫 행과 같음 |
-| Qwen3-ASR 1.7B Q4_K_M | 2.1 | "플래그스태프"를 "플래그스테이프"로 적음. 나머지는 첫 행과 같음 |
-| Qwen3-ASR 0.6B Q8_0 | 3.1 | "천문 지질학팀", "플래그스테프", "대학교"로 적음. 나머지는 첫 행과 같음 |
-| Whisper large-v3-turbo Q8_0 | 0.9 | "플래그 스태프", "글랜 쿠싱", "지표면에"로 적음. 나머지는 첫 행과 같음 |
 
 FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(united states geological survey, glen cushing)를 빼면 띄어쓰기만 다릅니다.
 
@@ -46,9 +42,7 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 
 | 항목 | 방법 | 결과 |
 |---|---|---|
-| 정렬 모델로 구한 단어 타임스탬프 | Qwen3-ASR과 Whisper의 결과를 Cohere Transcribe 2 Q8_0이 직접 낸 시각과 비교 | 같은 단어끼리 최대 80 ms 차이 |
 | 화자 구분 | 두 명이 말하는 샘플(transcribe.cpp 저장소의 `samples/sortformer-2spk-mix.wav`)과 한 명이 말하는 한국어 샘플을 실행 | 두 명이면 화자가 바뀌는 곳마다 이름이 나오고, 이어 말한 구간은 화자별로 나뉨. 한 명이면 화자 표시 없음 |
-| 느린 모델의 중간 결과 | Whisper large-v3-turbo, CPU, 한국어 10초 샘플(음성 4.7초)을 `--ez partialBudget false`와 `true`로 실행 | 중간 결과 실행은 1번에서 0번, 구간이 닫힌 때부터 최종 결과까지는 39.2초에서 20.1초 |
 | 백그라운드 받아쓰기 | 받아쓰는 도중 홈으로 나가기, 화면 끄기, 최근 앱에서 지우기 | 녹음과 전사가 이어지고, 앱을 다시 열면 그동안의 글 표시 |
 | 음성 파일의 형식 | 26초 샘플을 m4a, mp3, 길이가 틀리게 적힌 VBR mp3, flac, ogg(opus, vorbis)로 만들어 `--ez import true`로 받아쓰기 | 모두 끝까지 받아씀 |
 | 온전하지 않은 음성 파일 | 뒤를 자른 m4a, mp3, ogg와, 목차가 없는 m4a, 글 파일, 소리가 없는 wav, 잡음으로 채운 파일 | 뒤를 자른 것은 남은 데까지 받아씀. 나머지는 까닭을 알리고 기록을 남기지 않음 |
@@ -69,8 +63,8 @@ FLEURS 정답과 비교하면 첫 행은 정답에 병기된 영문 표기(unite
 - S25에서 음성 파일을 받아쓰는 속도, 온도, 메모리. 에뮬레이터에서만 확인했습니다.
 - S25의 발열과 장시간 사용. 전력을 잰 v0.6.1의 성능 측정은 조합마다 45~84초 동안 전사한 값입니다. 더 오래 받아쓸 때 속도와 온도가 어떻게 변하는지는 측정값이 없습니다. 모델 목록의 메모리 사용량은 에뮬레이터에서 CPU로 실행해 잰 값입니다.
 - 전사 정확도. 오류율을 직접 재지 않았습니다. "모델"의 오류율은 transcribe.cpp의 측정값입니다.
-- `nn/`으로 실행할 때의 전력. v0.6.1의 전력도 Qwen3-ASR의 CPU와 NPU를 빼면 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
-- S25에서 Qwen3-ASR과 Whisper의 NPU용 encoder를 앱으로 받는 과정. S25의 앱으로 받아 NPU 결과 검증까지 본 것은 Cohere Transcribe 2 Nano입니다. 나머지는 PC에서 `adb push`로 넣어 확인했습니다. Qwen3-ASR 0.6B의 파일은 에뮬레이터의 앱으로 받아 SHA-256을 확인했고, Whisper의 파일을 받아 압축을 풀고 검증하는 코드는 PC에서만 실행했습니다.
+- `nn/`으로 실행할 때의 전력. v0.6.1의 전력도 조합마다 한 번만 쟀으므로 값의 흩어짐을 알지 못합니다.
+- S25에서 Cohere Transcribe 2의 NPU용 encoder를 앱으로 받는 과정. S25의 앱으로 받아 NPU 결과 검증까지 본 것은 Cohere Transcribe 2 Nano입니다. Cohere Transcribe 2는 PC에서 `adb push`로 넣어 확인했습니다.
 - 실제 대화로 하는 화자 구분. 샘플 음성 파일로만 확인했습니다. 마이크로 녹음한 대화와 한국어 화자 여러 명이 섞인 음성에서는 확인하지 못했고, 정답 화자 표시가 있는 자료로 오류율을 재지도 않았습니다.
 - 실제 목소리로 하는 마이크 받아쓰기의 정확도.
 - 음성 키보드를 화면 낭독기(TalkBack)로 쓰는 것과 폴더블에서 쓰는 것. 화면 낭독기가 읽는 이름과 자리, 넓은 화면의 배치는 시험 코드로만 확인했습니다.

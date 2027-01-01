@@ -2,7 +2,7 @@
 //!
 //! 지원하는 tensor 형식은 F32, F16, BF16, Q8_0이다. Q4_K_M처럼 K 계열 양자화가 들어간 tensor는 읽지 못한다.
 
-use std::{collections::HashMap, fs::File, io::Write, path::Path};
+use std::{collections::HashMap, fs::File, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use half::{bf16, f16};
@@ -16,13 +16,9 @@ const BF16: u32 = 30;
 pub struct Gguf {
     map: Mmap,
     values: HashMap<String, Value>,
-    /// 파일에 적힌 순서.
-    order: Vec<String>,
     tensors: HashMap<String, Info>,
-    /// tensor의 목록과 값이 시작하는 위치.
-    list: usize,
+    /// 값이 시작하는 위치.
     data: usize,
-    alignment: usize,
 }
 
 enum Value {
@@ -81,14 +77,11 @@ impl Gguf {
             let (key, kind) = (cursor.string()?, cursor.u32()?);
             values.insert(key, cursor.value(kind)?);
         }
-        let list = cursor.at;
-        let mut order = Vec::new();
         let mut tensors = HashMap::new();
         for _ in 0..n_tensors {
             let name = cursor.string()?;
             let dims = (0..cursor.u32()?).map(|_| cursor.u64()).collect::<Result<_>>()?;
             let info = Info { dims, kind: cursor.u32()?, offset: cursor.u64()? as usize };
-            order.push(name.clone());
             tensors.insert(name, info);
         }
         let alignment = match values.get("general.alignment") {
@@ -96,7 +89,7 @@ impl Gguf {
             _ => 32,
         };
         let data = cursor.at.next_multiple_of(alignment);
-        Ok(Self { map, values, order, tensors, list, data, alignment })
+        Ok(Self { map, values, tensors, data })
     }
 
     pub fn number(&self, key: &str) -> Result<f64> {
@@ -150,45 +143,6 @@ impl Gguf {
             kind => bail!("{name}: unsupported tensor type {kind}. Use an F32, F16 or Q8_0 GGUF"),
         };
         Ok(Some(Tensor::new(&shape, values)))
-    }
-
-    /// encoder의 Q8_0 tensor를 F32로 풀어 쓴 사본을 만들고, 푼 tensor의 수를 돌려준다.
-    ///
-    /// transcribe.cpp는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 양자화하므로, Q8_0 GGUF로 낸 dump는 같은 가중치를 fp32로
-    /// 계산하는 그래프의 출력과 정확히 같지 않다. 이 사본으로 dump를 내면 둘이 같은 계산을 하는지 볼 수 있다.
-    pub fn write_f32(&self, path: &Path) -> Result<usize> {
-        // tensor가 차지하는 범위는 다음 tensor가 시작하는 곳까지다.
-        let mut starts: Vec<usize> = self.tensors.values().map(|info| info.offset).collect();
-        starts.push(self.map.len() - self.data);
-        starts.sort_unstable();
-        let end = |start: usize| starts[starts.partition_point(|&s| s <= start)];
-
-        let mut out = self.map[..self.list].to_vec();
-        let mut blobs = Vec::new();
-        let (mut offset, mut converted) = (0usize, 0);
-        for name in &self.order {
-            let Info { dims, kind, offset: start } = &self.tensors[name];
-            let (kind, blob) = if *kind == Q8_0 && name.starts_with("enc.") {
-                converted += 1;
-                (F32, self.tensor(name)?.values.iter().flat_map(|v| v.to_le_bytes()).collect())
-            } else {
-                (*kind, self.map[self.data + start..self.data + end(*start)].to_vec())
-            };
-            out.extend((name.len() as u64).to_le_bytes());
-            out.extend(name.as_bytes());
-            out.extend((dims.len() as u32).to_le_bytes());
-            out.extend(dims.iter().flat_map(|dim| dim.to_le_bytes()));
-            out.extend(kind.to_le_bytes());
-            out.extend((offset as u64).to_le_bytes());
-            offset = (offset + blob.len()).next_multiple_of(self.alignment);
-            blobs.push(blob);
-        }
-        let mut file = File::create(path).with_context(|| path.display().to_string())?;
-        for mut part in [out].into_iter().chain(blobs) {
-            part.resize(part.len().next_multiple_of(self.alignment), 0);
-            file.write_all(&part)?;
-        }
-        Ok(converted)
     }
 }
 
@@ -308,21 +262,5 @@ mod tests {
         assert_eq!([a.values[0], a.values[31], a.values[32], a.values[63]], [-16.0, 15.0, 32.0, -30.0]);
         assert_eq!(gguf.tensor("enc.b").unwrap().values, [0.25, 1.5, -3.0]);
         assert!(gguf.find("enc.c").unwrap().is_none());
-    }
-
-    #[test]
-    fn the_copy_has_the_same_values_with_the_encoder_in_f32() {
-        let dir = tempfile::tempdir().unwrap();
-        let (path, copy) = (dir.path().join("model.gguf"), dir.path().join("copy.gguf"));
-        fs::write(&path, sample()).unwrap();
-        let gguf = Gguf::open(&path).unwrap();
-        assert_eq!(gguf.write_f32(&copy).unwrap(), 1);
-        let copy = Gguf::open(&copy).unwrap();
-        assert_eq!(copy.order, gguf.order);
-        assert_eq!(copy.text("general.architecture").unwrap(), "cohere_v2");
-        assert_eq!(["enc.a", "enc.b", "dec.a"].map(|name| copy.tensors[name].kind), [F32, F16, Q8_0]);
-        for name in &gguf.order {
-            assert_eq!(copy.tensor(name).unwrap(), gguf.tensor(name).unwrap());
-        }
     }
 }

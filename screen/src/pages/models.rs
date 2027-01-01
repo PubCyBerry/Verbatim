@@ -2,7 +2,7 @@
 
 use verbatim_core::tokens::{HAIR, ICON_L, S2, S4, S5, TIGHT};
 use verbatim_core::{
-    catalog::{self, ALIGNER, Model},
+    catalog::{self, Model},
     device::Device,
     ipc::Command,
     paint::{Face, Icon, Rect, Style},
@@ -15,7 +15,7 @@ use crate::{
     item::{Act, Id, Item, Look, Order, Press, Role},
     page::{Page, PageName, Plan, Room, Window},
     pages::compare,
-    sheet::model::{download_label, in_use, seconds, specs},
+    sheet::model::{in_use, seconds, specs},
     widgets::{CAPTION, Facts, Living, OUT, Row, Side, Stack, Words, ending, link, text},
 };
 
@@ -31,7 +31,6 @@ const ICON: f32 = ICON_L;
 /// 목록 위에 놓는 줄의 번호. 모델의 줄이 쓰는 번호보다 크다.
 const COMPARE: u64 = 100;
 const NPU: u64 = 101;
-const ALIGNER_ROW: u64 = 102;
 
 /// 언어 모델의 묶음이 시작하는 곳.
 pub const WRITERS: Id = Id("section", 2);
@@ -101,19 +100,6 @@ fn notices(state: &State) -> Vec<Row> {
     if state.npu_blocked {
         let row = Row::new(NPU, say::settings::npu_blocked()).detail(say::settings::npu_blocked_note());
         rows.push(row.button(say::settings::look_again(), ask(Command::UnblockNpu)));
-    }
-    if state.needs_aligner() {
-        let (row, file) = (Row::new(ALIGNER_ROW, say::settings::needs_aligner()), state.model(ALIGNER).file);
-        rows.push(match file.transfer {
-            Some(transfer) => {
-                let row = row.below(transfer).button(terms::cancel(), ask(Command::CancelDownload(ALIGNER)));
-                row.enabled(!transfer.verifying)
-            }
-            None => {
-                let name = download_label(file, ALIGNER.size_bytes);
-                row.detail(ALIGNER.title()).button(name, ask(Command::Download(ALIGNER)))
-            }
-        });
     }
     rows
 }

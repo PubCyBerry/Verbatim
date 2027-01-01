@@ -1,4 +1,4 @@
-//! Cohere Transcribe 2와 Qwen3-ASR의 encoder를 Snapdragon NPU용 파일로 변환하고 검증한다.
+//! Cohere Transcribe 2의 encoder를 Snapdragon NPU용 파일로 변환하고 검증한다.
 
 mod boundary;
 mod check;
@@ -8,7 +8,6 @@ mod encoder;
 mod gguf;
 mod graph;
 mod qairt;
-mod qwen;
 
 use std::path::{Path, PathBuf};
 
@@ -17,7 +16,7 @@ use clap::{Args, Parser, Subcommand};
 
 // 아래의 문서 주석은 --help의 출력이다.
 
-/// Convert the encoders of Cohere Transcribe 2 and Qwen3-ASR for the Snapdragon NPU, and check the result
+/// Convert the encoders of Cohere Transcribe 2 for the Snapdragon NPU, and check the result
 #[derive(Parser)]
 #[command(bin_name = "cargo npu")]
 struct Cli {
@@ -39,7 +38,7 @@ enum Command {
         /// Hexagon version of the target
         #[arg(long, default_value = "v79")]
         dsp_arch: String,
-        /// Optimization level of the graphs. Qwen3-ASR for v75 did not finish in 20 minutes at 3
+        /// Optimization level of the graphs
         #[arg(long, default_value_t = 3)]
         optimization: u32,
         #[command(flatten)]
@@ -51,9 +50,6 @@ enum Command {
         source: Source,
         #[command(flatten)]
         instead: Instead,
-        /// Compute the convolutions of Qwen3-ASR in F16, as transcribe.cpp does. Only for comparison
-        #[arg(long)]
-        f16_conv: bool,
     },
     /// Run ONNX graphs in fp32, compare the outputs with a transcribe.cpp dump, and find values that exceed fp16
     Check {
@@ -103,8 +99,6 @@ enum Command {
         #[command(flatten)]
         limit: Limit,
     },
-    /// Copy a GGUF model with the Q8_0 weights of the encoder expanded to F32
-    F32 { gguf: PathBuf, out: PathBuf },
     /// Run a command in the repository, in a container that has the HTP simulator
     Simulate {
         #[command(flatten)]
@@ -121,10 +115,10 @@ struct Source {
     /// Output directory
     out: PathBuf,
     /// Longest audio that the graph takes, in seconds. Several lengths (comma-separated) make one graph each, and the
-    /// graphs share their weights in one file. Only Cohere Transcribe 2 takes more than one
+    /// graphs share their weights in one file
     #[arg(long, value_delimiter = ',', default_value = "30")]
     seconds: Vec<usize>,
-    /// Number of graphs that share the blocks of the encoder. Only for Cohere Transcribe 2
+    /// Number of graphs that share the blocks of the encoder
     #[arg(long, default_value_t = 1)]
     parts: usize,
 }
@@ -154,13 +148,7 @@ struct Limit {
 
 impl Source {
     /// ONNX 그래프를 `dir`에 쓰고, 그래프를 나누어 담을 파일을 돌려준다. 그래프의 크기는 `result`에도 쓴다.
-    fn export(
-        &self,
-        dir: &Path,
-        result: Option<&Path>,
-        instead: &Instead,
-        f16_conv: bool,
-    ) -> Result<Vec<qairt::Binary>> {
+    fn export(&self, dir: &Path, result: Option<&Path>, instead: &Instead) -> Result<Vec<qairt::Binary>> {
         let mut seconds = self.seconds.clone();
         seconds.sort_unstable_by(|a, b| b.cmp(a));
         seconds.dedup();
@@ -175,7 +163,7 @@ impl Source {
             result.map_or(Ok(()), |result| shape.write(result))?;
             return Ok(vec![qairt::Binary { name: "decoder".to_owned(), graphs: shape.graphs() }]);
         }
-        let shape = encoder::export(&self.gguf, dir, &seconds, self.parts, f16_conv)?;
+        let shape = encoder::export(&self.gguf, dir, &seconds, self.parts)?;
         result.map_or(Ok(()), |result| shape.write(result))?;
         // 파일 하나에 encoder의 같은 부분을 길이마다 담는다. 그래프를 하나만 읽는 앱도 있으므로 긴 것이 앞에 온다.
         let sizes = shape.sizes();
@@ -190,10 +178,10 @@ impl Source {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Convert { source, instead, soc_model, dsp_arch, optimization, limit } => {
-            let export = |dir: &Path| source.export(dir, Some(&source.out), &instead, false);
+            let export = |dir: &Path| source.export(dir, Some(&source.out), &instead);
             qairt::convert(&source.out, export, &qairt::Target { soc_model, dsp_arch, optimization }, &limit)
         }
-        Command::Export { source, instead, f16_conv } => source.export(&source.out, None, &instead, f16_conv).map(drop),
+        Command::Export { source, instead } => source.export(&source.out, None, &instead).map(drop),
         Command::Check { graphs, reference, outputs } => check::check(&graphs, &reference, outputs.as_deref()),
         Command::CheckDecoder { graphs, reference, prompt, inputs, outputs } => {
             check::check_decoder(&graphs, &reference, &prompt, inputs.as_deref(), outputs.as_deref())
@@ -203,10 +191,6 @@ fn main() -> Result<()> {
         }
         Command::Inputs { graphs, reference, out } => check::write_inputs(&graphs, &reference, &out),
         Command::Describe { binary, table, limit } => qairt::describe(&binary, &table, &limit),
-        Command::F32 { gguf, out } => {
-            println!("{} tensors converted to F32", gguf::Gguf::open(&gguf)?.write_f32(&out)?);
-            Ok(())
-        }
         Command::Simulate { limit, command } => qairt::simulate(&command, &limit),
     }
 }

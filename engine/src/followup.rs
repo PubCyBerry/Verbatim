@@ -1,49 +1,17 @@
-//! 전사가 끝난 구간에 단어 타임스탬프와 화자를 붙인다.
+//! 전사가 끝난 구간에 화자를 붙인다.
 //!
-//! 둘 다 전사와 다른 스레드에서 실행하므로 전사 결과는 기다리지 않고 먼저 전달된다. 객체를 버리면 실행 중인 구간이
+//! 전사와 다른 스레드에서 실행하므로 전사 결과는 기다리지 않고 먼저 전달된다. 객체를 버리면 실행 중인 구간이
 //! 끝날 때까지 기다린 뒤 모델을 닫는다.
 
 use std::{sync::Arc, time::Instant};
 
-use verbatim_core::speaker::{SpeakerTurn, Word};
+use verbatim_core::speaker::SpeakerTurn;
 
 use crate::{
-    asr::Asr,
     background::{Background, Handle},
     diarizer::{Diarizer, Span},
     error, info,
 };
-
-/// 단어 타임스탬프를 내지 못하는 모델의 전사 결과에 단어별 시각을 붙인다.
-///
-/// 정렬 모델(Cohere Transcribe 2 계열)의 encoder로 같은 음성을 다시 읽고, 다른 모델이 쓴 글을 그 출력에 맞춰 정렬한다.
-pub struct WordAligner(Background<AlignJob>);
-
-struct AlignJob {
-    id: i32,
-    pcm: Vec<f32>,
-    language: Option<String>,
-    text: String,
-}
-
-impl WordAligner {
-    /// `wanted`는 구간의 결과가 아직 필요한지 실행하기 전에 묻는다. `on_words`는 구간 번호와 단어를 받는다. 정렬하지
-    /// 못했으면 단어가 없다.
-    pub fn new(
-        mut asr: Asr,
-        wanted: impl Fn(i32) -> bool + Send + 'static,
-        on_words: impl Fn(i32, Vec<Word>) + Send + 'static,
-    ) -> Self {
-        let run = move |job: AlignJob| {
-            wanted(job.id).then(|| (job.id, asr.align(&job.pcm, job.language.as_deref(), &job.text)))
-        };
-        Self(Background::new("verbatim-align", run, move |(id, words)| on_words(id, words)))
-    }
-
-    pub fn submit(&self, id: i32, pcm: Vec<f32>, language: Option<String>, text: String) {
-        self.0.submit(AlignJob { id, pcm, language, text });
-    }
-}
 
 /// 구간에서 누가 말했는지 구한다. 넣은 순서대로 처리하고, 모델은 앞선 구간의 화자를 기억한다.
 pub struct SpeakerLabeler {

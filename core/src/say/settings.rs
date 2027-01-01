@@ -21,12 +21,6 @@ words! {
     delete_all { ko: "모든 기록 삭제", en: "Delete all transcripts", ja: "すべて削除", zh: "全部删除" }
 
     // 모델 화면의 안내
-    needs_aligner {
-        ko: "현재 모델에는 정렬 모델이 필요합니다",
-        en: "The current model needs an alignment model",
-        ja: "現在のモデルにはアラインメントモデルが必要です",
-        zh: "当前模型需要对齐模型",
-    }
     npu_blocked { ko: "NPU 사용 안 함", en: "NPU not in use", ja: "NPUを使っていません", zh: "未使用 NPU" }
     npu_blocked_note {
         ko: "NPU 확인 중 앱이 종료된 적이 있습니다",

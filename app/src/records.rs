@@ -1084,7 +1084,7 @@ fn parse_lines(id: u64, bytes: &[u8]) -> (Record, Read, Lines<'_>) {
         }
     }
     record.segments.retain(|s| s.state == SegmentState::Done);
-    record.segments.iter_mut().for_each(|s| (s.aligning, s.labeling) = (false, false));
+    record.segments.iter_mut().for_each(|s| s.labeling = false);
     // 받아쓰는 도중에 화자를 바꾸면 머리만 다시 적는다. 앞서 적은 구간에는 바꾸기 전의 화자가 있다.
     record.place_all();
     let rest = record.rest.iter_mut().flat_map(|rest| &mut rest.segments);
@@ -2002,7 +2002,7 @@ mod tests {
         let mut records = Records::open(dir.path());
         let (noise, talk) = (Record { id: 1, ..Record::default() }, Record { id: 2, ..Record::default() });
         records.append(&noise, &Segment { state: SegmentState::Empty, ..Segment::default() }).unwrap();
-        records.append(&talk, &Segment { labeling: true, aligning: true, ..segment(0, "글") }).unwrap();
+        records.append(&talk, &Segment { labeling: true, ..segment(0, "글") }).unwrap();
         let records = Records::open(dir.path());
         assert_eq!(ids(&records), [2]);
         assert_eq!(records.load(2).unwrap().segments, [segment(0, "글")]);

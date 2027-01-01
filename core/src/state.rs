@@ -101,8 +101,6 @@ pub struct Segment {
     /// 이 구간을 전사한 언어의 코드. 모델이 언어를 정했거나 알 수 없으면 `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// 정렬 모델이 단어 타임스탬프를 구하는 중.
-    pub aligning: bool,
     /// 이 구간에서 누가 언제 말했는지. 화자 구분을 쓰지 않았거나 구하지 못했으면 비어 있다.
     pub turns: Vec<SpeakerTurn>,
     /// 사용자가 화자를 바꾼 기록이면, 바꾸기 전에 모델이 구한 값. [`Self::turns`]에는 바꾼 것이 있다.
@@ -402,21 +400,6 @@ pub struct Ready {
     pub threads: usize,
     /// clean과 verbatim 모드를 고를 수 있는 모델인지 여부.
     pub supports_style: bool,
-    pub words: WordSource,
-}
-
-/// 열려 있는 모델에서 단어 타임스탬프를 구하는 방법.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum WordSource {
-    /// 설정에서 꺼 둠.
-    Off,
-    /// 전사 모델이 직접 낸다.
-    Model,
-    /// 정렬 모델이 전사 결과를 음성에 맞춰 정렬한다.
-    Aligner,
-    /// 정렬 모델이 필요한데 기기에 없다.
-    AlignerMissing,
 }
 
 /// 파일을 받는 작업의 진행 상황.
@@ -894,17 +877,9 @@ impl State {
                 return None;
             }
             seen.push(npu.dir_name);
-            // 압축된 것은 다 받은 뒤에 풀므로 푼 파일의 공간도 든다.
-            Some(transfer.left() + npu.unpacked_bytes())
+            Some(transfer.left())
         });
         models + npus.sum::<u64>()
-    }
-
-    /// 단어 타임스탬프에 필요한 정렬 모델이 기기에 없는지 여부.
-    pub fn needs_aligner(&self) -> bool {
-        self.ready().is_some_and(|ready| ready.words == WordSource::AlignerMissing)
-            // 받아쓰는 동안에는 받은 뒤에도 바로 열지 않는다.
-            && !self.model(catalog::ALIGNER).file.installed
     }
 
     /// 지울 수 있는 받다 만 파일의 크기. 받는 중이거나 없으면 `None`.
@@ -934,11 +909,8 @@ impl State {
     /// 모델은 두고 지울 수 있는, 빨리 열기 위한 파일의 크기. 없거나 지금 전사에 쓰는 모델이면 `None`이다. 열려 있는 전사 모델은
     /// 지우면 다시 열면서 바로 다시 만든다. 언어 모델은 파일 하나로 쓰고 따로 남는 것은 작으므로 언제나 `None`이다.
     pub fn spare_bytes(&self, model: Model) -> Option<u64> {
-        let aligning = || self.ready().is_some_and(|ready| ready.words == WordSource::Aligner);
-        let kept = model.writer.is_some()
-            || self.settings.model == model
-            || model.is_diarizer() && self.settings.diarize
-            || model == catalog::ALIGNER && aligning();
+        let kept =
+            model.writer.is_some() || self.settings.model == model || model.is_diarizer() && self.settings.diarize;
         let file = &self.model(model).file;
         Some(file.packed_bytes).filter(|&bytes| bytes > 0 && file.installed && !kept)
     }
@@ -1051,8 +1023,8 @@ mod tests {
         assert_eq!(state.npu_of(nano).unwrap().hexagon, catalog::HEXAGON_V75);
         assert!(!state.model(nano).fits_npu(), "the file belongs to another NPU");
         // 이 세대의 파일이 없는 모델은 NPU의 줄도 없다.
-        let whisper = Model::by_id("whisper-large-v3-turbo-q8_0").unwrap();
-        assert!(state.npu_of(whisper).is_none() && state.model(whisper).npu.is_none());
+        let tiny = Model::by_id("tinyasr-ko").unwrap();
+        assert!(state.npu_of(tiny).is_none() && state.model(tiny).npu.is_none());
         // 맞는 파일이 하나도 없는 세대에서는 모두 CPU로 실행한다.
         state.use_hexagon(73);
         assert!(state.models.iter().all(|entry| entry.npu.is_none() && !entry.fits_npu()));
@@ -1135,8 +1107,8 @@ mod tests {
         assert_eq!(state.writer_model(), None);
         state.model_mut(catalog::DEFAULT_WRITER).file.installed = true;
         assert_eq!(state.writer_model(), Some(catalog::DEFAULT_WRITER));
-        state.models[6].npu.as_mut().unwrap().file.transfer = Some(Transfer::default());
-        state.engine = Engine::Loading { model: catalog::ALIGNER, checking: true };
+        state.models[1].npu.as_mut().unwrap().file.transfer = Some(Transfer::default());
+        state.engine = Engine::Loading { model: catalog::DEFAULT, checking: true };
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<State>(&json).unwrap(), state);
     }
@@ -1144,7 +1116,7 @@ mod tests {
     #[test]
     fn a_file_left_halfway_is_shown_and_can_be_deleted_unless_it_is_moving() {
         let mut state = State::new(Settings::default());
-        let model = Model::by_id("whisper-large-v3-turbo-q8_0").unwrap();
+        let model = Model::by_id("2b-q8_0").unwrap();
         let whole = fmt::bytes(model.size_bytes);
         assert_eq!((state.storage_text(model), state.part_bytes(model)), (whole.clone(), None));
         state.model_mut(model).file.partial_bytes = 88_000_000;
@@ -1171,19 +1143,17 @@ mod tests {
             state.model_mut(Model::by_id(id).unwrap()).npu.as_mut().unwrap().file.transfer = transfer(0, 5);
         }
         assert_eq!(state.incoming_bytes(), 75);
-        let whisper = Model::by_id("whisper-large-v3-turbo-q8_0").unwrap();
-        state.model_mut(whisper).npu.as_mut().unwrap().file.transfer = transfer(10, 20);
-        let unpacked = whisper.npus[0].unpacked_bytes();
-        assert_eq!(state.incoming_bytes(), 85 + unpacked);
+        state.model_mut(catalog::DEFAULT).npu.as_mut().unwrap().file.transfer = transfer(10, 20);
+        assert_eq!(state.incoming_bytes(), 85);
         state.model_mut(catalog::DEFAULT_WRITER).file.transfer = transfer(60, 100);
         let bundle = catalog::DEFAULT_WRITER.writer.unwrap().bundle_bytes;
-        assert_eq!(state.incoming_bytes(), 125 + unpacked + bundle);
+        assert_eq!(state.incoming_bytes(), 125 + bundle);
     }
 
     #[test]
     fn only_files_that_are_not_made_again_at_once_are_spare() {
         let mut state = State::new(Settings::default());
-        let (used, other, writer) = (catalog::ALIGNER, catalog::ALL[3], state.settings.writer);
+        let (used, other, writer) = (catalog::DEFAULT, catalog::ALL[3], state.settings.writer);
         for model in [used, other, writer, catalog::DIARIZER] {
             assert_eq!((state.stored_bytes(model), state.spare_bytes(model)), (model.size_bytes, None));
             let file = &mut state.model_mut(model).file;
@@ -1211,17 +1181,6 @@ mod tests {
         state.settings.diarize = false;
         state.settings.model = other;
         assert_eq!(spare(&state), [Some(5), None, None, Some(5)]);
-        // 고른 모델 대신 단어 타임스탬프를 구하느라 열려 있다.
-        state.engine = Engine::Ready(Ready {
-            model: other,
-            description: String::new(),
-            device: Device::Cpu,
-            load_ms: 0,
-            threads: 1,
-            supports_style: false,
-            words: WordSource::Aligner,
-        });
-        assert_eq!(state.spare_bytes(used), None);
     }
 
     fn done(id: i32, text: &str, speaker: i32) -> Segment {

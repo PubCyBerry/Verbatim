@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Result,
     decoder::{Head, grow, size},
-    generate::{Insert, Model},
+    generate::Model,
     gguf::{Gguf, Table},
     kernels::{Matrix, Pool, Shared, Shortlist, Worker, vec},
     prefix::Saved,
@@ -274,9 +274,7 @@ fn halves(gguf: &Gguf, name: &str, shape: [usize; 3]) -> Result<Vec<u16>> {
 }
 
 impl Model for Raon1 {
-    /// 토큰마다 층에 넣는 embedding이 따로 있어서 `insert`는 쓸 수 없다.
-    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], insert: Option<Insert>, from: usize) -> &[u32] {
-        assert!(insert.is_none(), "this model reads only tokens");
+    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], from: usize) -> &[u32] {
         assert!(self.state.len + tokens.len() <= self.config.max_tokens, "too many tokens");
         let mut best = std::mem::take(&mut self.buffers.best);
         best.clear();

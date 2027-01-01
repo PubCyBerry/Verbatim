@@ -49,7 +49,7 @@ mod tests {
     use crate::{
         device::Device,
         settings::Settings,
-        state::{Ready, Transfer, WordSource},
+        state::{Ready, Transfer},
     };
 
     fn ready() -> Engine {
@@ -60,7 +60,6 @@ mod tests {
             load_ms: 0,
             threads: 1,
             supports_style: true,
-            words: WordSource::Model,
         })
     }
 

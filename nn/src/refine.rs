@@ -93,7 +93,7 @@ impl Refiner {
         let mut draft = Paced::new(&mut draft, &mut self.cost, source.len());
         let start = [self.sections[2]];
         let limits = Limits { tokens: limit, stop_repeats: false };
-        let out = generate(&mut self.decoder, &mut self.pools, &start, None, &mut draft, limits, aborted);
+        let out = generate(&mut self.decoder, &mut self.pools, &start, &mut draft, limits, aborted);
         Ok(Refined { text: self.tokenizer.decode(&out.tokens), stop: out.stop, tokens: out.tokens, passes: out.passes })
     }
 
@@ -106,7 +106,7 @@ impl Refiner {
     pub fn next_tokens(&mut self, tokens: &[u32]) -> Vec<u32> {
         self.fed.clear();
         self.decoder.truncate(0);
-        self.decoder.advance(self.pools.of(tokens.len()), tokens, None, 0).to_vec()
+        self.decoder.advance(self.pools.of(tokens.len()), tokens, 0).to_vec()
     }
 
     /// 원문까지의 입력과 원문의 토큰.
@@ -129,7 +129,7 @@ impl Refiner {
         let kept = self.decoder.truncate(same);
         let rest = &tokens[kept..];
         if !rest.is_empty() {
-            self.decoder.advance(self.pools.of(rest.len()), rest, None, rest.len());
+            self.decoder.advance(self.pools.of(rest.len()), rest, rest.len());
         }
         self.fed = tokens.to_vec();
     }

@@ -48,7 +48,7 @@ use verbatim_core::{
     record::{Keep, Record, Source},
     say,
     settings::{Change, Settings},
-    state::{self, State, WordSource},
+    state::{self, State},
     work::Work,
 };
 use verbatim_engine::{asr::Abort, diarizer::DiarizerWeights, error, followup::SpeakerLabeler, info};
@@ -790,19 +790,6 @@ impl Controller {
         let reloads = reopen || after.model != before.model || after.device != before.device || threads_changed;
         if reloads {
             self.reload();
-        }
-        if !reloads && after.word_timestamps != before.word_timestamps {
-            let supports_words = self.engine.read().unwrap().as_ref().is_some_and(|e| e.supports_words);
-            if supports_words {
-                self.view.update(|s| {
-                    if let state::Engine::Ready(ready) = &mut s.engine {
-                        ready.words = if after.word_timestamps { WordSource::Model } else { WordSource::Off };
-                    }
-                });
-            } else {
-                // 정렬 모델을 열거나 닫아야 한다.
-                self.reload();
-            }
         }
     }
 

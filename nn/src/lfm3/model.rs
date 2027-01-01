@@ -5,7 +5,7 @@ use crate::{
     Result,
     attention::{MAX_HEAD_WIDTH, Rope, attend, turn},
     decoder::{Head, grow, size},
-    generate::{Insert, Model},
+    generate::Model,
     gguf::Gguf,
     kernels::{Matrix, Pool, Shared, Worker, depthwise_conv1d, vec},
     prefix::Saved,
@@ -133,16 +133,8 @@ impl Lfm3 {
         })
     }
 
-    /// 토큰 한 묶음을 계산해 결과를 `best`에 더한다. `offset`은 `insert`의 자리를 셀 때 이 묶음이 시작하는 자리다.
-    fn step(
-        &mut self,
-        pool: &mut Pool,
-        tokens: &[u32],
-        insert: Option<Insert>,
-        offset: usize,
-        from: usize,
-        best: &mut Vec<u32>,
-    ) {
+    /// 토큰 한 묶음을 계산해 결과를 `best`에 더한다.
+    fn step(&mut self, pool: &mut Pool, tokens: &[u32], from: usize, best: &mut Vec<u32>) {
         let c = &self.config;
         let count = tokens.len();
         self.state.reserve(count);
@@ -192,10 +184,7 @@ impl Lfm3 {
             unsafe {
                 for index in worker.chunks(count, 1).flatten() {
                     let state = pass.state.get_mut(row(index, c.width));
-                    match insert.and_then(|insert| insert.row(offset + index, c.width)) {
-                        Some(row) => state.copy_from_slice(row),
-                        None => head.embedding.row(tokens[index] as usize, state),
-                    }
+                    head.embedding.row(tokens[index] as usize, state);
                 }
                 worker.barrier();
                 for layer in layers {
@@ -209,12 +198,12 @@ impl Lfm3 {
 }
 
 impl Model for Lfm3 {
-    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], insert: Option<Insert>, from: usize) -> &[u32] {
+    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], from: usize) -> &[u32] {
         assert!(self.state.len + tokens.len() <= self.config.max_tokens, "too many tokens");
         let mut best = std::mem::take(&mut self.buffers.best);
         best.clear();
         for (index, part) in tokens.chunks(BATCH).enumerate() {
-            self.step(pool, part, insert, index * BATCH, from.saturating_sub(index * BATCH), &mut best);
+            self.step(pool, part, from.saturating_sub(index * BATCH), &mut best);
         }
         self.buffers.best = best;
         &self.buffers.best

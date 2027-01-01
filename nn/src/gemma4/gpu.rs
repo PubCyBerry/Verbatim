@@ -9,7 +9,7 @@ use super::{config::Config, model::Gemma4};
 use crate::{
     Error, Result,
     attention::Rope,
-    generate::{Insert, Model, SCORED},
+    generate::{Model, SCORED},
     gguf::{Gguf, Table},
     gpu::{
         Gpu, Inputs, Matrix,
@@ -376,11 +376,11 @@ impl<G: Gpu> OnGpu<G> {
         match opened {
             Ok(mut cpu) => {
                 let (before, after) = self.tokens.split_at(self.marked.unwrap_or(0));
-                cpu.advance(pool, before, None, before.len());
+                cpu.advance(pool, before, before.len());
                 if self.marked.is_some() {
                     cpu.mark();
                 }
-                cpu.advance(pool, after, None, after.len());
+                cpu.advance(pool, after, after.len());
                 self.cpu = Some(cpu);
             }
             Err(e) => self.error = Some(format!("the GPU failed and the CPU cannot take over: {e}")),
@@ -389,8 +389,7 @@ impl<G: Gpu> OnGpu<G> {
 }
 
 impl<G: Gpu> Model for OnGpu<G> {
-    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], insert: Option<Insert>, from: usize) -> &[u32] {
-        assert!(insert.is_none(), "this model reads only text");
+    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], from: usize) -> &[u32] {
         assert!(self.len() + tokens.len() <= self.config.max_tokens, "too many tokens");
         if let Some(gpu) = &mut self.gpu {
             self.best.clear();
@@ -402,7 +401,7 @@ impl<G: Gpu> Model for OnGpu<G> {
             self.give_up(pool);
         }
         if let Some(cpu) = &mut self.cpu {
-            return cpu.advance(pool, tokens, None, from);
+            return cpu.advance(pool, tokens, from);
         }
         // 해독을 바로 끝낸다. 부르는 쪽은 `failure`로 안다.
         self.best.clear();

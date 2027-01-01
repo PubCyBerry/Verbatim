@@ -17,7 +17,7 @@ use verbatim_core::{
     ipc::{Event, Fetch, Notify},
     say::{self, common, terms},
     settings::Change,
-    state::{Engine, FileState, State, Transfer, WordSource},
+    state::{Engine, FileState, State, Transfer},
 };
 use verbatim_engine::error;
 
@@ -197,7 +197,7 @@ impl Controller {
                     let more = model.writer.map_or(0, |writer| writer.bundle_bytes);
                     (self.files.state(model), model.size_bytes, more)
                 }
-                Item::Npu(npu) => (self.files.npu_state(npu), npu.transfer_bytes(), npu.unpacked_bytes()),
+                Item::Npu(npu) => (self.files.npu_state(npu), npu.transfer_bytes(), 0),
             };
             if state.installed {
                 self.forget_download(&key);
@@ -236,9 +236,8 @@ impl Controller {
         }
         let done = self.files.npu_state(npu).partial_bytes;
         let total = npu.transfer_bytes();
-        // 압축된 파일은 다 받은 뒤에 풀기 때문에 두 파일이 함께 있는 동안의 공간이 필요하다.
         let bytes = total.saturating_sub(done);
-        if !self.has_space(bytes + npu.unpacked_bytes()) {
+        if !self.has_space(bytes) {
             return;
         }
         let Some(free_only) = self.connection(Fetch { model, npu: true, bytes }, free_only) else { return };
@@ -409,12 +408,7 @@ impl Controller {
                 self.prepare_tidier();
             }
             Item::Model(model) => match self.view.read(|s| s.engine.clone()) {
-                Engine::Ready(ready) => {
-                    if model == catalog::ALIGNER && ready.words == WordSource::AlignerMissing {
-                        self.reload();
-                    }
-                }
-                Engine::Loading { .. } => {}
+                Engine::Ready(_) | Engine::Loading { .. } => {}
                 // 쓸 수 있는 모델이 없던 상태였다면 방금 받은 모델을 바로 연다.
                 Engine::NoModel | Engine::Failed(_) if self.view.settings().model == model => self.reload(),
                 Engine::NoModel | Engine::Failed(_) => self.change([Change::Model(model)]),
@@ -454,7 +448,7 @@ impl Controller {
         }
         // 이 모델만 쓰던 NPU용 파일은 남겨 두면 지울 곳을 찾기 어렵다.
         let npu = self.view.read(|s| s.npu_left_by(model)).map(|(npu, _)| npu);
-        self.delete_and_reopen(self.transcribes_with(model), || {
+        self.delete_and_reopen(self.view.settings().model == model, || {
             self.delete_file(model);
             if let Some(npu) = npu.filter(|npu| !self.is_moving(npu.dir_name)) {
                 self.files.delete_npu(npu);
@@ -469,17 +463,11 @@ impl Controller {
             self.close_writer();
             // 읽어 둔 지시문도 같은 폴더에 있다.
             self.prefs.forget_instruction(model);
-        } else if self.transcribes_with(model) {
+        } else if self.view.settings().model == model {
             return self.view.notice(say::app::model_in_use());
         }
         self.files.delete_packed(model);
         self.view.update(|s| self.refresh_models(s));
-    }
-
-    /// 전사나 정렬에 이 모델을 쓰고 있는지 여부.
-    fn transcribes_with(&self, model: Model) -> bool {
-        let aligning = self.engine.read().unwrap().as_ref().is_some_and(|e| e.aligner.is_some());
-        self.view.settings().model == model || (model == catalog::ALIGNER && aligning)
     }
 
     pub(super) fn delete_npu(&'static self, model: Model) {
@@ -601,12 +589,12 @@ mod tests {
     #[test]
     fn a_model_on_the_device_is_not_received_again() {
         let (controller, _dir) = controller();
-        for model in [catalog::ALIGNER, catalog::DIARIZER] {
+        for model in [catalog::DEFAULT, catalog::DIARIZER] {
             let file = File::create(controller.files.path(model)).unwrap();
             // 크기만 맞춘다. 내용은 쓰지 않으므로 저장 공간이 거의 들지 않는다.
             file.set_len(model.size_bytes).unwrap();
         }
-        controller.download(catalog::ALIGNER, None);
+        controller.download(catalog::DEFAULT, None);
         assert!(controller.transfers.lock().unwrap().is_empty());
     }
 

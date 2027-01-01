@@ -15,14 +15,10 @@ description: 음성 모델과 언어 모델의 목록, 용량, 오류율, 메모
 | Cohere Transcribe 2 Nano (기본값) | 456M | Q8_0 | 528 MB | | 4.05% | 4.77% | [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) |
 | Cohere Transcribe 2 | 2.15B | Q8_0 | 2.35 GB | | 3.27% | 4.05% | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) |
 | Cohere Transcribe 2 | 2.15B | Q4_K_M | 1.40 GB | | | | 위와 같음 |
-| Qwen3-ASR 1.7B | 2.04B | Q8_0 | 2.19 GB | 2.96 GB | 3.23% | 4.60% | [Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) |
-| Qwen3-ASR 1.7B | 2.04B | Q4_K_M | 1.32 GB | 2.13 GB | | | 위와 같음 |
-| Qwen3-ASR 0.6B | 782M | Q8_0 | 850 MB | 1.62 GB | 4.23% | 5.82% | [Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) |
-| Whisper large-v3-turbo | 809M | Q8_0 | 886 MB | 1.21 GB | 4.38% | 5.24% | [openai/whisper-large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) |
 | TinyASR 한국어 | 65M | INT4 | 38 MB | | | | [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) |
 | TinyASR 영어 | 63M | INT4 | 33 MB | | | | 위와 같음 |
 
-- 기본값은 S25에서 가장 빠르며, 다른 모델의 정렬 모델로도 쓰이는 모델
+- 기본값은 S25에서 가장 빠른 모델
 - 파일은 TinyASR을 빼고 모두 [handy-computer](https://huggingface.co/handy-computer)가 공개한 GGUF 변환본
 - TinyASR 한국어는 만든 쪽이 공개한 파일을 그대로 받음. 한국어만 받아쓰므로 인식 언어를 다른 것으로 정해도 바뀌지 않음. NPU로 실행하지 않고, S25의 속도와 메모리는 재지 않음. 한국어로만 말할 때 쓰는 모델이라 영어를 섞어 말하면 많이 틀림. 아주 작은 목소리나 짧은 말에서는 글이 나오지 않거나 틀릴 때가 있음
 - TinyASR 영어는 영어로만 말할 때 쓰는 모델. 만든 쪽의 영어, 러시아어, 우크라이나어 파일을 받아 영어로만 씀. 합성한 원어민 목소리의 문장 25개에서는 틀린 단어가 2%로 Cohere Transcribe 2 Nano와 같았음. 한국어와 영어를 섞어 말한 실제 목소리([HiKE](https://huggingface.co/datasets/thetaone-ai/HiKE))에서 영어가 여섯 단어 넘게 이어진 곳의 틀린 단어는 11%(Nano는 3%). 한국어 목소리로 합성한 영어에서는 60%가 넘게 틀림
@@ -31,8 +27,6 @@ description: 음성 모델과 언어 모델의 목록, 용량, 오류율, 메모
 - 화자 구분 모델은 [nvidia/Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)의 Q8_0 변환본, 99M, 109 MB
 - 모델 목록에 나오는 전사 시간은 S25에서 `nn/`으로 21.5초 음성을 전사한 시간을 1분으로 바꾼 값([측정 기록](../benchmarks/2026-12-27-s25-speed-and-memory.md#모델과-실행-장치별-속도)). 한꺼번에 전사한 값이라, 오래 이어서 전사해 기기가 뜨거워지면 더 걸림. 시간을 잰 S25와 칩이 다른 기기, `nn/`으로 재지 않은 모델, PC에서는 전사 시간이 나오지 않음
 - 모델 목록에 나오는 글자 오류율은 모델 카드에 적힌 값으로, 위 표와 다른 자료로 잰 것. TinyASR은 견줄 수 있는 값이 없어 "측정 안 됨"으로 나옴
-- 단어 타임스탬프를 직접 내는 모델은 Cohere Transcribe 2, Cohere Transcribe 2 Nano, TinyASR. 다른 모델은 Cohere Transcribe 2 Nano를 정렬 모델로 씀
-- Whisper는 입력을 30초 창에 채워 처리하므로 짧은 구간도 처리 시간이 30초 구간과 비슷함. S25의 CPU에서는 음성 2.4초에 RTFx 0.14(transcribe.cpp로 실행한 사용자 측정, 6스레드)
 
 ### 언어 모델
 

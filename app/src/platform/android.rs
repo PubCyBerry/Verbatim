@@ -164,7 +164,9 @@ pub fn dirs() -> Dirs {
                 root.join("Android/data").join(to_text(env, &name)?).join("files")
             }
         };
-        Ok(Dirs { files, models: external.join("models"), external, native_libs })
+        let models = external.join("models");
+        crate::files::delete_retired(&models);
+        Ok(Dirs { files, models, external, native_libs })
     })
     .expect("the application context has its folders")
 }

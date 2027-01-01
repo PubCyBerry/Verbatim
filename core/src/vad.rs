@@ -6,9 +6,8 @@ use crate::audio::{CHUNK_SAMPLES, SAMPLE_RATE};
 
 /// 구간 분할 설정.
 ///
-/// [`max_speech_ms`](Self::max_speech_ms)는 모델이 한 번에 처리하는 길이보다 짧게 둔다. Whisper의 창과 NPU용 encoder의 그래프는
-/// 30초, Cohere Transcribe 2는 35초다. Whisper는 30초의 창이 말로 가득 차면 끝나지 않은 마지막 문장을 빠뜨리므로, 창의 끝에
-/// 침묵이 1초쯤 남게 한다.
+/// [`max_speech_ms`](Self::max_speech_ms)는 모델이 한 번에 처리하는 길이보다 짧게 둔다. NPU용 encoder의 그래프는 30초, Cohere
+/// Transcribe 2는 35초다.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VadConfig {
     pub frame_samples: usize,
@@ -465,7 +464,7 @@ mod tests {
             let ends = run.ends();
             assert!(ends.len() > 2);
             for (index, (start, end, _)) in ends.iter().enumerate() {
-                // NPU용 encoder는 mel 프레임(160샘플) 3,000개까지 받고, Whisper의 창에는 침묵이 0.5초 넘게 남아야 한다.
+                // NPU용 encoder는 mel 프레임(160샘플) 3,000개까지 받는다.
                 assert!(end - start <= 472_000, "{case} {index}: {}", end - start);
                 assert!(index == 0 || *start >= ends[index - 1].1);
             }

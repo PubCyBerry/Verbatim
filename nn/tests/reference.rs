@@ -65,7 +65,7 @@ fn the_decoder_gives_the_same_tokens_and_scores() {
         // 점수는 한 번에 16자리까지 남으므로 나눠 넣는다.
         let (mut batch, mut together) = (Vec::new(), Vec::new());
         for tokens in sequence.chunks(16) {
-            batch.extend(decoder.advance(&mut pool, tokens, None, 0));
+            batch.extend(decoder.advance(&mut pool, tokens, 0));
             together.extend((0..tokens.len()).map(|index| decoder.logits(index).to_vec()));
         }
         assert_eq!(batch.len(), rows.len());
@@ -82,10 +82,10 @@ fn the_decoder_gives_the_same_tokens_and_scores() {
 
         // 하나씩 넣어도 비트까지 같다.
         decoder.truncate(0);
-        assert_eq!(decoder.advance(&mut pool, &sequence, None, 0), batch);
+        assert_eq!(decoder.advance(&mut pool, &sequence, 0), batch);
         decoder.truncate(0);
         for (token, together) in sequence.iter().zip(&together) {
-            decoder.advance(&mut pool, &[*token], None, 0);
+            decoder.advance(&mut pool, &[*token], 0);
             assert!(decoder.logits(0) == together, "{}", case.name());
         }
     }
@@ -157,10 +157,9 @@ fn a_draft_from_the_previous_partial_saves_passes_and_changes_nothing() {
         for case in &cases {
             decoder.start(&mut pool, &mut case.floats("dec.enc_out"));
             decoder.truncate(0);
-            let plain = generate(&mut decoder, &mut pools, &prompt, None, &mut Previous::new(&[]), LIMITS, &|| false);
+            let plain = generate(&mut decoder, &mut pools, &prompt, &mut Previous::new(&[]), LIMITS, &|| false);
             decoder.truncate(0);
-            let drafted =
-                generate(&mut decoder, &mut pools, &prompt, None, &mut Previous::new(&draft), LIMITS, &|| false);
+            let drafted = generate(&mut decoder, &mut pools, &prompt, &mut Previous::new(&draft), LIMITS, &|| false);
             assert_eq!(plain.tokens, drafted.tokens);
             assert_eq!(drafted.stop, plain.stop);
             let text = tokenizer.decode(&plain.tokens);
@@ -199,9 +198,8 @@ fn the_encoder_gives_the_same_values() {
         ];
         decoder.start(&mut pool, encoded.out);
         let prompt = config.prompt(Some(&case.language), case.style).unwrap();
-        let text = tokenizer.decode(
-            &generate(&mut decoder, &mut pools, &prompt, None, &mut Previous::new(&[]), LIMITS, &|| false).tokens,
-        );
+        let text = tokenizer
+            .decode(&generate(&mut decoder, &mut pools, &prompt, &mut Previous::new(&[]), LIMITS, &|| false).tokens);
         println!("{}: relative errors {errors:.4?}", case.name());
         assert_eq!(text, case.text(), "{}", case.name());
         assert!(errors.iter().all(|&error| error < 0.03));
@@ -313,7 +311,7 @@ impl ExternalDecoder for FailingDecoder {
         logits: &mut Vec<f32>,
     ) -> verbatim_nn::Result<()> {
         self.left = self.left.checked_sub(1).ok_or("the device is lost")?;
-        best.extend_from_slice(self.decoder.advance(&mut self.pool, tokens, None, from));
+        best.extend_from_slice(self.decoder.advance(&mut self.pool, tokens, from));
         // 한 번에 넣는 토큰은 점수가 남는 수를 넘지 않는다.
         *logits = (0..tokens.len() - from).flat_map(|index| self.decoder.logits(index)).copied().collect();
         Ok(())
@@ -457,7 +455,6 @@ fn the_session_gives_the_same_transcripts() {
             moved.count()
         };
         let own = moved(&result.words);
-        let aligned = moved(&session.align(&pcm, Some(&case.language), &case.text(), &go).unwrap());
 
         // 같은 음성을 다시 전사하면 앞의 글이 초안이 되고, 결과는 그대로다.
         let again = session.transcribe(&pcm, &options, &go).unwrap();
@@ -470,12 +467,7 @@ fn the_session_gives_the_same_transcripts() {
         // 메모리를 돌려준 뒤에도 결과가 같다.
         session.trim();
         assert_eq!(session.transcribe(&pcm, &options, &go).unwrap().text, result.text);
-        println!(
-            "{}: {} passes, then 1; {own} and {aligned} of {} words moved",
-            case.name(),
-            result.passes,
-            result.words.len()
-        );
+        println!("{}: {} passes, then 1; {own} of {} words moved", case.name(), result.passes, result.words.len());
     }
 }
 

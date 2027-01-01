@@ -28,11 +28,11 @@ fn main() -> Result<()> {
     println!("open: {:.0} ms", started.elapsed().as_secs_f64() * 1e3);
     let tokens: Vec<u32> = (0..read as u32).map(|index| 1000 + index * 7919 % 90_000).collect();
     let started = Instant::now();
-    let mut next = model.advance(&mut pool, &tokens, None, read - 1)[0];
+    let mut next = model.advance(&mut pool, &tokens, read - 1)[0];
     println!("read: {:.1} ms for each of {read} tokens", started.elapsed().as_secs_f64() * 1e3 / read as f64);
     let started = Instant::now();
     for _ in 0..write {
-        next = model.advance(&mut pool, &[next], None, 0)[0];
+        next = model.advance(&mut pool, &[next], 0)[0];
     }
     println!("write: {:.1} ms for each of {write} tokens", started.elapsed().as_secs_f64() * 1e3 / write as f64);
     for (name, bytes) in model.memory() {

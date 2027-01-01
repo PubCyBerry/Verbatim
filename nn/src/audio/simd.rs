@@ -117,11 +117,6 @@ mod imp {
         pub fn sum(self) -> f32 {
             neon!(vaddvq_f32(self.0))
         }
-
-        #[inline(always)]
-        pub fn highest(self) -> f32 {
-            neon!(vmaxvq_f32(self.0))
-        }
     }
 
     /// 4x4 행렬의 행과 열을 바꾼다.
@@ -250,11 +245,6 @@ mod imp {
         #[inline(always)]
         pub fn sum(self) -> f32 {
             self.0.0.iter().sum()
-        }
-
-        #[inline(always)]
-        pub fn highest(self) -> f32 {
-            self.0.0.into_iter().fold(f32::NEG_INFINITY, f32::max)
         }
     }
 

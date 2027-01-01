@@ -71,18 +71,6 @@ out 5 ctc_hidden f16 1 376 768
 out 6 wbh_hidden f16 1 376 768
 out 7 enc_dec f16 1 376 1024
 
-file 660172800 98146dc907e82928
-graph encoder_0
-in 1 mel f16 1 1 128 3000
-in 2 mask f16 1 1 1 390
-out 3 enc_out f16 1 390 2048
-
-file 389611520 79126c86a139978a
-graph encoder_0
-in 1 mel f16 1 1 128 3000
-in 2 mask f16 1 1 1 390
-out 3 enc_out f16 1 390 1024
-
 file 786190336 8a09d69a8f79e447
 graph encoder_0_30s
 in 1 mel f16 1 1 3001 128

@@ -22,7 +22,7 @@ use verbatim_core::{
     ipc::Command,
     sample::Sample,
     speaker,
-    state::{Ready, Segment, SegmentState, State, WordSource},
+    state::{Ready, Segment, SegmentState, State},
     text,
 };
 use verbatim_engine::{asr::Abort, before, error, info, samples};
@@ -202,7 +202,7 @@ fn dictation(controller: &'static Controller, request: &Request, run: &Dictation
         settings.partials,
         ready.load_ms,
         settings.vad_threshold,
-        word_source(ready.words),
+        if settings.word_timestamps { "MODEL" } else { "OFF" },
         run.partial_budget,
         run.rare_partials,
         controller.labels_speakers()
@@ -231,9 +231,7 @@ fn speak(controller: &'static Controller, pcm: &[f32], run: &Dictation, stop: &A
         return Err("could not start".to_owned());
     }
     let started = Instant::now();
-    wait(controller, stop, |s, segments| {
-        !s.recording && !s.owes_words() && !segments.iter().any(|s| s.aligning || s.labeling)
-    })?;
+    wait(controller, stop, |s, segments| !s.recording && !s.owes_words() && !segments.iter().any(|s| s.labeling))?;
     // 이어 붙인 기록에는 사용자가 말한 글이 있을 수 있고, 그 글은 로그에 적으면 안 된다.
     let mut segments = words();
     segments.retain(|s| Some(s.id) > last);
@@ -430,15 +428,6 @@ fn load_sample(external: &Path, key: &str, stop: &Abort) -> Result<Vec<f32>, Str
     Ok(pcm)
 }
 
-fn word_source(words: WordSource) -> &'static str {
-    match words {
-        WordSource::Off => "OFF",
-        WordSource::Model => "MODEL",
-        WordSource::Aligner => "ALIGNER",
-        WordSource::AlignerMissing => "ALIGNER_MISSING",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -523,9 +512,9 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn a_dictation_is_finished_whatever_happens_next() {
-        let qwen = Model::by_id("qwen3-asr-0.6b-q8_0").unwrap();
-        let changes = [Change::Model(qwen), Change::Diarize(true), Change::WordTimestamps(true)];
-        let (controller, _temp) = start(&[qwen, catalog::ALIGNER, catalog::DIARIZER], changes);
+        let other = Model::by_id("2b-q4_k_m").unwrap();
+        let changes = [Change::Model(other), Change::Diarize(true), Change::WordTimestamps(true)];
+        let (controller, _temp) = start(&[other, catalog::DIARIZER], changes);
         let first = |controller: &Controller| {
             let records = controller.saved_records();
             records.into_iter().rev().find(|r| r.segments.iter().any(|s| s.text.contains("콘서트"))).unwrap()
@@ -547,7 +536,7 @@ mod tests {
         let id = first(controller).id;
         assert!(controller.play(Playback::new(samples::pcm(Sample::Ko10), true), false, true));
         thread::sleep(Duration::from_secs(3));
-        controller.recheck_npu(qwen);
+        controller.recheck_npu(other);
         controller.settle();
         assert!(controller.view.read(|s| !s.recording && s.ready().is_some()) && !controller.busy());
         let record = controller.saved_records().into_iter().find(|r| r.id != id).unwrap();
@@ -559,7 +548,7 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn every_test_stops_within_a_second() {
-        let (first, second) = (Model::by_id("nano-q8_0").unwrap(), Model::by_id("qwen3-asr-0.6b-q8_0").unwrap());
+        let (first, second) = (Model::by_id("nano-q8_0").unwrap(), Model::by_id("2b-q4_k_m").unwrap());
         let (controller, _temp) = start(&[first, second], [Change::Model(first), Change::Partials(false)]);
         let folder = controller.dirs.external.join("autotest");
         fs::create_dir_all(&folder).unwrap();
@@ -617,8 +606,8 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn a_file_is_transcribed_with_its_speakers() {
-        let changes = [Change::Model(catalog::ALIGNER), Change::Language(None), Change::Diarize(true)];
-        let (controller, _temp) = start(&[catalog::ALIGNER, catalog::DIARIZER], changes);
+        let changes = [Change::Model(catalog::DEFAULT), Change::Language(None), Change::Diarize(true)];
+        let (controller, _temp) = start(&[catalog::DEFAULT, catalog::DIARIZER], changes);
         // 두 사람이 번갈아 말한다.
         let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
         let sound = [&korean[..], &english, &korean, &english].concat();
@@ -674,11 +663,11 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn words_said_while_the_model_opens_are_kept() {
-        let (controller, _temp) = start(&[catalog::ALIGNER], [Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
+        let (controller, _temp) = start(&[catalog::DEFAULT], [Change::Model(catalog::DEFAULT), Change::Diarize(false)]);
         // 조용한 앞부분을 떼어, 누르자마자 말한 것처럼 만든다.
         let pcm = samples::pcm(Sample::Ko10).split_off(28_000);
         for realtime in [true, false] {
-            controller.recheck_npu(catalog::ALIGNER);
+            controller.recheck_npu(catalog::DEFAULT);
             controller.view.wait(|s, _| matches!(s.engine, Engine::Loading { .. }));
             assert!(controller.play(Playback::new(pcm.clone(), realtime), false, true));
             assert!(controller.view.read(|s| s.ready().is_none()), "the model is still opening");
@@ -700,7 +689,7 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn the_end_of_the_speech_is_heard_after_stopping() {
-        let (controller, _temp) = start(&[catalog::ALIGNER], [Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
+        let (controller, _temp) = start(&[catalog::DEFAULT], [Change::Model(catalog::DEFAULT), Change::Diarize(false)]);
         let pcm = samples::pcm(Sample::Ko10).split_off(28_000);
         assert!(controller.play(Playback::new(pcm.clone(), true), false, true));
         let started = Instant::now();
@@ -721,8 +710,8 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn a_finished_talk_is_divided_again_by_itself() {
-        let changes = [Change::Model(catalog::ALIGNER), Change::Language(None), Change::Diarize(true)];
-        let (controller, _temp) = start(&[catalog::ALIGNER, catalog::DIARIZER], changes);
+        let changes = [Change::Model(catalog::DEFAULT), Change::Language(None), Change::Diarize(true)];
+        let (controller, _temp) = start(&[catalog::DEFAULT, catalog::DIARIZER], changes);
         controller.set_visible(true);
         let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
         assert!(controller.speak(Playback::new([&korean[..], &english, &korean].concat(), false), false));
@@ -751,14 +740,14 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn a_recording_is_transcribed_again_into_a_new_record() {
-        let (controller, temp) = start(&[catalog::ALIGNER], [Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
+        let (controller, temp) = start(&[catalog::DEFAULT], [Change::Model(catalog::DEFAULT), Change::Diarize(false)]);
         assert!(controller.speak(Playback::new(samples::pcm(Sample::Ko26), false), false));
         wait(controller);
         let first = controller.saved_records().remove(0);
-        controller.act(Command::TranscribeAgain { record: first.id, model: catalog::ALIGNER });
+        controller.act(Command::TranscribeAgain { record: first.id, model: catalog::DEFAULT });
         assert_eq!(controller.view.read(|s| s.importing.clone()).unwrap().record, first.id + 1);
         // 받아쓰는 동안 또 시키면 하지 않는다.
-        controller.act(Command::TranscribeAgain { record: first.id, model: catalog::ALIGNER });
+        controller.act(Command::TranscribeAgain { record: first.id, model: catalog::DEFAULT });
         controller.view.wait(|s, _| s.importing.is_none());
         let records = controller.saved_records();
         assert_eq!(records.len(), 2, "{records:?}");
@@ -787,7 +776,7 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn a_recording_is_transcribed_again_by_another_model() {
-        let (used, other) = (Model::by_id("nano-q8_0").unwrap(), Model::by_id("qwen3-asr-0.6b-q8_0").unwrap());
+        let (used, other) = (Model::by_id("nano-q8_0").unwrap(), Model::by_id("2b-q4_k_m").unwrap());
         let (controller, _temp) = start(&[used, other], [Change::Model(used), Change::Diarize(false)]);
         assert!(controller.speak(Playback::new(samples::pcm(Sample::Ko26), false), false));
         wait(controller);
@@ -831,13 +820,13 @@ mod tests {
     #[test]
     #[ignore = "needs model files"]
     fn the_recording_says_what_the_segments_say() {
-        let (controller, temp) = start(&[catalog::ALIGNER], [Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
+        let (controller, temp) = start(&[catalog::DEFAULT], [Change::Model(catalog::DEFAULT), Change::Diarize(false)]);
         // 앞에 7초의 침묵이 있는 말과 바로 시작하는 말.
         let late = [vec![0.0; 7 * SAMPLE_RATE], samples::pcm(Sample::Ko10)].concat();
         let soon = samples::pcm(Sample::Ko10).split_off(28_000);
         assert!(controller.speak(Playback::new(late.clone(), false), false));
         wait(controller);
-        controller.recheck_npu(catalog::ALIGNER);
+        controller.recheck_npu(catalog::DEFAULT);
         controller.view.wait(|s, _| matches!(s.engine, Engine::Loading { .. }));
         assert!(controller.speak(Playback::new(soon.clone(), false), true));
         assert!(controller.view.read(|s| s.ready().is_none()), "the model is still opening");
@@ -936,31 +925,31 @@ mod tests {
         assert_eq!(controller.view.read(|s| s.engine.clone()), Engine::NoModel);
         assert!(!controller.play(Playback::new(Vec::new(), false), false, false));
 
-        // 단어 타임스탬프를 직접 내는 모델.
-        link(&dirs, catalog::ALIGNER);
-        let segments = test(controller, "ko-10s", vec![Change::Model(catalog::ALIGNER), Change::Diarize(false)]);
+        // 화자 구분이 없을 때.
+        link(&dirs, catalog::DEFAULT);
+        let segments = test(controller, "ko-10s", vec![Change::Model(catalog::DEFAULT), Change::Diarize(false)]);
         assert_eq!(segments.len(), 1);
         assert!(segments[0].text.contains("콘서트에"), "{}", segments[0].text);
         assert_eq!(segments[0].words.len(), segments[0].text.split_whitespace().count());
 
-        // 정렬 모델이 단어 시각을 구하는 모델과 화자 구분.
-        let qwen = Model::by_id("qwen3-asr-0.6b-q8_0").unwrap();
-        link(&dirs, qwen);
+        // 다른 모델과 화자 구분.
+        let other = Model::by_id("2b-q4_k_m").unwrap();
+        link(&dirs, other);
         link(&dirs, catalog::DIARIZER);
-        let segments = test(controller, "ko-26s", vec![Change::Model(qwen), Change::Diarize(true)]);
-        compares(controller, &[catalog::ALIGNER, qwen]);
+        let segments = test(controller, "ko-26s", vec![Change::Model(other), Change::Diarize(true)]);
+        compares(controller, &[catalog::DEFAULT, other]);
         assert_eq!(segments.len(), 1);
         assert_eq!((segments[0].id, segments[0].state), (1, SegmentState::Done));
         assert!(!segments[0].words.is_empty() && !segments[0].turns.is_empty(), "{segments:?}");
 
         // 쓰고 있는 모델을 지우면 남은 모델로 바꾼다.
-        controller.act(Command::Delete(qwen));
+        controller.act(Command::Delete(other));
         controller.settle();
         controller.view.read(|s| {
-            assert_eq!(s.ready().unwrap().model, catalog::ALIGNER);
-            assert!(!s.model(qwen).file.installed);
+            assert_eq!(s.ready().unwrap().model, catalog::DEFAULT);
+            assert!(!s.model(other).file.installed);
         });
-        controller.act(Command::Delete(catalog::ALIGNER));
+        controller.act(Command::Delete(catalog::DEFAULT));
         controller.settle();
         assert_eq!(controller.view.read(|s| s.engine.clone()), Engine::NoModel);
     }

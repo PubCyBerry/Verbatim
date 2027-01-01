@@ -11,6 +11,7 @@
 //! | | `scale` | `[1, 1, 1, 1]` | F를 음성의 frame 수로 나눈 값 |
 //! | 출력 | `boundary` | `[1, F, 2]` | frame마다 단어가 시작하는 점수와 끝나는 점수 |
 
+use std::f32::consts::SQRT_2;
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result, ensure};
@@ -21,10 +22,10 @@ use crate::{
     encoder::{Inputs, mask},
     gguf::{Gguf, Tensor},
     graph::{Conv, Graph, Value},
-    qwen::gelu,
 };
 
 const SHAPE_FILE: &str = "boundary.json";
+const GELU_LIMIT: f32 = 5.0;
 
 /// 그래프의 크기. boundary.json에 적는다.
 #[derive(Serialize, Deserialize)]
@@ -162,4 +163,31 @@ impl Head<'_> {
 
 fn average<'g>(x: Value<'g>, scale: Value<'g>) -> Value<'g> {
     x.mean(1).mean(3) * scale
+}
+
+/// erf를 쓰는 GELU.
+///
+/// 입력을 [`GELU_LIMIT`]까지로 자른 값에 GELU를 적용하고, 잘려 나간 양수 부분을 그대로 더한다. x가 5 이상이면 GELU(x)와 x의
+/// 차이가 1.5e-6 이하이고 -5 이하이면 GELU(x)가 0에서 1.5e-6 안에 있어서 결과는 같다.
+///
+/// HTP의 fp16 GELU는 입력이 크면 틀린 값을 낸다. QAIRT 변환기는 자른 값에 적용하는 연산을 이 순서로 쓰면 GELU 하나로 바꾼다.
+fn gelu(x: Value<'_>) -> Value<'_> {
+    let inner = x.clip(-GELU_LIMIT, GELU_LIMIT);
+    inner * ((inner / SQRT_2).erf() + 1.0) * 0.5 + (x - GELU_LIMIT).relu()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::tests::evaluate;
+
+    #[test]
+    fn gelu_is_exact_on_both_sides_of_the_limit() {
+        let x = Tensor::new(&[6], vec![-60.0, -1.0, 0.0, 1.0, 5.0, 58.0]);
+        // scipy.special.erf로 구한 값.
+        let expected = [0.0, -0.158_655_25, 0.0, 0.841_344_7, 4.999_998_6, 58.0];
+        for (y, expected) in evaluate(&x, gelu).iter().zip(expected) {
+            assert!((y - expected).abs() < 3e-6, "{y} {expected}");
+        }
+    }
 }
