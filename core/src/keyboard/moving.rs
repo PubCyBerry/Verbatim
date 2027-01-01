@@ -67,6 +67,11 @@ impl Moving {
         self.to
     }
 
+    /// 멈추는 때.
+    pub fn until(&self) -> u64 {
+        self.until
+    }
+
     pub fn moves(&self, now: u64) -> bool {
         now < self.until
     }

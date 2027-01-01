@@ -82,9 +82,6 @@ const PAUSE: u64 = 600;
 const REFUSE: u64 = 1000;
 const SHAKE: u64 = 360;
 
-/// 막대가 자판의 마이크 버튼으로 돌아가는 시간(ms).
-const LAND: u64 = 420;
-
 /// 듣기를 시킨 뒤 앱이 답하기를 기다리는 시간(ms).
 const ANSWER: u64 = 500;
 
@@ -1502,7 +1499,8 @@ impl Scene {
         self.under.set(under);
         self.clearance.set(under.at(now));
         let mut lift = self.lift.get();
-        send(&mut lift, f32::from(self.lifts()), MORPH, self.still, now);
+        let far = self.rise(self.clearance.get()) / self.shape.dp;
+        send(&mut lift, f32::from(self.lifts()), MORPH.over(far), self.still, now);
         self.lift.set(lift);
         self.lifted.set(lift.at(now));
         self.sway_clip(now);
@@ -1616,7 +1614,9 @@ impl Scene {
             (self.bar_from, self.slot) = (self.bar(now), slot);
             self.flown.jump(0.0);
         }
-        send(&mut self.flown, 1.0, MORPH, still, now);
+        let to = self.settled(now, |scene| scene.home(slot, None));
+        let far = (to.y - self.bar_from.y) / self.shape.dp;
+        send(&mut self.flown, 1.0, MORPH.over(far), still, now);
     }
 
     /// 남은 전사가 다시 받아쓰는 것뿐인지 적는다. 글은 이미 다 보이므로 마이크를 누르면 바로 듣는다.
@@ -2952,7 +2952,7 @@ impl Scene {
         }
         let (ready, live) = (self.face == Face::Ready && !self.thinks(), self.listening());
         // 자판의 마이크 버튼으로 돌아갈 때는 흐려지지 않고 그 자리에 앉는다. 둘이 겹쳐 보이지 않는다.
-        self.lands = (!visible && !still && self.mic_above() && self.shown.at(now) > 0.5).then_some(now + LAND);
+        self.lands = (!visible && !still && self.mic_above() && self.shown.at(now) > 0.5).then_some(self.flown.until());
         if self.lands.is_none() {
             send(&mut self.shown, f32::from(visible), if visible { TOUCH } else { GLIDE }, still, now);
         }

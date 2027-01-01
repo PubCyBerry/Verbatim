@@ -45,6 +45,9 @@ pub const PRESSED_WIDE: f32 = 0.985;
 /// 끝을 넘겨 끌 때 따라오는 거리의 한계(dp).
 pub const STRETCH: f32 = 28.0;
 
+/// 이보다 멀리 가면 거리만큼 시간을 늘린다(dp). 휴대폰에서 고리를 맨 위에 두었을 때의 거리는 여기에 거의 들지 않는다.
+const FAR: f32 = 480.0;
+
 /// 움직임이 끝난 것으로 보는 남은 거리. 움직인 거리에 대한 비율이다.
 const REST: f32 = 0.002;
 
@@ -75,6 +78,12 @@ impl Spring {
     pub const fn new(response_ms: u32, damping: f32) -> Self {
         assert!(response_ms > 0 && damping > 0.0 && damping <= 1.0);
         Self { response_ms, damping }
+    }
+
+    /// `distance`(dp)를 갈 때의 스프링. 멀리 가면 그만큼 오래 걸려, 순간이동처럼 보이지 않는다.
+    pub fn over(self, distance: f32) -> Self {
+        let longer = (distance.abs() / FAR).clamp(1.0, 3.0);
+        Self { response_ms: (self.response_ms as f32 * longer) as u32, ..self }
     }
 
     /// 1초에 도는 각도(rad).
