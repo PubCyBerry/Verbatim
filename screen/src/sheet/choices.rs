@@ -29,7 +29,7 @@ const CHOSEN: Duration = Duration::from_millis(140);
 
 pub struct Choices<T> {
     title: &'static str,
-    options: Vec<(T, String)>,
+    options: Vec<(T, &'static str)>,
     read: fn(&State) -> T,
     change: fn(&Settings, T) -> Change,
     /// 이 값으로 바꾸면 되돌릴 수 없어 먼저 물어야 할 때 여는 창.
@@ -39,46 +39,46 @@ pub struct Choices<T> {
     closes: Option<Time>,
 }
 
-pub fn language() -> Choices<Option<String>> {
-    Choices {
-        title: terms::language(),
-        options: LANGUAGES
-            .iter()
-            .map(|language| (language.code.map(str::to_owned), language.label().to_owned()))
-            .collect(),
-        read: |state| state.settings.language.clone(),
-        change: |_, value| Change::Language(value),
-        asks: |_, _| None,
-        picked: None,
-        closes: None,
+impl<T> Choices<T> {
+    fn new(
+        title: &'static str,
+        options: impl IntoIterator<Item = (T, &'static str)>,
+        read: fn(&State) -> T,
+        change: fn(&Settings, T) -> Change,
+    ) -> Self {
+        let options = options.into_iter().collect();
+        Self { title, options, read, change, asks: |_, _| None, picked: None, closes: None }
     }
+}
+
+pub fn language() -> Choices<Option<String>> {
+    Choices::new(
+        terms::language(),
+        LANGUAGES.iter().map(|language| (language.code.map(str::to_owned), language.label())),
+        |state| state.settings.language.clone(),
+        |_, value| Change::Language(value),
+    )
 }
 
 /// 화면 언어. 확인한 번역만 고를 수 있다.
 pub fn locale() -> Choices<Option<Locale>> {
-    let phone = (None, Appearance::System.label().to_owned());
-    Choices {
-        title: terms::locale(),
-        options: [phone].into_iter().chain(OFFERED.iter().map(|&one| (Some(one), one.name().to_owned()))).collect(),
-        read: |state| state.settings.locale,
-        change: |_, value| Change::Locale(value),
-        asks: |_, _| None,
-        picked: None,
-        closes: None,
-    }
+    let phone = (None, Appearance::System.label());
+    Choices::new(
+        terms::locale(),
+        [phone].into_iter().chain(OFFERED.iter().map(|&one| (Some(one), one.name()))),
+        |state| state.settings.locale,
+        |_, value| Change::Locale(value),
+    )
 }
 
 /// 넓은 화면을 세로와 가로로 들었을 때 가운데 자판을 나누는 때.
 pub fn split() -> Choices<[bool; 2]> {
-    Choices {
-        title: say::settings::split(),
-        options: SPLITS.map(|splits| (splits, split_label(splits).to_owned())).to_vec(),
-        read: |state| state.settings.splits(),
-        change: |_, value| Change::Split(value),
-        asks: |_, _| None,
-        picked: None,
-        closes: None,
-    }
+    Choices::new(
+        say::settings::split(),
+        SPLITS.map(|splits| (splits, split_label(splits))),
+        |state| state.settings.splits(),
+        |_, value| Change::Split(value),
+    )
 }
 
 const SPLITS: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [true, true]];
@@ -94,86 +94,68 @@ pub fn split_label(splits: [bool; 2]) -> &'static str {
 
 pub fn keep() -> Choices<Keep> {
     Choices {
-        title: terms::keep_for(),
-        options: Keep::ALL.map(|keep| (keep, keep.label().to_owned())).to_vec(),
-        read: |state| state.settings.keep,
-        change: |_, value| Change::Keep(value),
         asks: |data, &keep| data.asking(keep).is_some().then_some(Window::Shorten(keep)),
-        picked: None,
-        closes: None,
+        ..Choices::new(
+            terms::keep_for(),
+            Keep::ALL.map(|keep| (keep, keep.label())),
+            |state| state.settings.keep,
+            |_, value| Change::Keep(value),
+        )
     }
 }
 
 pub fn ending() -> Choices<Ending> {
-    Choices {
-        title: terms::auto_stop(),
-        options: Ending::ALL.map(|ending| (ending, ending.label().to_owned())).to_vec(),
-        read: |state| state.settings.ending,
-        change: |_, value| Change::Ending(value),
-        asks: |_, _| None,
-        picked: None,
-        closes: None,
-    }
+    Choices::new(
+        terms::auto_stop(),
+        Ending::ALL.map(|ending| (ending, ending.label())),
+        |state| state.settings.ending,
+        |_, value| Change::Ending(value),
+    )
 }
 
 pub fn appearance() -> Choices<Appearance> {
-    Choices {
-        title: terms::appearance(),
-        options: Appearance::ALL.map(|appearance| (appearance, appearance.label().to_owned())).to_vec(),
-        read: |state| state.settings.appearance,
-        change: |_, value| Change::Appearance(value),
-        asks: |_, _| None,
-        picked: None,
-        closes: None,
-    }
+    Choices::new(
+        terms::appearance(),
+        Appearance::ALL.map(|appearance| (appearance, appearance.label())),
+        |state| state.settings.appearance,
+        |_, value| Change::Appearance(value),
+    )
 }
 
 pub fn hangul() -> Choices<Hangul> {
-    Choices {
-        title: terms::korean_layout(),
-        options: Hangul::ALL.map(|hangul| (hangul, hangul.label().to_owned())).to_vec(),
-        read: |state| state.settings.hangul,
-        change: |_, value| Change::Hangul(value),
-        asks: |_, _| None,
-        picked: None,
-        closes: None,
-    }
+    Choices::new(
+        terms::korean_layout(),
+        Hangul::ALL.map(|hangul| (hangul, hangul.label())),
+        |state| state.settings.hangul,
+        |_, value| Change::Hangul(value),
+    )
 }
 
 pub fn switch() -> Choices<Switch> {
-    Choices {
-        title: terms::switch_languages(),
-        options: Switch::ALL.map(|switch| (switch, switch.label().to_owned())).to_vec(),
-        read: |state| state.settings.gestures.switch,
-        change: |settings, switch| Change::Gestures(Gestures { switch, ..settings.gestures }),
-        asks: |_, _| None,
-        picked: None,
-        closes: None,
-    }
+    Choices::new(
+        terms::switch_languages(),
+        Switch::ALL.map(|switch| (switch, switch.label())),
+        |state| state.settings.gestures.switch,
+        |settings, switch| Change::Gestures(Gestures { switch, ..settings.gestures }),
+    )
 }
 
 pub fn grip() -> Choices<Grip> {
-    Choices {
-        title: terms::one_hand(),
-        options: Grip::ALL.map(|grip| (grip, grip.label().to_owned())).to_vec(),
-        read: |state| state.settings.gestures.grip,
-        change: |settings, grip| Change::Gestures(Gestures { grip, ..settings.gestures }),
-        asks: |_, _| None,
-        picked: None,
-        closes: None,
-    }
+    Choices::new(
+        terms::one_hand(),
+        Grip::ALL.map(|grip| (grip, grip.label())),
+        |state| state.settings.gestures.grip,
+        |settings, grip| Change::Gestures(Gestures { grip, ..settings.gestures }),
+    )
 }
 
 pub fn pace() -> Choices<Pace> {
-    Choices {
-        title: terms::erase_speed(),
-        options: Pace::ALL.map(|pace| (pace, pace.label().to_owned())).to_vec(),
-        read: |state| state.settings.gestures.erase,
-        change: |settings, erase| Change::Gestures(Gestures { erase, ..settings.gestures }),
-        asks: |_, _| None,
-        picked: None,
-        closes: None,
-    }
+    Choices::new(
+        terms::erase_speed(),
+        Pace::ALL.map(|pace| (pace, pace.label())),
+        |state| state.settings.gestures.erase,
+        |settings, erase| Change::Gestures(Gestures { erase, ..settings.gestures }),
+    )
 }
 
 impl<T: Clone + PartialEq> Choices<T> {
