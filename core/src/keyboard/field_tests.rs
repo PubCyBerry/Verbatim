@@ -76,6 +76,16 @@ const PUT_LIST: &str = "할 일\n- 보고서\n- 장 보기";
 const PUT_NUMBERS: &str = "할 일\n1. 보고서\n2. 장 보기";
 
 thread_local! {
+    /// 읽으면 이만큼(ms) 전의 글을 주는지.
+    static LAG: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// 묶은 일을 끝날 때 하는지. 그 사이에 읽으면 묶기 전의 글을 준다.
+    static DEFERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 어느 때의 글과 커서와 고른 범위.
+type Past = (u64, Vec<char>, usize, Option<Range<usize>>);
+
+thread_local! {
     /// 앱이 답하지 않을 때, 입력란을 열면서 알려 준 글을 쓰는지 여부. 앱의 `initial_text`다.
     static TOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// 두 번 적힌 글을 지우는지 여부. 끈 때와 견주어 지우는 일이 다른 글을 잃게 하지 않는지 본다.
@@ -137,6 +147,8 @@ struct Input {
     stood: usize,
     /// 커서의 앞뒤로 이만큼만 알려 준다(글자).
     window: usize,
+    /// 늦게 반영하는 앱이면 지나온 글.
+    past: Vec<Past>,
 }
 
 impl Input {
@@ -171,6 +183,7 @@ impl Input {
             harmed: false,
             stood: 0,
             window: usize::MAX,
+            past: Vec::new(),
         }
     }
 
@@ -225,7 +238,31 @@ impl Input {
         Some(at)
     }
 
+    fn remember(&mut self) {
+        self.past.push((self.now, self.text.clone(), self.cursor, self.chosen.clone()));
+    }
+
+    /// 일을 묶기 시작한다.
+    fn batch(&mut self) {
+        if DEFERS.get() && !self.batched {
+            self.remember();
+        }
+        self.batched = true;
+    }
+
+    /// 지금 읽으면 나오는 지난 글. 바로 반영하는 앱이면 `None`이다.
+    fn shown(&self) -> Option<&Past> {
+        if DEFERS.get() && self.batched {
+            return self.past.last();
+        }
+        let at = self.now.checked_sub(LAG.get()).filter(|_| LAG.get() > 0)?;
+        self.past.iter().rev().find(|past| past.0 <= at).or(self.past.first())
+    }
+
     fn tell(&mut self) {
+        if LAG.get() > 0 {
+            self.remember();
+        }
         let composed = self.underlined.as_ref().map(|range| range.end);
         self.updates.push_back(Told { cursor: self.cursor, composed, at: self.now });
     }
@@ -371,23 +408,26 @@ impl Line for Input {
         let gives = GIVES.get();
         let from = self.cursor - self.text[..self.cursor].iter().rev().take_while(fits).count().min(gives);
         let answers = self.app != App::Blind && !self.cut && !self.reopens && self.now >= self.silent;
+        if let Some((_, text, cursor, _)) = self.shown() {
+            return Ok(answers.then(|| text[cursor.saturating_sub(units)..*cursor].iter().collect()));
+        }
         Ok(answers.then(|| self.text[from..self.cursor].iter().collect()))
     }
 
     fn commit(&mut self, text: &str) -> Result<(), Infallible> {
-        self.batched = true;
+        self.batch();
         self.put(text, false);
         Ok(())
     }
 
     fn compose(&mut self, text: &str) -> Result<(), Infallible> {
-        self.batched = true;
+        self.batch();
         self.put(text, true);
         Ok(())
     }
 
     fn finish(&mut self) -> Result<(), Infallible> {
-        self.batched = true;
+        self.batch();
         self.end();
         Ok(())
     }
@@ -398,7 +438,7 @@ impl Line for Input {
     }
 
     fn delete(&mut self, units: usize) -> Result<(), Infallible> {
-        self.batched = true;
+        self.batch();
         let end = self.underlined.as_ref().map_or(self.cursor, |range| range.start.min(self.cursor));
         let start = self.letter((self.place(end) - units as i32).max(0)).unwrap_or(end);
         self.erase(end - start);
@@ -414,6 +454,12 @@ impl Paper for Input {
         self.now += self.slow;
         self.count();
         let answers = self.app != App::Blind && !self.cut && !self.reopens && self.now >= self.silent;
+        if let Some((_, text, cursor, chosen)) = self.shown() {
+            let Range { start, end } = chosen.clone().unwrap_or(*cursor..*cursor);
+            let units = |at: usize| text[..at].iter().map(|c| c.len_utf16() as i32).sum::<i32>();
+            let whole: String = text.iter().collect();
+            return Ok(answers.then(|| Seen::new(&whole, 0, units(start), units(end))).flatten());
+        }
         let Range { start, end } = self.chosen.clone().unwrap_or(self.cursor..self.cursor);
         let from = start.saturating_sub(self.window);
         let to = end.saturating_add(self.window).min(self.text.len());
@@ -1401,6 +1447,7 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             chosen: None,
             given: Vec::new(),
             updates: VecDeque::new(),
+            past: Vec::new(),
             ..keyboard.input
         };
         let composed = keyboard.typing().composed().to_owned();
