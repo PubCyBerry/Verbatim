@@ -29,6 +29,9 @@ use verbatim_screen::{
 };
 
 const DENSITY: f32 = 3.0;
+
+/// 넓은 화면의 왼쪽에 붙은 막대의 폭(dp).
+const RAIL: f32 = 88.0;
 const TEXTS: [f32; 3] = [1.0, 1.3, 2.0];
 /// 상황마다 보는 크기와 글자 크기의 수.
 const SHAPES: usize = SIZES.len() * TEXTS.len();
@@ -322,7 +325,9 @@ impl Phone {
             }
             // 뒤를 어둡게 하는 면은 화면을 모두 덮는다.
             let used = (pressed || item.node.is_some()) && rect.h < height;
-            if self.shape.typing && item.pinned && used && rect.y + rect.h > bottom + 0.5 {
+            // 왼쪽에 붙은 막대는 키보드가 열려도 움직이지 않아 아래쪽이 가려진다.
+            let in_rail = width >= 800.0 * DENSITY && width > height && rect.x + rect.w <= RAIL * DENSITY;
+            if self.shape.typing && item.pinned && used && !in_rail && rect.y + rect.h > bottom + 0.5 {
                 found.push(format!(
                     "{id}: 세로로 {}~{} dp에 있어 키보드({} dp부터)에 가림",
                     dp(rect.y),
@@ -829,18 +834,21 @@ fn the_back_button_never_moves() {
     }
 }
 
-/// 태블릿에서는 모든 페이지의 글이 같은 폭 안에 있어야 한다. 전화기에서는 화면의 폭을 다 쓴다.
+/// 태블릿에서는 모든 페이지의 글이 같은 폭 안에 있어야 한다. 전화기에서는 화면의 폭을 다 쓴다. 왼쪽에 막대가 있으면 그 나머지에서 가운데다.
 #[test]
 fn large_screens_keep_the_words_in_a_column() {
     for size in SIZES {
-        let whole = size.width - size.insets[1] - size.insets[3] - 40.0;
-        let width = if size.width.min(size.height) < 600.0 { whole } else { whole.min(620.0) };
-        let left = size.insets[3] + 20.0 + (whole - width) / 2.0;
+        let large = size.width.min(size.height) >= 600.0;
         for (key, ..) in pages(0) {
+            let bar =
+                if large && size.width >= 800.0 && size.width > size.height && key != "shortcut" { RAIL } else { 0.0 };
+            let whole = size.width - size.insets[1] - size.insets[3] - bar - 40.0;
+            let width = if large { whole.min(620.0) } else { whole };
+            let left = size.insets[3] + bar + 20.0 + (whole - width) / 2.0;
             let mut phone = Phone::new(Case::Usual, 1.0, size);
             open(&mut phone, key);
             let (inks, _) = phone.inks();
-            for ink in inks {
+            for ink in inks.iter().filter(|ink| ink.rect.x >= bar * DENSITY) {
                 let (from, to) = (ink.rect.x / DENSITY, (ink.rect.x + ink.rect.w) / DENSITY);
                 let name = format!("{} {key} {}: {:?} {from}~{to}", size.name, ink.item, ink.text);
                 assert!(from >= left - 0.5 && to <= left + width + 0.5, "{name} is outside {left}~{}", left + width);

@@ -82,6 +82,7 @@ fn with_room_of(shape: Shape, text: f32, lay: impl FnOnce(&mut Room)) {
         top: 0.0,
         at_end: false,
         insets: shape.insets,
+        rail: 0.0,
         typing: false,
         editing: None,
         density: shape.density,

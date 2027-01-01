@@ -312,7 +312,7 @@ fn the_microphone_grows_into_the_bar_without_jumping() {
     assert_eq!(ink, pill, "both ends have the same color in the light theme");
     let width = |rig: &Rig| rig.fills(ink).iter().map(|rect| rect.w).fold(0.0, f32::max);
     rig.frame(900);
-    assert_eq!(width(&rig), NARROW.0);
+    assert_eq!(width(&rig), MIC_WIDE);
     rig.listen(true, 1000);
     let mut last = width(&rig);
     for now in (1008..2000).step_by(8) {
@@ -562,5 +562,101 @@ fn nothing_scrolls_into_the_clock() {
     for typing in [false, true] {
         let rig = Rig::new(Shape { typing, ..SHAPE });
         assert!(rig.fills(rig.screen.colors().canvas).contains(&clock), "typing: {typing}");
+    }
+}
+
+/// 막대가 왼쪽에 붙는 가장 작은 화면.
+const LARGE_SHAPE: Shape = Shape { width: 800.0, height: 600.0, ..SHAPE };
+
+#[test]
+fn the_bar_goes_to_the_left_only_where_there_is_room() {
+    let left = |width, height| {
+        let rig = Rig::new(Shape { width, height, ..SHAPE });
+        rig.at("받아쓰기 시작").0 < RAIL
+    };
+    assert!(left(800.0, 600.0) && left(1318.0, 824.0));
+    // 전화기는 가로로 들어도 높이가 낮다.
+    assert!(!left(360.0, 780.0) && !left(915.0, 412.0) && !left(799.0, 700.0));
+    // 세로로 든 태블릿에서는 어느 손에도 치우치지 않게 아래의 가운데에 둔다.
+    assert!(!left(824.0, 1318.0) && !left(1000.0, 1000.0));
+}
+
+#[test]
+fn the_bar_on_the_left_stays_when_the_keyboard_opens() {
+    let mic = |typing, below| {
+        let rig = Rig::new(Shape { typing, insets: [0.0, 0.0, below, 0.0], ..LARGE_SHAPE });
+        rig.at("받아쓰기 시작").1
+    };
+    // 가려지는 아래의 내비게이션 막대가 없는 것과 같다.
+    assert_eq!(mic(true, 350.0), mic(false, 0.0));
+}
+
+#[test]
+fn pages_keep_clear_of_the_bar_on_the_left() {
+    let mut rig = Rig::new(LARGE_SHAPE);
+    for (i, (page, _, name)) in TABS.into_iter().enumerate() {
+        let now = 1000 * (i as u64 + 1);
+        rig.tap(rig.at(name()), now);
+        rig.frame(now + 900);
+        assert_eq!(rig.screen.page_name(), page);
+        let bar = |placed: &&Placed| placed.node.role == Role::Tab || placed.node.name == "받아쓰기 시작";
+        for placed in rig.screen.nodes() {
+            assert_eq!(placed.rect.x < RAIL, bar(&placed), "{page:?}: {}", placed.node.name);
+        }
+    }
+}
+
+#[test]
+fn the_microphone_moves_from_the_left_to_the_bar_below_and_back() {
+    let mut rig = Rig::new(LARGE_SHAPE);
+    let ink = verbatim_core::paint::Colors::LIGHT.ink;
+    // 홈에는 마이크 버튼과 색이 같은 버튼이 있다.
+    rig.tap(rig.at("설정"), 100);
+    rig.frame(900);
+    let mic = rig.at("받아쓰기 시작");
+    // 마이크 버튼의 면은 한순간도 둘이 아니고, 건너뛰지 않는다.
+    fn walk(marks: &[Mark], (x, y): (f32, f32), ink: verbatim_core::paint::Color, found: &mut Vec<Rect>) {
+        for mark in marks {
+            match mark {
+                Mark::Fill { rect, color, .. } if *color == ink && rect.w > RAIL_MIC - 4.0 => {
+                    found.push(rect.shifted(x, y))
+                }
+                Mark::Posed { pose, marks, .. } => walk(marks, (x + pose.x, y + pose.y), ink, found),
+                _ => {}
+            }
+        }
+    }
+    let face = |rig: &Rig| {
+        let mut found = Vec::new();
+        rig.stage.placed().iter().for_each(|(pose, marks)| walk(marks, (pose.x, pose.y), ink, &mut found));
+        let [face] = found[..] else { panic!("{found:?}") };
+        face
+    };
+    assert_eq!(face(&rig).center(), mic);
+    for (on, from, first) in [(true, 1000, 1008), (false, 3000, 3068)] {
+        rig.listen(on, from);
+        if !on {
+            // 다 들은 뒤 다른 페이지로 가면 제자리로 돌아온다.
+            rig.tap(rig.at("설정"), from);
+        }
+        let mut last = face(&rig).center();
+        for now in (first..from + 1500).step_by(8) {
+            rig.frame(now);
+            let next = face(&rig).center();
+            let step = (next.0 - last.0).hypot(next.1 - last.1);
+            assert!(step < 60.0, "{last:?} -> {next:?} at {now}");
+            last = next;
+        }
+        if on {
+            assert!(last.0 > RAIL && last.1 > 500.0, "{last:?}");
+            assert!(rig.find("받아쓰기 시작").is_none(), "there are two microphones");
+            rig.at("완료");
+            // 말한 것이 없으면 마칠 때 알림이 뜬다.
+            rig.apply(said("네."), 2600);
+            // 탭은 듣는 동안에도 눌린다.
+            rig.at("설정");
+        } else {
+            assert_eq!(last, mic);
+        }
     }
 }
