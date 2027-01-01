@@ -18,7 +18,7 @@ use verbatim_core::{
 use wasm_bindgen::JsCast;
 use web_sys::HtmlCanvasElement;
 
-use crate::{DEVICES, Options, document, shots};
+use crate::{DEVICES, Options, board, document, shots};
 
 const CSS: &str = "
 .design { display: block; padding: 24px 20px 64px; background: #fff; max-width: 720px; margin: auto; }
@@ -34,6 +34,7 @@ const CSS: &str = "
 .design .box { background: #e8e9ed; width: 88px; height: 64px; }
 .design .shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .design .shots img { width: 100%; max-width: none; max-height: none; border-radius: 20px; }
+.design .shots svg { width: 100%; border-radius: 20px; font-family: system-ui, sans-serif; }
 .design .rail { position: relative; height: 44px; border-radius: 22px; background: #f6f6f8; }
 .design .rail i { position: absolute; left: 6px; top: 6px; width: 32px; height: 32px; border-radius: 16px; background: #111318; animation: 2.4s infinite both; }
 @media (prefers-reduced-motion: reduce) { .design .rail i { animation: none; } }
@@ -175,7 +176,7 @@ pub fn show() {
         );
     }
 
-    html.push_str("</div><h2>부품</h2><div class=shots>");
+    html.push_str("</div><h2>부품</h2><h3>앱</h3><div class=shots>");
     let sheet: HtmlCanvasElement = document().create_element("canvas").expect("a canvas can be made").unchecked_into();
     for (page, over) in
         [("home", ""), ("record", ""), ("settings", ""), ("models", ""), ("record", "more"), ("record", "delete-npu")]
@@ -196,7 +197,10 @@ pub fn show() {
         }
     }
 
-    html.push_str("</div><h2>움직임</h2>");
+    html.push_str("</div><h2>음성 키보드의 부품</h2>");
+    board::show(&mut html);
+
+    html.push_str("<h2>움직임</h2>");
     for (name, use_, spring) in [
         ("TOUCH", "누를 때", TOUCH),
         ("SNAP", "작은 것이 제자리로", SNAP),
