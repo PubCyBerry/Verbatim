@@ -10,6 +10,7 @@ use verbatim_core::{
     say,
     spring::TINT,
     surface::{self, Cause, Ids, News},
+    tokens::PRESS,
 };
 
 use crate::{
@@ -246,6 +247,11 @@ struct Gone {
     top: f32,
     height: f32,
     level: Level,
+}
+
+/// 누를 수 있는 항목인지 여부.
+fn pressed(item: &Item) -> bool {
+    !item.for_reader && (item.act.is_some() || item.hold.is_some() || item.field.is_some())
 }
 
 /// 페이지의 전환.
@@ -567,6 +573,44 @@ impl Screen {
         }
     }
 
+    /// 아무것도 닿지 않은 `at`의 둘레에서 눌린 것으로 볼 버튼. 작은 것을 [`PRESS`]까지 넓혀 보고, 여럿이면 가장 가까운 것이다.
+    fn near(&self, at: (f32, f32), now: Time) -> Option<(Place, &Item)> {
+        let least = PRESS * self.shape.density;
+        for place in self.places().into_iter().rev() {
+            let Some(board) = self.board(place) else { continue };
+            let mut found: Option<(f32, &Item)> = None;
+            for (item, _) in board.surface.items().rev() {
+                let Rect { x, y, w, h } = board.rect(item, now);
+                // 가장자리에서 벗어난 거리와, 벗어나도 되는 거리.
+                let off = ((x - at.0).max(at.0 - x - w).max(0.0), (y - at.1).max(at.1 - y - h).max(0.0));
+                let spare = (((least - w) / 2.0).max(0.0), ((least - h) / 2.0).max(0.0));
+                let seen = item.pinned || board.clip.is_none_or(|clip| clip.contains(at.0, at.1));
+                let far = off.0.max(off.1);
+                // 받아쓴 글의 줄은 버튼이 아니라 화면 낭독기의 이름이 없다. 넓히면 줄 사이의 빈 곳까지 눌린다.
+                if pressed(item)
+                    && item.node.is_some()
+                    && seen
+                    && off.0 <= spare.0
+                    && off.1 <= spare.1
+                    && found.is_none_or(|(least, _)| far < least)
+                {
+                    found = Some((far, item));
+                }
+                // 이것에 가려진 것은 눌리지 않는다.
+                if (item.solid || item.grab != Grab::None) && board.touches(item, at, now) {
+                    return found.map(|(_, item)| (place, item));
+                }
+            }
+            if let Some((_, item)) = found {
+                return Some((place, item));
+            }
+            if place != TOAST && !self.windows.is_empty() {
+                return None;
+            }
+        }
+        None
+    }
+
     fn down(&mut self, pointer: i32, at: (f32, f32), now: Time) {
         let scrolls = self.scrolls_at(at.0);
         let caught = self.board_mut(scrolls).is_some_and(|board| board.scroll.stop(now));
@@ -577,10 +621,7 @@ impl Screen {
                 if grab.is_none() && item.grab != Grab::None {
                     grab = Some((place, item.id, item.grab));
                 }
-                if on.is_none()
-                    && !item.for_reader
-                    && (item.act.is_some() || item.hold.is_some() || item.field.is_some())
-                {
+                if on.is_none() && pressed(item) {
                     on = Some((place, item.id));
                     act = item.act.clone().filter(|_| item.at_once);
                 }
@@ -592,6 +633,12 @@ impl Screen {
             if on.is_some() || place != TOAST && !self.windows.is_empty() {
                 break;
             }
+        }
+        if on.is_none()
+            && let Some((place, item)) = self.near(at, now)
+        {
+            on = Some((place, item.id));
+            act = item.act.clone().filter(|_| item.at_once);
         }
         // 미끄러지는 목록을 세우려고 누른 것이다. 막대의 버튼은 그때도 눌린다.
         let caught = caught && on.is_none_or(|(place, _)| place == scrolls);

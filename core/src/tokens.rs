@@ -270,6 +270,9 @@ pub const ROUND_L: f32 = 28.0;
 /// 누를 수 있는 것의 가장 작은 높이와 폭.
 pub const REACH: f32 = 44.0;
 
+/// 앱의 화면에서 눌리는 가장 작은 높이와 폭. 이보다 작은 것은 가장자리를 조금 벗어나 눌러도 눌린다.
+pub const PRESS: f32 = 48.0;
+
 /// 크게 눌러야 하는 버튼과 입력란의 높이, 목록과 설정의 줄의 높이. 글자가 커지면 더 높아진다.
 pub const TALL_BUTTON: f32 = 48.0;
 pub const TALL_ROW: f32 = 56.0;
