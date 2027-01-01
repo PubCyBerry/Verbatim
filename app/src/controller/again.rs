@@ -25,7 +25,7 @@ use verbatim_engine::{
     error, info,
 };
 
-use super::{Controller, engine::millis, second::ROOM_TO_OPEN, writer::SPARE_MEMORY};
+use super::{Controller, engine::millis, second::ROOM_TO_OPEN, turn::Turn, writer::SPARE_MEMORY};
 use crate::{
     platform,
     sound::{Ended, SoundSource, Step as Read},
@@ -94,17 +94,14 @@ impl Chosen {
 impl Controller {
     /// 기록 `from`의 녹음을 음성 모델 `model`로 처음부터 다시 받아써 새 기록을 만든다. 시작했으면 새 기록의 번호를 돌려준다.
     pub(super) fn transcribe_again(&'static self, from: u64, model: Model) -> Option<u64> {
-        if self.importer.taken.swap(true, Ordering::SeqCst) {
+        let Some(turn) = self.take_turn() else {
             self.view.notice(say::app::file_busy());
             return None;
-        }
-        let started = self.start_again(from, model, false);
+        };
+        let started = self.start_again(turn, from, model, false);
         match &started {
             Ok(record) => info!("Verbatim", "transcribing a recording again as {record} with {}", model.id),
-            Err(why) => {
-                self.view.notice(*why);
-                self.release_import();
-            }
+            Err((_, why)) => self.view.notice(*why),
         }
         started.ok()
     }
@@ -116,10 +113,6 @@ impl Controller {
     pub(super) fn fill_sounds(&'static self) {
         let model = self.view.read(|s| s.ready().is_some().then_some(s.settings.model));
         let Some(model) = model.filter(|_| self.autotests.is_idle()) else { return };
-        if self.importer.taken.swap(true, Ordering::SeqCst) {
-            // 받아쓰고 있는 파일이 끝나면 다시 부른다.
-            return;
-        }
         let waiting = {
             let sessions = self.open_records();
             let records = self.records.lock().unwrap();
@@ -127,23 +120,36 @@ impl Controller {
                 .filter(|records| !records.is_reading())
                 .and_then(|r| r.waiting_sound(|id| sessions.contains(&id)))
         };
-        let started = waiting.map(|id| self.start_again(id, model, true));
-        match started {
-            Some(Ok(record)) => info!("Verbatim", "transcribing the sound left without words in {record}"),
-            Some(Err(why)) => {
+        // 다른 일을 하고 있거나 사용자가 고른 파일이 열리는 중이면, 그것이 끝날 때 다시 부른다.
+        let turn = || {
+            let opening = self.importer.opening.lock().unwrap();
+            opening.tickets.is_empty().then(|| self.take_turn()).flatten()
+        };
+        let Some((id, turn)) = waiting.and_then(|id| Some((id, turn()?))) else { return };
+        match self.start_again(turn, id, model, true) {
+            Ok(record) => info!("Verbatim", "transcribing the sound left without words in {record}"),
+            Err((turn, why)) => {
                 error!("Verbatim", "could not fill a record: {why}");
-                self.importer.taken.store(false, Ordering::SeqCst);
+                turn.give_up();
             }
-            None => self.importer.taken.store(false, Ordering::SeqCst),
         }
     }
 
-    fn start_again(&'static self, from: u64, model: Model, by_itself: bool) -> Result<u64, &'static str> {
-        self.importer.stopped.store(false, Ordering::SeqCst);
+    /// 시작하지 못했으면 차례를 까닭과 함께 돌려준다.
+    fn start_again(
+        &'static self,
+        turn: Turn,
+        from: u64,
+        model: Model,
+        by_itself: bool,
+    ) -> Result<u64, (Turn, &'static str)> {
         if !self.files.installed(model) {
-            return Err(say::app::chosen_missing());
+            return Err((turn, say::app::chosen_missing()));
         }
-        let record = self.share_again(from)?;
+        let record = match self.share_again(from) {
+            Ok(record) => record,
+            Err(why) => return Err((turn, why)),
+        };
         let source = {
             let records = self.records.lock().unwrap();
             let path = records.tape(record).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound));
@@ -151,13 +157,13 @@ impl Controller {
         };
         match source {
             Ok(source) => {
-                self.transcribe_sound(record, String::new(), Some((model, by_itself)), Box::new(source));
+                self.transcribe_sound(turn, record, String::new(), Some((model, by_itself)), Box::new(source));
                 Ok(record)
             }
             Err(e) => {
                 error!("Verbatim", "could not open the recording: {e}");
                 self.end_import(record, |_| {}, None);
-                Err(say::app::unread_tape())
+                Err((turn, say::app::unread_tape()))
             }
         }
     }

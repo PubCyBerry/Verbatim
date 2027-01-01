@@ -35,7 +35,7 @@ use verbatim_engine::{
     vad::Vad,
 };
 
-use super::{Controller, again::Chosen, spawn, writer::SPARE_MEMORY};
+use super::{Controller, again::Chosen, spawn, turn::Turn, writer::SPARE_MEMORY};
 use crate::{
     platform,
     sound::{Ended, SoundSource, Step as Read},
@@ -449,17 +449,14 @@ impl Desk for Work {
             }
             // 오래 쓰지 않아 닫아 두었으면 연다.
             controller.wake();
-            let spoke = *controller.released.lock().unwrap();
             let short = controller.is_chosen_short();
             if stays_short(&mut self.short, short, Instant::now()) && !self.go_on_without() {
                 controller.view.notice(say::app::again_cut());
                 return false;
             }
             let ready = !short
-                && spoke.is_none_or(|at| at.elapsed() >= AFTER_SPEECH)
+                && controller.may_work()
                 && controller.engine.read().unwrap().is_some()
-                && !controller.is_comparing()
-                && !controller.writer.busy()
                 && self.listener.as_ref().is_none_or(|listener| listener.waiting() < UNHEARD)
                 && controller.aligning_imports(self.record) < BEHIND;
             let free = if ready {
@@ -522,22 +519,21 @@ impl Desk for Work {
 }
 
 impl Controller {
-    /// 고른 파일의 소리를 기록 `record`로 받아쓰기 시작한다. 이미 받아쓰는 파일이 있으면 알리고 false.
-    pub(super) fn transcribe_file(&'static self, record: u64, name: String, source: Box<dyn SoundSource>) -> bool {
+    /// 고른 파일의 소리를 기록 `record`로 받아쓰기 시작한다. 이미 받아쓰는 파일이 있으면 알린다.
+    pub(super) fn transcribe_file(&'static self, turn: Turn, record: u64, name: String, source: Box<dyn SoundSource>) {
         let length_ms = source.length_ms().unwrap_or(0);
         let origin = Origin { name: name.clone(), length_ms, keep: self.view.settings().tape, ..Origin::default() };
         if !self.open_import(record, origin) {
-            self.view.notice(say::app::file_busy());
-            return false;
+            return self.view.notice(say::app::file_busy());
         }
-        self.transcribe_sound(record, name, None, source);
-        true
+        self.transcribe_sound(turn, record, name, None, source);
     }
 
     /// 만들어 둔 기록 `record`에 소리를 받아쓴다. `chosen`은 녹음을 다시 받아쓸 모델과 앱이 스스로 하는지 여부이고, 그
     /// 녹음은 이미 기록에 있다.
     pub(super) fn transcribe_sound(
         &'static self,
+        turn: Turn,
         record: u64,
         name: String,
         chosen: Option<(Model, bool)>,
@@ -610,8 +606,7 @@ impl Controller {
             }
             // 읽던 파일을 닫은 뒤에 사본을 지운다.
             drop((source, work));
-            self.release_import();
-            self.fill_sounds();
+            drop(turn);
         });
     }
 

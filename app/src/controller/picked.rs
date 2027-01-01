@@ -19,7 +19,7 @@ use verbatim_core::{
 };
 use verbatim_engine::{error, info};
 
-use super::{Controller, spawn};
+use super::{Controller, spawn, turn::Turn};
 use crate::platform::{self, Picked};
 
 /// 사본을 두는 폴더. 받아쓰는 파일이 하나이므로 사본도 하나다.
@@ -94,27 +94,25 @@ impl Controller {
     ///
     /// 여는 동안 또 고를 수 있어, 먼저 열린 것만 받아쓴다.
     pub fn import(&'static self, ticket: u64, picked: Option<Picked>) {
-        let others = {
+        // 저절로 하는 일이 그 사이에 차례를 가져가지 않게, 표를 지우면서 차례를 잡는다.
+        let (others, turn) = {
             let mut opening = self.importer.opening.lock().unwrap();
             let Some(at) = opening.tickets.iter().position(|known| *known == ticket) else {
                 // 여는 동안 멈췄다. 진행은 그때 없앴다.
                 return;
             };
             opening.tickets.remove(at);
-            !opening.tickets.is_empty()
+            (!opening.tickets.is_empty(), picked.is_some().then(|| self.take_turn()).flatten())
         };
-        let taken = self.importer.taken.load(Ordering::SeqCst);
         let Some(picked) = picked else {
             self.view.notice(say::app::picked_unopened());
-            if !others && !taken {
+            if !others && !self.is_taken() {
                 self.view.update(|s| s.importing = None);
             }
-            return;
+            // 고른 파일을 기다리느라 미룬 것이 있을 수 있다.
+            return self.fill_sounds();
         };
-        if self.importer.taken.swap(true, Ordering::SeqCst) {
-            return self.view.notice(say::app::file_busy());
-        }
-        self.importer.stopped.store(false, Ordering::SeqCst);
+        let Some(turn) = turn else { return self.view.notice(say::app::file_busy()) };
         // 고를 때 정한 번호로 화면이 기록을 열어 두었다. 앞의 파일이 남긴 것이면 새로 정한다.
         if !self.view.read(|s| s.importing.as_ref().is_some_and(|file| file.step == Step::Copying)) {
             self.start_copying();
@@ -125,30 +123,16 @@ impl Controller {
             let name = picked.name.clone().filter(|name| !name.trim().is_empty());
             let name = name.unwrap_or_else(|| say::app::unnamed_file().to_owned());
             // `picked`는 끝까지 읽은 뒤에 버린다. 먼저 버리면 보내던 앱이 더 보내지 않는다.
-            if !self.copy_and_transcribe(name, picked.file.try_clone(), picked.bytes, &|| picked.is_whole()) {
-                self.release_import();
-            }
+            self.copy_and_transcribe(turn, name, picked.file.try_clone(), picked.bytes, &|| picked.is_whole());
         });
     }
 
     /// 이 파일을 고른 것처럼 받아쓴다. 이미 받아쓰고 있으면 false. 자동 시험이 쓴다.
     pub fn import_file(&'static self, name: String, file: File) -> bool {
-        if self.importer.taken.swap(true, Ordering::SeqCst) {
-            return false;
-        }
-        self.importer.stopped.store(false, Ordering::SeqCst);
+        let Some(turn) = self.take_turn() else { return false };
         self.start_copying();
-        spawn("verbatim-copy", move || {
-            if !self.copy_and_transcribe(name, Ok(file), None, &|| true) {
-                self.release_import();
-            }
-        });
+        spawn("verbatim-copy", move || self.copy_and_transcribe(turn, name, Ok(file), None, &|| true));
         true
-    }
-
-    /// 파일을 아직 놓지 않아 다음 파일을 받아쓸 수 없는지 여부.
-    pub fn holds_import(&self) -> bool {
-        self.importer.taken.load(Ordering::SeqCst)
     }
 
     /// 가져오는 중으로 보인다. 화면은 이 번호로 기록을 열고 다 받아쓸 때까지 그대로 두므로, 받아쓰기 시작한 뒤에도 같은 번호를 쓴다.
@@ -171,20 +155,21 @@ impl Controller {
         if !self.view.read(|s| s.importing.as_ref().is_some_and(|file| file.step == Step::Copying)) {
             return;
         }
-        if !self.importer.taken.load(Ordering::SeqCst) {
+        if !self.is_taken() {
             self.importer.opening.lock().unwrap().tickets.clear();
         }
         self.view.update(|s| s.importing = None);
     }
 
-    /// 사본을 만들어 받아쓰기 시작한다. 시작했으면 true. `told`는 다른 앱이 알려 준 크기이고, `is_whole`은 다 읽은 뒤에 온전히 받았는지 묻는다.
+    /// 사본을 만들어 받아쓰기 시작한다. `told`는 다른 앱이 알려 준 크기이고, `is_whole`은 다 읽은 뒤에 온전히 받았는지 묻는다.
     fn copy_and_transcribe(
         &'static self,
+        turn: Turn,
         name: String,
         file: io::Result<File>,
         told: Option<u64>,
         is_whole: &dyn Fn() -> bool,
-    ) -> bool {
+    ) {
         // 가져오는 동안 멈추면 진행이 없어지므로 번호를 먼저 읽어 둔다.
         let record = self.view.update(|s| {
             s.importing.as_mut().map(|file| {
@@ -192,7 +177,7 @@ impl Controller {
                 file.record
             })
         });
-        let Some(record) = record else { return false };
+        let Some(record) = record else { return };
         let path = copy_path(&self.dirs.files);
         // 없는 경로를 물으면 0을 돌려주므로 이미 있는 폴더로 묻는다.
         let free = || platform::free_bytes(&self.dirs.files);
@@ -207,14 +192,14 @@ impl Controller {
                 .map_err(|e| e.to_string())
                 .and_then(|file| platform::open_sound(file).map_err(|e| e.to_string()))
             {
-                Ok(_) if stopped() => return false,
-                Ok(source) => return self.transcribe_file(record, name, source),
+                Ok(_) if stopped() => return,
+                Ok(source) => return self.transcribe_file(turn, record, name, source),
                 Err(why) => {
                     info!("Verbatim", "could not open the sound: {why}");
                     why
                 }
             },
-            Err(Failure::Stopped) => return false,
+            Err(Failure::Stopped) => return,
             Err(Failure::Full(short)) => say::app::free_up(&fmt::bytes(short)),
             Err(Failure::Large) => say::app::file_too_large().to_owned(),
             Err(Failure::Io(e)) => {
@@ -223,17 +208,6 @@ impl Controller {
             }
         };
         self.view.notice(notice);
-        false
-    }
-
-    /// 파일을 받아쓰는 일이 끝났다. 사본을 지우고 다음 파일을 고를 수 있게 한다.
-    pub(super) fn release_import(&self) {
-        drop_copy(&self.dirs.files);
-        // 그 사이에 다음 파일을 골랐으면 그것을 가져오는 중으로 보인다.
-        if self.importer.opening.lock().unwrap().tickets.is_empty() {
-            self.view.update(|s| s.importing = None);
-        }
-        self.importer.taken.store(false, Ordering::SeqCst);
     }
 }
 
@@ -352,7 +326,7 @@ mod tests {
         controller.import(ticket, Some(picked(dir.path(), "two.wav")));
         assert_eq!(importing(controller).unwrap().0, record);
         controller.stop_import();
-        until("it ends", || importing(controller).is_none() && !controller.importer.taken.load(Ordering::SeqCst));
+        until("it ends", || importing(controller).is_none() && !controller.is_taken());
         assert!(controller.imported(record).is_none() && !copy_path(&controller.dirs.files).exists());
         // 다음 파일은 다른 번호를 받는다.
         let ticket = controller.expect_import();
@@ -387,7 +361,7 @@ mod tests {
             }
             told.lock().unwrap().clear();
             controller.stop_import();
-            until("it ends", || importing(controller).is_none() && !controller.importer.taken.load(Ordering::SeqCst));
+            until("it ends", || importing(controller).is_none() && !controller.is_taken());
             let told = told.lock().unwrap();
             assert_eq!(told.first().map(String::as_str), Some("파일 받아쓰기를 멈췄습니다"), "{opened} {told:?}");
             assert_eq!(told.iter().filter(|text| *text != "gone").count(), 1, "{opened} {told:?}");
@@ -408,7 +382,7 @@ mod tests {
             assert_eq!(importing(controller), None);
             controller.import(ticket, Some(picked(dir.path(), "late.wav")));
             assert_eq!(importing(controller), None);
-            assert!(!controller.importer.taken.load(Ordering::SeqCst) && controller.imported(record).is_none());
+            assert!(!controller.is_taken() && controller.imported(record).is_none());
         }
         // 느린 파일을 멈추고 다른 파일을 고르면, 새로 고른 것이 먼저 열려도 그것을 받아쓴다.
         let slow = controller.expect_import();
@@ -425,7 +399,7 @@ mod tests {
         controller.import(slow, Some(picked(dir.path(), "slow.wav")));
         assert_eq!((importing(controller).unwrap().0, name()), (record, Some("next.wav".to_owned())));
         controller.stop_import();
-        until("it ends", || !controller.importer.taken.load(Ordering::SeqCst));
+        until("it ends", || !controller.is_taken());
     }
 
     #[test]
