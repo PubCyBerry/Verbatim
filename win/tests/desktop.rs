@@ -36,8 +36,8 @@ use windows::{
             Input::KeyboardAndMouse::{
                 GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
                 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-                SendInput, SetFocus, VIRTUAL_KEY, VK_A, VK_BACK, VK_CAPITAL, VK_F9, VK_LEFT, VK_MENU, VK_RMENU,
-                VK_SHIFT, VK_TAB, VK_V,
+                SendInput, SetFocus, VIRTUAL_KEY, VK_A, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_F9, VK_LEFT, VK_MENU,
+                VK_RMENU, VK_SHIFT, VK_TAB, VK_V,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD,
@@ -887,6 +887,28 @@ fn tidied_text_can_be_undone() {
             page.shows(&format!("앞의 글.{SAID}a"));
         }
     }
+}
+
+/// 정리하며 끝의 말만 빠졌을 때, 글을 골라 두고 되돌려도 고른 글을 지우지 않는다.
+#[test]
+#[ignore = "types into the window in front"]
+fn undoing_keeps_the_text_the_user_selected() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("RICHEDIT50W");
+    let Some(mut app) = App::start(&["tidy= 취소했다=>", "tidyMs=1500"]) else { return };
+    page.set("");
+    input::write("앞의 글.", Break::ShiftEnter).unwrap();
+    app.talk();
+    let tidied = format!("앞의 글.{}", SAID.strip_suffix(" 취소했다").unwrap());
+    wait_for(&page, &format!("앞의 글.{SAID}"), "앞의 글.");
+    wait_for(&page, &tidied, "앞의 글.");
+    thread::sleep(Duration::from_millis(1200));
+    user(VK_CONTROL, true);
+    tap(VK_A);
+    user(VK_CONTROL, false);
+    press_middle_button();
+    stays(&page, &tidied, Duration::from_secs(2));
+    assert!(pane().is_some(), "the text before tidying is left");
 }
 
 /// 실제로 쓰는 앱. 글은 창에서 읽는다. 버리면 끝낸다.
