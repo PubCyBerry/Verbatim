@@ -29,7 +29,7 @@ use verbatim_core::{
     record::Source,
     sample::Sample,
     settings::Change,
-    shortcut::{Act, Way},
+    shortcut::{Act, Keys, Way},
     state::{Engine, State},
     typist::{self, Step, Typist},
 };
@@ -45,7 +45,7 @@ use verbatim_win::{
     startup,
     tone::{self, Tone},
     tray::{self, Item, Row},
-    watch::{Keys, Seen, Watch},
+    watch::{Seen, Watch, usual_keys},
 };
 
 mod ghost;
@@ -128,11 +128,12 @@ pub fn run(trial: Option<Trial>) {
     }
     choose_installed(controller);
     controller.finish_readying();
-    let keys = Keys::usual();
+    let taste = Taste::open(controller.dirs.files.join("windows.json"));
+    let (keys, way) = taste.keys();
     let (tell, told) = mpsc::channel();
     let to = tell.clone();
     // 글쇠를 받는 스레드는 알리기만 한다. 늦으면 모든 앱의 입력이 늦어진다.
-    let watch = Watch::start(keys, Way::Press, move |seen| _ = to.send(Told::Seen(seen)));
+    let watch = Watch::start(keys, way, move |seen| _ = to.send(Told::Seen(seen)));
     let watch = match watch {
         Ok(watch) => watch,
         Err(e) => return error!("Verbatim", "the keys cannot be watched: {e}"),
@@ -152,7 +153,7 @@ pub fn run(trial: Option<Trial>) {
         tray::tell(&format!("{} 키를 누르고 말하면 쓰던 칸에 글이 적힙니다", keys.name()));
     }
     let last = Arc::new(Mutex::new(String::new()));
-    let taste = Arc::new(Mutex::new(Taste::open(controller.dirs.files.join("windows.json"))));
+    let taste = Arc::new(Mutex::new(taste));
     let (said, to, kept) = (Arc::clone(&last), tell.clone(), Arc::clone(&taste));
     let clicks = tell.clone();
     let desk = thread::spawn(move || {
@@ -385,13 +386,17 @@ struct Taste {
     sounds: bool,
     /// 굳지 않은 글을 커서 뒤에 겹쳐 그릴지 여부. 아니면 작은 창에 보인다.
     ghost: bool,
+    /// 고른 단축키의 [`Keys::id`]. 비었거나 모르는 이름이면 이 PC에 맞는 처음 값을 쓴다.
+    keys: String,
+    /// 누르고 있는 동안에만 듣는지 여부.
+    hold: bool,
     #[serde(skip)]
     path: PathBuf,
 }
 
 impl Default for Taste {
     fn default() -> Self {
-        Self { sounds: true, ghost: true, path: PathBuf::new() }
+        Self { sounds: true, ghost: true, keys: String::new(), hold: false, path: PathBuf::new() }
     }
 }
 
@@ -400,6 +405,11 @@ impl Taste {
     fn open(path: PathBuf) -> Self {
         let read = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
         Self { path, ..read.unwrap_or_default() }
+    }
+
+    fn keys(&self) -> (Keys, Way) {
+        let keys = Keys::from_id(&self.keys).unwrap_or_else(usual_keys);
+        (keys, if self.hold && keys.can_hold() { Way::Hold } else { Way::Press })
     }
 
     fn save(&self) {
