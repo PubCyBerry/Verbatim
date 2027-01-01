@@ -90,6 +90,20 @@ impl Rig {
         self.screen.frame(ms(self.now), &mut self.stage)
     }
 
+    /// 맡긴 글의 폭을 받아 넣는다. 앱에서는 다른 스레드가 잰다.
+    fn measure(&mut self) {
+        for order in self.screen.take_orders() {
+            let Order::Measure(texts) = order else { continue };
+            let widths = texts.into_iter().map(|(letters, face)| {
+                let mut widths = Vec::new();
+                self.stage.widths(&letters, face, &mut widths);
+                Widths { letters, face, widths }
+            });
+            let widths = widths.collect();
+            self.screen.measured(widths, ms(self.now));
+        }
+    }
+
     fn settle(&mut self) {
         for _ in 0..3_000 {
             match self.frame() {
@@ -1168,4 +1182,90 @@ fn the_bars_of_speakers_come_and_go_smoothly() {
     assert_eq!(shares.bars[2].2.at(ms(3_000)).at, 0.0);
     shares.set(&[(1, 100)], true, ms(5_000));
     assert!(shares.gone.is_empty() && shares.end() <= ms(5_000));
+}
+
+/// 끝나지 않는 문단에서는 보이는 곳의 구간만 놓고, 스크롤해도 보이는 줄은 모두 누르고 읽을 수 있다.
+#[test]
+fn only_what_is_near_in_an_endless_paragraph_can_be_touched() {
+    let said = |id: i32| format!("{id}번째로 자료를 만들고 같이 보기로");
+    let mut rig = Rig::dictating((0..900).map(|id| segment(id, &said(id))).collect(), false);
+    rig.measure();
+    rig.settle();
+    let mut seen = std::collections::BTreeSet::new();
+    for step in 0..40 {
+        let laid = rig.screen.laid(ms(rig.now));
+        let of =
+            |name: &str| laid.iter().filter(|laid| laid.item.id.0 == name).map(|laid| laid.rect).collect::<Vec<_>>();
+        let (lines, read) = (of("line"), of("read"));
+        assert!(!read.is_empty() && lines.len() + read.len() < 200, "{step}: {} {}", lines.len(), read.len());
+        // 아래의 막대에 가리지 않은 줄.
+        let words = rig.texts().into_iter().filter(|(_, x, y)| *x < 340.0 && (120.0..600.0).contains(y));
+        let mut count = 0;
+        for (text, x, y) in words {
+            let covers = |rect: &Rect| {
+                (rect.x - 1.0..rect.x + rect.w + 1.0).contains(&(x + 1.0))
+                    && (rect.y..rect.y + rect.h).contains(&(y - 4.0))
+            };
+            assert!(lines.iter().any(covers) && read.iter().any(covers), "{step}: {text} at {x}, {y}");
+            count += 1;
+        }
+        assert!(count > 5, "{step}: only {count} texts are seen");
+        seen.extend(laid.iter().filter(|laid| laid.item.id.0 == "read").map(|laid| laid.item.id.1));
+        rig.touch(TouchKind::Down, 100.0, 200.0);
+        for i in 1..=10 {
+            rig.now += 16;
+            rig.touch(TouchKind::Move, 100.0, 200.0 + i as f32 * 30.0);
+            rig.frame();
+        }
+        rig.now += 200;
+        rig.touch(TouchKind::Move, 100.0, 500.0);
+        rig.touch(TouchKind::Up, 100.0, 500.0);
+        rig.settle();
+    }
+    // 위로 올라가며 다른 구간이 놓인다.
+    assert!(seen.len() > 300, "{}", seen.len());
+}
+
+/// 마침표도 쉼도 없어 문단 하나가 된 글을 다시 배치할 때와, 구간 하나가 바뀌어 낱말이 움직이는 동안의 시간.
+#[test]
+#[ignore = "measures the speed"]
+fn speed_of_an_endless_paragraph() {
+    for count in [375, 750, 1_500, 3_000] {
+        let said = "그리고 자료는 목요일까지 만들고 같이 보기로";
+        let mut rig = Rig::dictating((0..count).map(|id| segment(id, said)).collect(), false);
+        rig.measure();
+        rig.settle();
+        let middle = |run: &mut dyn FnMut() -> std::time::Duration| {
+            let mut all: Vec<_> = (0..9).map(|_| run()).collect();
+            all.sort();
+            all[4]
+        };
+        let laid = middle(&mut || {
+            rig.now += 8;
+            rig.record(false);
+            let start = std::time::Instant::now();
+            rig.frame();
+            start.elapsed()
+        });
+        let mut turn = 0;
+        let mut moving = std::time::Duration::ZERO;
+        let changed = middle(&mut || {
+            turn += 1;
+            rig.now += 5_000;
+            rig.send(Event::Segment(Box::new(segment(3, &format!("{said} {turn}")))));
+            let start = std::time::Instant::now();
+            rig.frame();
+            rig.measure();
+            rig.frame();
+            let changed = start.elapsed();
+            rig.now += 40;
+            let start = std::time::Instant::now();
+            rig.frame();
+            moving = start.elapsed();
+            changed
+        });
+        println!(
+            "{count} segments: laid again {laid:.2?}, one changed {changed:.2?}, a frame while it moves {moving:.2?}"
+        );
+    }
 }
