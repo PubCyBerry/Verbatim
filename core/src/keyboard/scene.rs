@@ -68,6 +68,9 @@ const NOTICE: u64 = 4000;
 /// 듣기가 끝난 뒤, 듣는 동안의 버튼을 누르려던 손가락을 받지 않는 시간(ms). 같은 자리에 다른 버튼이 나온다.
 const SETTLE: u64 = 500;
 
+/// 듣기가 끝난 뒤, 화면 낭독기로 완료를 누르려던 것을 다시 시작하라는 것으로 받지 않는 시간(ms). 두 번 두드려 누르므로 손가락보다 늦게 온다.
+const FINISHED: u64 = 1000;
+
 /// 손을 뗀 뒤 버튼을 다른 손 쪽으로 옮기기까지 기다리는 시간(ms). 거듭 누르거나 이어서 누르는 동안에는 옮기지 않는다.
 const REACH_AGAIN: u64 = 400;
 
@@ -621,6 +624,8 @@ pub struct Scene {
     started: Option<u64>,
     /// 듣는 막대의 버튼을 마지막으로 누른 시각.
     ended: Option<u64>,
+    /// 듣기가 끝난 때. 저절로 끝난 것도 센다.
+    finished: Option<u64>,
     /// 음성 판에서 듣거나 생각하는 것이 끝나 고리의 버튼이 다시 나온 시각. 누가 끝냈는지는 가리지 않는다.
     unfolded: Option<u64>,
     /// 남은 전사가 다시 받아쓰는 것뿐인지 여부.
@@ -768,6 +773,7 @@ impl Scene {
             settling: None,
             started: None,
             ended: None,
+            finished: None,
             unfolded: None,
             rewriting: false,
             notice: None,
@@ -2368,6 +2374,9 @@ impl Scene {
         if !self.listening() {
             self.started = matches!(face, Face::Listening { .. }).then_some(now);
         }
+        if self.listening() && !matches!(face, Face::Listening { .. }) {
+            self.finished = Some(now);
+        }
         let heard = self.hears();
         if face != Face::Transcribing {
             self.settling = (heard && face == Face::Ready).then_some(now + SETTLE);
@@ -3754,7 +3763,11 @@ impl Scene {
     /// 화면 낭독기가 `id`를 눌렀다. 이미 없어졌으면 `false`.
     pub fn press_id(&mut self, id: i32, now: u64) -> bool {
         let Some(node) = self.nodes(now).into_iter().find(|node| node.id == id) else { return false };
-        self.press(node.target, now);
+        // 듣기가 저절로 끝나면 완료가 있던 자리에 같은 번호로 시작이 온다.
+        let late = self.finished.is_some_and(|finished| now.saturating_sub(finished) < FINISHED);
+        if !(late && matches!(node.target, Target::Mic | Target::MicLeft)) {
+            self.press(node.target, now);
+        }
         true
     }
 

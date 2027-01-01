@@ -143,6 +143,29 @@ fn the_same_button_starts_and_finishes() {
     }
 }
 
+/// 말이 없어 듣기가 저절로 끝나는 순간에 완료를 두 번 두드렸다. 다시 듣기 시작하지 않는다.
+#[test]
+fn finishing_just_after_it_ended_by_itself_does_not_start_again() {
+    for mut rig in [Rig::new(PHONE), Rig::split()] {
+        for next in [Face::Transcribing, Face::Ready] {
+            rig.scene.set_face(LISTENING, rig.now);
+            rig.settle();
+            rig.point("받아쓰기 완료");
+            let id = rig.focus.focused().unwrap().id;
+            rig.now += 5000;
+            rig.scene.set_rewriting(next == Face::Transcribing, rig.now);
+            rig.scene.set_face(next, rig.now);
+            rig.scene.take_orders();
+            assert!(rig.scene.press_id(id, rig.now + 900));
+            assert!(!rig.scene.take_orders().contains(&Order::Listen));
+            // 조금 뒤에 누르면 시작한다.
+            assert!(rig.scene.press_id(id, rig.now + 1100));
+            assert!(rig.scene.take_orders().contains(&Order::Listen));
+            rig.now += 3000;
+        }
+    }
+}
+
 #[test]
 fn everything_on_every_board_has_its_own_number() {
     let check = |rig: &Rig, case: &str| {
