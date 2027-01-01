@@ -4,11 +4,11 @@
 
 use super::{
     BEFORE, Edit, Field, Reading, Typing,
-    fixing::Miss,
     pen::{Grip, Line, Pen, Written},
     resuming::Resuming,
     spacing::Around,
     swap::{Left, Paper, Swap, ending},
+    undoing::Miss,
 };
 use crate::{
     keys::Action,
@@ -269,8 +269,6 @@ pub trait Host {
     fn refuse_lines(&mut self);
     /// 들은 구간이 부르는, 자주 쓰는 글.
     fn phrase(&self, segment: &Segment) -> Option<String>;
-    /// 말로 글을 고치는 중인지 여부.
-    fn is_fixing(&self) -> bool;
 
     /// 입력란이 열려 있으면 `run`을 부르고, 아니면 `closed`를 돌려준다. 그 안에서 한 일은 앱에 한 번에 보인다.
     fn with_line<R>(
@@ -559,10 +557,9 @@ pub trait Host {
     /// 커서 앞의 글 `before`가 말해서 넣은 글이 아니면, 다음에 말한 글을 넣을 때 커서 앞을 다시 읽게 한다. 앱이 글을 비우는 사이에 넣은
     /// 글이 비운 칸에 늦게 들어갔으면 앞 문장의 마침표를 뗀다.
     fn compare(&mut self, env: &mut Self::Env<'_>, before: Option<&str>) -> Result<(), Self::Error> {
-        let fixing = self.is_fixing();
         let Session { typing: Some(typing), stale, .. } = self.session() else { return Ok(()) };
         let Some(before) = before else { return Ok(()) };
-        if let Some(edits) = typing.trim_late(before).filter(|_| !fixing) {
+        if let Some(edits) = typing.trim_late(before) {
             *stale = false;
             return self.write(env, edits).map(drop);
         }

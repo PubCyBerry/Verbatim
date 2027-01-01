@@ -6,12 +6,10 @@
 //!     [--ez clean true] [--ez partials true] [--ez realtime true] \
 //!     [--ef vadThreshold 0.4] [--es device cpu|npu] [--ez words true] [--ez keep true] [--ez save true] \
 //!     [--ez diarize true] [--ez partialBudget true] [--ez rarePartials true] [--ez recheck true] [--ez keyboard true] [--ez compare true] \
-//!     [--ez import true] [--ez pack false] [--es fix <지시>] [--es answer <글>] \
-//!     [--es tidy <찾을 글=>바꿀 글> [--ei tidyMs 500]]
+//!     [--ez import true] [--ez pack false] \
+//!     [--es writer lfm3-1.7b-q4_0] [--es tidy <찾을 글=>바꿀 글> [--ei tidyMs 500]]
 //! adb shell am start -n dev.verbatim.demo/.Autotest --ei bench 60 [--ei benchIdle 15] \
 //!     [--es model ...] [--es device ...] [--ei threads 6] [--es language ...] [--ez clean ...] [--ez recheck true]
-//! adb shell am start -n dev.verbatim.demo/.Autotest --es rewrite <지시> --es text <글> \
-//!     [--es writer lfm3-1.7b-q4_0] [--ez think true] [--ez prepare true] [--ei stopAfter 5]
 //! adb shell am start -n dev.verbatim.demo/.Autotest --ez stop true [다음에 실행할 시험의 값]
 //! ```
 
@@ -45,20 +43,6 @@ pub struct Request {
 pub enum Run {
     Dictation(Dictation),
     Bench(Bench),
-    Rewrite(Rewrite),
-}
-
-/// 글과 지시를 언어 모델에 넘기고 답을 logcat에 남긴다. 음성과 전사 모델은 쓰지 않는다.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rewrite {
-    pub text: String,
-    pub said: String,
-    /// 이 모델이 답하기 전에 생각할지 여부. 설정에 저장한다. `None`이면 설정을 그대로 쓴다.
-    pub think: Option<bool>,
-    /// 묻기 전에 모델을 열고 지시문을 읽어 둔다. 지시를 말하는 동안 준비해 둔 것과 같은 조건이다.
-    pub prepare: bool,
-    /// 물은 뒤 이만큼 지나면 멈춘다.
-    pub stop_after_sec: Option<u64>,
 }
 
 /// 음성 파일을 받아쓰기에 넣고 결과를 logcat에 남긴다.
@@ -86,14 +70,6 @@ pub struct Dictation {
     pub import: bool,
     /// false면 음성 파일의 구간을 묶지 않고 하나씩 전사한다.
     pub pack: bool,
-    /// 음성 키보드의 고치기 버튼으로 이 음성을 넣고, 전사한 말 대신 이 지시로 읽는다. 고칠 글이 생길 때까지 기다린다. `|`로
-    /// 나누면 차례로 이어서 고친다.
-    ///
-    /// 받아쓴 글을 고치려면 `keyboard`와 함께 쓴다. `keyboard`가 false면 받아쓰지 않고, 선택한 글을 고친다.
-    pub fix: Option<String>,
-    /// 규칙이 `fix`를 읽지 못하면 언어 모델의 답 대신 쓰는 글. 3초 뒤에 온 것으로 한다. `|`로 나누면
-    /// 지시마다 하나씩 쓴다.
-    pub answer: Option<String>,
     /// 받아쓴 글을 저절로 다듬을 때 언어 모델 대신 쓰는 답. `None`이면 모델에 묻는다.
     pub tidy: Option<Script>,
 }
@@ -169,17 +145,7 @@ pub fn parse(extras: &Extras) -> Option<Request> {
             compare: flag("compare").unwrap_or(false),
             import: flag("import").unwrap_or(false),
             pack: flag("pack").unwrap_or(true),
-            fix: text("fix").map(str::to_owned),
-            answer: text("answer").map(str::to_owned),
             tidy: text("tidy").map(|changes| Script::new(changes, int("tidyMs").unwrap_or(500))),
-        })
-    } else if let (Some(said), Some(target)) = (text("rewrite"), text("text")) {
-        Run::Rewrite(Rewrite {
-            text: target.to_owned(),
-            said: said.to_owned(),
-            think: flag("think"),
-            prepare: flag("prepare").unwrap_or(false),
-            stop_after_sec: int("stopAfter").and_then(|v| u64::try_from(v).ok()),
         })
     } else {
         let min_sec = int("bench").and_then(|v| u64::try_from(v).ok()).filter(|&v| v > 0)?;
@@ -253,8 +219,6 @@ mod tests {
                     compare: false,
                     import: false,
                     pack: true,
-                    fix: None,
-                    answer: None,
                     tidy: None,
                 }),
                 device: None,
@@ -314,22 +278,6 @@ mod tests {
     fn an_unknown_model_is_ignored() {
         let request = parse(&extras(&[("autotest", text("ko-10s")), ("model", text("nope"))])).unwrap();
         assert!(request.changes.is_empty());
-    }
-
-    #[test]
-    fn a_rewrite_needs_both_the_text_and_the_order() {
-        let order = [("rewrite", text("더 짧게")), ("text", text("내일 봐요.")), ("writer", text("qwen3-1.7b-q4_k_m"))];
-        let request = parse(&extras(&order)).unwrap();
-        let run = Rewrite {
-            text: "내일 봐요.".to_owned(),
-            said: "더 짧게".to_owned(),
-            think: None,
-            prepare: false,
-            stop_after_sec: None,
-        };
-        assert_eq!(request.run, Run::Rewrite(run));
-        assert_eq!(request.changes, [Change::Writer(Model::writer_by_id("qwen3-1.7b-q4_k_m").unwrap())]);
-        assert_eq!(parse(&extras(&order[..1])), None);
     }
 
     #[test]

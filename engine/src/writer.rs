@@ -1,16 +1,12 @@
-//! 말로 시킨 대로 글을 고치는 언어 모델.
+//! 받아쓴 글을 다듬는 언어 모델.
 
 use std::path::Path;
 
-use verbatim_core::{
-    guard::guard,
-    rewrite::{Ask, Message, Role},
-    writer::{Done, Failure, Step},
-};
+use verbatim_core::writer::{Done, Failure, Message, Role};
 pub use verbatim_nn::{Large, Origin, Unfit, chat::Keep, check_large, clean_prefixes, evict, origin, unfinished};
 use verbatim_nn::{
     Unsaved,
-    chat::{Answer, Chat, Listener, Piece, Question, Sampling, TooLong, Turn},
+    chat::{Answer, Chat, Listener, Question, Sampling, TooLong, Turn},
     generate::Stop,
 };
 
@@ -72,42 +68,13 @@ impl Writer {
     }
 
     /// 늘 같은 앞부분을 미리 읽는다. 이미 읽었으면 바로 끝난다. 도중에 멈추면 false이고, 다시 부르면 이어서 읽는다.
-    pub fn prepare(&mut self, opening: &[Message], thinking: bool, aborted: &dyn Fn() -> bool) -> Result<bool> {
-        self.0.prepare(&turns(opening), thinking, aborted).map_err(|e| e.to_string())
+    pub fn prepare(&mut self, opening: &[Message], aborted: &dyn Fn() -> bool) -> Result<bool> {
+        self.0.prepare(&turns(opening), false, aborted).map_err(|e| e.to_string())
     }
 
     /// 앞부분을 읽어 두었거나 저장해 두어서 바로 쓸 수 있는지 여부.
-    pub fn is_prepared(&self, opening: &[Message], thinking: bool) -> bool {
-        self.0.is_prepared(&turns(opening), thinking)
-    }
-
-    /// `ask`에 답한다. 글이 길면 생각을 줄이고, 그래도 들어가지 않으면 앞의 지시를 빼고 답한다. 시키지 않았는데 말투를
-    /// 바꿨거나 전할 말을 시킨 대로 적기만 했으면 한 번 더 묻는다.
-    /// 도중에 멈추면 `None`. `Done::total_ms`는 이 함수에서 걸린 시간이다.
-    pub fn answer(
-        &mut self,
-        ask: &Ask,
-        aborted: &dyn Fn() -> bool,
-        on_step: &mut dyn FnMut(Step),
-    ) -> std::result::Result<Option<Done>, Failure> {
-        let mut shorter = None;
-        if self.0.room(&question(ask, &turns(&ask.messages))).is_err_and(|e| e.is::<TooLong>()) {
-            shorter = ask.alone();
-        }
-        let ask = shorter.as_ref().unwrap_or(ask);
-        let Some(first) = self.answer_once(ask, aborted, on_step)? else { return Ok(None) };
-        // 다시 물을지 정하다 panic이 나면 처음의 답을 쓴다. 그 답은 넣기 전에 다시 확인한다.
-        let Some(again) = guard(|| ask.again(&first.text)).flatten() else { return Ok(Some(first)) };
-        let second = match self.answer_once(&again, aborted, on_step) {
-            Ok(Some(second)) => second,
-            Ok(None) => return Ok(None),
-            // 두 번째가 실패해도 처음의 답은 쓸 수 있다.
-            Err(_) => return Ok(Some(first)),
-        };
-        let (thinking_ms, total_ms) = (first.thinking_ms + second.thinking_ms, first.total_ms + second.total_ms);
-        let better = guard(|| ask.better(&first.text, &second.text) == second.text).unwrap_or(false);
-        let chosen = if better { second } else { first };
-        Ok(Some(Done { thinking_ms, total_ms, ..chosen }))
+    pub fn is_prepared(&self, opening: &[Message]) -> bool {
+        self.0.is_prepared(&turns(opening), false)
     }
 
     /// 받아쓴 글 `said`를 다듬는다. `opening`은 늘 같은 앞부분, `order`는 `said`가 든 물음이다. 생각하지 않고, 한 번만 묻는다.
@@ -142,30 +109,6 @@ impl Writer {
         );
         Ok(done(answer))
     }
-
-    fn answer_once(
-        &mut self,
-        ask: &Ask,
-        aborted: &dyn Fn() -> bool,
-        on_step: &mut dyn FnMut(Step),
-    ) -> std::result::Result<Option<Done>, Failure> {
-        let turns = turns(&ask.messages);
-        let question = question(ask, &turns);
-        let mut last = Step::Reading;
-        on_step(last);
-        let mut piece = |piece: Piece| {
-            let step = match piece {
-                Piece::Thought(_) | Piece::Restart => Step::Thinking,
-                Piece::Answer(_) => Step::Answering,
-            };
-            if step != last {
-                last = step;
-                on_step(step);
-            }
-        };
-        let answer = self.0.answer(&question, &mut Listener { aborted, piece: &mut piece }).map_err(failure)?;
-        Ok(done(answer))
-    }
 }
 
 /// 도중에 멈췄으면 `None`.
@@ -174,26 +117,12 @@ fn done(answer: Answer) -> Option<Done> {
     (answer.stop != Stop::Aborted).then(|| Done {
         text: answer.text,
         cut: answer.stop == Stop::Limit,
-        thinking_ms: times.thinking.as_millis() as u64,
-        total_ms: (times.reading + times.thinking + times.answering).as_millis() as u64,
+        total_ms: (times.reading + times.answering).as_millis() as u64,
     })
 }
 
 fn failure(e: verbatim_nn::Error) -> Failure {
     if e.is::<TooLong>() { Failure::TooLong } else { Failure::Broken(e.to_string()) }
-}
-
-fn question<'a>(ask: &'a Ask, turns: &'a [Turn<'a>]) -> Question<'a> {
-    Question {
-        turns,
-        fixed: ask.fixed,
-        thinking: ask.thought,
-        source: ask.source(),
-        limit: None,
-        // 값을 뽑아 고르면 고칠 글에 있던 때나 수가 바뀌는 일이 있다.
-        sampling: Some(Sampling::GREEDY),
-        seed: 0,
-    }
 }
 
 fn turns(messages: &[Message]) -> Vec<Turn<'_>> {

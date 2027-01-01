@@ -30,21 +30,20 @@ description: 음성 모델과 언어 모델의 목록, 용량, 오류율, 메모
 
 ### 언어 모델
 
-말로 시킨 대로 글을 고치고 받아쓴 글을 자동 정리로 정리하는 데 쓸 언어 모델을 모델 목록의 "언어 모델"에서 받고 고릅니다. 고른 모델은 [음성 키보드](../guides/voice-keyboard.md)의 고치기 버튼이 규칙으로 처리하지 못한 지시와 자동 정리에 씁니다. 자동 정리에서 네 모델을 견준 결과는 [받아쓴 글을 정리하는 데 사용자가 고른 언어 모델을 씀](../decisions/0022-tidy-with-any-chosen-language-model.md#근거가-된-측정값)에 있습니다. 키보드 없이 실행할 때는 [자동 시험](../development/autotest.md)의 `--es rewrite`를 씁니다. 언어 모델에 맡기는 일과 답을 받아들이는 조건은 [받아쓴 글을 저절로 정리하는 일을 규칙과 언어 모델에 함께 맡김](../decisions/0013-tidy-dictation-with-language-model.md)에, 네 모델을 견준 결과는 [말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함](../decisions/0012-choose-language-model-from-list.md)에 있습니다.
+받아쓴 글을 자동 정리로 정리하는 데 쓸 언어 모델을 모델 목록의 "언어 모델"에서 받고 고릅니다. 고른 모델은 [음성 키보드](../guides/voice-keyboard.md)의 자동 정리에 씁니다. 자동 정리에서 네 모델을 견준 결과는 [받아쓴 글을 정리하는 데 사용자가 고른 언어 모델을 씀](../decisions/0022-tidy-with-any-chosen-language-model.md#근거가-된-측정값)에 있습니다. 언어 모델에 맡기는 일과 답을 받아들이는 조건은 [받아쓴 글을 저절로 정리하는 일을 규칙과 언어 모델에 함께 맡김](../decisions/0013-tidy-dictation-with-language-model.md)에, 네 모델을 견준 결과는 [말로 시킨 글 고치기에 쓸 언어 모델 네 개를 목록에 두고 고르게 함](../decisions/0012-choose-language-model-from-list.md)에 있습니다.
 
-| 모델 | 모델 크기 | 양자화 수준 | 받는 용량 | 쓰는 저장 공간 | 답하기 전에 생각하기 | 모델 카드 |
-|---|---|---|---|---|---|---|
-| Gemma 4 E2B (기본값) | 4.63B | Q4_0 | 3.35 GB | 2.63 GB | 꺼짐 | [google/gemma-4-E2B-it](https://huggingface.co/google/gemma-4-E2B-it) |
-| LFM3 1.7B | 1.73B | Q4_0 | 1.05 GB | 1.11 GB | 켜짐 | [LiquidAI/LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) |
-| Qwen3 1.7B | 1.72B | Q4_K_M | 1.11 GB | 1.35 GB | 켜짐 | [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) |
-| Raon-1 nano | 3.13B | Q4_K_M | 2.08 GB | 2.53 GB | 켜짐 | [KRAFTON/Raon-1-nano](https://huggingface.co/KRAFTON/Raon-1-nano) |
+| 모델 | 모델 크기 | 양자화 수준 | 받는 용량 | 쓰는 저장 공간 | 모델 카드 |
+|---|---|---|---|---|---|
+| Gemma 4 E2B (기본값) | 4.63B | Q4_0 | 3.35 GB | 2.63 GB | [google/gemma-4-E2B-it](https://huggingface.co/google/gemma-4-E2B-it) |
+| LFM3 1.7B | 1.73B | Q4_0 | 1.05 GB | 1.11 GB | [LiquidAI/LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) |
+| Qwen3 1.7B | 1.72B | Q4_K_M | 1.11 GB | 1.35 GB | [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) |
+| Raon-1 nano | 3.13B | Q4_K_M | 2.08 GB | 2.53 GB | [KRAFTON/Raon-1-nano](https://huggingface.co/KRAFTON/Raon-1-nano) |
 
 - 처음 열 때 받은 파일을 엔진이 바로 여는 파일로 바꾸고 받은 파일은 지움([기록](../decisions/0014-replace-downloaded-language-model.md)). 바꾸는 동안에는 두 파일이 함께 있으므로 받는 용량과 쓰는 저장 공간을 더한 만큼 비어 있어야 받을 수 있음
 - Raon-1 nano는 처음 열 때 가중치 일부를 4비트로 줄인 사본(0.23 GB)도 만듦. 다음 토큰을 고를 때 이것을 먼저 읽어 메모리를 약 0.2 GB 아낌. 저장 공간이 모자라면 만들지 않고, 지워도 다음에 다시 만듦. 모델을 받는 데 필요한 공간에는 넣지 않음
 - 모델을 누르면 받기 전에 라이선스의 이름과 조건, 전문의 링크가 나옴
 - 메모리가 모자라 Gemma 4 E2B를 열지 못하면 Raon-1 nano를 대용으로 씀. 답하는 동안 올라와 있어야 하는 메모리가 1.75 GB에서 1.24 GB로 줄지만 답이 늦고 뜻이 바뀌는 일이 더 많음
-- 답하기 전에 생각할지는 모델을 만든 곳이 권하는 대로 앱이 정함. 생각하면 까다로운 지시를 더 잘 따르지만 답이 늦어짐. 자동 정리에서는 늘 끔
-- 자동 정리를 켜 두었으면 말하는 도중에 미리 열기 시작함. 고치기 버튼을 누를 때도 미리 엶
+- 자동 정리를 켜 두었으면 말하는 도중에 미리 열기 시작함.
 - 모델은 쓸 때만 열고, 쓰지 않거나 메모리가 모자라면 닫음([백그라운드 동작](background-work.md))
 
 ## 런타임 선택

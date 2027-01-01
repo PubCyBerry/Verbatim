@@ -63,8 +63,8 @@ pub struct Ear {
     pub partials: bool,
     /// 말이 끝났으면 그 입력란.
     ///
-    /// 입력란이 열려 있고, 마이크가 꺼지고, 전사가 끝나고, 연필이 듣거나 묻고 있지 않을 때다. 그동안에는 부를 때마다
-    /// 넘기고, 다시 말하거나 연필을 누르면 `None`을 넘긴다. 그러면 맡긴 것을 그만둔다.
+    /// 입력란이 열려 있고, 마이크가 꺼지고, 전사가 끝났을 때다. 그동안에는 부를 때마다
+    /// 넘기고, 다시 말하면 `None`을 넘긴다. 그러면 맡긴 것을 그만둔다.
     pub end: Option<Room>,
     /// 마이크를 켠 채 듣고 있고, 말한 글을 정리해도 되는 입력란이면 그 입력란. 나머지 조건은 `end`와 같다.
     pub rests: Option<Room>,
@@ -2003,7 +2003,7 @@ mod tests {
             desk.finish(3800);
             assert_eq!((desk.fixed.as_str(), desk.asks.len(), desk.stops), (&*shown, 1, 1), "{settled}");
         }
-        // 연필이나 마이크를 눌렀다.
+        // 마이크를 눌렀다.
         for settled in [false, true] {
             let mut desk = Desk::new(prose());
             desk.say(0, LIST, 1000);
@@ -2017,7 +2017,7 @@ mod tests {
             desk.reply(1, LISTED, 3800);
             assert_eq!((desk.shown(), desk.asks.len()), ((LIST, ""), 1));
         }
-        // 연필로 고친 글과 커서를 옮긴 글도 다시 정리하지 않는다.
+        // 다시 받아쓴 글과 커서를 옮긴 글도 다시 정리하지 않는다.
         let mut desk = Desk::new(prose());
         desk.say(0, "나는 벌써 집에 왔어.", 1000);
         desk.follow(OFF, 1500);

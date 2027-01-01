@@ -127,7 +127,6 @@ impl Controller {
             self.stop_comparing();
             return false;
         }
-        self.yield_writer();
         self.hush();
         let waiting = canceled.clone();
         spawn("verbatim-slow", move || {

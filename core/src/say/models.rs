@@ -31,12 +31,6 @@ words! {
     writers_use { ko: "자동 정리에 사용합니다", en: "Used for auto cleanup", ja: "自動整形に使います", zh: "用于自动调整格式" }
 
     // 언어 모델이 답하지 못한 까닭
-    writer_missing {
-        ko: "언어 모델을 다운로드하세요",
-        en: "Download a language model",
-        ja: "言語モデルがありません。モデル画面でダウンロードしてください",
-        zh: "没有语言模型。请在模型页面下载",
-    }
     writer_damaged {
         ko: "언어 모델 파일이 손상되어 삭제했습니다. 다시 다운로드하세요",
         en: "The language model file was damaged and deleted. Download it again",
@@ -49,32 +43,6 @@ words! {
         ja: "言語モデルのファイルが破損している可能性があります。削除してもう一度ダウンロードしてください",
         zh: "语言模型文件可能已损坏。请删除后重新下载",
     }
-    writer_newer {
-        ko: "언어 모델을 사용하려면 앱을 업데이트하세요",
-        en: "Update the app to use this language model",
-        ja: "この言語モデルのファイルは新しいバージョンのアプリで作られています。アプリを更新してください",
-        zh: "该语言模型文件由更新版本的应用创建。请更新应用",
-    }
-    writer_outdated {
-        ko: "지원하지 않는 언어 모델 파일입니다. 삭제한 후 다시 다운로드하세요",
-        en: "This language model file isn't supported. Delete it and download it again",
-        ja: "このアプリでは使えない言語モデルのファイルです。モデル画面で削除し、もう一度ダウンロードしてください",
-        zh: "此应用无法使用该语言模型文件。请在模型页面删除后重新下载",
-    }
-    writer_no_memory {
-        ko: "메모리가 부족합니다. 사용하지 않는 앱을 종료한 후 다시 시도하세요",
-        en: "Not enough memory. Close apps you aren't using and try again",
-        ja: "メモリが足りません。使っていないアプリを閉じて、もう一度お試しください",
-        zh: "内存不足。请关闭不使用的应用后重试",
-    }
-    writer_stopped { ko: "수정을 중지했습니다", en: "Editing stopped", ja: "修正を停止しました", zh: "已停止修改" }
-    writer_too_long {
-        ko: "텍스트가 너무 깁니다. 나눠서 수정하세요",
-        en: "The text is too long. Edit it in parts",
-        ja: "文章が長いため直せませんでした。分けて直してください",
-        zh: "文字过长，无法修改。请分段修改",
-    }
-    writer_broken { ko: "모델을 실행하지 못했습니다", en: "Couldn't run the model", ja: "モデルを実行できませんでした", zh: "无法运行模型" }
 
     // 파일
     no_npu_file {

@@ -3,6 +3,9 @@
 //! 웹페이지에서는 다른 칸으로 옮겨도, 스크립트가 같은 칸을 다시 열어도 똑같이 같은 칸을 다시 연 것으로 알린다. 번호와 안내 글도 같다. 말한 글이
 //! 아직 보이지 않으면 글로도 가릴 수 없으므로 커서의 자리로 가린다.
 
+use super::sending::is_enter;
+use crate::keys::Action;
+
 /// 답하는 앱에서 커서의 자리나 다시 열린 칸을 더 기다리는 시간(ms).
 pub const PLACING: u64 = 500;
 
@@ -72,9 +75,46 @@ impl Spot {
     }
 }
 
+/// 친 것이 커서를 옮겨 앞서 안 자리가 맞지 않게 되는지 여부. `hears`는 듣는 중인지 여부다.
+///
+/// 듣지 않는 동안 친 엔터는 앞의 자리를 남긴다. 멈춘 앱에서는 새 자리가 오지 않는다.
+pub fn moves(action: &Action, hears: bool) -> bool {
+    *action != Action::Finish && (hears || !is_enter(action))
+}
+
+/// 친 글자만큼 커서가 옮겨 갔으므로 앞의 자리를 잊는다. 그 자리와 견주면 같은 칸도 다른 칸으로 보인다.
+///
+/// `placed`는 커서의 자리를 이미 물었는지 여부다. 듣는 동안이면 다시 묻게 한다. 듣지 않는 동안에는 다시 묻지 않아도 새 자리가 온다.
+pub fn forget(spot: &mut Option<Spot>, placed: &mut bool, hears: bool) {
+    *spot = None;
+    *placed &= !hears;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 듣는 동안 글자를 치면 커서의 자리를 다시 묻는다. 묻지 않으면 멈췄다가 다시 열린 웹의 칸을 같은 칸으로 알아보지 못한다.
+    #[test]
+    fn the_cursor_is_asked_for_again_only_when_typing_while_listening() {
+        let (letter, enter) = (Action::Commit('가'.into()), Action::Commit('\n'.into()));
+        for (action, hears, known, asked) in [
+            (&letter, true, false, false),
+            (&enter, true, false, false),
+            (&letter, false, false, true),
+            (&enter, false, true, true),
+            (&Action::Submit, false, true, true),
+            (&Action::Finish, true, true, true),
+            (&Action::Finish, false, true, true),
+        ] {
+            let mut spot = Some(Spot { caret: caret(10.0, 335.0), text: String::new() });
+            let mut placed = true;
+            if moves(action, hears) {
+                forget(&mut spot, &mut placed, hears);
+            }
+            assert_eq!((spot.is_some(), placed), (known, asked), "{action:?} {hears}");
+        }
+    }
 
     fn caret(x: f32, top: f32) -> Caret {
         Caret::new(x, top, top + 61.0).unwrap()

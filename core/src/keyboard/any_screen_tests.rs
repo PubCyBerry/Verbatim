@@ -131,7 +131,7 @@ impl Case {
         // 전사하는 동안의 마이크는 읽기만 한다.
         let waits = *scene.face() == Face::Transcribing;
         let plain = |node: &&Node| match node.target {
-            Target::Key(_) | Target::Emoji(_) | Target::Card => false,
+            Target::Key(_) | Target::Emoji(_) => false,
             Target::Mic | Target::MicLeft => !waits,
             _ => true,
         };

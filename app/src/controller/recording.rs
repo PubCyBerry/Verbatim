@@ -590,7 +590,6 @@ impl Controller {
         let source = open()?;
         let opening = Some(Opening { pressed, opened: pressed.elapsed(), read: None, zeros: 0, rested });
         let ear = Ear { controller: self, kind, source, checked: Instant::now(), unheard: None, opening };
-        self.yield_writer();
         let Some(Held { engine, audio, ear }) = self.hold(ear, stop)? else { return Ok(()) };
         let engine = engine.as_ref().expect("it was just seen");
         let mut vad = engine.vad.lock().unwrap();

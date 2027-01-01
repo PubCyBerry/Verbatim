@@ -11,13 +11,11 @@ use verbatim_core::{
     ipc::Level,
     keyboard::{
         Face,
-        card::Card,
         paint::Type,
-        scene::{Caption, Enter, Scene, Shape, Target},
+        scene::{Enter, Scene, Shape, Target},
     },
     keys::{Code, Cursor, Editor, Gestures, Layer, Shared, Side, Switch},
     record::Source,
-    rewrite::Part,
     state::Unheard,
 };
 
@@ -81,18 +79,15 @@ impl Show {
         self.add("붙여넣기", 0x1, true, late, |scene| scene.set_copied(true));
         self.add("자판에서 붙여넣기", 0x1, false, late, |scene| {
             scene.set_copied(true);
-            scene.set_fixable(true, true);
         });
         self.add("삭제", 0x1, true, late, |scene| scene.set_undo(true));
         self.add("지우기와 붙여넣기", 0x1, true, late, |scene| {
             scene.set_undo(true);
             scene.set_copied(true);
-            scene.set_fixable(true, false);
         });
         let arrange = |scene: &mut Scene| {
             scene.set_undo(true);
             scene.set_copied(true);
-            scene.set_fixable(true, false);
             scene.set_arranging(true, 0);
             scene.tick(1000);
         };
@@ -115,70 +110,16 @@ impl Show {
             scene.set_speech("자동(한국어와 영어)");
             arrange(scene);
         });
-        self.add("고친 뒤 붙여넣기", 0x1, true, late, |scene| {
+        self.add("다시 받아쓴 뒤 붙여넣기", 0x1, true, late, |scene| {
             scene.set_copied(true);
-            scene.set_fixable(true, false);
-            scene.set_fixed(Some("금요일로 바꿈".to_owned()), 0);
+            scene.set_fixed(Some("다시 받아씀(영어)".to_owned()), 0);
         });
-        self.add("고칠 글 있음", 0x1, true, late, |scene| {
-            scene.set_undo(true);
-            scene.set_fixable(true, true);
-        });
-        self.add("지시를 기다림", 0x1, true, late, |scene| {
-            let text = "네, 확인했습니다. 회의는 다음 주 목요일 오후 세 시에 본관 2층 회의실에서 하겠습니다.";
-            scene.set_fixing(Some(Caption::Target(text.to_owned())), 0);
-            listen(scene, 1000);
-        });
-        self.add("지시를 들음", 0x1, true, late, |scene| {
-            scene.set_fixing(Some(Caption::Said("목요일을 금요일로 바꿔".to_owned())), 0);
-            listen(scene, 1000);
-        });
-        self.add("고친 뒤", 0x1, true, late, |scene| {
-            scene.set_fixable(true, true);
-            scene.set_fixed(Some("금요일로 바꿈".to_owned()), 0);
-        });
-        self.add("고치지 못함", 0x1, true, late, |scene| {
-            scene.set_fixable(true, true);
-            scene.notify("'목요일을 금요일로'처럼 말해 주세요".to_owned(), 8000);
-        });
-        self.add("생각하는 중", 0x1, true, &[3400], |scene| scene.think("조금 더 공손하게 바꿔 줘".to_owned(), 0));
-        self.add("모델이 고친 뒤", 0x1, true, late, |scene| {
-            scene.set_fixable(true, false);
-            scene.set_fixed(Some("LFM3-1.7B 4.2초".to_owned()), 0);
-            scene.show_card(
-                Some(card("내일 회의에 조금 늦을 것 같습니다. 먼저 시작해 주세요.", &["것 같습니다", "시작해 주세요"])),
-                0,
-            );
-        });
-        self.add("긴 글", 0x1, true, late, |scene| {
-            let text = "안녕하세요. 지난주에 보내 주신 자료는 잘 받았습니다. 검토하는 데 시간이 걸려서 답이 늦었습니다. \
-                        내일 오후까지 의견을 정리해서 보내 드리겠습니다. 더 필요한 것이 있으면 말씀해 주세요. 고맙습니다.";
-            scene.set_fixable(true, false);
-            scene.set_fixed(Some("LFM3-1.7B 12초".to_owned()), 0);
-            scene.show_card(Some(card(text, &["보내 드리겠습니다"])), 0);
-        });
-        self.add("까닭이 있는 답", 0x1, true, late, |scene| {
-            let note = "이름이 빠졌거나 바뀌었을 수 있습니다: 민수";
-            let card = card("민주 씨, 내일 회의에 조금 늦을 것 같습니다.", &["민주", "것 같습니다"]);
-            scene.set_fixable(true, false);
-            scene.set_fixed(Some("Gemma 4 E2B 4.2초".to_owned()), 0);
-            scene.show_card(Some(card.with_note(Some(note.to_owned()))), 0);
-        });
-        self.add("까닭이 긴 답", 0x1, true, late, |scene| {
-            let note = "금액이 바뀌었을 수 있습니다: 1인당 3만 5천 원 → 1인당 5만 3천 원";
-            let card = card("회비는 1인당 5만 3천 원입니다.", &["5만 3천 원입니다"]);
-            scene.set_fixable(true, false);
-            scene.set_fixed(Some("Gemma 4 E2B 4.2초".to_owned()), 0);
-            scene.show_card(Some(card.with_note(Some(note.to_owned()))), 0);
-        });
-        self.add("글이 아닌 답", 0x1, true, &[500], |scene| {
-            scene.set_fixable(true, false);
-            scene.notify("다른 언어가 섞여 수정하지 않았습니다: 會".to_owned(), 0);
+        self.add("다시 받아쓴 뒤", 0x1, true, late, |scene| {
+            scene.set_fixed(Some("다시 받아씀(영어)".to_owned()), 0);
         });
         self.add("긴 알림", 0x1, true, &[500], |scene| {
             scene.notify("메모리가 부족합니다. 사용하지 않는 앱을 종료한 후 다시 시도하세요".to_owned(), 0);
         });
-        self.add("자판에서 선택", 0x1, false, late, |scene| scene.set_fixable(true, true));
         self.add("한글", 0x1, false, late, |scene| {
             for c in "ㅎㅗㅣ".chars() {
                 let key = *scene.keys().board().find(Code::Char(c)).expect("the letter is on the board");
@@ -237,10 +178,6 @@ impl Show {
         self.add("자판의 알림", 0x1, false, &[500], |scene| {
             scene.notify("메모리가 부족합니다. 사용하지 않는 앱을 종료한 후 다시 시도하세요".to_owned(), 0);
         });
-        self.add("자판의 붙여넣기와 선택", 0x1, false, late, |scene| {
-            scene.set_copied(true);
-            scene.set_fixable(true, true);
-        });
         for (name, dx) in [("조금", 12.0), ("넘어가는 자리까지", 20.0), ("멀리", 34.0)] {
             self.add(&format!("띄어쓰기를 {name} 밀기"), 0x1, false, &[1300], |scene| _ = swipe(scene, dx));
         }
@@ -258,7 +195,6 @@ impl Show {
         let row = |scene: &mut Scene| {
             scene.set_number_row(true);
             scene.set_emojis(false);
-            scene.set_fixable(true, false);
         };
         self.add("마이크: 치기 전", 0x1, false, late, row);
         self.add("마이크: 복사한 글", 0x1, false, late, |scene| {
@@ -290,25 +226,11 @@ impl Show {
         });
         self.add("마이크: 쓸 수 없음", 0x81, false, &[1000, 1060, 1140, 2000], |scene| {
             row(scene);
-            scene.set_fixable(false, false);
             scene.wait_again(1000);
-        });
-        self.add("마이크: 고칠 글 없음", 0x1, false, &[1000, 1040, 1100, 1160, 1500], |scene| {
-            row(scene);
-            scene.refuse(Target::Fix, 1000);
         });
         self.add("마이크: 자판에서 듣기", 0x1, false, late, |scene| {
             row(scene);
             listen(scene, 1000);
-        });
-        self.add("마이크: 지시를 들음", 0x1, false, late, |scene| {
-            row(scene);
-            scene.set_fixing(Some(Caption::Said("더 공손하게 바꿔 줘".to_owned())), 0);
-            listen(scene, 1000);
-        });
-        self.add("마이크: 생각하는 중", 0x1, false, &[3400], |scene| {
-            row(scene);
-            scene.think("더 공손하게 바꿔 줘".to_owned(), 0);
         });
         self.add("마이크: 음성 키보드", 0x1, true, late, row);
         self.add("마이크: 음성 키보드에서 말한 뒤", 0x1, true, late, |scene| {
@@ -354,7 +276,6 @@ impl Show {
             let lean = move |scene: &mut Scene| {
                 scene.move_to(side);
                 scene.set_emojis(false);
-                scene.set_fixable(true, false);
                 scene.nodes(0);
             };
             self.add(&format!("마이크: {name}, 자판"), 0x1, false, late, lean);
@@ -363,43 +284,12 @@ impl Show {
                 lean(scene);
                 listen(scene, 1000);
             });
-            for (long, text) in [
-                (false, "파란 셔츠도 괜찮아. 내일 가져갈게"),
-                (
-                    true,
-                    "자료는 어제 메일로 보냈어. 확인해 보고 고칠 곳이 있으면 알려 줘. 파란 셔츠도 괜찮아. 내일 가져갈게",
-                ),
-            ] {
-                self.add(&format!("마이크: {name}, 고친 글 {long}"), 0x1, true, late, move |scene| {
-                    lean(scene);
-                    let at =
-                        |word: &str| text.find(word).map(|start| start..start + word.len()).expect("the text has it");
-                    let lost = at("내일").start;
-                    let parts = vec![
-                        Part { was: "괜찮고 흰 셔츠도 괜찮아".to_owned(), now: at("괜찮아") },
-                        Part { was: "꼭 ".to_owned(), now: lost..lost },
-                    ];
-                    scene.set_undo(true);
-                    scene.show_card(Some(Card { text: text.to_owned(), parts, note: None }), 0);
-                    // 높이는 한 번 그린 뒤에 정해진다.
-                    scene.draw(&mut Svg::new(0, &guess), 8000);
-                });
-            }
             self.add(&format!("마이크: {name}, 음성 판에서 듣는 중"), 0x1, true, late, move |scene| {
                 lean(scene);
                 listen(scene, 1000);
             });
         }
     }
-}
-
-/// `new`가 새로 넣은 말인 카드.
-fn card(text: &str, new: &[&str]) -> Card {
-    let part = |new: &&str| {
-        let start = text.find(*new).expect("the text has it");
-        Part { was: "말".to_owned(), now: start..start + new.len() }
-    };
-    Card { text: text.to_owned(), parts: new.iter().map(part).collect(), note: None }
 }
 
 /// 띄어쓰기를 오른쪽으로 `dx`만큼 밀고 있다. 손가락이 있는 자리를 돌려준다.

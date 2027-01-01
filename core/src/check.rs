@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     fmt,
-    rewrite::{Message, Role},
     sample::Sample,
     say::models,
+    writer::{Message, Role},
 };
 
 /// 기준 글과 이만큼 이상 같으면 통과. 모델마다 띄어쓰기와 표기가 조금씩 달라서 1로 두지 않는다.

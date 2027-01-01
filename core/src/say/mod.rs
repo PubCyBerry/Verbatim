@@ -5,7 +5,6 @@
 pub mod app;
 pub mod common;
 pub mod desk;
-pub mod fixing;
 pub mod home;
 pub mod keyboard;
 pub mod models;
@@ -13,6 +12,7 @@ pub mod records;
 pub mod settings;
 pub mod sheets;
 pub mod terms;
+pub mod undoing;
 
 use std::{
     cell::Cell,
@@ -300,13 +300,13 @@ mod tests {
             app::plain(),
             common::plain(),
             desk::plain(),
-            fixing::plain(),
             home::plain(),
             keyboard::plain(),
             models::plain(),
             records::plain(),
             settings::plain(),
             sheets::plain(),
+            undoing::plain(),
         ];
         for (name, text) in modules.concat() {
             let said = Locale::ALL.map(|locale| within(locale, text));

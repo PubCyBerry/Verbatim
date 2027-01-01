@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     dictionary::{Entry, correct, correct_refined},
+    diff::places,
     fix,
     refine::Rules,
-    rewrite::diff::diff,
-    say::fixing,
+    say::undoing,
     speaker::Word,
     state::{Said, Segment, SegmentState, refine_all},
 };
@@ -66,10 +66,10 @@ impl Undone {
     /// 화면에 알리는 말.
     pub fn notice(&self) -> String {
         match (self.changed.len() - self.left, self.left) {
-            (0, 0) => fixing::nothing_to_undo().to_owned(),
-            (0, _) => fixing::all_changed_by_hand().to_owned(),
-            (_, 0) => fixing::tidying_undone().to_owned(),
-            (_, left) => fixing::tidying_undone_but(left),
+            (0, 0) => undoing::nothing_to_undo().to_owned(),
+            (0, _) => undoing::all_changed_by_hand().to_owned(),
+            (_, 0) => undoing::tidying_undone().to_owned(),
+            (_, left) => undoing::tidying_undone_but(left),
         }
     }
 }
@@ -90,7 +90,7 @@ pub fn tidy(segments: &[Segment], entries: &[Entry], rules: Rules) -> Tidied {
     for (index, (old, mut new)) in segments.iter().zip(fresh).enumerate() {
         if is_free(old) && old.text != new.text {
             // 줄만 나눈 것은 낱말이 같아 바뀐 곳으로 나오지 않을 수 있다.
-            tidied.places += diff(&old.text, new.text.clone()).parts.len().max(1);
+            tidied.places += places(&old.text, &new.text).max(1);
             new.before = Some(Box::new(Before::of(old, &new)));
             tidied.changed.push((index, new));
         } else if old.before.is_some() {

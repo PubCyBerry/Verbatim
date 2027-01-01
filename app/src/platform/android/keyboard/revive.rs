@@ -39,18 +39,18 @@ thread_local! {
 pub struct Doing {
     /// 글을 남기면 안 되는 입력란인지 여부.
     secret: bool,
-    /// 받아쓰거나 고치는 중인지 여부. 입력란을 여는 도중에는 받아쓰던 글을 빼 두므로 거짓일 수 있다.
+    /// 받아쓰는 중인지 여부. 입력란을 여는 도중에는 받아쓰던 글을 빼 두므로 거짓일 수 있다.
     dictates: bool,
     /// 언어 모델에 맡긴 물음의 번호. 멈추지 않으면 늦게 온 답이 새 키보드의 물음의 답으로 쓰일 수 있다.
-    questions: [Option<u64>; 2],
+    question: Option<u64>,
 }
 
 impl Doing {
     pub fn of(keyboard: &Keyboard) -> Self {
         Self {
             secret: keyboard.field.secret,
-            dictates: keyboard.session.typing.is_some() || keyboard.fixing.is_some() || keyboard.asking.is_some(),
-            questions: [keyboard.question, keyboard.tidy_question.map(|(_, question)| question)],
+            dictates: keyboard.session.typing.is_some(),
+            question: keyboard.tidy_question.map(|(_, question)| question),
         }
     }
 }
@@ -137,7 +137,9 @@ pub fn give_up(env: &mut JNIEnv, service: &JObject, doing: &Doing) {
     if doing.secret {
         controller().abandon_typing();
     }
-    doing.questions.into_iter().flatten().for_each(|question| controller().stop_writer(question));
+    if let Some(question) = doing.question {
+        controller().stop_writer(question);
+    }
 }
 
 /// 시작한 묶음 편집을 끝내고 밑줄 친 글을 확정한다. 밑줄을 두면 새 키보드가 처음 조합하는 글이 그 글을 덮는다.

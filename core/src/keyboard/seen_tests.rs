@@ -183,7 +183,6 @@ impl Watch {
     /// 앱의 `keep`과 같다.
     fn keep(&mut self) {
         self.keyboard.tidying.forget();
-        self.scene.show_card(None, self.now());
     }
 
     fn has(&self, target: Target) -> bool {

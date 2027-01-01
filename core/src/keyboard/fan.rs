@@ -9,7 +9,7 @@ use super::{
 };
 
 /// 버튼의 수.
-pub const PIECES: usize = 7;
+pub const PIECES: usize = 6;
 
 /// 고리의 바깥쪽 반지름에 대한 띠의 두께.
 const THICK: f32 = 0.38;
