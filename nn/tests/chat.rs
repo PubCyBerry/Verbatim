@@ -285,39 +285,3 @@ fn a_saved_instruction_gives_the_same_answers() {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
-
-/// 뒤쪽만 다른 글을 이어서 잰 값이 따로 잰 값과 같고, 맞는 글이 더 그럴듯하다. 그 뒤에도 같은 답을 한다.
-#[test]
-#[ignore = "needs model files"]
-fn texts_are_weighed_against_the_first() {
-    let texts = [
-        "나는 소티라서 올해 운세가 궁금해요.",
-        "나는 소띠라서 올해 운세가 궁금해요.",
-        "나는 소티라서 올해 운세를 궁금해요.",
-        "우리 집은 바다에서 가까워요.",
-    ];
-    let files = MODELS.into_iter().map(|(_, file)| file);
-    for file in files.chain(["gemma-4-E2B-gguf/gemma-4-E2B_q4_0-it.gguf", "raon-1-nano-gguf/raon-1-nano-Q4_K_M.gguf"]) {
-        let mut chat = open(file, None);
-        let turns = [Turn::User("하늘은 무슨 색이야? 한 낱말로 답해 줘.")];
-        let sampling = Some(Sampling::GREEDY);
-        let question =
-            Question { turns: &turns, fixed: 0, thinking: None, source: "", limit: Some(8), sampling, seed: 0 };
-        let answer = |chat: &mut Chat| ask(chat, &question, &|| false).0.text;
-        let before = answer(&mut chat);
-        let started = Instant::now();
-        let weigh = |chat: &mut Chat, texts: &[&str]| {
-            let found = chat.weigh(texts, &|| false).unwrap();
-            found.iter().map(|weight| weight.log).collect::<Vec<f64>>()
-        };
-        let all = weigh(&mut chat, &texts);
-        println!("{file}: {all:?} in {:?}", started.elapsed());
-        assert!(all[1] > all[0], "{file}: {all:?}");
-        for (text, found) in texts.iter().zip(&all) {
-            let alone = weigh(&mut chat, &[text])[0];
-            assert!((alone - found).abs() < 1e-3, "{file}: {found} {alone}");
-        }
-        assert_eq!(chat.weigh(&texts, &|| true), None);
-        assert_eq!(answer(&mut chat), before);
-    }
-}

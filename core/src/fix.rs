@@ -5,7 +5,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    choose::{Doubt, carry},
+    carry::carry,
     dictionary,
     refine::{self, Edit, Kind},
     speaker::Word,
@@ -18,8 +18,6 @@ use crate::{
 pub enum By {
     #[default]
     User,
-    /// 음성 모델이 헷갈린 낱말을 문맥으로 고른 것.
-    Context,
     /// 한글로 적힌 영어를 영어로 바꾼 것.
     English,
     /// 사전의 단어로도 들려서 그 단어로 바꾼 것.
@@ -32,7 +30,6 @@ impl From<String> for By {
     fn from(name: String) -> Self {
         match name.as_str() {
             "user" => Self::User,
-            "context" => Self::Context,
             "english" => Self::English,
             "listed" => Self::Listed,
             _ => Self::Other(name),
@@ -44,7 +41,6 @@ impl From<By> for String {
     fn from(by: By) -> Self {
         match by {
             By::User => "user",
-            By::Context => "context",
             By::English => "english",
             By::Listed => "listed",
             By::Other(name) => return name,
@@ -136,16 +132,13 @@ pub fn swap<'a>(segment: &mut Segment, heard: &str, swaps: impl IntoIterator<Ite
     let at = |word: &str| word.as_ptr() as usize - heard.as_ptr() as usize;
     let place = |(range, text): (Range<usize>, &str)| {
         let (first, last) = (words.get(range.start)?, words.get(range.end.checked_sub(1)?)?);
-        Some(Doubt { range: at(first)..at(last) + last.len(), others: vec![(text.to_owned(), 0.0)] })
+        Some((at(first)..at(last) + last.len(), text.to_owned()))
     };
-    let swaps: Vec<Doubt> = swaps.into_iter().filter_map(place).collect();
+    let swaps = swaps.into_iter().filter_map(place);
     let text = segment.said.as_ref().map_or(&segment.text, |said| &said.text);
-    let mut fixes: Vec<Fix> = carry(&[(heard.to_owned(), swaps)], text)
+    let mut fixes: Vec<Fix> = carry(heard, swaps, text)
         .into_iter()
-        .filter_map(|Doubt { range, mut others }| {
-            let (text, _) = others.pop()?;
-            Some(Fix { start: range.start, end: range.end, text, head: false, tail: false, by: by.clone() })
-        })
+        .map(|(range, text)| Fix { start: range.start, end: range.end, text, head: false, tail: false, by: by.clone() })
         .collect();
     fixes.sort_by_key(|fix| fix.start);
     fixes.dedup_by(|next, before| next.start < before.end);
@@ -176,19 +169,15 @@ impl Listed {
     ///
     /// 그사이에 말이 더해지거나 빠졌어도 낱말끼리 맞춰 찾는다. 어느 낱말인지 알 수 없으면 바꾼 채로 둔다.
     pub fn take_back(&self, text: &str, words: &[Word]) -> (String, Vec<Word>, Vec<Fix>) {
-        let doubt = |(range, said): &(Range<usize>, String)| Doubt {
-            range: range.clone(),
-            others: vec![(self.text[range.clone()].to_owned(), 0.0), (said.clone(), 0.0)],
-        };
+        let swap = |(range, said): &(Range<usize>, String)| (range.clone(), (&self.text[range.clone()], said.clone()));
         // 찾은 자리는 띄어쓰기로 나눈 낱말이어서 앞뒤의 부호도 품는다.
-        let placed = |mut found: Doubt| {
-            let ((said, _), (word, _)) = (found.others.pop()?, found.others.pop()?);
-            let start = found.range.start + text[found.range.clone()].find(&word)?;
+        let placed = |(range, (word, said)): (Range<usize>, (&str, String))| {
+            let start = range.start + text[range].find(word)?;
             Some((start..start + word.len(), said))
         };
-        let mut found = carry(&[(self.text.clone(), self.swaps.iter().map(doubt).collect())], text);
-        found.sort_by_key(|found| found.range.start);
-        found.dedup_by(|next, before| next.range.start < before.range.end);
+        let mut found = carry(&self.text, self.swaps.iter().map(swap), text);
+        found.sort_by_key(|(range, _)| range.start);
+        found.dedup_by(|(next, _), (before, _)| next.start < before.end);
         let back: Vec<(Range<usize>, String)> = found.into_iter().filter_map(placed).collect();
         let mut shift = 0isize;
         let fix = |(range, said): &(Range<usize>, String)| {
@@ -457,7 +446,7 @@ mod tests {
             let before = segment(said);
             let mut one = before.clone();
             let start = one.text.find("소티라서").unwrap();
-            assert!(apply_by(&mut one, start..start + 12, "소띠라서", By::Context));
+            assert!(apply_by(&mut one, start..start + 12, "소띠라서", By::Listed));
             let guess = |one: &Segment| {
                 let found = guesses(one);
                 found
@@ -505,7 +494,7 @@ mod tests {
         // 다시 저장해도 이름이 남는다.
         let again = serde_json::to_string(&read(r#","by":"somethingNew""#)).unwrap();
         assert!(again.contains(r#""by":"somethingNew""#), "{again}");
-        for known in [By::User, By::Context, By::English, By::Listed] {
+        for known in [By::User, By::English, By::Listed] {
             let name = serde_json::to_string(&known).unwrap();
             assert_eq!(serde_json::from_str::<By>(&name).unwrap(), known, "{name}");
         }

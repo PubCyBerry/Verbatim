@@ -635,7 +635,7 @@ fn a_guessed_word_shows_what_was_heard_and_can_be_put_back() {
     let mut record = record();
     let segment = &mut record.segments[0];
     let (word, id) = (segment.text.split_whitespace().next().unwrap().to_owned(), segment.id);
-    assert!(verbatim_core::fix::apply_by(segment, 0..word.len(), "바로잡음", verbatim_core::fix::By::Context));
+    assert!(verbatim_core::fix::apply_by(segment, 0..word.len(), "바로잡음", verbatim_core::fix::By::Listed));
     let mut rig = Rig::new(Window::Segment { record: RECORD, segment: id }, state(), SHAPE, 1.0);
     assert!(rig.names().iter().all(|name| name != "바로잡은 말"));
     rig.screen.apply(Event::Record(Box::new(record)), rig.now);

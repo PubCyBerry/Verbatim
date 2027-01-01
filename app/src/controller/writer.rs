@@ -31,7 +31,7 @@ use verbatim_engine::{
     writer::{Keep, Large, OpenError, Unfit, Writer, check_large, evict},
 };
 
-use super::{Controller, choosing::Doubted, session, spawn, transfers::FREE_SPACE_MARGIN};
+use super::{Controller, session, spawn, transfers::FREE_SPACE_MARGIN};
 use crate::{
     platform,
     prefs::{WriterCheck, code_of},
@@ -80,8 +80,6 @@ pub(super) struct Desk {
     unread: Mutex<Vec<Unread>>,
     /// 저절로 다듬을 때 모델 대신 쓰는 답.
     script: Mutex<Option<Script>>,
-    /// 음성 모델이 헷갈린 낱말.
-    pub(super) doubted: Doubted,
     /// 받은 파일을 작은 파일로 바꾸는 중인지 여부. 한 번에 하나만 한다.
     pub(super) converting: AtomicBool,
     /// 파일을 확인하는 중인지 여부.
@@ -122,10 +120,6 @@ pub(super) enum Query {
         said: String,
         tongue: Tongue,
     },
-    /// 정리를 마친 글에서 음성 모델이 헷갈린 낱말을 고른다.
-    Choose {
-        said: String,
-    },
     /// 자동 시험에서 모델 대신 정한 답을 정한 시간 뒤에 준다.
     Scripted {
         answer: String,
@@ -143,8 +137,6 @@ pub(super) enum Job {
         stop: Arc<AtomicBool>,
         reply: OnReply,
     },
-    /// 다 받아쓴 기록에서 음성 모델이 헷갈린 낱말을 고른다.
-    Mend,
     /// 모델을 닫고 알린다.
     Close(Option<Sender<()>>),
     /// 앞의 일이 끝났음을 알린다.
@@ -164,10 +156,6 @@ impl Open {
         self.model.writer.expect("only language models are opened here").kind
     }
 
-    pub(super) fn weigh(&mut self, texts: &[&str], aborted: &dyn Fn() -> bool) -> Option<Vec<(f64, usize)>> {
-        self.writer.weigh(texts, aborted)
-    }
-
     /// 이 언어를 다듬는 지시문을 읽어 두지도 저장해 두지도 않았는지 여부.
     fn is_unread(&self, tongue: Tongue) -> bool {
         !self.writer.is_prepared(&polish::opening(self.kind(), tongue), false)
@@ -185,7 +173,6 @@ impl Desk {
             || self.resting.is_poisoned()
             || self.spoiled.is_poisoned()
             || self.given_up.is_poisoned()
-            || self.doubted.is_broken()
     }
 
     pub(super) fn new() -> (Self, Receiver<Job>) {
@@ -199,7 +186,6 @@ impl Desk {
             spoken: Mutex::default(),
             unread: Mutex::default(),
             script: Mutex::default(),
-            doubted: Doubted::default(),
             converting: AtomicBool::new(false),
             checking: AtomicBool::new(false),
             resting: Mutex::default(),
@@ -386,15 +372,6 @@ impl Controller {
         self.ask_quietly(query, reply)
     }
 
-    /// 정리를 마친 글 `said`에서 음성 모델이 헷갈린 낱말을 고르게 하고 물음의 번호를 돌려준다. 바꿀 것이 있으면 바꾼 글을, 없으면 `None`을
-    /// 넘긴다. 나머지는 [`Self::ask_tidier`]와 같다.
-    pub fn ask_chooser(&self, said: &str, reply: impl FnOnce(Option<String>) + Send + 'static) -> Option<u64> {
-        if !self.has_doubts() {
-            return None;
-        }
-        self.ask_quietly(Query::Choose { said: said.to_owned() }, reply)
-    }
-
     fn ask_quietly(&self, query: Query, reply: impl FnOnce(Option<String>) + Send + 'static) -> Option<u64> {
         self.yield_import();
         let mut asked = self.writer.asked.lock().unwrap();
@@ -512,10 +489,6 @@ impl Controller {
             match job {
                 Job::Prepare(What::Fix) => self.prepare(&mut open),
                 Job::Prepare(What::Tidy) => self.open_tidier(&mut open),
-                Job::Mend => {
-                    self.mend_records(&mut open);
-                    self.show_writer(if open.is_some() { Status::Ready } else { Status::Closed });
-                }
                 Job::Ask { id, query, since, stop, mut reply } => {
                     let last = self.reply_to(&mut open, &query, since, &stop, &mut reply);
                     if let Some(open) = &mut open {
@@ -669,17 +642,6 @@ impl Controller {
             return play_script(answer, *after, since, &stopped);
         }
         let chosen = self.view.settings().writer;
-        if let Query::Choose { said } = query {
-            let open = open.as_mut().filter(|open| open.model == chosen);
-            let was_open = open.is_some();
-            let text = self.choose_words(open, said, since, stop);
-            if was_open {
-                // 확률을 재느라 사라진 지시문을, 답한 뒤에 다시 올려 둔다.
-                self.prepare_tidier();
-            }
-            let done = |text| Done { text, again: false, cut: false, thinking_ms: 0, total_ms: 0 };
-            return text.map_or(Reply::Failed(Failure::Stopped), |text| Reply::Done(done(text)));
-        }
         if open.as_ref().is_none_or(|open| open.model != chosen) && self.files.installed(chosen) {
             self.show_writer(Status::Opening);
             reply(Reply::Step(Step::Opening));
@@ -710,7 +672,7 @@ impl Controller {
                 open.writer.tidy(&polish::opening(kind, *tongue), &polish::order(kind, said, *tongue), said, &stopped)
             }
             Query::Fix(ask) => open.writer.answer(ask, &stopped, &mut |step| reply(Reply::Step(step))),
-            Query::Choose { .. } | Query::Scripted { .. } => unreachable!("it was answered above"),
+            Query::Scripted { .. } => unreachable!("it was answered above"),
         };
         match answer {
             Ok(Some(mut done)) => {
@@ -1031,7 +993,6 @@ mod tests {
 
     use tempfile::TempDir;
     use verbatim_core::{ipc::Event, keyboard::Field, record::Source, rewrite::Order};
-    use verbatim_engine::asr;
 
     use super::*;
     use crate::platform::Dirs;
@@ -1547,79 +1508,6 @@ mod tests {
         assert!(answers.recv().unwrap().is_some());
         println!("reopened from the small file in {reopened:?}");
         assert!(!controller.files.received(model).exists() && saved() == before);
-    }
-
-    /// 헷갈린 낱말을 문맥으로 고르고, 그 뒤에도 바로 다듬을 수 있다. 걸린 시간을 적는다.
-    #[test]
-    #[ignore = "needs model files"]
-    fn a_doubted_word_is_chosen_by_the_context() {
-        let model = catalog::DEFAULT_WRITER;
-        let (controller, _temp) = start(&[(model, &format!("gemma-4-E2B-gguf/{}", model.file_name))]);
-        controller.change([Change::Writer(model)]);
-        let choose = |said: &str| {
-            let (sender, answers) = mpsc::channel();
-            let id = controller.ask_chooser(said, move |answer| sender.send(answer).unwrap());
-            id.map(|_| answers.recv().unwrap())
-        };
-        let doubt = |said: &str, word: &str, other: &str| {
-            let start = said.find(word).unwrap();
-            let others = vec![asr::Other { text: other.to_owned(), gap: 1.0, known: false }];
-            controller.writer.doubted.expect(0, 1, Source::Keyboard);
-            controller.tell_doubts(0, said, vec![asr::Doubt { range: start..start + word.len(), margin: 1.0, others }]);
-        };
-        let (said, right) = ("저는 소티라서 올해 운세가 좋대요.", "저는 소띠라서 올해 운세가 좋대요.");
-        assert_eq!(choose(said), None);
-        // 이것만 하려고 모델을 열지는 않는다.
-        doubt(said, "소티라서", "소띠라서");
-        assert_eq!(choose(said), Some(None));
-        assert_eq!(controller.view.read(|s| s.writer), Status::Closed);
-
-        controller.prepare_tidier();
-        while !controller.prefs.has_read_instruction(model, Tongue::Korean) {
-            thread::sleep(Duration::from_millis(10));
-        }
-        for (said, word, other, answer) in
-            [(said, "소티라서", "소띠라서", Some(right)), ("어제 새로 산 소파에 앉았어요.", "소파에", "소바에", None)]
-        {
-            doubt(said, word, other);
-            let started = Instant::now();
-            assert_eq!(choose(said).unwrap().as_deref(), answer);
-            println!("chosen in {:?}", started.elapsed());
-            let started = Instant::now();
-            let (_, answers) = tidy(controller, "음 내일 회의는 세 시에 본관에서 해요.");
-            assert!(answers.recv().unwrap().is_some());
-            println!("tidied after it in {:?}", started.elapsed());
-        }
-        assert_eq!(choose(right), None);
-    }
-
-    /// 앱에서 받아쓴 기록은 다 받아쓴 뒤 저절로 모델을 열어 낱말을 고른다.
-    #[test]
-    #[ignore = "needs model files"]
-    fn a_finished_record_is_mended_by_itself() {
-        let model = catalog::DEFAULT_WRITER;
-        let (controller, _temp) = start(&[(model, &format!("gemma-4-E2B-gguf/{}", model.file_name))]);
-        controller.change([Change::Writer(model)]);
-        let said = "음 저는 소티라서 올해 운세가 좋대요.";
-        let id = session::tests::start(controller, false, Source::App, true, 0);
-        controller.start_segment(0, 0);
-        controller.writer.doubted.expect(0, id, Source::App);
-        session::tests::finish(controller, 0, said);
-        let start = said.find("소티라서").unwrap();
-        let others = vec![asr::Other { text: "소띠라서".to_owned(), gap: 1.0, known: false }];
-        let range = start..start + "소티라서".len();
-        controller.tell_doubts(0, said, vec![asr::Doubt { range, margin: 1.0, others }]);
-        // 받아쓰는 동안에는 하지 않는다.
-        thread::sleep(Duration::from_millis(500));
-        assert_eq!(controller.view.read(|s| s.writer), Status::Closed);
-        let started = Instant::now();
-        session::tests::stop(controller);
-        let text = || controller.finished_text(id, 0).ok().flatten();
-        while text().as_deref() != Some("저는 소띠라서 올해 운세가 좋대요.") {
-            assert!(started.elapsed() < Duration::from_secs(60), "{:?}", text());
-            thread::sleep(Duration::from_millis(20));
-        }
-        println!("mended in {:?}", started.elapsed());
     }
 
     /// 처음 말하는 언어의 지시문은 받아쓰는 동안 읽고, 언어를 바꿔도 읽어 둔 것을 다시 읽지 않는다. 읽는 시간과 파일의 크기를 적는다.

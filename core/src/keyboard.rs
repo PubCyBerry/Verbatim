@@ -2651,7 +2651,7 @@ mod tests {
         let made = |id: i32, said: &str, swaps: &[(usize, &'static str)]| {
             let mut segment = Segment { id, state: Done, text: said.to_owned(), ..Segment::default() };
             if !swaps.is_empty() {
-                fix::swap(&mut segment, said, swaps.iter().map(|&(at, now)| (at..at + 1, now)), fix::By::Context);
+                fix::swap(&mut segment, said, swaps.iter().map(|&(at, now)| (at..at + 1, now)), fix::By::Listed);
             }
             segment
         };
@@ -2686,7 +2686,7 @@ mod tests {
     fn a_swapped_word_goes_back_in_the_sentence_it_was_said_in() {
         let swapped = |id: i32, said: &str, at: usize, now: &str| {
             let mut segment = Segment { id, state: Done, text: said.to_owned(), ..Segment::default() };
-            fix::swap(&mut segment, said, [(at..at + 1, now)], fix::By::Context);
+            fix::swap(&mut segment, said, [(at..at + 1, now)], fix::By::Listed);
             segment
         };
         // 같은 문장을 한 번은 영어로, 한 번은 한글로 적었다. 부호를 빼고 넣고, 가운데를 정리했다.
@@ -2728,7 +2728,7 @@ mod tests {
                     }
                 }
                 let mut segment = Segment { id, state: Done, text: said.clone(), ..Segment::default() };
-                fix::swap(&mut segment, &said, swaps, fix::By::Context);
+                fix::swap(&mut segment, &said, swaps, fix::By::Listed);
                 steps.push(format!("{said} > {}", segment.text));
                 heard += &said;
                 typing.update(&segment);
@@ -2756,7 +2756,7 @@ mod tests {
         let swapped = |id: i32, said: &str, heard: &str, now: &str| {
             let mut segment = Segment { id, state: Done, text: said.to_owned(), ..Segment::default() };
             let at = said.split_whitespace().position(|word| word == heard).unwrap();
-            fix::swap(&mut segment, said, [(at..at + 1, now)], fix::By::Context);
+            fix::swap(&mut segment, said, [(at..at + 1, now)], fix::By::Listed);
             segment
         };
         let mut typing = Typing::new("", SENTENCE, 0).tidy(true);
