@@ -42,7 +42,7 @@ jobs:
           job: windows-test
 
       - name: lint
-        run: cargo clippy --locked --package verbatim-app --package verbatim-win --package verbatim-win-screen --all-targets -- --deny warnings
+        run: cargo clippy --locked --package verbatim-app --package verbatim-engine --package verbatim-nn --package verbatim-win --package verbatim-win-screen --all-targets -- --deny warnings
 
       - name: 시험
         timeout-minutes: 15
