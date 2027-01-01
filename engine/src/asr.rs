@@ -73,7 +73,7 @@ pub struct AsrOptions {
     /// 사용자가 받아쓴 글을 고쳐서 배운 단어. `vocabulary`와 함께, 그 단어로도 들리는 자리를 찾는 데만 쓴다.
     pub learned: Vec<String>,
     /// 시간이 더 걸려도 다시 전사할지 여부. worker가 최종 결과에서만 켠다. Whisper는 말이 가득한 긴 음성에서 글이 거의 나오지 않으면
-    /// 나눠서 다시 전사하고, Cohere Transcribe 2는 글에 빠진 말만 다른 언어로 다시 듣고, 앱은 다른 모델로 다시 받아쓴다.
+    /// 나눠서 다시 전사하고, Cohere Transcribe 2는 글에 빠진 말만 다른 언어로 다시 듣는다.
     pub retry: bool,
     /// 바로 앞에 한 말. 오래된 것부터 있다. 들어가는 만큼만 함께 듣는다. 모델이 지원하지 않으면 무시된다.
     pub before: Vec<Arc<Spoken>>,
@@ -93,7 +93,7 @@ pub struct Transcript {
     /// 함께 들은 앞 구간의 길이. 함께 듣지 않았거나 그 결과를 쓰지 않았으면 0이다.
     pub before_ms: u64,
     pub wall_ms: u64,
-    /// `wall_ms` 가운데 최종 결과에서만 하는 일의 시간. 글이 너무 적어 나눠서 다시 전사하거나, 다른 모델로 다시 받아쓰는 시간이다.
+    /// `wall_ms` 가운데 최종 결과에서만 하는 일의 시간. 글이 너무 적어 나눠서 다시 전사하거나, 한글로 적힌 영어를 찾는 시간이다.
     pub retry_ms: u64,
     pub mel_ms: f32,
     pub encode_ms: f32,

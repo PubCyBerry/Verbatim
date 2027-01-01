@@ -261,7 +261,7 @@ fn a_segment_heard_with_what_was_said_before_gives_only_its_own_words() {
             assert!((word.start_ms + cut - own.start_ms).abs() <= 200, "{word:?} {own:?} {cut}");
         }
     }
-    // 정해 준 언어가 앞의 언어와 다르면 따로 듣는다. 언어를 자동으로 정한 글을 다른 모델로 다시 받아쓸 때도 이렇게 부른다.
+    // 정해 준 언어가 앞의 언어와 다르면 따로 듣는다.
     let mut told = options(Some("en"));
     (told.before, told.joined) = (before.of(Some(0)).to_vec(), 30 * 16_000);
     let result = asr.transcribe(&samples::pcm(Sample::En26)[..8 * 16_000], &told);

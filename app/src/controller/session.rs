@@ -3492,7 +3492,7 @@ pub(super) mod tests {
         }
     }
 
-    /// 처음 모델이 구간의 글을 얻었고, 다른 모델로 다시 받아쓰기 시작했다.
+    /// 구간의 처음 글을 얻었고, 한글로 적힌 영어를 찾기 시작했다.
     fn hear_first(controller: &Controller, id: i32, text: &str) {
         controller.edit(id, |s| s.state = SegmentState::Queued);
         controller.on_asr(AsrEvent::First { id, result: Transcript::written(text, 1000, 100) });

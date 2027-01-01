@@ -369,7 +369,7 @@ impl Controller {
         }
     }
 
-    /// 음성 키보드로 듣고 있거나, 들은 것의 전사를 기다리는지 여부. 처음 모델의 글을 얻은 구간은 기다리지 않는 것으로 본다.
+    /// 음성 키보드로 듣고 있거나, 들은 것의 전사를 기다리는지 여부. 처음 글을 얻은 구간은 기다리지 않는 것으로 본다.
     pub fn is_typing(&self) -> bool {
         let rewriting = self.rewriting.load(Ordering::SeqCst);
         self.hears_typing() || self.view.typed().iter().any(|segment| segment.pending() && segment.id != rewriting)
@@ -379,14 +379,14 @@ impl Controller {
         self.view.read(|s| s.typing() && (s.recording || s.held))
     }
 
-    /// 음성 키보드가 닫혔거나 입력란을 떠났을 때 부른다. 이미 한 말은 다시 받아쓰지 않고 처음 모델의 글로 바로 확정한다.
+    /// 음성 키보드가 닫혔거나 입력란을 떠났을 때 부른다. 이미 한 말은 다시 받아쓰지 않고 처음 글로 바로 확정한다.
     pub fn settle_typing(&self) {
         if let Some(before) = self.end_of_typing() {
             self.stop_rewriting(before);
         }
     }
 
-    /// 번호가 `before`보다 작은 구간은 처음 모델의 글로 확정한다.
+    /// 번호가 `before`보다 작은 구간은 처음 글로 확정한다.
     pub fn stop_rewriting(&self, before: i32) {
         self.plain_before.fetch_max(before, Ordering::SeqCst);
         self.with_worker(|worker| worker.settle(before));
@@ -708,7 +708,7 @@ impl Controller {
         }
     }
 
-    /// 다시 받아쓰는 동안 처음 모델의 글을 보인다. 그사이에 보내거나 입력란을 떠나도 이 글은 남는다.
+    /// 다시 받아쓰는 동안 처음 글을 보인다. 그사이에 보내거나 입력란을 떠나도 이 글은 남는다.
     fn on_first(&self, id: i32, mut result: Transcript) {
         self.rewriting.store(id, Ordering::SeqCst);
         let Some(owner) = self.owner(id) else { return };
