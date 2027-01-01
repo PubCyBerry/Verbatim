@@ -130,10 +130,21 @@ pub fn run(trial: Option<Trial>) {
     controller.finish_readying();
     let taste = Taste::open(controller.dirs.files.join("windows.json"));
     let (keys, way) = taste.keys();
+    let mut taken = None;
     let (tell, told) = mpsc::channel();
-    let to = tell.clone();
     // 글쇠를 받는 스레드는 알리기만 한다. 늦으면 모든 앱의 입력이 늦어진다.
-    let watch = Watch::start(keys, way, move |seen| _ = to.send(Told::Seen(seen)));
+    let start = |keys, way| {
+        let to = tell.clone();
+        Watch::start(keys, way, move |seen| _ = to.send(Told::Seen(seen)))
+    };
+    let (keys, watch) = match start(keys, way) {
+        // 고른 키를 다른 앱이 먼저 등록했다. 단축키가 없으면 앱을 쓸 수 없으므로 이번에는 처음 값으로 켠다.
+        Err(_) if keys != usual_keys() => {
+            taken = Some(keys);
+            (usual_keys(), start(usual_keys(), Way::Press))
+        }
+        watch => (keys, watch),
+    };
     let watch = match watch {
         Ok(watch) => watch,
         Err(e) => return error!("Verbatim", "the keys cannot be watched: {e}"),
@@ -148,6 +159,9 @@ pub fn run(trial: Option<Trial>) {
     })));
     if get_model(controller).is_some() {
         tray::tell("작업 표시줄의 아이콘을 눌러 음성 모델을 받으면 말로 글을 적을 수 있습니다");
+    } else if let Some(taken) = taken {
+        let (taken, keys) = (taken.name(), keys.name());
+        tray::tell(&format!("다른 앱이 {taken} 키를 쓰고 있어 {keys} 키로 시작합니다"));
     } else if !startup::is_on() {
         // 로그인할 때마다 켜지면 매번 알리지 않는다.
         tray::tell(&format!("{} 키를 누르고 말하면 쓰던 칸에 글이 적힙니다", keys.name()));

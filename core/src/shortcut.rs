@@ -15,7 +15,7 @@ pub enum Keys {
     CapsLock,
     ScrollLock,
     Pause,
-    /// F1부터 F24까지.
+    /// F1부터 F24까지. F12는 디버거의 키라서 없다.
     Function(u8),
 }
 
@@ -34,6 +34,7 @@ const HANGUL: u16 = 0x15;
 const HANJA: u16 = 0x19;
 const LEFT_WIN: u16 = 0x5b;
 const F1: u16 = 0x70;
+const F12: u16 = 0x7b;
 const F24: u16 = 0x87;
 const SCROLL_LOCK: u16 = 0x91;
 const SHIFTS: [u16; 3] = [0x10, 0xa0, 0xa1];
@@ -51,7 +52,7 @@ impl Keys {
             CAPS_LOCK => Self::CapsLock,
             SCROLL_LOCK => Self::ScrollLock,
             PAUSE => Self::Pause,
-            F1..=F24 => Self::Function((code - F1) as u8 + 1),
+            F1..=F24 if code != F12 => Self::Function((code - F1) as u8 + 1),
             HANGUL | HANJA => return Some(Err(Unfit::Hangul)),
             _ if LEFT_CTRLS.contains(&code) || SHIFTS.contains(&code) => return None,
             _ => return Some(Err(Unfit::Other)),
@@ -74,6 +75,12 @@ impl Keys {
     /// 다른 키와 함께 쓰지 않고 혼자 일하는 키인지 여부. 쓰던 앱에 넘기면 F5는 새로 고치고 CapsLock은 대문자로 바꾼다.
     pub fn is_alone(self) -> bool {
         !matches!(self, Self::RightAlt | Self::RightCtrl | Self::CtrlWin)
+    }
+
+    /// 운영체제에 단축키로 등록할 수 있는지 여부. 등록하면 쉬는 동안 다른 글쇠를 지켜보지 않아도 된다. Ctrl과 Alt는 등록해도 누른 것을
+    /// 알리지 않고, Caps Lock과 Scroll Lock은 등록해도 켜짐이 바뀐다.
+    pub fn can_register(self) -> bool {
+        matches!(self, Self::Pause | Self::Function(_))
     }
 
     /// 누르고 있는 동안 듣는 방법과 함께 쓸 수 있는지 여부. 적는 글이 누르고 있는 Ctrl과 함께 누른 글쇠가 되면 안 된다.
@@ -109,7 +116,8 @@ impl Keys {
 
     pub fn from_id(id: &str) -> Option<Self> {
         let plain = [Self::RightAlt, Self::RightCtrl, Self::CtrlWin, Self::CapsLock, Self::ScrollLock, Self::Pause];
-        plain.into_iter().chain((1..=24).map(Self::Function)).find(|keys| keys.id() == id)
+        let numbers = (1..=24).filter(|&number| number != 12);
+        plain.into_iter().chain(numbers.map(Self::Function)).find(|keys| keys.id() == id)
     }
 }
 
@@ -198,6 +206,11 @@ impl Shortcut {
     /// 단축키를 누르고 있는지 여부.
     pub fn is_held(&self) -> bool {
         self.held.is_some()
+    }
+
+    /// 단축키를 누르고 있거나, 넘기지 않은 키를 아직 떼지 않았는지 여부.
+    pub fn is_busy(&self) -> bool {
+        self.is_held() || !self.swallowed.is_empty()
     }
 
     /// `listening`은 지금 듣고 있는지 여부다.
@@ -331,7 +344,7 @@ mod tests {
     fn only_keys_that_do_not_type_are_picked() {
         let chosen: Vec<u16> = (1..=254).filter(|&code| matches!(Keys::picked(code, false), Some(Ok(_)))).collect();
         let mut wanted = vec![PAUSE, CAPS_LOCK];
-        wanted.extend(F1..=F24);
+        wanted.extend((F1..=F24).filter(|&code| code != F12));
         wanted.extend([SCROLL_LOCK, RIGHT_CTRL, RIGHT_ALT]);
         assert_eq!(chosen, wanted);
         for code in chosen {
@@ -350,7 +363,7 @@ mod tests {
         for keys in codes {
             assert_eq!(Keys::from_id(&keys.id()), Some(keys));
         }
-        assert_eq!((Keys::from_id(""), Keys::from_id("f25")), (None, None));
+        assert_eq!((Keys::from_id("f12"), Keys::from_id("f25")), (None, None));
     }
 
     #[test]

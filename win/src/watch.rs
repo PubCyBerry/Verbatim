@@ -2,6 +2,9 @@
 //!
 //! 시스템은 모든 앱에서 누른 글쇠를 여기에 알려 준다. 그래서 받는 자리에서 바로 [`Key`]로 바꾸고, 번호는 두지도 넘기지도 않는다.
 //! 쉬는 동안에는 단축키만 본다. 마우스와 창은 말하는 동안에만 지켜본다.
+//!
+//! F9처럼 시스템에 등록할 수 있는 키([`Keys::can_register`])를 골랐으면, 쉬는 동안에는 글쇠를 받지도 않는다. 등록한 키를 누르면 시스템이
+//! 알려 주고, 그때부터 뗄 때까지와 말하는 동안에만 글쇠를 받는다.
 
 use std::{
     cell::RefCell,
@@ -19,19 +22,21 @@ use windows::{
         Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::{
             LibraryLoader::GetModuleHandleW,
+            SystemInformation::GetTickCount,
             Threading::{GetCurrentProcessId, GetCurrentThreadId},
         },
         UI::{
             Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, GetKeyboardLayoutList, HKL, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, VIRTUAL_KEY,
-                VK_CONTROL, VK_ESCAPE, VK_HANGUL, VK_LCONTROL, VK_LSHIFT, VK_RCONTROL, VK_RSHIFT, VK_SHIFT, VK_V,
+                GetAsyncKeyState, GetKeyboardLayoutList, HKL, MAPVK_VSC_TO_VK_EX, MOD_NOREPEAT, MapVirtualKeyExW,
+                RegisterHotKey, UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_HANGUL, VK_LCONTROL,
+                VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
             },
             WindowsAndMessaging::{
                 CallNextHookEx, EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK,
                 KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-                WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-                WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WindowFromPoint,
+                WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+                WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WindowFromPoint,
             },
         },
     },
@@ -62,6 +67,11 @@ pub fn usual_keys() -> Keys {
 
 struct Eye {
     keys: Keys,
+    /// 할 일이 있는 동안에만 글쇠를 받는지 여부. 시스템에 등록한 키를 쓸 때다.
+    registered: bool,
+    /// 등록한 키를 누른 것을 시스템이 받았고 아직 떼지 않았는지 여부. 뗀 것도 시스템이 받아야 한다. 그러지 않으면 계속 누르고 있는 것으로
+    /// 알아, 다음에 누른 것을 되풀이로 보고 알리지 않는다.
+    given: bool,
     touched: Arc<AtomicBool>,
     shortcut: Shortcut,
     listening: Arc<AtomicBool>,
@@ -72,8 +82,11 @@ thread_local! {
     static EYE: RefCell<Option<Eye>> = const { RefCell::new(None) };
 }
 
-/// 말하는 동안인지가 바뀌었다고 지켜보는 스레드에 알리는 메시지.
+/// 무엇을 지켜볼지 다시 보라고 지켜보는 스레드에 알리는 메시지.
 const CHANGED: u32 = WM_APP;
+
+/// 등록한 키의 번호. 이 스레드에는 하나뿐이다.
+const HOT: i32 = 1;
 
 /// 살아 있는 동안 지켜본다.
 pub struct Watch {
@@ -84,7 +97,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// `tell`이 끝날 때까지 모든 앱의 입력이 기다리므로 다른 스레드에 넘기기만 한다.
+    /// `tell`이 끝날 때까지 모든 앱의 입력이 기다리므로 다른 스레드에 넘기기만 한다. 다른 앱이 이미 등록한 키이면 실패한다.
     pub fn start(keys: Keys, way: Way, tell: impl FnMut(Seen) + Send + 'static) -> Result<Self> {
         let (told, ready) = mpsc::channel();
         let listening = Arc::new(AtomicBool::new(false));
@@ -94,27 +107,56 @@ impl Watch {
         let joined = thread::spawn(move || {
             let tell = Box::new(tell);
             let shortcut = Shortcut::new(keys, way);
-            EYE.set(Some(Eye { keys, shortcut, listening: Arc::clone(&flag), touched: touch_flag, tell }));
-            // SAFETY: hook은 이 스레드의 메시지 반복문이 도는 동안에만 불리고 끝나기 전에 뗀다.
+            let registered = keys.can_register();
+            EYE.set(Some(Eye {
+                keys,
+                registered,
+                given: false,
+                shortcut,
+                listening: Arc::clone(&flag),
+                touched: touch_flag,
+                tell,
+            }));
+            // SAFETY: hook은 이 스레드의 메시지 반복문이 도는 동안에만 불리고 끝나기 전에 뗀다. 등록한 키는 이 스레드의 것이다.
             unsafe {
-                let keyboard = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(module().into()), 0) {
-                    Ok(hook) => hook,
+                let made = match registered {
+                    true => RegisterHotKey(None, HOT, MOD_NOREPEAT, keys.code().into()).map(|()| None),
+                    false => Keyboard::watch().map(Some),
+                };
+                let mut keyboard = match made {
+                    Ok(keyboard) => keyboard,
                     Err(e) => return drop(told.send(Err(e))),
                 };
                 drop(told.send(Ok(GetCurrentThreadId())));
                 let mut touch = None;
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-                    if message.message == CHANGED {
-                        match (flag.load(Ordering::Relaxed), &touch) {
-                            (true, None) => touch = Some(Touch::watch()),
-                            (false, Some(_)) => touch = None,
+                    if message.message == WM_HOTKEY {
+                        // 뗀 것을 놓치지 않게 먼저 건다.
+                        if keyboard.is_none() {
+                            keyboard = Keyboard::watch().ok();
+                        }
+                        with_eye(|eye| eye.hot(is_down(VIRTUAL_KEY(keys.code())) && keyboard.is_some()));
+                    }
+                    let listening = flag.load(Ordering::Relaxed);
+                    match (listening, &touch) {
+                        (true, None) => touch = Some(Touch::watch()),
+                        (false, Some(_)) => touch = None,
+                        _ => {}
+                    }
+                    if registered {
+                        let wanted = listening || with_eye(|eye| eye.shortcut.is_busy());
+                        match (wanted, &keyboard) {
+                            (true, None) => keyboard = Keyboard::watch().ok(),
+                            (false, Some(_)) => keyboard = None,
                             _ => {}
                         }
                     }
                 }
-                drop(touch);
-                drop(UnhookWindowsHookEx(keyboard));
+                drop((touch, keyboard));
+                if registered {
+                    drop(UnregisterHotKey(None, HOT));
+                }
             }
             EYE.set(None);
         });
@@ -148,6 +190,25 @@ impl Drop for Watch {
 fn module() -> HMODULE {
     // SAFETY: 이 프로그램의 번호를 묻기만 한다.
     unsafe { GetModuleHandleW(None) }.unwrap_or_default()
+}
+
+/// 글쇠의 hook. 버리면 뗀다.
+struct Keyboard(HHOOK);
+
+impl Keyboard {
+    /// # Safety
+    /// 메시지 반복문이 도는 스레드에서 부르고 버려야 한다.
+    unsafe fn watch() -> Result<Self> {
+        // SAFETY: 부르는 쪽이 보장한다.
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(module().into()), 0) }.map(Self)
+    }
+}
+
+impl Drop for Keyboard {
+    fn drop(&mut self) {
+        // SAFETY: `watch`가 건 것을 한 번 뗀다.
+        drop(unsafe { UnhookWindowsHookEx(self.0) });
+    }
 }
 
 /// 말하는 동안 거는 마우스와 창의 hook. 버리면 뗀다.
@@ -195,12 +256,31 @@ fn classify(code: u16, shortcut: u16) -> Key {
 
 impl Eye {
     fn key(&mut self, code: u16, down: bool, at: u64, own: bool) -> Answer {
-        self.key_with(code, down, at, own, is_down(VK_CONTROL))
+        let ready = match self.keys {
+            Keys::CtrlWin => is_down(VK_CONTROL),
+            // Shift+F9은 쓰던 앱의 것이다.
+            keys if keys.is_alone() => ![VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].into_iter().any(is_down),
+            _ => true,
+        };
+        let answer = self.key_with(code, down, at, own, ready);
+        let ends = !down && code == self.keys.code() && std::mem::take(&mut self.given);
+        Answer { swallow: answer.swallow && !ends, ..answer }
     }
 
-    /// `ctrl`은 Ctrl이 눌려 있는지 여부다.
-    fn key_with(&mut self, code: u16, down: bool, at: u64, own: bool, ctrl: bool) -> Answer {
-        let ready = self.shortcut.is_held() || self.keys != Keys::CtrlWin || ctrl;
+    /// 등록한 키를 눌렀다. `held`는 아직 누르고 있는지 여부다. 뗀 것은 hook에서 받는다.
+    fn hot(&mut self, held: bool) {
+        // SAFETY: 시계를 읽기만 한다. 글쇠의 시각과 같은 시계다.
+        let at = unsafe { GetTickCount() }.into();
+        self.key_with(self.keys.code(), true, at, false, true);
+        self.given = held;
+        if !held {
+            self.key_with(self.keys.code(), false, at, false, true);
+        }
+    }
+
+    /// `ready`는 함께 눌려 있는 키가 단축키에 맞는지 여부다.
+    fn key_with(&mut self, code: u16, down: bool, at: u64, own: bool, ready: bool) -> Answer {
+        let ready = ready || self.shortcut.is_held();
         let key = if ready { classify(code, self.keys.code()) } else { classify(code, 0) };
         let listening = self.listening.load(Ordering::Relaxed);
         if !listening && !self.shortcut.is_held() && key != Key::Shortcut && down {
@@ -248,6 +328,11 @@ unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LR
         let own = key.dwExtraInfo == OWN;
         let (shortcut, answer) =
             with_eye(|eye| (eye.keys.code(), eye.key(key.vkCode as u16, down, key.time.into(), own)));
+        if with_eye(|eye| eye.registered && !eye.shortcut.is_busy() && !eye.listening.load(Ordering::Relaxed)) {
+            // 더 받을 것이 없다. 여기에서는 뗄 수 없으므로 반복문에 맡긴다.
+            // SAFETY: 이 스레드에 메시지를 하나 보내기만 한다.
+            drop(unsafe { PostThreadMessageW(GetCurrentThreadId(), CHANGED, WPARAM(0), LPARAM(0)) });
+        }
         // 넣지 못해도 할 수 있는 일이 없다. 앱의 메뉴가 열리는 것에 그친다.
         if answer.cover {
             _ = input::cover();
@@ -304,7 +389,15 @@ mod tests {
         let listening = Arc::new(AtomicBool::new(listening));
         let touched = Arc::default();
         (
-            Eye { keys: Keys::RightAlt, shortcut: Shortcut::new(Keys::RightAlt, Way::Press), listening, touched, tell },
+            Eye {
+                keys: Keys::RightAlt,
+                registered: false,
+                given: false,
+                shortcut: Shortcut::new(Keys::RightAlt, Way::Press),
+                listening,
+                touched,
+                tell,
+            },
             seen,
         )
     }
