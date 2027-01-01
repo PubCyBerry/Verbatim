@@ -289,6 +289,35 @@ mod tests {
         assert!(files(dir.path()).contains("회의") && !files(dir.path()).contains("옛말"));
     }
 
+    /// 두 파일을 쓰는 어느 때에 앱이 끝나도, 다음에 열면 낱말이 한쪽에서 나온다.
+    #[test]
+    fn old_words_are_found_wherever_the_move_stopped() {
+        let whole = tempdir().unwrap();
+        fs::write(whole.path().join(LEARNED), OLD).unwrap();
+        Learned::open(whole.path()).save().unwrap();
+        let new = |name| fs::read_to_string(whole.path().join(name)).unwrap();
+        // 통계를 쓰는 도중에는 임시 파일에만 일부가 있다.
+        let half = new(HABITS)[..new(HABITS).len() / 2].to_owned();
+        let stops: [(&str, &[(&str, &str)]); 4] = [
+            ("before writing", &[]),
+            ("while writing the counts", &[("habits.tmp", &half)]),
+            ("after writing the counts", &[(HABITS, &new(HABITS))]),
+            ("while writing the rest", &[(HABITS, &new(HABITS)), ("learned.tmp", "{")]),
+        ];
+        for (stop, written) in stops {
+            let dir = tempdir().unwrap();
+            fs::write(dir.path().join(LEARNED), OLD).unwrap();
+            fs::copy(whole.path().join("habits.key"), dir.path().join("habits.key")).unwrap();
+            for (name, text) in written {
+                fs::write(dir.path().join(name), text).unwrap();
+            }
+            Learned::open(dir.path()).save().unwrap();
+            let read_file = |name| fs::read_to_string(dir.path().join(name)).unwrap();
+            assert!(read_file(HABITS).contains("회의") && read_file(HABITS).contains("자료"), "{stop}");
+            assert!(!read_file(LEARNED).contains("회의") && read_file(LEARNED).contains("👍"), "{stop}");
+        }
+    }
+
     #[test]
     fn a_file_of_a_newer_app_is_not_written_over() {
         let dir = tempdir().unwrap();
