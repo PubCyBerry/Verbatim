@@ -758,6 +758,40 @@ fn listening_ends_where_it_was_started() {
     }
 }
 
+/// 음성 키보드 버튼을 거듭 누르면, 떠 있는 고리의 마이크가 같은 자리에 와도 듣기가 시작되지 않는다. 다른 자리는 바로 눌린다.
+#[test]
+fn a_double_tap_on_the_voice_button_does_not_listen() {
+    for grip in [Grip::Left, Grip::Right] {
+        let mut scene = open(TEXT, false);
+        scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+        let (x, y) = rect(&scene, Target::Board, 1000).center();
+        // 화면에서 같은 자리는 키보드의 아래 끝에서 재야 한다.
+        let up = scene.height() - y;
+        let tap = |scene: &mut Scene, now: u64| {
+            // 고리가 제자리로 가는 동안 프레임마다 그린다.
+            (now - 180..=now).step_by(15).for_each(|at| scene.sway(at));
+            let y = scene.height() - up;
+            scene.down(0, x, y, now);
+            scene.up(0, x, y, now + 40);
+            has(&scene.take_orders(), &Order::Listen)
+        };
+        assert!(!tap(&mut scene, 1000) && scene.voice());
+        assert!(!tap(&mut scene, 1200), "{grip:?}");
+        // 그 자리는 정말 마이크다. 자리가 잡힌 뒤에는 눌린다.
+        assert!(tap(&mut scene, 1600), "{grip:?}");
+        // 판을 연 뒤 마이크의 가운데를 누르면 바로 듣는다. 자판으로 돌아와 마이크를 눌러도 그렇다.
+        let mut scene = open(TEXT, false);
+        scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+        press(&mut scene, Target::Board, 1000, 30);
+        press(&mut scene, Target::Board, 1700, 30);
+        assert!(!scene.voice() && has(&press(&mut scene, Target::Mic, 1800, 30), &Order::Listen), "{grip:?}");
+        let mut scene = open(TEXT, false);
+        scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+        press(&mut scene, Target::Board, 1000, 30);
+        assert!(has(&press(&mut scene, Target::Mic, 1150, 30), &Order::Listen), "{grip:?}");
+    }
+}
+
 /// 이모지 판을 연 자리를 다시 누르면 닫힌다.
 #[test]
 fn the_emojis_close_where_they_were_opened() {
