@@ -164,7 +164,7 @@ impl Habits {
         self.change_manner(|manner| changes.iter().for_each(|change| manner.fixed(&change.wrong, &change.right)));
     }
 
-    fn change_manner(&self, change: impl FnOnce(&mut Manner)) {
+    pub fn change_manner(&self, change: impl FnOnce(&mut Manner)) {
         let mut inner = self.lock();
         if inner.paused {
             return;

@@ -201,6 +201,8 @@ struct Keyboard {
     learns: bool,
     /// 말투를 배워도 되는 칸이면 있다.
     talk: Option<TalkPermit>,
+    /// 이번에 말한 글을 말투로 바꿔 보았는지 여부.
+    wore: bool,
     /// 말해서 넣은 글을 사용자가 이어서 고치는지 보는 일.
     watching: Watching,
     /// 자주 쓰는 글.
@@ -707,6 +709,7 @@ impl Keyboard {
             holds: None,
             learns: false,
             talk: None,
+            wore: false,
             watching: Watching::default(),
             phrases: Vec::new(),
             whole: None,
@@ -2061,7 +2064,7 @@ impl Keyboard {
         for step in steps {
             match step {
                 TidyStep::Ask { number, text, language } => refused |= !self.ask_to_tidy(number, text, language),
-                TidyStep::Put { swap, held } => self.arrange(env, &swap, held)?,
+                TidyStep::Put { swap, held } => self.arrange(env, &swap, held, say::keyboard::tidied())?,
                 TidyStep::Stop => {
                     info!("Verbatim", "tidy stopped");
                     self.stop_tidying();
@@ -2076,6 +2079,7 @@ impl Keyboard {
             self.scene.set_arranging(self.tidying.arranges() && !listening, uptime());
         }
         self.show_undo();
+        self.write_in_manner(env)?;
         self.tell_cut_short(env)?;
         // 맡지 않았다는 것도 답이다. 다시 묻지 않으므로 끝난다.
         if refused { self.tidy(env) } else { Ok(()) }
@@ -2153,8 +2157,9 @@ impl Keyboard {
         self.field.breaks() && !self.unlined_page && !self.unlined.contains(&self.site.package)
     }
 
-    /// 확정한 말한 글을 정리한 글로 바꾼다. 시키지 않은 일이므로 못 해도 알리지 않는다.
-    fn arrange(&mut self, env: &mut JNIEnv, swap: &Swap, held: Option<char>) -> JniResult<()> {
+    /// 확정한 말한 글을 정리한 글로 바꾼다. 시키지 않은 일이므로 못 해도 알리지 않는다. 바꿨으면 화면
+    /// 낭독기로 `told`를 읽는다.
+    fn arrange(&mut self, env: &mut JNIEnv, swap: &Swap, held: Option<char>, told: &str) -> JniResult<()> {
         let stands = !self.stale && self.with_line(env, false, |pen, line| pen.stands(line, &swap.from))?;
         let done = if stands { self.swap(env, swap)? } else { Err(Miss::Moved) };
         info!("Verbatim", "tidy arranged: stands={stands} done={:?}", done.as_ref().map(|done| done.sure).ok());
@@ -2165,7 +2170,7 @@ impl Keyboard {
                 self.show_undo();
                 // 듣는 동안 소리 내어 읽으면 마이크에 들어간다.
                 if !matches!(self.scene.face(), Face::Listening { .. }) {
-                    self.view.announce(say::keyboard::tidied());
+                    self.view.announce(told);
                 }
                 Ok(())
             }
@@ -2317,6 +2322,10 @@ impl Keyboard {
         match self.swap(env, &swap)? {
             Ok(Swapped { sure, .. }) => {
                 let swaps = self.typing.iter().flat_map(Typing::swaps);
+                if self.talk.is_some() {
+                    let habits = controller().learned().habits;
+                    habits.change_manner(|manner| manner.undone(&swap.from, &swap.to));
+                }
                 controller().undo_swaps(swaps.map(|(now, said)| (said.to_owned(), now.to_owned())));
                 let listening = matches!(self.scene.face(), Face::Listening { .. });
                 if !sure && listening {
@@ -2680,6 +2689,27 @@ impl Keyboard {
             }
             None => {}
         }
+    }
+
+    /// 메신저에 한 말이 끝나고 정리한 글까지 들어갔으면 한 번, 사용자가 메신저에서 쓰는 말투로 바꾼다.
+    fn write_in_manner(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let speaks = self.typing.as_ref().is_some_and(Typing::speaks);
+        let asks = self.fixing.is_some() || self.asking.is_some() || self.unsure.is_some();
+        if *self.scene.face() != Face::Ready || self.tidying.next().is_some() || speaks || asks {
+            self.wore = false;
+            return Ok(());
+        }
+        if std::mem::replace(&mut self.wore, true) || self.talk.is_none() || self.stale || self.ours {
+            return Ok(());
+        }
+        let manner = controller().learned().habits.manner();
+        let Some((swap, held)) = self.typing.as_ref().and_then(|typing| typing.wear(&manner)) else { return Ok(()) };
+        self.arrange(env, &swap, held, say::keyboard::in_my_manner())?;
+        let put = self.typing.as_ref().is_some_and(|typing| typing.typed() == swap.to);
+        if put && controller().first_manner_notice() {
+            self.scene.tell_after(say::keyboard::in_my_manner().to_owned(), uptime());
+        }
+        Ok(())
     }
 
     /// 뒤가 빠졌거나 틀렸을 수 있는 구간이 있었음을 말이 끝난 뒤 한 번 알린다. 정리한 글이 들어간 다음이다.

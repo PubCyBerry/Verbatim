@@ -67,7 +67,7 @@ use crate::{
     gpu_checks::GpuChecks,
     learned::Learned,
     platform::{self, Dirs, Permission},
-    prefs::Prefs,
+    prefs::{Prefs, TOLD_MANNER},
     records::Records,
     sent,
     view::{Listener, View},
@@ -585,14 +585,25 @@ impl Controller {
                 self.forget_words();
             }
             Command::ForgetWords => self.forget_words(),
-            Command::ForgetLesson { wrong, right } => self.change_lessons(|lessons| {
-                lessons.forget(&wrong, &right);
-                true
-            }),
-            Command::RestoreLesson(lesson) => self.change_lessons(|lessons| {
-                lessons.restore(lesson);
-                true
-            }),
+            Command::ForgetLesson { wrong, right } => {
+                let habits = &self.learned.memory.habits;
+                habits.change_manner(|manner| _ = manner.forget(&wrong, &right));
+                self.change_lessons(|lessons| {
+                    lessons.forget(&wrong, &right);
+                    true
+                });
+            }
+            Command::RestoreLesson(lesson) => {
+                let mut ending = false;
+                let habits = &self.learned.memory.habits;
+                habits.change_manner(|manner| ending = manner.restore(&lesson.wrong, &lesson.right));
+                self.change_lessons(|lessons| {
+                    if !ending {
+                        lessons.restore(lesson);
+                    }
+                    !ending
+                });
+            }
             Command::Search(query) => {
                 self.records.lock().unwrap().asked = Some(query);
                 self.answer_search();
@@ -745,6 +756,12 @@ impl Controller {
         }
     }
 
+    /// 말한 글을 처음으로 사용자의 말투로 바꿨으면 true. 한 번만 알린다.
+    #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
+    pub fn first_manner_notice(&self) -> bool {
+        self.prefs.is_first(TOLD_MANNER)
+    }
+
     /// 음성 키보드의 자판이 배운 것. 자판과 함께 쓴다.
     #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
     pub fn learned(&self) -> Shared {
@@ -754,7 +771,7 @@ impl Controller {
     /// 자판이 배운 것을 저장한다. 저장하지 못한 것은 다음에 다시 저장하므로 알리지 않는다.
     pub fn save_learned(&self) {
         let _ = self.learned.save();
-        self.show_learned();
+        self.show_lessons();
     }
 
     fn show_learned(&self) {
@@ -763,14 +780,16 @@ impl Controller {
     }
 
     fn show_lessons(&self) {
-        self.view.set_list(Event::Lessons(self.learned.lessons(|lessons| lessons.list().to_vec())));
+        let mut list = self.learned.memory.habits.manner().lessons();
+        self.learned.lessons(|lessons| list.extend_from_slice(lessons.list()));
+        self.view.set_list(Event::Lessons(list));
         self.show_learned();
     }
 
     fn change_lessons(&self, change: impl FnOnce(&mut Lessons) -> bool) {
         let changed = self.learned.change_lessons(change);
         changed.unwrap_or_else(|e| self.cannot_save(say::app::the_lessons(), say::app::then_repeat(), &e));
-        self.show_lessons();
+        self.save_learned();
     }
 
     /// 앱이 바꾼 말을 사용자가 되돌렸다. 바꾸기 전의 말과 바꾼 말의 짝을 적어 두고 다시 바꾸지 않는다. 배우지 않는 설정이면 적지 않는다.

@@ -32,10 +32,10 @@ words! {
         zh: "将删除所有转写的文字、录音、使用量和建议的词语。此操作无法撤销。",
     }
     forget_text {
-        ko: "쓴 글에서 배워 제안하는 낱말과 사전의 자주 고친 말을 모두 지웁니다. 되돌릴 수 없습니다.",
-        en: "This deletes all suggested words learned from your writing and the common fixes in the dictionary. It can't be undone.",
-        ja: "入力した文章から学習し、候補に出す単語と、辞書のよく直す言葉をすべて削除します。元に戻せません。",
-        zh: "将删除从您输入的文字中学习并用于建议的词语，以及词典中经常更正的词语。此操作无法撤销。",
+        ko: "쓴 글에서 배워 제안하는 낱말과 사전의 내가 쓰는 말을 모두 지웁니다. 되돌릴 수 없습니다.",
+        en: "This deletes all suggested words learned from your writing and your wording in the dictionary. It can't be undone.",
+        ja: "入力した文章から学習し、候補に出す単語と、辞書の自分の言葉づかいをすべて削除します。元に戻せません。",
+        zh: "将删除从您输入的文字中学习并用于建议的词语，以及词典中的我的用语。此操作无法撤销。",
     }
     images_title {
         ko: "스크린샷을 클립보드에 넣을까요?",

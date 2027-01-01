@@ -32,7 +32,8 @@ const WRITER_CHECKS: &str = "writer-checks.json";
 const SPOKEN: &str = "spoken-language.json";
 const EXPLAINED_IMAGES: &str = "explained-images.json";
 const TOLD_IMAGES: &str = "told-images.json";
-const TOLD_TAPE: &str = "told-recording.json";
+pub const TOLD_TAPE: &str = "told-recording.json";
+pub const TOLD_MANNER: &str = "told-manner.json";
 const DOWNLOADS: &str = "downloads.json";
 const DROPPED: &str = "dropped-models.json";
 
@@ -300,9 +301,9 @@ impl Prefs {
         let _ = write(&self.dir.join(EXPLAINED_IMAGES), &true);
     }
 
-    /// 녹음도 저장한다고 알린 적이 없으면 알린 것으로 적고 true를 돌려준다.
-    pub fn first_tape_notice(&self) -> bool {
-        let path = self.dir.join(TOLD_TAPE);
+    /// `notice`를 알린 적이 없으면 알린 것으로 적고 true를 돌려준다.
+    pub fn is_first(&self, notice: &str) -> bool {
+        let path = self.dir.join(notice);
         let first = !path.exists();
         if first {
             let _ = write(&path, &true);

@@ -59,6 +59,7 @@ use self::{
 use crate::state::{Engine, Segment, SegmentState, State, Unheard};
 use crate::{
     fix,
+    manner::Manner,
     phrases::without_edge_lines,
     polish::{self, hangs},
     refine::{self, ListItem},
@@ -1988,6 +1989,21 @@ impl Typing {
         self.whole_from = Some(from);
     }
 
+    /// 다 말한 글을 사용자의 말투로 바꾸는 방법과 그 뒤에 넣지 않을 마침표. 바꿀 것이 없거나 사용자가 손을 댔거나 되돌렸으면 `None`이다.
+    /// 바꾼 뒤에는 [`Self::retell`]을 부른다.
+    pub fn wear(&self, manner: &Manner) -> Option<(Swap, Option<char>)> {
+        if self.whole_from().is_none() || !self.waiting.is_empty() || self.typed.is_empty() {
+            return None;
+        }
+        let (mut swap, mut held) = self.reshape(&manner.endings(self.typed.marked()));
+        let bare = final_stop(&swap.to).map_or(&*swap.to, |stop| &swap.to[..swap.to.len() - stop.len_utf8()]);
+        let mark = manner.mark(bare, self.marks.any()).filter(|_| self.around.after.trim().is_empty());
+        if let Some(mark) = mark {
+            (swap.to, held) = (format!("{bare}{mark}"), None);
+        }
+        (swap.to != swap.from).then_some((swap, held))
+    }
+
     /// 말한 글을 정리한 글 `text`로 바꿨다. [`Self::reshape`]의 `to`이고, `held`는 그 뒤에 넣지 않은 마침표다. 되돌릴 글은 그대로다.
     pub fn retell(&mut self, text: &str, held: Option<char>) {
         let kept = Kept { held: self.held, item: self.around.item };
@@ -2645,6 +2661,39 @@ mod tests {
         drops_stop: false,
         marks: Marks { stop: false, exclamation: false, ellipsis: false },
     };
+
+    #[test]
+    fn finished_speech_is_written_in_the_manner_of_the_user_and_goes_back() {
+        let mut manner = Manner::default();
+        (0..30).for_each(|_| ["다 왔오...", "내일 봐용~"].iter().for_each(|text| manner.count(text)));
+        let bare = Field { marks: Marks::ENDS, drops_stop: true, ..SENTENCE };
+        for (field, said, heard, worn) in [
+            (bare, &["벌써 먹었어."][..], "벌써 먹었어", "벌써 먹었오..."),
+            (SENTENCE, &["벌써 먹었어."], "벌써 먹었어.", "벌써 먹었오..."),
+            (bare, &["이제 나왔어.", "내일 봐요."], "이제 나왔어 내일 봐요", "이제 나왔오 내일 봐용~"),
+            (SENTENCE, &["이제 나왔어.", "내일 봐요."], "이제 나왔어. 내일 봐요.", "이제 나왔오. 내일 봐용~"),
+        ] {
+            let mut typing = Typing::new("", field, 0);
+            for (id, text) in (0..).zip(said) {
+                typing.update(&segment(id, Done, text));
+            }
+            let (swap, held) = typing.wear(&manner).unwrap();
+            assert_eq!((&*swap.from, &*swap.to), (heard, worn));
+            typing.retell(&swap.to, held);
+            assert_eq!(typing.wear(&manner), None);
+            // 되돌리면 들은 그대로이고, 다시 바꾸지 않는다.
+            assert_eq!(typing.untidy().unwrap().to, heard);
+            typing.revert();
+            assert_eq!((typing.typed(), typing.wear(&manner)), (heard, None));
+        }
+        // 손을 댔거나 아직 받아쓰는 글은 그대로 둔다.
+        let mut typing = Typing::new("", bare, 0);
+        typing.update(&segment(0, Done, "벌써 먹었어."));
+        let mut waits = typing.clone();
+        waits.update(&segment(1, Queued, ""));
+        typing.hand("가", true);
+        assert_eq!((typing.wear(&manner), waits.wear(&manner)), (None, None));
+    }
 
     #[test]
     fn the_very_word_that_was_swapped_goes_back() {

@@ -202,13 +202,14 @@ words! {
     text_to_insert { ko: "넣을 글", en: "Text to insert", ja: "入力する文章", zh: "要插入的文字" }
     phrase_removed { ko: "자주 쓰는 글을 뺐습니다", en: "Saved phrase removed", ja: "定型文を外しました", zh: "已移除常用语" }
 
-    // 자주 고친 말
-    learn_fixes { ko: "고친 낱말 배우기", en: "Learn from corrections", ja: "直した単語を学習", zh: "学习更正的词语" }
+    // 내가 쓰는 말
+    /// 고친 낱말과 메신저의 말투를 함께 배운다.
+    learn_fixes { ko: "내가 쓰는 말 배우기", en: "Learn how I write", ja: "自分の書き方を学習", zh: "学习我的用语" }
     learn_fixes_note {
-        ko: "받아쓴 낱말을 자판으로 두 번 고치면 다음부터 그렇게 적습니다",
-        en: "When you correct a dictated word twice by typing, it's written that way from then on",
-        ja: "音声入力した単語をキーで2回直すと、次からそのように書きます",
-        zh: "用按键将听写的词语更正两次后，以后就会这样写",
+        ko: "두 번 고친 낱말과 메신저에서 자주 치는 말끝을, 말한 글에도 그렇게 적습니다",
+        en: "Words you correct twice and the way you end chat messages are used in what you dictate",
+        ja: "2回直した単語と、メッセージでよく使う語尾を、話した文章にも使います",
+        zh: "您更正过两次的词语和聊天中常用的句尾，也会用于听写的文字",
     }
     forget(word: &str) {
         ko: format!("{word} 잊기"),
@@ -216,7 +217,12 @@ words! {
         ja: format!("{word}を忘れる"),
         zh: format!("忘记 {word}"),
     }
-    lesson_forgotten { ko: "자주 고친 말에서 뺐습니다", en: "Removed from common fixes", ja: "よく直す言葉から外しました", zh: "已从经常更正的词语中移除" }
+    lesson_forgotten {
+        ko: "내가 쓰는 말에서 뺐습니다",
+        en: "Removed from your wording",
+        ja: "自分の言葉づかいから外しました",
+        zh: "已从我的用语中移除",
+    }
 }
 
 #[cfg(test)]

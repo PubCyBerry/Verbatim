@@ -48,6 +48,7 @@ use super::{
 };
 use crate::{
     export,
+    prefs::TOLD_TAPE,
     records::{Reader, Records, set_name},
     sent,
 };
@@ -683,7 +684,7 @@ impl Controller {
                     if sound_only && has_tape && !dictation.unread {
                         self.view.notice(say::app::tape_kept_too(say::app::words_failed()));
                     }
-                    if has_tape && self.prefs.first_tape_notice() {
+                    if has_tape && self.prefs.is_first(TOLD_TAPE) {
                         self.view.notice(say::app::tape_saved());
                     }
                     (dictation.changed, dictation.warned, listed) = (false, false, true);
@@ -3214,6 +3215,22 @@ pub(super) mod tests {
         assert!(saved(controller).len() == 1 && !controller.learned.memory.has_words());
         controller.act(Command::MarkOwn { record, speaker: Some(2) });
         assert!(controller.learned.memory.has_words());
+    }
+
+    #[test]
+    fn a_learned_ending_is_listed_forgotten_and_put_back_like_a_word() {
+        let (controller, dir) = controller();
+        let habits = &controller.learned.memory.habits;
+        habits.change_manner(|manner| (0..30).for_each(|_| manner.count("벌써 먹었오")));
+        let lesson = habits.manner().lessons().remove(0);
+        assert_eq!((&*lesson.wrong, &*lesson.right), ("수고했어", "수고했오"));
+        let saved = || fs::read_to_string(dir.path().join("files/habits.json")).unwrap();
+        controller.act(Command::ForgetLesson { wrong: lesson.wrong.clone(), right: lesson.right.clone() });
+        assert!(habits.manner().lessons().is_empty() && !saved().contains("어\":[0,30]"));
+        controller.act(Command::RestoreLesson(lesson.clone()));
+        assert_eq!(habits.manner().lessons(), [lesson]);
+        // 낱말로는 배우지 않는다.
+        assert!(controller.learned.lessons(lessons::Lessons::is_empty));
     }
 
     #[test]
