@@ -2725,17 +2725,7 @@ impl Keyboard {
         if let Some(composition) = self.scene.keys().carry().filter(|_| !self.field.secret) {
             let (site, hint) = (self.site.clone(), self.hint.clone());
             self.carried = Some(Carry { composition, site, hint, at: uptime() });
-            // 이어 갈 수 있는 시간이 지나면 친 글을 메모리에 두지 않는다.
-            post(HELD, |env| {
-                with_keyboard(env, |keyboard, _| {
-                    let late = keyboard.carried.take_if(|carried| carried.is_late(uptime())).is_some();
-                    if late && keyboard.closed {
-                        keyboard.scene.keys().leave_aside();
-                    }
-                    Ok(())
-                });
-                Ok(())
-            });
+            forget_later();
         }
     }
 
@@ -4555,6 +4545,7 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         keyboard.save();
         finished
     });
+    forget_later();
     if waits {
         let misses = peek(|keyboard| keyboard.turn.misses_keyboard()) == Some(true);
         // 새 칸에 보인 뒤에 닫혔으면 그동안의 시간(ms)도 적는다. 시스템이 닫는 데 걸리는 시간은 기기마다 다를 수 있다.
@@ -4597,6 +4588,20 @@ fn wait_for_words(parting: Parting) {
         } else {
             close(env, Closing::Now);
         }
+        Ok(())
+    });
+}
+
+/// 닫힌 입력란에서 이어서 조합할 수 있는 시간이 지나면, 친 글과 읽은 글을 메모리에서 지운다. 입력란을 열면 다시 읽는다.
+fn forget_later() {
+    post(HELD, |env| {
+        with_keyboard(env, |keyboard, _| {
+            keyboard.carried.take_if(|carried| carried.is_late(uptime()));
+            if keyboard.closed && keyboard.carried.is_none() {
+                keyboard.scene.forget_text();
+            }
+            Ok(())
+        });
         Ok(())
     });
 }

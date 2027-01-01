@@ -88,6 +88,13 @@ impl Sheet {
         self.read(before);
     }
 
+    /// 입력란의 글과 조합하던 글을 모두 버린다. 입력란을 열면 다시 읽는다.
+    pub fn forget(&mut self) {
+        self.open("", Cursor { start: -1, end: -1, composed: -1 }, self.raw);
+        self.aside = None;
+        self.out.clear();
+    }
+
     /// 다시 열린 같은 입력란의 커서 앞의 글이 `before`일 때, 조합 중인 글을 이어서 조합할 수 있는지 여부.
     pub fn standing(&self, before: &str) -> Standing {
         let composed = self.composed();

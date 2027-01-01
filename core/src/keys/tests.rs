@@ -1566,3 +1566,20 @@ fn a_field_that_was_never_reopened_is_called_the_same_way() {
         assert_eq!(calls(&mut phone, key), wanted, "{key}");
     }
 }
+
+/// 키보드가 닫힌 뒤에 입력란에서 읽은 글과 친 글, 제안하던 낱말이 남지 않는다.
+#[test]
+fn nothing_of_the_field_is_left_after_its_text_is_forgotten() {
+    let mut phone = Phone::open(PLAIN, 0, "비밀 이야기 ");
+    phone.keys.memory.learn("받아쓰기 받아쓰기");
+    phone.type_keys("ㅂㅏㄷ");
+    let state = |keys: &Keys| format!("{:?} {:?} {:?} {:?}", keys.sheet, keys.suggestions, keys.typed, keys.kept);
+    let has = |state: &str| ["비밀", "이야기", "받", "받아쓰기"].map(|word| state.contains(word));
+    let keys = &mut phone.keys;
+    keys.put_aside();
+    assert_eq!(has(&state(keys)), [true; 4], "{}", state(keys));
+    assert!(!keys.suggestions.is_empty());
+    keys.forget_text();
+    assert_eq!(has(&state(keys)), [false; 4], "{}", state(keys));
+    assert!(keys.suggestions.is_empty());
+}

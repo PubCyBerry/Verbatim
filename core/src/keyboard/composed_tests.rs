@@ -542,3 +542,25 @@ fn folding_and_reopening_in_any_order_change_nothing() {
         assert_eq!(run(true), run(false), "{before:?} {steps:?} cheonjiin={cheonjiin}");
     }
 }
+
+/// 닫힌 동안 기억하던 글을 버려도, 다시 열면 읽어서 전과 같이 적는다.
+#[test]
+fn the_field_is_read_again_after_its_text_is_forgotten() {
+    for cheonjiin in [false, true] {
+        let mut keyboard = typist(App::Plain, ("비밀 이야기 ", ""), cheonjiin);
+        for key in ['ㄱ', if cheonjiin { 'ㅣ' } else { 'ㅏ' }] {
+            press(&mut keyboard, key);
+        }
+        let text = keyboard.input.text();
+        let keys = keyboard.keys.as_mut().unwrap();
+        keys.put_aside();
+        keys.finish();
+        keys.forget_text();
+        assert!(keys.carry().is_none() && keys.composed().is_empty() && keys.suggestions().is_empty());
+        keyboard.input.end();
+        keyboard.reopen();
+        press(&mut keyboard, 'ㄴ');
+        keyboard.finish_hand();
+        assert_eq!(keyboard.input.text(), format!("{text}ㄴ"), "{cheonjiin}");
+    }
+}
