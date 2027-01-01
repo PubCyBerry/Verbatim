@@ -2944,17 +2944,17 @@ mod tests {
     #[test]
     fn a_word_swapped_for_a_listed_one_goes_back_with_the_undo() {
         let text = "음 꽈리고추 볶음이 맛있어요.";
-        let at = text.find("꽈리고추").map(|at| at..at + "꽈리고추".len()).unwrap();
-        let listed = fix::Listed { text: text.to_owned(), swaps: vec![(at, "과리고추".to_owned())] };
-        let (said, _, fixes) = listed.take_back(text, &[]);
-        let mut segment = Segment { id: 0, state: Done, text: said, ..Segment::default() };
-        fix::mark(&mut segment, fixes);
+        let [wrong, right] = ["과리고추", "꽈리고추"].map(str::to_owned);
+        let offer = Offer { heard: wrong.clone(), text: right.clone(), wrong, right };
+        let heard = "음 과리고추 볶음이 맛있어요.";
+        let offers = vec![offer.clone()];
+        let mut segment = Segment { state: Done, text: heard.to_owned(), offers, ..Segment::default() };
+        assert_eq!(fix::take(&mut segment, &offer), 1);
         let mut typing = Typing::new("", SENTENCE, 0).tidy(true);
         typing.update(&segment);
         typing.confirm();
         // 입력란에는 바꾼 글이 들어가고, 정리하지 않았어도 들은 말로 돌아간다.
         assert_eq!(typing.typed(), text);
-        let heard = "음 과리고추 볶음이 맛있어요.";
         assert_eq!(typing.untidy().unwrap().to, heard);
         typing.retell("꽈리고추 볶음이 맛있어요.", None);
         assert_eq!(typing.untidy().unwrap().to, heard);

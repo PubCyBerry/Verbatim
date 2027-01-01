@@ -22,16 +22,11 @@ pub fn transcribe(
         let whole = run(&pack.pcm(), None)?;
         let sound = whole.usable() && !whole.truncated();
         if let Some(parts) = sound.then(|| pack.split(&whole.text, &whole.words)).flatten() {
-            let (mut start, mut read, mut word) = (0, 0, 0);
+            let (mut start, mut word) = (0, 0);
             let part = |((text, words), piece): ((String, _), &Piece)| {
-                // 나눈 글은 전체의 글에 차례대로 있다.
-                let at = whole.text[read..].find(&text).map_or(read..read, |at| read + at..read + at + text.len());
-                read = at.end;
-                let listed = whole.listed.as_ref().filter(|listed| listed.text == whole.text);
-                let listed = listed.and_then(|listed| listed.part(at));
                 let count = text.split_whitespace().count();
                 let mut part = whole.part(text, words, samples_to_ms(start) as i64, piece.pcm.len());
-                (part.listed, part.swaps) = (listed, whole.swaps_in(word..word + count));
+                part.swaps = whole.swaps_in(word..word + count);
                 word += count;
                 start += piece.pcm.len();
                 part
@@ -45,7 +40,7 @@ pub fn transcribe(
 
 #[cfg(test)]
 mod tests {
-    use verbatim_core::{audio::SAMPLE_RATE, fix::Listed, pack::Packer, speaker::Word};
+    use verbatim_core::{audio::SAMPLE_RATE, pack::Packer, speaker::Word};
 
     use super::*;
 
@@ -83,21 +78,6 @@ mod tests {
             assert_eq!((part.audio_ms, part.wall_ms, part.words[0].start_ms), (2_000, 200, 100));
             assert_eq!(part.language.as_deref(), Some("ko"));
         }
-    }
-
-    #[test]
-    fn a_swapped_word_stays_in_the_segment_it_was_said_in() {
-        let text = "꽈리고추 꽈리고추 볶음";
-        let word = "꽈리고추".len();
-        let parts = transcribe(&pack(2), |pcm, _| {
-            let swaps = vec![(0..word, "과리고추".to_owned())];
-            let mut said = said(text, &[100, 2_100, 2_700], pcm);
-            said.listed = Some(Listed { text: text.to_owned(), swaps });
-            Some(said)
-        });
-        let parts = parts.unwrap();
-        let back = |part: &Transcript| part.listed.as_ref().map(|listed| listed.take_back(&part.text, &[]).0);
-        assert_eq!(parts.iter().map(back).collect::<Vec<_>>(), [Some("과리고추".to_owned()), None]);
     }
 
     #[test]

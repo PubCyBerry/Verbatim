@@ -13,7 +13,9 @@ use verbatim_core::{
     catalog::{self, Model, NpuSpec},
     check::{CLIPS, DeviceCheck},
     device::Device,
-    fmt, say,
+    fmt,
+    lessons::Past,
+    say,
     settings::{Change, Settings},
     state::{self, Ready, Segment, WordSource},
 };
@@ -451,7 +453,8 @@ impl Controller {
         let store = self.files.packed_dir(model);
         let mut asr = Asr::open_stored(&self.files.path(model), threads, placement, Some(&store))?;
         let learned = &self.learned;
-        asr.past = Some(Box::new(|wrong, right| learned.lessons(|lessons| lessons.past(wrong, right, &learned.key))));
+        let past = |wrong: &str, right: &str| learned.lessons(|all| all.past(wrong, right, &learned.key));
+        asr.left = Some(Box::new(move |wrong, right| past(wrong, right) == Past::Left));
         Ok(asr)
     }
 

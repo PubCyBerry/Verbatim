@@ -10,7 +10,6 @@ use std::ops::Range;
 
 use crate::{
     dictionary::is_common,
-    lessons::Past,
     refine::words::{attaches, fit_josa, split_josa},
     sound::{self, Syllable},
 };
@@ -50,8 +49,6 @@ pub struct Guess {
     /// `range`의 글에서 단어로 들은 부분과, `text`에서 그 단어.
     pub wrong: String,
     pub right: String,
-    /// 저절로 바꾸지 않고 사용자에게 물어볼지 여부.
-    pub asks: bool,
 }
 
 /// 사용자가 누르면 사전의 단어로 바꿀 말. 글에서의 자리가 아니라 말로 적는다. 글은 그 뒤에 다듬으면서 달라진다.
@@ -127,21 +124,21 @@ enum Sound {
 ///
 /// 앱의 낱말 목록이나 `words`에 있는 말이 적힌 자리는 맞는 말로 보고 묻지 않는다. 한글이나 로마자로 된 한 낱말만 찾는다. `past`는 적힌 말과 단어의 짝을
 /// 사용자가 앞서 어떻게 했는지다. 되돌린 짝은 묻지 않고, 두 번 고른 짝은 저절로 바꿀 것으로 본다.
-pub fn find(text: &str, words: &[String], past: &dyn Fn(&str, &str) -> Past) -> Vec<Guess> {
+pub fn find(text: &str, words: &[String], left: &dyn Fn(&str, &str) -> bool) -> Vec<Guess> {
     let targets: Vec<Target> = words.iter().flat_map(|word| targets(word)).collect();
     let mut found: Vec<(f32, &str, Guess)> = Vec::new();
     let mut ask = |range: Range<usize>, [before, word, after]: [&str; 3], parted: usize| {
         // 사전에 영어로 넣은 말은 한글로 적으면 "엑셀"처럼 흔한 낱말일 수 있다.
         let right = is_right(word, words);
-        for Alike { distance, listed, new, wrong, target, chosen } in alike(word, &targets, right, parted, past) {
+        for Alike { distance, listed, new, wrong, target } in alike(word, &targets, right, parted, left) {
             let room = match listed.is_ascii() {
                 true if right => LATIN_ROOM_COMMON - distance,
                 true => LATIN_ROOM - distance,
                 false => room(listed.chars().count()),
             };
-            let (text, asks) = (format!("{before}{new}{after}"), !chosen);
+            let text = format!("{before}{new}{after}");
             let right = target.to_owned();
-            found.push((distance, listed, Guess { range: range.clone(), text, room, wrong, right, asks }));
+            found.push((distance, listed, Guess { range: range.clone(), text, room, wrong, right }));
         }
     };
     let mut last: Option<(usize, [&str; 3])> = None;
@@ -198,8 +195,6 @@ struct Alike<'w, 'a> {
     /// 낱말에서 단어로 들은 부분과, 그 자리에 넣은 말.
     wrong: String,
     target: &'w str,
-    /// 사용자가 이 짝을 두 번 골랐는지 여부.
-    chosen: bool,
 }
 
 /// `word`의 앞부분을 `targets`의 말로 바꾼 것들. `right`이면 로마자로 적은 단어만 본다. `parted`는 두 낱말을
@@ -209,7 +204,7 @@ fn alike<'w, 'a>(
     targets: &'w [Target<'a>],
     right: bool,
     parted: usize,
-    past: &dyn Fn(&str, &str) -> Past,
+    left: &dyn Fn(&str, &str) -> bool,
 ) -> Vec<Alike<'w, 'a>> {
     let far = if parted > 0 { FAR_PARTED } else { FAR };
     let cuts = word.char_indices().skip(2).map(|(at, _)| at).filter(|at| *at > parted).chain([word.len()]);
@@ -220,12 +215,11 @@ fn alike<'w, 'a>(
         ("", form) => form.to_owned(),
         (first, rest) => format!("{first} {rest}"),
     };
-    let was = |target: &Target, past_is: Past| {
-        let same = |form: &str, word: &str| past(form, word) == past_is;
-        cuts.iter().map(|(form, _)| written(form)).any(|form| same(&form, &target.text) || same(&form, target.word))
+    let is_left = |target: &&Target| {
+        let same = |form: String| left(&form, &target.text) || left(&form, target.word);
+        cuts.iter().map(|(form, _)| written(form)).any(same)
     };
-    let taken_back = |target: &&Target| was(target, Past::Left);
-    let targets: Vec<&Target> = targets.iter().filter(|target| !taken_back(target)).collect();
+    let targets: Vec<&Target> = targets.iter().filter(|target| !is_left(target)).collect();
     let mut found = Vec::new();
     for &(form, rest) in &cuts {
         if !rest.is_empty() && !attaches(form, rest, false) {
@@ -234,10 +228,8 @@ fn alike<'w, 'a>(
         let Some(heard) = sound::read(form.chars()).filter(|heard| heard.len() > 1) else { continue };
         for target in &targets {
             let Target { word: listed, text, sound } = target;
-            let alike = |distance: f32, new: String| {
-                let chosen = was(target, Past::Chosen);
-                Alike { distance, listed, new, wrong: written(form), target: text, chosen }
-            };
+            let alike =
+                |distance: f32, new: String| Alike { distance, listed, new, wrong: written(form), target: text };
             let sound = match sound {
                 Sound::Hangul(sound) if !right => sound,
                 Sound::Hangul(_) => continue,
@@ -291,7 +283,7 @@ mod tests {
 
     fn guesses(text: &str, words: &[&str]) -> Vec<String> {
         let words: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
-        find(text, &words, &|_, _| Past::New)
+        find(text, &words, &|_, _| false)
             .into_iter()
             .map(|guess| format!("{}>{}", &text[guess.range], guess.text))
             .collect()
@@ -315,24 +307,17 @@ mod tests {
     }
 
     #[test]
-    fn everything_is_offered_until_it_was_chosen_twice() {
+    fn names_things_and_english_are_all_found() {
         let words = ["김민서", "Hexagon", "턱받이"].map(str::to_owned);
         let text = "\"김민수가,\" 헥사곤 턱바지를 샀어요.";
-        let found = find(text, &words, &|_, _| Past::New);
+        let found = find(text, &words, &|_, _| false);
         let pair = |guess: &Guess| (guess.wrong.clone(), guess.right.clone());
-        let asked: Vec<_> = found.iter().filter(|guess| guess.asks).map(pair).collect();
+        let asked: Vec<_> = found.iter().map(pair).collect();
         for (wrong, right) in [("김민수", "김민서"), ("헥사곤", "Hexagon"), ("턱바지", "턱받이")] {
             assert!(asked.contains(&(wrong.to_owned(), right.to_owned())), "{asked:?}");
         }
         let name = found.iter().find(|guess| guess.right == "김민서").unwrap().offer(text);
         assert_eq!((name.heard.as_str(), name.text.as_str()), ("김민수가", "김민서가"));
-        // 두 번 고른 짝은 물어보지 않는다.
-        let chosen = |wrong: &str, right: &str| {
-            if (wrong, right) == ("김민수", "김민서") { Past::Chosen } else { Past::New }
-        };
-        let found = find(text, &words, &chosen);
-        assert!(!found.iter().find(|guess| guess.right == "김민서").unwrap().asks);
-        assert!(found.iter().find(|guess| guess.right == "Hexagon").unwrap().asks);
     }
 
     #[test]
@@ -352,17 +337,14 @@ mod tests {
     #[test]
     fn a_pair_the_user_took_back_is_not_asked_again() {
         let words = ["턱받이", "턱바기"].map(str::to_owned);
-        let asked = |past: &dyn Fn(&str, &str) -> Past| {
-            find("턱바지를 봤어요.", &words, past).into_iter().map(|guess| guess.text).collect::<Vec<_>>()
+        let asked = |left: &dyn Fn(&str, &str) -> bool| {
+            find("턱바지를 봤어요.", &words, left).into_iter().map(|guess| guess.text).collect::<Vec<_>>()
         };
-        assert_eq!(asked(&|_, _| Past::New), ["턱받이를", "턱바기를"]);
+        assert_eq!(asked(&|_, _| false), ["턱받이를", "턱바기를"]);
         // 띄어 적힌 말은 적힌 모양으로 기억한다.
-        let parted = |wrong: &str, _: &str| if wrong == "일레스틱 서치" { Past::Left } else { Past::New };
+        let parted = |wrong: &str, _: &str| wrong == "일레스틱 서치";
         assert!(find("일레스틱 서치가 좋아요.", &["Elasticsearch".to_owned()], &parted).is_empty());
-        assert_eq!(
-            asked(&|wrong, right| if (wrong, right) == ("턱바지", "턱받이") { Past::Left } else { Past::New }),
-            ["턱바기를"]
-        );
+        assert_eq!(asked(&|wrong, right| (wrong, right) == ("턱바지", "턱받이")), ["턱바기를"]);
     }
 
     #[test]
@@ -373,7 +355,7 @@ mod tests {
         assert!(guesses("냉장고가 비었어요.", &["Hexagon", "Notion", "API"]).is_empty());
         assert!(guesses("제피어를 써요.", &["API"]).is_empty());
         // 흔한 낱말이면 점수를 더 좁게 본다.
-        let room = |text: &str, word: &str| find(text, &[word.to_owned()], &|_, _| Past::New)[0].room;
+        let room = |text: &str, word: &str| find(text, &[word.to_owned()], &|_, _| false)[0].room;
         assert!(is_common("엑셀") && !is_common("헥사곤"));
         assert!(room("엑셀로 보내요.", "Excel") < room("헥사곤이 빨라요.", "Hexagon"));
         assert!(room("쿠버네트스로 가요.", "Kubernetes") < room("쿠버네티스로 가요.", "Kubernetes"));
@@ -395,7 +377,7 @@ mod tests {
     #[test]
     fn an_offer_finds_its_word_after_the_text_was_tidied() {
         let offer = |text: &str, word: &str| {
-            let guess = find(text, &[word.to_owned()], &|_, _| Past::New).remove(0);
+            let guess = find(text, &[word.to_owned()], &|_, _| false).remove(0);
             guess.offer(text)
         };
         let put = |offer: &Offer, text: &str| crate::dictionary::put(text, &[], &offer.places(text)).0;
@@ -417,7 +399,7 @@ mod tests {
 
     #[test]
     fn a_long_word_needs_less_evidence() {
-        let room = |text: &str, word: &str| find(text, &[word.to_owned()], &|_, _| Past::New)[0].room;
+        let room = |text: &str, word: &str| find(text, &[word.to_owned()], &|_, _| false)[0].room;
         assert!(room("크로아상을 샀어요.", "크루아상") > room("턱바지를 샀어요.", "턱받이"));
     }
 
