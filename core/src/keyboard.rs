@@ -468,8 +468,8 @@ pub struct Typing {
     whole_from: Option<i32>,
     /// `typed`가 이번에 말한 글 전체이고 사용자가 손대거나 되돌리지 않았는지 여부. `fresh`와 달리 정리한 뒤에도 참이다.
     own: bool,
-    /// 앱이 바꾼 채로 받은 낱말. 구간의 번호, 바꾼 말, 들은 말이고 말한 차례대로 있다.
-    swapped: Vec<(i32, String, String)>,
+    /// 전사가 끝난 구간의 글과 앱이 바꾼 낱말. 말한 차례대로 있다. 같은 말이 여럿일 때 어느 것을 바꿨는지 알려고 바꾼 것이 없는 구간도 둔다.
+    spoken: Vec<Spoken>,
     /// 마지막으로 확정한 구간의 언어.
     language: Option<String>,
     /// 말한 글을 정리한 글로 바꿨으면, 바꾸지 않았을 때의 끝. 이어서 말한 글을 여기에도 맞춰 모아야 되돌린 글에 목록의 표시가 남지 않는다.
@@ -682,6 +682,26 @@ struct Fitted {
     stop: Option<char>,
     /// 이어서 말하면 그 앞에 넣을 마침표. 문장을 맺지 않고 끊긴 글이면 마침표를 뺐어도 `None`이다.
     held: Option<char>,
+}
+
+/// 전사가 끝난 구간의 글과, 앱이 바꾼 낱말의 자리와 들은 말.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Spoken {
+    id: i32,
+    text: String,
+    swaps: Vec<(Range<usize>, String)>,
+}
+
+impl Spoken {
+    /// 바꾼 말과 들은 말.
+    fn words(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.swaps.iter().map(|(range, said)| (&self.text[range.clone()], said.as_str()))
+    }
+}
+
+/// 글에서 부호와 공백을 뺀 글자와 그 자리.
+fn letters(text: &str) -> Vec<(usize, char)> {
+    text.char_indices().filter(|(_, c)| c.is_alphanumeric()).collect()
 }
 
 /// 언어 모델에 한 번에 맡길 글.
@@ -1402,7 +1422,7 @@ impl Typing {
         self.typed.clear();
         // 마지막 구간의 글은 이 뒤에 넣는다.
         let last = self.last;
-        self.swapped.retain(|(id, ..)| last.is_none_or(|last| *id >= last));
+        self.spoken.retain(|spoken| last.is_none_or(|last| spoken.id >= last));
         self.earlier.clear();
         (self.kept, self.maybe_sent) = (None, false);
         self.origin = Origin::of(&self.around);
@@ -1992,42 +2012,65 @@ impl Typing {
     }
 
     /// 다듬기 전의 글 `plain`에서 앱이 바꾼 낱말을 들은 말로 되돌린 글.
+    ///
+    /// 구간의 글은 부호와 띄어쓰기만 달라진 채로 차례대로 들어 있으므로, 글자를 맞춰 바꾼 자리를 찾는다. 앞에는 잊은 글이 있을 수 있어 뒤에서부터
+    /// 맞춘다.
     fn put_back(&self, plain: &str) -> String {
-        let (mut heard, mut rest) = (String::new(), plain);
-        for (_, now, said) in &self.swapped {
-            // 규칙이 그 낱말까지 뺐거나 바꿨으면 없을 수 있다.
-            if let Some(at) = rest.find(now.as_str()) {
-                heard += &rest[..at];
-                heard += said;
-                rest = &rest[at + now.len()..];
+        let mut heard = plain.to_owned();
+        if self.swaps().next().is_none() {
+            return heard;
+        }
+        let there = letters(plain);
+        let mut end = there.len();
+        for Spoken { text, swaps, .. } in self.spoken.iter().rev() {
+            let said = letters(text);
+            // 목록에 이어 말한 항목의 번호는 목록에 맞춰 바뀐다.
+            let number = said.iter().take_while(|(_, c)| c.is_ascii_digit()).count();
+            let find = |skip: usize| {
+                let said = said.get(skip..).filter(|said| !said.is_empty())?;
+                let same = |at: &usize| there[*at..].iter().zip(said).all(|((_, a), (_, b))| a == b);
+                (0..=end.checked_sub(said.len())?).rev().find(same).map(|at| (at, skip))
+            };
+            let Some((at, skip)) = find(0).or_else(|| find(number)) else { continue };
+            end = at;
+            for (range, word) in swaps.iter().rev() {
+                let inside = |(place, _): &(usize, char)| range.contains(place);
+                let first = said.iter().position(inside).and_then(|first| (at + first).checked_sub(skip));
+                let last = said.iter().rposition(inside).and_then(|last| (at + last).checked_sub(skip));
+                if let (Some(first), Some(last)) = (first, last) {
+                    let (start, (stop, c)) = (there[first].0, there[last]);
+                    heard.replace_range(start..stop + c.len_utf8(), word);
+                }
             }
         }
-        heard + rest
+        heard
     }
 
     /// 되돌리면 들은 말로 돌아가는 낱말. 바꾼 말과 들은 말이다.
     pub fn swaps(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.swapped.iter().map(|(_, now, said)| (now.as_str(), said.as_str()))
+        self.spoken.iter().flat_map(Spoken::words)
     }
 
-    /// 전사가 끝난 구간에서 앱이 바꾼 낱말을 적는다.
+    /// 전사가 끝난 구간의 글과 앱이 바꾼 낱말을 적는다.
     fn note_swaps(&mut self, segment: &Segment) {
-        self.swapped.retain(|(id, ..)| *id != segment.id);
-        for guess in fix::guesses(segment) {
-            // 끝의 부호는 입력란에 넣지 않을 수 있다.
-            let bare = |word: &str| word.trim_end_matches(|c: char| !c.is_alphanumeric()).to_owned();
-            let (now, said) = (bare(&segment.text[guess.range]), bare(&guess.said));
-            if !now.is_empty() {
-                self.swapped.push((segment.id, now, said));
-            }
-        }
-        self.swapped.sort_by_key(|(id, ..)| *id);
+        self.spoken.retain(|spoken| spoken.id != segment.id);
+        let swaps = fix::guesses(segment).into_iter().filter_map(|guess| {
+            // 낱말의 앞뒤에 있는 부호는 입력란에 넣지 않을 수 있다.
+            let now = &segment.text[guess.range.clone()];
+            let inner = now.trim_matches(|c: char| !c.is_alphanumeric());
+            let start = guess.range.start + (inner.as_ptr() as usize - now.as_ptr() as usize);
+            let said = guess.said.trim_matches(|c: char| !c.is_alphanumeric());
+            (!inner.is_empty()).then(|| (start..start + inner.len(), said.to_owned()))
+        });
+        let spoken = Spoken { id: segment.id, swaps: swaps.collect(), text: segment.text.clone() };
+        let at = self.spoken.partition_point(|other| other.id < segment.id);
+        self.spoken.insert(at, spoken);
     }
 
     /// 이미 넣은 구간에서 바꾼 낱말을 잊는다. 그 글을 더는 되돌리지 않는다.
     fn forget_swaps(&mut self) {
         let last = self.last;
-        self.swapped.retain(|(id, ..)| last.is_none_or(|last| *id > last));
+        self.spoken.retain(|spoken| last.is_none_or(|last| spoken.id > last));
     }
 
     /// 말해서 넣은 글에서 앞의 글과 띄운 것과, 그 앞에 넣은 앞 문장의 마침표의 길이.
@@ -2596,6 +2639,111 @@ mod tests {
         drops_stop: false,
         marks: Marks { stop: false, exclamation: false, ellipsis: false },
     };
+
+    #[test]
+    fn the_very_word_that_was_swapped_goes_back() {
+        let made = |id: i32, said: &str, swaps: &[(usize, &'static str)]| {
+            let mut segment = Segment { id, state: Done, text: said.to_owned(), ..Segment::default() };
+            if !swaps.is_empty() {
+                fix::swap(&mut segment, said, swaps.iter().map(|&(at, now)| (at..at + 1, now)), fix::By::Context);
+            }
+            segment
+        };
+        /// 구간의 글과 바꾼 낱말의 차례, 바꾼 말.
+        type Said = (&'static str, Vec<(usize, &'static str)>);
+        let cases: [(&str, Vec<Said>); 8] = [
+            ("뒤에 같은 말", vec![("커스터머 얘기를 봐요.", vec![(0, "customer")]), ("customer 말고요.", vec![])]),
+            ("앞 구간에 같은 말", vec![("customer 말고요.", vec![]), ("커스터머 얘기를 봐요.", vec![(0, "customer")])]),
+            ("같은 구간의 앞에 같은 말", vec![("customer 말고 커스터머 얘기를 봐요.", vec![(2, "customer")])]),
+            ("더 긴 낱말의 일부", vec![("apple 말고 앱 얘기를 봐요.", vec![(2, "app")])]),
+            ("더 긴 낱말의 일부, 앞 구간", vec![("applet 봐요.", vec![]), ("앱 얘기를 봐요.", vec![(0, "app")])]),
+            ("같은 짝이 두 번", vec![("앱 하고 앱 얘기를 봐요.", vec![(0, "app"), (2, "app")])]),
+            ("조사가 붙음", vec![("커스터머가 왔어요.", vec![(0, "customer가")])]),
+            ("한글로 바꿈", vec![("회이를 해요. 회의를 해요.", vec![(0, "회의를")])]),
+        ];
+        for (name, segments) in cases {
+            for tidies in [false, true] {
+                let mut typing = Typing::new("", SENTENCE, 0).tidy(tidies);
+                let mut heard = Vec::new();
+                for (id, (said, swaps)) in (0..).zip(&segments) {
+                    typing.update(&made(id, said, swaps));
+                    typing.confirm();
+                    heard.push(*said);
+                }
+                let (wanted, got) = (heard.join(" "), typing.untidy().map(|swap| swap.to));
+                assert_eq!(got.as_deref(), Some(&*wanted), "{name} tidies={tidies} {}", typing.typed());
+            }
+        }
+    }
+
+    #[test]
+    fn a_swapped_word_goes_back_in_the_sentence_it_was_said_in() {
+        let swapped = |id: i32, said: &str, at: usize, now: &str| {
+            let mut segment = Segment { id, state: Done, text: said.to_owned(), ..Segment::default() };
+            fix::swap(&mut segment, said, [(at..at + 1, now)], fix::By::Context);
+            segment
+        };
+        // 같은 문장을 한 번은 영어로, 한 번은 한글로 적었다. 부호를 빼고 넣고, 가운데를 정리했다.
+        let field = Field { marks: Marks::ENDS, drops_stop: true, ..SENTENCE };
+        for field in [SENTENCE, field] {
+            let mut typing = Typing::new("앱 메모: ", field, 0).tidy(true);
+            let plain = |id: i32, text: &str| Segment { id, state: Done, text: text.to_owned(), ..Segment::default() };
+            typing.update(&plain(0, "app 얘기를 봐요."));
+            typing.update(&swapped(1, "음 \"앱,\" 얘기를 봐요.", 1, "\"app,\""));
+            typing.replace(1, "app 얘기를 봐요. app 얘기를 봐요.");
+            typing.confirm();
+            typing.update(&plain(2, "app 얘기를 봐요."));
+            typing.confirm();
+            let heard: String = letters(&typing.untidy().unwrap().to).into_iter().map(|(_, c)| c).collect();
+            assert_eq!(heard, "app얘기를봐요음앱얘기를봐요app얘기를봐요");
+        }
+    }
+
+    /// 같은 말이 여러 번 나오는 글에서, 확정하고 다듬고 나누는 차례를 바꿔 가며 되돌린다.
+    #[test]
+    fn swapped_words_go_back_in_any_order() {
+        const WORDS: [&str; 6] = ["app", "앱", "applet", "음", "봐요", "app,"];
+        let mut seed = 1_u32;
+        let mut pick = |most: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % most
+        };
+        let fields = [SENTENCE, Field { marks: Marks::ENDS, drops_stop: true, ..SENTENCE }];
+        for round in 0..3_000 {
+            let mut typing = Typing::new("", fields[round % 2], 0).tidy(pick(4) > 0);
+            let (mut heard, mut steps) = (String::new(), Vec::new());
+            for id in 0..1 + pick(5) as i32 {
+                let words: Vec<&str> = (0..1 + pick(5)).map(|_| WORDS[pick(6) as usize]).collect();
+                let said = words.join(" ") + ".";
+                let mut swaps = Vec::new();
+                for (at, word) in words.iter().enumerate() {
+                    if *word == "앱" && pick(3) > 0 {
+                        swaps.push((at..at + 1, if at + 1 == words.len() { "app." } else { "app" }));
+                    }
+                }
+                let mut segment = Segment { id, state: Done, text: said.clone(), ..Segment::default() };
+                fix::swap(&mut segment, &said, swaps, fix::By::Context);
+                steps.push(format!("{said} > {}", segment.text));
+                heard += &said;
+                typing.update(&segment);
+                match pick(5) {
+                    0 | 1 => drop(typing.confirm()),
+                    2 => drop(typing.keep_last_sentence(id)),
+                    3 => {
+                        if let Some(bundle) = typing.bundle() {
+                            typing.replace(bundle.last, &bundle.text.replace("음 ", ""));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            typing.confirm();
+            let swapped = typing.swaps().next().is_some();
+            let back = typing.untidy().map_or_else(|| typing.typed().to_owned(), |swap| swap.to);
+            let bare = |text: &str| letters(text).into_iter().map(|(_, c)| c).collect::<String>();
+            assert_eq!(bare(&back), bare(&heard), "{round} {swapped} {steps:?}");
+        }
+    }
 
     #[test]
     fn a_word_the_app_swapped_goes_back_with_the_undo() {
