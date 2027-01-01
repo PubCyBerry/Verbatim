@@ -23,9 +23,14 @@ words! {
     /// 받아쓰는 언어. 화면의 언어는 [`locale`]이다.
     language { ko: "말하는 언어", en: "Spoken language", ja: "話す言語", zh: "说话的语言" }
     /// 받아쓰는 언어를 고르지 않았을 때.
-    korean_and_english { ko: "한국어와 영어", en: "Korean and English", ja: "韓国語と英語", zh: "韩语和英语" }
-    /// 음성 판의 고리에 적는 [`korean_and_english`].
-    korean_and_english_short { ko: "한영", en: "KO/EN", ja: "韓英", zh: "韩英" }
+    korean_and_english {
+        ko: "자동(한국어와 영어)",
+        en: "Auto (Korean and English)",
+        ja: "自動(韓国語と英語)",
+        zh: "自动（韩语和英语）",
+    }
+    /// 좁은 자리에 적는 [`korean_and_english`].
+    korean_and_english_short { ko: "자동", en: "Auto", ja: "自動", zh: "自动" }
 
     // 글 정리
     tidying { ko: "글 정리", en: "Text cleanup", ja: "文章の整理", zh: "文字整理" }

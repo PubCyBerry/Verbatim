@@ -2364,7 +2364,7 @@ impl Keyboard {
         self.again = Again::Wanted;
         if speaks {
             let settings = controller().view.settings();
-            let label = catalog::language_label(settings.language.as_deref());
+            let label = catalog::spoken(settings.language.as_deref()).short();
             self.scene.tell(say::keyboard::will_rehear(label), uptime());
         }
         self.hear_again(env)
@@ -2427,7 +2427,7 @@ impl Keyboard {
             return Ok(());
         }
         let settings = controller().view.settings();
-        let label = catalog::language_label(settings.language.as_deref());
+        let label = catalog::spoken(settings.language.as_deref()).short();
         let Some(before) = self.text_before(env, Fixing::reach(&swap.from))? else {
             return self.miss(env, &Miss::Unanswered);
         };

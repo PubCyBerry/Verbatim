@@ -4,7 +4,7 @@ use std::rc::Rc;
 use verbatim_core::tokens::{ICON_L, ICON_S, REACH, S1, S2, S3, S4, TALL_BUTTON};
 
 use verbatim_core::{
-    catalog::language_label,
+    catalog::{self, Language},
     flow::{Track, Way},
     fmt,
     haptic::Haptic,
@@ -260,8 +260,8 @@ impl Paper {
         back.look = Look::Live(Rc::new(Arrow { turn: *turn, size, icon, fill, ink }));
         items.push(back);
         let end = if source.live {
-            let label = language_label(data.state.settings.language.as_deref());
-            let chip = chip(label, right, top, room);
+            let language = catalog::spoken(data.state.settings.language.as_deref());
+            let chip = chip(language, right, top, room);
             let end = chip.rect.x;
             items.push(chip);
             end
@@ -429,8 +429,8 @@ fn faded(look: Look) -> Look {
 }
 
 /// 받아쓰는 언어를 고르는 버튼. `right`는 오른쪽 끝의 자리다.
-fn chip(label: &str, right: f32, top: f32, room: &mut Room) -> Item {
-    let (line, metrics) = (room.line(label, LABEL), room.metrics(LABEL));
+fn chip(language: &Language, right: f32, top: f32, room: &mut Room) -> Item {
+    let (line, metrics) = (room.line(language.short(), LABEL), room.metrics(LABEL));
     let (size, icon, colors) = (room.dp(BUTTON), room.dp(ICON_S), room.colors);
     let (start, gap, end) = (room.dp(S4), room.dp(S1), room.dp(S3));
     let width = start + line.width + gap + icon + end;
@@ -444,7 +444,7 @@ fn chip(label: &str, right: f32, top: f32, room: &mut Room) -> Item {
     let mut item = item.act(Act::Show(Window::Language), Press::Small).node(Role::Button, terms::language());
     item.glides = false;
     if let Some(node) = &mut item.node {
-        node.value = Some(label.to_owned());
+        node.value = Some(language.label().to_owned());
     }
     item
 }
