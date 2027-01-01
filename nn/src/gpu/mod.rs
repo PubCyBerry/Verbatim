@@ -16,7 +16,7 @@ pub mod ops;
 mod usage;
 
 #[cfg(windows)]
-pub use d3d12::{Adapter, D3d12, adapters, find, room};
+pub use d3d12::{Adapter, D3d12, adapters, find, room, unfit};
 pub use decoder::GpuDecoder;
 pub use matrix::{Inputs, Matrix};
 

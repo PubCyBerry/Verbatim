@@ -2306,6 +2306,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "verbatim-gpu-check"
+version = "0.0.0"
+dependencies = [
+ "verbatim-core",
+ "verbatim-engine",
+ "verbatim-nn",
+]
+
+[[package]]
 name = "verbatim-nn"
 version = "0.0.0"
 dependencies = [
