@@ -88,27 +88,12 @@ pub fn unsure(said: &str, answer: &str, lines: bool) -> Option<Unsure> {
         told.or_else(|| known.then(|| restated(&old, &mut Judge::new(said, &bare, lines))).flatten().filter(sound));
     let told = told.or_else(|| revised(&old, &mut Judge::new(said, answer, lines)).filter(sound));
     let told = told.or_else(|| evident(&old, &mut Judge::new(said, answer, lines)).filter(sound));
-    let told = told.or_else(|| {
+    told.or_else(|| {
         let (text, dropped) = spans::replaced(said, answer)?;
         let sure =
             accept(said, answer, lines).is_ok_and(|text| same_letters(&text, answer) || brings_back(&text, answer));
         Some(Unsure { text, dropped }).filter(|told| !sure && sound(told))
-    });
-    told.map(|told| Unsure { dropped: exactly(said, told.dropped), ..told })
-}
-
-/// `dropped`를 말한 글에 적힌 그대로 잘라 온 것. "3시~5시"의 "~"처럼 낱말로 나누면서 사라진 부호가 남는다.
-fn exactly(said: &str, dropped: String) -> String {
-    let letters: Vec<(usize, char)> = said.char_indices().filter(|(_, letter)| letter.is_alphanumeric()).collect();
-    let find = |part: &str| {
-        let wanted: Vec<char> = part.chars().filter(|letter| letter.is_alphanumeric()).collect();
-        let run = letters.windows(wanted.len().max(1)).find(|run| run.iter().map(|(_, letter)| letter).eq(&wanted))?;
-        let (last, letter) = run[run.len() - 1];
-        Some(said[run[0].0..last + letter.len_utf8()].to_owned())
-    };
-    // 이어지지 않은 두 토막은 따로 찾는다.
-    let parts = || dropped.split(". ").map(|part| find(part).unwrap_or(part.to_owned())).collect::<Vec<_>>().join(". ");
-    find(&dropped).unwrap_or_else(parts)
+    })
 }
 
 fn bare(text: &str) -> String {

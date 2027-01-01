@@ -18,9 +18,9 @@ fn every_case_is_judged_as_written() {
 
 #[test]
 fn a_doubtful_answer_leaves_what_was_said() {
-    assert_eq!(settle("음, 내일 세 시에 봐요.", "내일 3시에 봐요"), "내일 3시에 봐요");
-    assert_eq!(settle("내일 세 시에 봐요.", "내일 네 시에 봐요."), "내일 세 시에 봐요.");
-    assert_eq!(settle("네.", ""), "네.");
+    assert_eq!(check_wide("음, 내일 세 시에 봐요.", "내일 3시에 봐요"), Ok(()));
+    assert!(check_wide("내일 세 시에 봐요.", "내일 네 시에 봐요.").is_err());
+    assert!(check_wide("네.", "").is_err());
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn a_long_text_is_left_alone() {
     let repeated = |word: &str, count: usize| vec![word; count].join(" ");
     assert_eq!(check(&repeated("오늘", 101), &repeated("오늘", 100)), Err(Fault::TooLong));
     let long = (0..20_000).map(|at| format!("낱말{at}")).collect::<Vec<_>>().join(" ");
-    assert_eq!(settle(&long, "낱말"), long);
+    assert!(check_wide(&long, "낱말").is_err());
     assert!(!worth(&long, Some("ko")));
     // 한도 안의 가장 나쁜 글. 시간은 `polish time`으로 잰다.
     let _ = check(&repeated("오늘", 100), &repeated("오늘", 50));

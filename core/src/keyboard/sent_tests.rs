@@ -1,7 +1,6 @@
 //! 글을 보내거나 손댄 뒤에 이어서 한 말이 따로 정리되는지 본다.
 
 use super::*;
-use crate::polish::Unsure;
 
 /// 거둔 곳과 새로 정한 곳. 둘째 말에는 거둔 것이 없다.
 pub(super) const PLACES: [Option<(&str, &str)>; 3] = [Some(("은행", "우체국")), None, Some(("서점", "약국"))];
@@ -15,18 +14,18 @@ pub(super) fn spoken(at: usize) -> String {
 
 /// 거둔 말을 뺀 답.
 pub(super) fn reply(asked: &str) -> Answer {
-    let (mut text, mut dropped) = (asked.replace("음 내일은", "내일은"), Vec::new());
+    let (mut text, mut sure) = (asked.replace("음 내일은", "내일은"), true);
     for (old, new) in PLACES.into_iter().flatten() {
         let gone = format!("{old}에 가 줘. {old}은 닫았겠다");
         if text.contains(&format!("{gone}. {new}")) {
             text = text.replace(&format!("음 {gone}. "), "").replace(&format!("{gone}. "), "");
-            dropped.push(gone);
+            sure = false;
         }
     }
-    match dropped.is_empty() {
+    match sure {
         true if text == asked => Answer::Same,
         true => Answer::Tidied(text),
-        false => Answer::Unsure(Unsure { text, dropped: dropped.join(" ") }),
+        false => Answer::Unsure(text),
     }
 }
 

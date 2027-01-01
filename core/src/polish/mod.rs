@@ -31,7 +31,7 @@ use crate::{
 pub(crate) use facts::relink;
 #[cfg(test)]
 pub(crate) use facts::same_letters;
-pub use facts::{Kept, Unsure, accept, finished, weigh};
+pub use facts::{Kept, accept, finished, weigh};
 pub(crate) use marks::is_question;
 pub use mend::mend;
 pub use notation::{keep_open, keep_short, respell};
@@ -81,11 +81,6 @@ pub enum Fault {
     Scope(&'static str),
     /// 마음을 바꾼 말에서 마지막에 정한 것만 남긴 답이 아니다.
     Mind,
-}
-
-/// 입력란에 둘 글. 다듬은 글을 믿을 수 없으면 전사한 글이다.
-pub fn settle<'a>(said: &'a str, tidied: &'a str) -> &'a str {
-    if check_wide(said, tidied).is_ok() { tidied } else { said }
 }
 
 /// 다듬은 글 `tidied`가 전사한 글 `said`에서 허락한 것만 고쳤는지 확인한다.

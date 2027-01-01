@@ -365,7 +365,7 @@ impl Controller {
     /// 받아쓴 글 `said`를 다듬게 하고 물음의 번호를 돌려준다. 앞서 다듬던 글은 멈춘다. `code`는 전사한 언어의 코드다.
     ///
     /// 다듬을 수 없거나 사용자가 시킨 일을 하고 있으면 `None`이고 `reply`를 부르지 않는다. `reply`는 언어 모델의 스레드에서 한 번
-    /// 부르고, 답을 끝까지 받지 못했으면 `None`을 넘긴다. 받은 답은 [`polish::check`]로 확인한 뒤에 쓴다.
+    /// 부르고, 답을 끝까지 받지 못했으면 `None`을 넘긴다. 받은 답은 `Answer::check`로 확인한 뒤에 쓴다.
     pub fn ask_tidier(
         &self,
         said: &str,
@@ -1026,7 +1026,12 @@ mod tests {
     };
 
     use tempfile::TempDir;
-    use verbatim_core::{ipc::Event, keyboard::Field, record::Source, rewrite::Order};
+    use verbatim_core::{
+        ipc::Event,
+        keyboard::{Field, tidying::Answer},
+        record::Source,
+        rewrite::Order,
+    };
 
     use super::*;
     use crate::platform::Dirs;
@@ -1518,7 +1523,8 @@ mod tests {
             let tidying = ready(&|| controller.prepare_tidier());
             let (_, answers) = tidy(controller, "내일 회의는 세 시. 아니 네 시에 본관에서 해요.");
             let answer = answers.recv().unwrap().unwrap();
-            assert_eq!(polish::settle("내일 회의는 세 시. 아니 네 시에 본관에서 해요.", &answer), answer);
+            let checked = Answer::check("내일 회의는 세 시. 아니 네 시에 본관에서 해요.", &answer, true);
+            assert!(matches!(checked, Answer::Tidied(_) | Answer::Unsure(_)), "{checked:?}");
             let fixing = ready(&|| controller.prepare_writer());
             println!("round {round}: tidying {tidying:?}, fixing {fixing:?}, {answer}");
         }
