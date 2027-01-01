@@ -3,7 +3,6 @@
 //! 모델을 열고 닫는 일은 스레드 하나가 순서대로 한다. 나머지는 요청한 스레드에서 바로 끝나거나 따로 스레드를 만든다.
 
 mod again;
-mod choosing;
 mod compare;
 mod dividing;
 mod editing;
@@ -777,6 +776,35 @@ impl Controller {
         let changed = self.learned.change_lessons(change);
         changed.unwrap_or_else(|e| self.cannot_save(say::app::the_lessons(), say::app::then_repeat(), &e));
         self.show_lessons();
+    }
+
+    /// 앱이 바꾼 말을 사용자가 되돌렸다. 바꾸기 전의 말과 바꾼 말의 짝을 적어 두고 다시 바꾸지 않는다. 배우지 않는 설정이면 적지 않는다.
+    pub(super) fn reject_words(&self, pairs: &[(String, String)]) {
+        if pairs.is_empty() || !self.remembers() {
+            return;
+        }
+        self.change_lessons(|lessons| {
+            let mut noted = false;
+            for (wrong, right) in pairs {
+                noted |= lessons.reject(wrong, right, &self.learned.key);
+            }
+            noted
+        });
+    }
+
+    fn remembers(&self) -> bool {
+        let settings = self.view.settings();
+        settings.lessons && settings.keep != Keep::Never
+    }
+
+    /// 음성 키보드에서 글을 말한 그대로 되돌렸다. 받아쓸 때 바꾼 낱말 `swaps`의 들은 말과 바꾼 말을 적어 두고, 그 글에서 또 되돌려지면 다시
+    /// 바꾸지 않는다.
+    #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
+    pub fn undo_swaps(&self, swaps: impl IntoIterator<Item = (String, String)>) {
+        let swaps: Vec<_> = swaps.into_iter().collect();
+        if !swaps.is_empty() && self.remembers() {
+            self.change_lessons(|lessons| lessons.undo(&swaps, &self.learned.key));
+        }
     }
 
     /// 받아쓴 글을 사용자가 자판으로 고쳤다. `talk`이 있으면 고친 말끝도 센다. 기록을 두지 않거나 설정에서 껐으면 배우지 않는다.

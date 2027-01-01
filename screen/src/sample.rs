@@ -861,7 +861,7 @@ fn tape(record: &mut Record) {
 fn guess(record: &mut Record, at: usize, said: &str, right: &str) {
     let segment = &mut record.segments[at];
     let start = segment.text.find(said).expect("the word is in the sample");
-    fix::apply_by(segment, start..start + said.len(), right, fix::By::Context);
+    fix::apply_by(segment, start..start + said.len(), right, fix::By::Listed);
 }
 
 /// 말하기 시작한 구간.

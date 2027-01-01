@@ -633,7 +633,6 @@ fn what_waits_for_the_arranged_text_is_not_forgotten() {
 fn a_question_without_an_answer_is_asked_once_more_at_the_end() {
     for missing in [false, true] {
         let mut talk = three_tasks();
-        talk.keyboard.doubts = false;
         let first = talk.keyboard.question.clone().unwrap().0;
         if missing {
             talk.answer(Answer::Missing);

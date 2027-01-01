@@ -2039,7 +2039,6 @@ impl Keyboard {
         let speaking = listening && !self.unheard.is_empty();
         let ear = Ear { listening, speaking, partials, end: self.room(env)?, rests: self.pause(env, speaking)? };
         let (mut typing, mut tidying) = (self.typing.take(), std::mem::take(&mut self.tidying));
-        tidying.doubt(controller().has_doubts());
         let heard = typing.as_ref().is_some_and(|typing| typing.bundle().is_some());
         let mut none = Typing::default();
         let now = uptime();
@@ -2067,7 +2066,6 @@ impl Keyboard {
         for step in steps {
             match step {
                 TidyStep::Ask { number, text, language } => refused |= !self.ask_to_tidy(number, text, language),
-                TidyStep::Choose { number, text } => refused |= !self.ask_to_choose(number, &text),
                 TidyStep::Put { swap, held } => self.arrange(env, &swap, held)?,
                 TidyStep::Stop => {
                     info!("Verbatim", "tidy stopped");
@@ -2264,15 +2262,6 @@ impl Keyboard {
         self.await_answer(number, question)
     }
 
-    /// 정리를 마친 글 `text`에서 음성 모델이 헷갈린 낱말을 고르게 한다. 맡지 않으면 `false`이고, 답하지 못한 것으로 적는다.
-    fn ask_to_choose(&mut self, number: u64, text: &str) -> bool {
-        self.stop_tidying();
-        let question = controller().ask_chooser(text, move |answer| {
-            Self::take_answer(number, answer.map_or(Answer::Missing, Answer::Tidied));
-        });
-        self.await_answer(number, question)
-    }
-
     /// 언어 모델의 스레드에서 온 답을 키보드의 스레드로 넘긴다.
     fn take_answer(number: u64, answer: Answer) {
         post(0, move |env| {
@@ -2333,7 +2322,7 @@ impl Keyboard {
         match self.swap(env, &swap)? {
             Ok(Swapped { sure, .. }) => {
                 let swaps = self.typing.iter().flat_map(Typing::swaps);
-                controller().undo_chosen(swaps.map(|(now, said)| (said.to_owned(), now.to_owned())));
+                controller().undo_swaps(swaps.map(|(now, said)| (said.to_owned(), now.to_owned())));
                 let listening = matches!(self.scene.face(), Face::Listening { .. });
                 if !sure && listening {
                     // 이어 말한 글을 넣기 전에 되돌아갔는지 읽어 본다. 되돌리라고 했으므로 그 답은 기다리지 않고 다시 정리하지도 않는다.

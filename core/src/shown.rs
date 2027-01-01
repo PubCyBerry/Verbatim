@@ -199,7 +199,7 @@ mod tests {
     fn a_guessed_word_is_marked_only_in_the_text_in_use() {
         let mut segment = refined("음, 저는 소티라서 좋아요.", &[], &[]);
         let start = segment.text.find("소티").unwrap();
-        assert!(fix::apply_by(&mut segment, start..start + 12, "소띠라서", fix::By::Context));
+        assert!(fix::apply_by(&mut segment, start..start + 12, "소띠라서", fix::By::Listed));
         let guessed = |as_it_was| {
             let tokens = part_text(&segment, &Cast::default(), 0, as_it_was);
             tokens.into_iter().filter(|token| token.guessed).map(|token| token.text).collect::<String>()
