@@ -10,7 +10,7 @@ use super::{
     fading::Part,
     moving::Moving,
     paint::{Align, Canvas, Color, Icon, Rect, Type},
-    scene::{MIC, Row, SHADE, Scene, Target},
+    scene::{MIC, Row, Scene, Target},
 };
 use crate::tokens::{ICON_S, S1, S2, S3, S4, S5, S10};
 use crate::{
@@ -135,16 +135,15 @@ fn shorten(text: &str, room: f32, width: &mut dyn FnMut(&str) -> f32) -> String 
     fits.checked_sub(1).map(|last| cut(ends[last])).filter(|text| text != "…").unwrap_or_default()
 }
 
-/// 고리의 바깥에 띄우는 자리. `moon`은 붙여넣기 버튼만 있을 때의 자리, `aside`는 고리가 옆면에 붙은 정도(왼쪽이면 음수)다. `top`보다 위에는
-/// 그릴 수 없으므로 고리가 높이 있으면 아래에 둔다.
-fn afloat(ring: Rect, moon: Rect, stage: Rect, aside: f32, top: f32, dp: f32) -> Rect {
+/// 고리의 바깥에 띄우는 자리. `moon`은 붙여넣기 버튼만 있을 때의 자리, `aside`는 고리가 옆면에 붙은 정도(왼쪽이면 음수)다. 가운데에서는
+/// `over`이면 고리의 위에, 아니면 아래에 둔다.
+fn afloat(ring: Rect, moon: Rect, stage: Rect, aside: f32, over: bool, dp: f32) -> Rect {
     let (edge, h) = (APART * dp, TALL * dp);
     let (from, to) = (stage.x + edge, stage.x + stage.w - edge);
     let most = (WIDEST_AFLOAT * dp).min(to - from);
-    let above = ring.y - edge - h;
-    let y = if above >= top { above } else { ring.y + ring.h + edge };
+    let y = if over { ring.y - edge - h } else { ring.y + ring.h + edge };
     let x = (ring.center().0 - most / 2.0).clamp(from, (to - most).max(from));
-    let over = Rect::new(x, y, most, h);
+    let middle = Rect::new(x, y, most, h);
     // 빈 쪽으로 늘린다.
     // 둥근 끝과 고리의 사이를 띄운다.
     let (round, down) = (h / 2.0, ring.center().1 - (moon.y + h / 2.0));
@@ -158,12 +157,12 @@ fn afloat(ring: Rect, moon: Rect, stage: Rect, aside: f32, top: f32, dp: f32) ->
         Rect::new(end - w, moon.y, w, h)
     };
     let part = aside.abs().min(1.0);
-    let [x, y, w] = [(over.x, beside.x), (over.y, beside.y), (over.w, beside.w)].map(|(a, b)| mix(a, b, part));
+    let [x, y, w] = [(middle.x, beside.x), (middle.y, beside.y), (middle.w, beside.w)].map(|(a, b)| mix(a, b, part));
     // 옮겨 가는 도중에도 고리의 둘레를 돌아간다.
     let (cx, cy) = ring.center();
     let across = cx.clamp(x + round, (x + w - round).max(x + round)) - cx;
     let away = ((ring.w / 2.0 + edge + round).powi(2) - across.powi(2)).max(0.0).sqrt();
-    let y = if above >= top { y.min(cy - away - round) } else { y.max(cy + away - round) };
+    let y = if over { y.min(cy - away - round) } else { y.max(cy + away - round) };
     Rect::new(x, y, w, h)
 }
 
@@ -224,9 +223,8 @@ impl Scene {
 
     /// 음성 판에서 알약의 자리.
     pub(super) fn clip_afloat(&self, ring: Rect, moon: Rect, aside: f32) -> Rect {
-        // 그림자가 들어갈 만큼은 남긴다.
-        let top = self.dp(SHADE) - self.headroom();
-        afloat(ring, moon, self.stage(), aside, top, self.shape.dp)
+        let [above, below] = [true, false].map(|over| afloat(ring, moon, self.stage(), aside, over, self.shape.dp));
+        Rect { y: self.hung(above.y, below.y), ..above }
     }
 
     /// 화면 낭독기에 알리는 붙여넣기 버튼의 이름.
@@ -399,7 +397,7 @@ mod tests {
         for (center, aside) in [(180.0, 0.0), (357.0, 1.0), (3.0, -1.0), (270.0, 0.5), (90.0, -0.5)] {
             let ring = Rect::new(center - 109.0, -45.0, 218.0, 218.0);
             let moon = Rect::new(if aside > 0.0 { center - 126.0 } else { center + 88.0 }, -40.0, 38.0, 38.0);
-            let pill = afloat(ring, moon, stage, aside, -110.0, 1.0);
+            let pill = afloat(ring, moon, stage, aside, true, 1.0);
             assert!(pill.x >= stage.x && pill.x + pill.w <= stage.x + stage.w && pill.w >= 180.0, "{aside}: {pill:?}");
             // 어디에서도 고리에 닿지 않는다.
             let ((cx, cy), round) = (ring.center(), pill.h / 2.0);
@@ -407,9 +405,8 @@ mod tests {
             let apart = (near - cx).hypot(pill.center().1 - cy) - round - 109.0;
             assert!(apart >= 7.9, "{aside}: {apart}");
         }
-        // 위에 자리가 없으면 아래에 둔다.
         let (ring, moon) = (Rect::new(71.0, -45.0, 218.0, 218.0), Rect::new(263.0, -40.0, 38.0, 38.0));
-        assert_eq!(afloat(ring, moon, stage, 0.0, -110.0, 1.0).y, -93.0);
-        assert_eq!(afloat(ring, moon, stage, 0.0, -50.0, 1.0).y, 181.0);
+        assert_eq!(afloat(ring, moon, stage, 0.0, true, 1.0).y, -93.0);
+        assert_eq!(afloat(ring, moon, stage, 0.0, false, 1.0).y, 181.0);
     }
 }

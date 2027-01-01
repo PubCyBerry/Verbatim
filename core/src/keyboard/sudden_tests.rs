@@ -277,7 +277,7 @@ pub(super) fn name(mark: &Mark, scene: &Scene) -> String {
 pub(super) type Event = (&'static str, fn(&mut Scene, u64));
 
 /// 앱이 화면에 알리는 것과 사용자가 누르는 것. 낱말을 치는 것은 뺐다. 치는 동안의 제안과 누른 키는 기다리지 않고 바뀌어야 한다.
-pub(super) const EVENTS: [Event; 45] = [
+pub(super) const EVENTS: [Event; 48] = [
     ("왼쪽을 고름", |scene, _| lean(scene, Some(Side::Left))),
     ("오른쪽을 고름", |scene, _| lean(scene, Some(Side::Right))),
     ("가운데를 고름", |scene, _| lean(scene, None)),
@@ -338,7 +338,20 @@ pub(super) const EVENTS: [Event; 45] = [
         key.into_iter().for_each(|key| click(scene, Target::Key(key), now));
     }),
     ("다른 입력란", |scene, _| scene.move_on()),
+    ("맨 아래의 입력란", |scene, now| _ = place_editor(scene, 0.0, now)),
+    ("고리의 위에 닿는 입력란", |scene, now| _ = place_editor(scene, 300.0, now)),
+    ("맨 위의 입력란", |scene, now| _ = place_editor(scene, f32::MAX, now)),
 ];
+
+/// 높이가 56 dp인 입력란의 아래 끝을 앱의 아래 끝에서 `up`(dp)만큼 올려 둔다. 화면의 밖으로는 나가지 않는다.
+pub(super) fn place_editor(scene: &mut Scene, up: f32, now: u64) -> (f32, f32) {
+    let Shape { dp, screen, top, insets, .. } = scene.shape;
+    let (foot, tall) = (scene.height() - insets[2], 56.0 * dp);
+    let highest = scene.height() - screen + top;
+    let y = (foot - up * dp - tall).max(highest);
+    scene.set_editor((y, y + tall), None, now);
+    (y, y + tall)
+}
 
 /// 글의 길이가 달라지면 겹치는 것도 달라진다.
 fn in_both_languages(play: fn()) {
@@ -440,6 +453,40 @@ fn a_ring_put_high_does_not_jump_to_the_row() {
         }
     }
     assert!(found.is_empty(), "{}가지\n{}", found.len(), found.join("\n"));
+}
+
+/// 알림이 나와 있는 동안 입력란이 고리의 바로 위로 오면, 알림은 고리의 뒤를 지나 아래로 미끄러져 간다.
+#[test]
+fn a_notice_slides_under_the_ring_when_the_field_comes() {
+    let mut phone = Phone::new(true, true, false);
+    phone.scene.set_gestures(Gestures { rise: 500, ..Gestures::default() }, phone.now);
+    place_editor(&mut phone.scene, 0.0, phone.now);
+    (0..90).for_each(|_| drop(phone.frame()));
+    phone.scene.notify("확인".to_owned(), phone.now);
+    (0..60).for_each(|_| drop(phone.frame()));
+    let height = phone.scene.height();
+    // 알림의 글이 있는 높이와, 그 글을 고리보다 먼저 그렸는지 여부.
+    let notice = |marks: &[Mark]| {
+        let text = marks.iter().position(|mark| mark.what == What::Text("확인".to_owned())).expect("it stays");
+        let band = marks.iter().position(|mark| matches!(mark.what, What::Shape)).expect("the ring is there");
+        (marks[text].rect.center().1 + height, text < band)
+    };
+    let ring = phone.scene.fan().area();
+    let (mut last, _) = notice(&phone.last);
+    assert!(last < ring.y);
+    place_editor(&mut phone.scene, height - ring.y + 16.0, phone.now);
+    let (mut frames, mut behind) = (0, 0);
+    for _ in 0..90 {
+        phone.frame();
+        let (y, hides) = notice(&phone.last);
+        // 고리도 입력란을 피해 조금 올라가므로 처음에는 함께 올라갈 수 있다.
+        assert!(y >= last - 4.0 && y - last < JUMP, "{last} {y}");
+        frames += usize::from(y - last > 0.5);
+        behind += usize::from(hides);
+        last = y;
+    }
+    let ring = phone.scene.fan().area();
+    assert!(last > ring.y + ring.h && frames > 10 && behind > 10, "{last} {ring:?} {frames} {behind}");
 }
 
 /// 휴대폰에서 고리를 맨 위에 두어도 마이크 버튼이 늦게 앉지 않는다. 시간(ms)은 끝에서 2 dp 안에 들어와 머무를 때까지 잰 것이다. 거리와 상관없이

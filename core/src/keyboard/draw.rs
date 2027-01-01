@@ -99,8 +99,13 @@ impl Scene {
         self.draw_strip(canvas, now);
         self.draw_board(canvas, now);
         self.draw_emojis(canvas, now);
-        self.draw_fan(canvas, now);
-        self.draw_status(canvas, now);
+        if self.note_passes() {
+            self.draw_status(canvas, now);
+            self.draw_fan(canvas, now);
+        } else {
+            self.draw_fan(canvas, now);
+            self.draw_status(canvas, now);
+        }
         finish_below(&self.fades, canvas, !self.voice(), self.still, now);
         self.draw_bar(canvas, now);
         self.draw_languages(canvas, now);
@@ -424,12 +429,20 @@ impl Scene {
         }
         // 뒤의 앱과 구별되게 떠 있는 동안에는 키의 색을 쓴다.
         let back = theme.fill.mix(theme.key, lifted);
+        let (fade, passes) = (come(0.35) * (1.0 - folded), self.note_passes());
+        let clip = |canvas: &mut dyn Canvas| {
+            self.draw_clip(canvas, [back, theme.press], (fade, lifted), now);
+        };
+        if self.voice() && passes {
+            clip(canvas);
+        }
         for line in &band {
             canvas.shape(line, round, back.fade(shown));
         }
         if self.voice() {
-            let (fade, lifted) = (come(0.35) * (1.0 - folded), self.lifted(now));
-            self.draw_clip(canvas, [theme.fill.mix(theme.key, lifted), theme.press], (fade, lifted), now);
+            if !passes {
+                clip(canvas);
+            }
             if self.refuses(Target::Paste) || self.paste_shown() && self.previewed().is_none() {
                 self.draw_moon(canvas, fade, now);
             }
@@ -565,9 +578,6 @@ impl Scene {
             (notice, if self.is_asking() { strong } else { faint })
         } else if let Face::Blocked { reason, .. } = self.face {
             (reason, faint)
-        } else if !lifted && matches!(self.strip_row(), Row::Offers | Row::Hint | Row::Clip) {
-            // 고리가 내려와 있으면 알약이 고리의 아래에 있어 자리가 겹친다.
-            return;
         } else if let Some(fixed) = self.fixed() {
             (fixed, strong)
         } else {
@@ -582,7 +592,7 @@ impl Scene {
         let pill = match lifted && fits {
             true => {
                 let w = wide + 2.0 * side;
-                let x = match self.status_side() {
+                let x = match self.note_side() {
                     side if side < 0.0 => room.x,
                     side if side > 0.0 => room.x + room.w - w,
                     _ => room.center().0 - w / 2.0,
