@@ -37,8 +37,8 @@ use windows::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD,
                 FindWindowW, GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowRect,
                 GetWindowThreadProcessId, IsWindowVisible, MSG, PostMessageW, SendMessageW, SetForegroundWindow,
-                TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
-                WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
+                TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH,
+                WM_SETTEXT, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
             },
         },
     },
@@ -49,6 +49,9 @@ use windows::{
 fn here() -> Aim {
     Aim::take(Arc::default())
 }
+
+/// 창의 스레드를 멈추라는 메시지.
+const FREEZE: u32 = WM_APP;
 
 /// 한 번에 하나만 입력을 받을 수 있다.
 static ONE: Mutex<()> = Mutex::new(());
@@ -88,6 +91,10 @@ impl Page {
                 while GetMessageW(&mut message, None, 0, 0).0 > 0 {
                     if message.message == WM_CLOSE {
                         break;
+                    }
+                    if message.message == FREEZE {
+                        thread::sleep(Duration::from_millis(message.wParam.0 as u64));
+                        continue;
                     }
                     _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
@@ -140,6 +147,13 @@ impl Page {
         let text = HSTRING::from(text);
         // SAFETY: 부르는 동안 글이 살아 있다.
         unsafe { SendMessageW(self.edit(), WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize))) };
+    }
+
+    /// 창의 스레드를 잠깐 멈춘다.
+    fn freeze(&self, time: Duration) {
+        let time = WPARAM(time.as_millis() as usize);
+        // SAFETY: 메시지를 하나 보내기만 한다.
+        unsafe { PostMessageW(Some(HWND(self.top as *mut _)), FREEZE, time, LPARAM(0)).unwrap() };
     }
 
     #[track_caller]
@@ -493,19 +507,9 @@ fn shoot(name: &str, rect: RECT) {
 #[test]
 #[ignore = "types into the window in front"]
 fn spoken_text_is_written_by_the_app() {
-    struct App(std::process::Child);
-    impl Drop for App {
-        fn drop(&mut self) {
-            _ = self.0.kill();
-            _ = self.0.wait();
-        }
-    }
-
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(path) = env::var_os("VERBATIM_APP") else { return println!("VERBATIM_APP is not set") };
     let page = Page::open("RICHEDIT50W");
-    let app = std::process::Command::new(path).arg("type=ko-10s").current_dir("..").spawn().unwrap();
-    let mut app = App(app);
+    let Some(mut app) = App::start(&[]) else { return };
     // 모델을 연다. 여는 동안에도 말할 수 있지만 hook이 걸린 뒤여야 한다.
     thread::sleep(Duration::from_secs(15));
     assert!(app.0.try_wait().unwrap().is_none(), "the app has ended");
@@ -565,4 +569,184 @@ fn spoken_text_is_written_by_the_app() {
     // 끝의 마침표는 휴대폰의 음성 키보드처럼 처음 값으로는 빼고 적는다.
     assert_eq!(bare, "앞의글.에어로스미스는투어콘서트에남아있는공연들을취소했다");
     assert!(last.starts_with("앞의 글. 에어로"), "the text is not spaced from the text before: {last}");
+}
+
+/// 따로 실행한 앱. 버리면 끝낸다.
+struct App(std::process::Child);
+
+impl App {
+    /// `more`는 시험 음성 말고 더 넘길 인자다. `VERBATIM_APP`이 없으면 `None`이다.
+    fn start(more: &[&str]) -> Option<Self> {
+        let Some(path) = env::var_os("VERBATIM_APP") else {
+            println!("VERBATIM_APP is not set");
+            return None;
+        };
+        let app = std::process::Command::new(path).arg("type=ko-10s").args(more).current_dir("..").spawn();
+        Some(Self(app.unwrap()))
+    }
+
+    /// 앱이 켜지면 단축키를 누른다. 말하기 시작한 때를 돌려준다.
+    ///
+    /// 작은 창은 보이지 않아도 단축키를 받을 수 있게 된 뒤에 만들어진다. 기다리지 않고 거듭 누르면 늦게 받은 두 번째가 말하기를 끝낸다.
+    fn talk(&mut self) -> Instant {
+        let started = Instant::now();
+        // SAFETY: 창을 찾기만 한다.
+        while unsafe { FindWindowW(w!("verbatim-float"), w!("Verbatim")) }.is_err() {
+            assert!(self.0.try_wait().unwrap().is_none(), "the app has ended");
+            assert!(started.elapsed() < Duration::from_secs(30), "the app is not ready");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let pressed = Instant::now();
+        tap(VK_RMENU);
+        while pane().is_none() {
+            assert!(pressed.elapsed() < Duration::from_secs(15), "the shortcut is not noticed");
+            thread::sleep(Duration::from_millis(20));
+        }
+        pressed
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        _ = self.0.kill();
+        _ = self.0.wait();
+    }
+}
+
+const SAID: &str = " 에어로 스미스는 투어 콘서트에 남아 있는 공연들을 취소했다";
+
+/// 칸의 글이 `text`가 될 때까지 기다린다. 기다리는 동안 앞의 글이 바뀌면 실패한다.
+#[track_caller]
+fn wait_for(page: &Page, text: &str, given: &str) {
+    let started = Instant::now();
+    while page.text() != text {
+        let now = page.text();
+        assert!(now.starts_with(given), "the text of the user has changed: {now:?}");
+        assert!(started.elapsed() < Duration::from_secs(60), "{now:?} is not {text:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `text`가 `time` 동안 그대로인지 본다.
+#[track_caller]
+fn stays(page: &Page, text: &str, time: Duration) {
+    let started = Instant::now();
+    while started.elapsed() < time {
+        assert_eq!(page.text(), text);
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 모델을 올리는 동안 시작한 말도 처음부터 적힌다.
+#[test]
+#[ignore = "types into the window in front"]
+fn words_said_before_the_model_is_open_are_written() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("RICHEDIT50W");
+    let started = Instant::now();
+    let Some(mut app) = App::start(&["opens=12"]) else { return };
+    let spoke = app.talk();
+    let early = Duration::from_secs(12).saturating_sub(spoke - started);
+    println!("spoke {} ms before the model starts to open", early.as_millis());
+    // 시험 음성의 말이 끝나는 7초보다 오래 남아 있어야, 모든 말을 모델 없이 듣는다.
+    assert!(early > Duration::from_secs(8), "the model was already opening");
+    wait_for(&page, SAID.trim_start(), "");
+}
+
+/// 말이 끝난 뒤 언어 모델이 나눈 줄이 칸에도 들어가고, 앞에 있던 글은 그대로다.
+#[test]
+#[ignore = "types into the window in front"]
+fn tidied_text_replaces_what_was_said() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("RICHEDIT50W");
+    let Some(mut app) = App::start(&[TIDY, "tidyMs=1500"]) else { return };
+    page.set("");
+    input::write("앞의 글.", Break::ShiftEnter).unwrap();
+    app.talk();
+    wait_for(&page, &format!("앞의 글.{SAID}"), "앞의 글.");
+    if let Some(rect) = pane() {
+        shoot("4-tidying", rect);
+    }
+    // 나눈 줄은 휴대폰의 음성 키보드처럼 앞의 글 아래에서 시작한다.
+    wait_for(&page, &format!("앞의 글.\n{TIDIED}"), "앞의 글.");
+    until("the small window to go", || pane().is_none());
+}
+
+const TIDIED: &str = "에어로 스미스는\n투어 콘서트에 남아 있는 공연들을 취소했다";
+const TIDY: &str = "tidy=스미스는 =>스미스는\\n";
+
+/// 정리하는 동안 사용자가 글을 치면 칸을 건드리지 않는다. 친 글과 말한 글이 모두 남고, 정리한 글은 작은 창에 남는다.
+#[test]
+#[ignore = "types into the window in front"]
+fn text_typed_while_tidying_is_kept() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("RICHEDIT50W");
+    let Some(mut app) = App::start(&[TIDY, "tidyMs=4000"]) else { return };
+    app.talk();
+    wait_for(&page, SAID.trim_start(), "");
+    tap(VK_A);
+    let kept = format!("{}a", SAID.trim_start());
+    page.shows(&kept);
+    stays(&page, &kept, Duration::from_secs(8));
+    let rect = pane().expect("the tidied text is left in the small window");
+    shoot("5-left", rect);
+}
+
+/// 정리하는 동안 다른 창으로 옮기면 어느 칸도 건드리지 않는다.
+#[test]
+#[ignore = "types into the window in front"]
+fn nothing_is_tidied_after_the_window_has_changed() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("RICHEDIT50W");
+    let Some(mut app) = App::start(&[TIDY, "tidyMs=4000"]) else { return };
+    app.talk();
+    wait_for(&page, SAID.trim_start(), "");
+    let other = Page::open("RICHEDIT50W");
+    other.set("스미스는 ");
+    stays(&page, SAID.trim_start(), Duration::from_secs(8));
+    assert_eq!(other.text(), "스미스는 ");
+}
+
+/// 쓰던 앱이 잠깐 멈춰도 글이 사라지지 않는다. 다시 답하면 정리한 글로 바뀌거나, 말한 글이 그대로 남는다.
+#[test]
+#[ignore = "types into the window in front"]
+fn an_app_that_stops_answering_loses_nothing() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("RICHEDIT50W");
+    let Some(mut app) = App::start(&[TIDY, "tidyMs=1000"]) else { return };
+    page.set("");
+    input::write("앞의 글.", Break::ShiftEnter).unwrap();
+    app.talk();
+    let said = format!("앞의 글.{SAID}");
+    wait_for(&page, &said, "앞의 글.");
+    page.freeze(Duration::from_secs(5));
+    thread::sleep(Duration::from_secs(12));
+    let tidied = format!("앞의 글.\n{TIDIED}");
+    let now = page.text();
+    println!("after the app came back: {now:?}");
+    assert!(now == said || now == tidied, "{now:?}");
+}
+
+/// 정리하는 동안 다시 말하면 정리를 그만두고 듣는다. 앞에 말한 글은 그대로이고, 새로 말한 글이 그 뒤에 온다.
+#[test]
+#[ignore = "types into the window in front"]
+fn speaking_again_while_tidying_keeps_what_was_said() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("RICHEDIT50W");
+    let Some(mut app) = App::start(&[TIDY, "tidyMs=30000"]) else { return };
+    app.talk();
+    let said = SAID.trim_start();
+    wait_for(&page, said, "");
+    // 마지막 글이 적힌 뒤에도 소리가 조금 남아 있다. 듣기가 끝나고 정리만 남을 때까지 기다린다.
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(page.text(), said);
+    tap(VK_RMENU);
+    let started = Instant::now();
+    while !page.text()[said.len()..].trim_start_matches(['.', ' ']).starts_with(said) {
+        let now = page.text();
+        assert!(now.starts_with(said), "what was said has changed: {now:?}");
+        assert!(started.elapsed() < Duration::from_secs(40), "the second dictation is not written: {now:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    println!("both dictations: {:?}", page.text());
 }
