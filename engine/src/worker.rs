@@ -1,11 +1,9 @@
 //! 전사 작업을 스레드 하나에서 순서대로 실행한다.
 //!
-//! 작업은 세 종류다.
+//! 작업은 두 종류다.
 //! - final: VAD가 닫은 구간. 들어온 순서대로 빠짐없이 실행한다.
 //!   처음 모델의 글을 얻은 뒤 다른 모델로 다시 받아쓰면 그 글부터 알린다. 새 말이 시작되면 그만두고 처음 글로 확정한다.
 //! - partial: 말하는 중인 구간의 중간 결과. 하나만 두고, final이 들어오면 실행 중이던 partial을 중단한다.
-//! - early: 말이 잠깐 멈춘 구간을 final과 같은 조건으로 미리 받아쓴 것. 뒤에 들어온 final이 음성과 조건까지 같으면 다시 받아쓰지 않고 이 결과를
-//!   쓴다. 다르면 버린다. 어느 쪽이든 중간 결과로 알릴 수 있다.
 
 use std::{
     collections::VecDeque,
@@ -25,7 +23,7 @@ use verbatim_nn::cohere::LONG;
 
 use crate::{
     asr::{Abort, AsrOptions, Transcript},
-    before::{self, Before, Spoken},
+    before::{self, Before},
     info,
 };
 
@@ -72,52 +70,19 @@ struct Job {
     pcm: Vec<f32>,
     options: AsrOptions,
     kind: Kind,
-    /// 끝난 early를 중간 결과로도 알릴지 여부.
-    shows: bool,
     submitted: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Partial,
-    Early,
     Final,
-}
-
-/// 실행 중인 early가 받아쓰는 것.
-#[derive(PartialEq)]
-struct Target {
-    id: i32,
-    samples: usize,
-    options: AsrOptions,
-}
-
-impl Target {
-    fn of(job: &Job) -> Self {
-        Self { id: job.id, samples: job.pcm.len(), options: job.options.clone() }
-    }
-}
-
-/// 끝난 early.
-struct Ready {
-    id: i32,
-    pcm: Vec<f32>,
-    /// 요청받은 그대로의 조건.
-    asked: AsrOptions,
-    /// 함께 들은 앞 구간과 그 한도.
-    before: Vec<Arc<Spoken>>,
-    joined: usize,
-    result: Transcript,
 }
 
 #[derive(Default)]
 struct Queue {
     finals: VecDeque<Job>,
     partial: Option<Job>,
-    early: Option<Job>,
-    /// 실행 중인 작업이 early이면 그것이 받아쓰는 것과 중간 결과로 알릴지 여부.
-    doing: Option<(Target, bool)>,
-    ready: Option<Ready>,
     /// 실행 중인 작업의 종류와 구간 번호.
     running: Option<(Kind, i32)>,
     /// 실행 중인 작업의 결과를 버릴지 여부.
@@ -140,8 +105,6 @@ struct Queue {
     /// 끝까지 실행한 전사에서 잰 시간.
     cost: Cost,
     partial_runs: usize,
-    early_runs: usize,
-    early_used: usize,
     max_final_latency_ms: u64,
 }
 
@@ -238,7 +201,6 @@ impl AsrWorker {
                 // 충분히 긴 음성에서 고른 언어와 그 구간. 말이 이어지는데 짧은 음성만 보고 다른 언어로 받아쓰지 않게 한다.
                 let mut heard: Option<(i32, String)> = None;
                 while let Some(mut job) = worker.next() {
-                    let asked = job.options.clone();
                     let auto = job.options.language.is_none();
                     let holds = |(id, samples, _): &&(i32, usize, String)| {
                         *id == job.id && (*samples >= LONG || job.pcm.len() < 2 * samples)
@@ -257,11 +219,7 @@ impl AsrWorker {
                     if job.options.joined > 0 {
                         job.options.before = worker.before.lock().unwrap().of(job.link.near).to_vec();
                     }
-                    let ready = worker.take_ready(&job, &asked);
-                    let reused = ready.is_some();
-                    // 미리 받아쓸 때 언어도 정해 두었다.
-                    let auto = auto && !reused;
-                    let mut result = ready.unwrap_or_else(|| transcribe(&job.pcm, &job.options));
+                    let mut result = transcribe(&job.pcm, &job.options);
                     if auto
                         && result.keep_language
                         && let Some(language) = &result.language
@@ -283,10 +241,7 @@ impl AsrWorker {
                             worker.before.lock().unwrap().rewrite(job.id, &result);
                         }
                     }
-                    if job.kind == Kind::Early {
-                        worker.keep(&job, asked, &result);
-                    }
-                    worker.finish(job, result, reused);
+                    worker.finish(job, result);
                 }
             })
             .expect("a thread can be started");
@@ -296,14 +251,10 @@ impl AsrWorker {
     pub fn submit_final(&self, id: i32, link: impl Into<Link>, pcm: Vec<f32>, options: AsrOptions) {
         let mut queue = self.shared.lock();
         let options = AsrOptions { retry: true, ..options };
-        let (link, kind, shows, submitted) = (link.into(), Kind::Final, false, Instant::now());
-        let job = Job { id, link, pcm, options, kind, shows, submitted };
-        // 같은 것을 미리 받아쓰는 중이면 그 결과를 기다린다.
-        let same = !queue.discard && queue.doing.as_ref().is_some_and(|(target, _)| *target == Target::of(&job));
-        queue.finals.push_back(job);
-        (queue.partial, queue.early, queue.speaking) = (None, None, false);
-        let unwanted = matches!(queue.running, Some((Kind::Partial | Kind::Early, _))) && !same;
-        if unwanted {
+        let (link, kind, submitted) = (link.into(), Kind::Final, Instant::now());
+        queue.finals.push_back(Job { id, link, pcm, options, kind, submitted });
+        (queue.partial, queue.speaking) = (None, false);
+        if matches!(queue.running, Some((Kind::Partial, _))) {
             self.shared.abort.set(true);
         }
         self.shared.wake.notify_one();
@@ -356,47 +307,15 @@ impl AsrWorker {
             return false;
         }
         let options = AsrOptions { words: false, retry: false, ..options };
-        queue.partial = Some(Job {
-            id,
-            link: link.into(),
-            pcm,
-            options,
-            kind: Kind::Partial,
-            shows: true,
-            submitted: Instant::now(),
-        });
+        queue.partial =
+            Some(Job { id, link: link.into(), pcm, options, kind: Kind::Partial, submitted: Instant::now() });
         self.shared.wake.notify_one();
         true
     }
 
-    /// 말이 잠깐 멈춘 구간을 확정할 때와 같은 조건으로 미리 받아쓴다. 실행 중이던 중간 결과는 중단한다.
-    ///
-    /// 음성과 `options`가 같은 구간을 [`submit_final`](Self::submit_final)로 넣으면 그 결과로 확정한다. `shows`면 끝났을 때 중간 결과로도 알린다.
-    pub fn offer_early(&self, id: i32, link: impl Into<Link>, pcm: Vec<f32>, options: AsrOptions, shows: bool) {
-        let mut queue = self.shared.lock();
-        let options = AsrOptions { retry: true, ..options };
-        let (link, kind, submitted) = (link.into(), Kind::Early, Instant::now());
-        queue.early = Some(Job { id, link, pcm, options, kind, shows, submitted });
-        queue.partial = None;
-        if matches!(queue.running, Some((Kind::Partial | Kind::Early, _))) {
-            self.shared.abort.set(true);
-        }
-        self.shared.wake.notify_one();
-    }
-
-    /// 미리 받아쓰게 한 구간에서 다시 말했다. 중간 결과로 알릴 것이 아니면 실행 중이던 것도 중단한다.
-    pub fn drop_early(&self) {
-        let mut queue = self.shared.lock();
-        queue.early = None;
-        if queue.doing.as_ref().is_some_and(|(_, shows)| !shows) {
-            queue.discard = true;
-            self.shared.abort.set(true);
-        }
-    }
-
     pub fn is_idle(&self) -> bool {
         let queue = self.shared.lock();
-        queue.running.is_none() && queue.finals.is_empty() && queue.partial.is_none() && queue.early.is_none()
+        queue.running.is_none() && queue.finals.is_empty() && queue.partial.is_none()
     }
 
     /// 중간 결과를 뽑을 때를 정하는 값.
@@ -438,12 +357,6 @@ impl AsrWorker {
         self.shared.lock().partial_runs
     }
 
-    /// 미리 받아쓴 횟수와, 그 가운데 확정된 글로 쓴 횟수.
-    pub fn early_runs(&self) -> (usize, usize) {
-        let queue = self.shared.lock();
-        (queue.early_runs, queue.early_used)
-    }
-
     /// final을 넣은 때부터 결과를 전달한 때까지 걸린 시간 가운데 가장 긴 것.
     pub fn max_final_latency_ms(&self) -> u64 {
         self.shared.lock().max_final_latency_ms
@@ -463,38 +376,8 @@ impl Shared {
     /// 받아쓰기가 끝났고 남은 일이 없으면 마지막에 한 말의 음성과 글을 메모리에 두지 않는다.
     fn forget_if_done(&self, queue: &mut Queue) {
         if queue.ended && queue.running.is_none() && queue.finals.is_empty() {
-            (queue.early, queue.ready) = (None, None);
             self.before.lock().unwrap().clear();
         }
-    }
-
-    /// `job`을 `asked`의 조건으로 미리 받아쓴 결과. 음성, 조건, 함께 들을 앞 구간이 하나라도 다르면 `None`이다.
-    fn take_ready(&self, job: &Job, asked: &AsrOptions) -> Option<Transcript> {
-        if job.kind != Kind::Final {
-            return None;
-        }
-        let mut queue = self.lock();
-        let ready = queue.ready.take()?;
-        let same_before = ready.joined == job.options.joined
-            && ready.before.len() == job.options.before.len()
-            && ready.before.iter().zip(&job.options.before).all(|(old, new)| Arc::ptr_eq(old, new));
-        let same = ready.id == job.id && ready.asked == *asked && same_before && ready.pcm == job.pcm;
-        queue.early_used += usize::from(same);
-        same.then_some(ready.result)
-    }
-
-    /// 미리 받아쓴 결과를 구간이 닫힐 때까지 둔다. 중단했거나 실패한 것은 두지 않으므로 그때는 다시 받아쓴다.
-    fn keep(&self, job: &Job, asked: AsrOptions, result: &Transcript) {
-        let mut queue = self.lock();
-        queue.early_runs += 1;
-        queue.ready = (result.usable() && !queue.discard).then(|| Ready {
-            id: job.id,
-            pcm: job.pcm.clone(),
-            asked,
-            before: job.options.before.clone(),
-            joined: job.options.joined,
-            result: result.clone(),
-        });
     }
 
     /// 확정한 글을 다음 구간이 함께 듣게 남긴다.
@@ -546,8 +429,6 @@ impl Shared {
     fn discard(&self, queue: &mut Queue, cancelled: impl Fn(i32) -> bool) {
         queue.finals.retain(|job| !cancelled(job.id));
         queue.partial.take_if(|job| cancelled(job.id));
-        queue.early.take_if(|job| cancelled(job.id));
-        queue.ready.take_if(|ready| cancelled(ready.id));
         if queue.running.is_some_and(|(_, id)| cancelled(id)) {
             (queue.discard, queue.rewriting) = (true, None);
             self.abort.set(true);
@@ -565,9 +446,8 @@ impl Shared {
                 queue = self.wake.wait(queue).unwrap();
                 continue;
             }
-            let job = queue.finals.pop_front().or_else(|| queue.early.take()).or_else(|| queue.partial.take());
+            let job = queue.finals.pop_front().or_else(|| queue.partial.take());
             if let Some(job) = job {
-                queue.doing = (job.kind == Kind::Early).then(|| (Target::of(&job), job.shows));
                 queue.running = Some((job.kind, job.id));
                 (queue.discard, queue.settled) = (false, false);
                 // running을 바꾸는 lock 안에서 신호를 꺼야, 그 직전에 partial을 중단하려던 신호가 final을 중단시키지 않는다.
@@ -578,23 +458,20 @@ impl Shared {
         }
     }
 
-    /// `reused`는 미리 받아쓴 결과인지 여부다. 걸린 시간은 그때 셌다.
-    fn finish(&self, job: Job, result: Transcript, reused: bool) {
+    fn finish(&self, job: Job, result: Transcript) {
         let mut queue = self.lock();
-        if !reused && result.usable() && result.audio_ms > 0 {
+        if result.usable() && result.audio_ms > 0 {
             // 중간 결과에 걸릴 시간을 내다보는 값이다. 최종 결과에서만 하는 일의 시간은 뺀다.
             queue.cost.learn(result.before_ms + result.audio_ms, result.wall_ms.saturating_sub(result.retry_ms));
         }
         // 여기에서 비워야 다른 스레드가 처음 글을 한 번 더 전달하지 않는다.
         queue.rewriting = None;
         let (stopped, speaking) = (queue.stopped.take(), queue.speaking);
-        // 확정할 차례가 이미 왔으면 중간 결과를 따로 알리지 않는다.
-        let deliver =
-            !queue.discard && !queue.settled && (job.kind != Kind::Early || job.shows && queue.finals.is_empty());
+        let deliver = !queue.discard && !queue.settled;
         match job.kind {
             Kind::Partial => queue.partial_runs += 1,
             Kind::Final if deliver => queue.note_latency(job.submitted),
-            Kind::Early | Kind::Final => {}
+            Kind::Final => {}
         }
         drop(queue);
         if let Some(at) = stopped {
@@ -608,17 +485,15 @@ impl Shared {
 
         if deliver {
             match job.kind {
-                Kind::Partial | Kind::Early if result.usable() => {
-                    (self.listener)(AsrEvent::Partial { id: job.id, result })
-                }
-                Kind::Partial | Kind::Early => {}
+                Kind::Partial if result.usable() => (self.listener)(AsrEvent::Partial { id: job.id, result }),
+                Kind::Partial => {}
                 Kind::Final => (self.listener)(AsrEvent::Final { id: job.id, result, pcm: job.pcm }),
             }
         }
 
         // 결과를 전달한 뒤에 running을 비워야, 남은 수가 0이면 모든 결과가 전달된 상태가 된다.
         let mut queue = self.lock();
-        (queue.running, queue.doing) = (None, None);
+        queue.running = None;
         self.forget_if_done(&mut queue);
         if job.kind == Kind::Final {
             self.notify_pending(&queue);
@@ -1225,90 +1100,8 @@ mod tests {
         assert_eq!([next(), next()], ["final 1 first", "final 2 again"]);
     }
 
-    fn korean() -> AsrOptions {
-        AsrOptions { language: Some("ko".to_owned()), words: true, ..AsrOptions::default() }
-    }
-
     #[test]
-    fn a_segment_written_early_is_not_written_again() {
-        let f = Fixture::new(false);
-        f.worker.offer_early(3, None, pcm(5), korean(), true);
-        assert_eq!(f.wait_started(), 5);
-        f.finish();
-        // 구간이 닫히기 전에는 중간 결과로 보인다.
-        assert_eq!(f.event(), "partial 3 words");
-        f.worker.submit_final(3, None, pcm(5), korean());
-        assert_eq!([f.event(), f.event(), f.event()], ["pending 1", "final 3 words 5", "pending 0"]);
-
-        // 받아쓰는 도중에 닫히면 중단하지 않고 그 결과를 기다린다.
-        f.worker.offer_early(4, None, pcm(6), korean(), true);
-        assert_eq!(f.wait_started(), 6);
-        f.worker.submit_final(4, None, pcm(6), korean());
-        assert_eq!(f.event(), "pending 1");
-        f.finish();
-        assert_eq!([f.event(), f.event()], ["final 4 words 6", "pending 0"]);
-        assert_eq!(f.worker.early_runs(), (2, 2));
-        assert!(f.started.try_recv().is_err());
-    }
-
-    #[test]
-    fn an_early_result_is_used_only_for_the_same_words_and_options() {
-        let f = Fixture::new(false);
-        let mut other = pcm(5);
-        other[4] = 0.5;
-        let clean = AsrOptions { clean: true, ..korean() };
-        for (id, pcm_now, options) in
-            [(1, pcm(7), korean()), (1, other, korean()), (1, pcm(5), clean), (2, pcm(5), korean())]
-        {
-            f.worker.offer_early(1, None, pcm(5), korean(), false);
-            assert_eq!(f.wait_started(), 5);
-            f.finish();
-            while !f.worker.is_idle() {
-                thread::yield_now();
-            }
-            let samples = pcm_now.len();
-            f.worker.submit_final(id, None, pcm_now, options);
-            assert_eq!(f.wait_started(), samples);
-            f.finish();
-            let expected = ["pending 1".to_owned(), format!("final {id} words {samples}"), "pending 0".to_owned()];
-            assert_eq!([f.event(), f.event(), f.event()], expected);
-        }
-        assert_eq!(f.worker.early_runs(), (4, 0));
-    }
-
-    /// 언어가 자동이어도, 미리 받아쓴 것을 쓴 구간과 그 뒤의 구간은 미리 받아쓰지 않을 때와 같은 언어로 받아쓴다.
-    #[test]
-    fn what_was_written_early_is_rewritten_only_once_when_it_is_settled() {
-        let rewrites = Arc::new(Mutex::new(Vec::new()));
-        let (count, (event, events)) = (rewrites.clone(), mpsc::channel());
-        let transcribe = |pcm: &[f32], _: &AsrOptions| Transcript::fake("말", pcm.len() as u64, 1, false);
-        let rewrite = move |said: Transcript, pcm: &[f32], _: &AsrOptions, _: &dyn Fn(&Transcript) -> bool| {
-            count.lock().unwrap().push(pcm.len());
-            said
-        };
-        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
-            if let AsrEvent::Final { id, .. } = e {
-                event.send(id).unwrap();
-            }
-        });
-        let early = |length| {
-            worker.offer_early(1, None, pcm(length), korean(), true);
-            while !worker.is_idle() {
-                thread::yield_now();
-            }
-        };
-        // 다시 말해서 버린 것은 고치지 않는다.
-        early(5);
-        worker.drop_early();
-        early(9);
-        assert!(rewrites.lock().unwrap().is_empty());
-        worker.submit_final(1, None, pcm(9), korean());
-        assert_eq!(events.recv_timeout(PATIENCE), Ok(1));
-        assert_eq!((rewrites.lock().unwrap().as_slice(), worker.early_runs()), (&[9][..], (2, 1)));
-    }
-
-    #[test]
-    fn writing_early_does_not_change_the_languages() {
+    fn a_short_segment_follows_the_language_before_it() {
         // 긴 음성은 일본어로, 짧은 음성은 한국어로 고르고, 50보다 짧으면 영어로 바꿔 다시 전사한 엔진.
         let transcribe = |pcm: &[f32], options: &AsrOptions| {
             let heard = if pcm.len() < 50 {
@@ -1324,68 +1117,22 @@ mod tests {
             result.keep_language = options.language.is_none() && heard == "en";
             result
         };
-        let run = |early: bool| {
-            let (event, events) = mpsc::channel();
-            let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| {
-                if let AsrEvent::Final { id, result, .. } = e {
-                    event.send((id, result.text)).unwrap();
-                }
-            });
-            let mut heard = Vec::new();
-            for (id, follows, len) in [
-                (1, None, 100),
-                (2, Some(1), LONG),
-                (3, Some(2), 100),
-                (4, None, 100),
-                (5, Some(4), 30),
-                (6, Some(5), 60),
-            ] {
-                if early {
-                    worker.offer_early(id, follows, pcm(len), AsrOptions::default(), true);
-                    while !worker.is_idle() {
-                        thread::yield_now();
-                    }
-                }
-                worker.submit_final(id, follows, pcm(len), AsrOptions::default());
-                heard.push(events.recv_timeout(PATIENCE).expect("it is written"));
+        let (event, events) = mpsc::channel();
+        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| {
+            if let AsrEvent::Final { result, .. } = e {
+                event.send(result.text).unwrap();
             }
-            (heard, worker.early_runs())
-        };
-        let (plain, runs) = run(false);
-        let languages: Vec<_> = plain.iter().map(|(_, language)| language.as_str()).collect();
-        assert_eq!((languages, runs), (vec!["ko", "ja", "ja", "ko", "en", "ko"], (0, 0)));
-        assert_eq!(run(true), (plain, (6, 6)));
-    }
-
-    #[test]
-    fn early_work_gives_way_when_it_is_not_needed() {
-        let f = Fixture::new(false);
-        // 중간 결과를 중단하고 시작하며, 다른 구간이 닫히면 중단된다.
-        assert!(f.worker.offer_partial(1, None, pcm(3), korean()));
-        assert_eq!(f.wait_started(), 3);
-        f.worker.offer_early(1, None, pcm(4), korean(), true);
-        assert_eq!(f.wait_started(), 4);
-        f.worker.submit_final(1, None, pcm(9), korean());
-        assert_eq!(f.wait_started(), 9);
-        f.finish();
-        assert_eq!([f.event(), f.event(), f.event()], ["pending 1", "final 1 words 9", "pending 0"]);
-
-        // 다시 말하면, 보이지 않을 것은 중단하고 보일 것은 끝까지 받아쓴다.
-        f.worker.offer_early(2, None, pcm(4), korean(), false);
-        assert_eq!(f.wait_started(), 4);
-        f.worker.drop_early();
-        while !f.worker.is_idle() {
-            thread::yield_now();
+        });
+        for (id, follows, len, language) in [
+            (1, None, 100, "ko"),
+            (2, Some(1), LONG, "ja"),
+            (3, Some(2), 100, "ja"),
+            (4, None, 100, "ko"),
+            (5, Some(4), 30, "en"),
+            (6, Some(5), 60, "ko"),
+        ] {
+            worker.submit_final(id, follows, pcm(len), AsrOptions::default());
+            assert_eq!(events.recv_timeout(PATIENCE).expect("it is written"), language, "{id}");
         }
-        f.worker.offer_early(2, None, pcm(5), korean(), true);
-        assert_eq!(f.wait_started(), 5);
-        f.worker.drop_early();
-        f.finish();
-        assert_eq!(f.event(), "partial 2 words");
-
-        // 버린 구간의 것은 남기지 않는다.
-        f.worker.cancel(|id| id == 2);
-        assert_eq!(f.event(), "pending 0");
-        assert!(f.worker.shared.lock().ready.is_none());
     }
 }

@@ -48,7 +48,6 @@ use verbatim_core::{
 };
 use verbatim_engine::{asr::Abort, diarizer::DiarizerWeights, error, followup::SpeakerLabeler, info};
 
-pub use self::recording::WRITES_EARLY;
 use self::{
     compare::{Comparing, Heard},
     engine::Engine,
@@ -110,8 +109,6 @@ pub struct Controller {
     released: Mutex<Option<Instant>>,
     /// 자동 시험이 넣는 음성에서는 처음부터 중간 결과를 드물게 뽑는다.
     pub rare_partials: AtomicBool,
-    /// 자동 시험이 넣는 음성에서 [`WRITES_EARLY`] 대신 쓰는 값.
-    pub write_early: AtomicBool,
     /// 앱에서 말하는 소리를 적는 곳.
     taping: Mutex<Taping>,
     /// 다음 구간의 번호.
@@ -240,7 +237,6 @@ impl Controller {
             recording: Mutex::new(None),
             released: Mutex::new(None),
             rare_partials: AtomicBool::new(false),
-            write_early: AtomicBool::new(WRITES_EARLY),
             taping: Mutex::default(),
             next_segment: AtomicI32::new(0),
             backlog: Mutex::default(),

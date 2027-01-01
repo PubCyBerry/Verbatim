@@ -333,7 +333,7 @@ impl Controller {
                 }
             },
         );
-        let wishes = || Wishes { options: self.options(settings.clone(), false), partials: false, early: false };
+        let wishes = || Wishes { options: self.options(settings.clone(), false), partials: false };
         let mut vad = Vad::new();
         let mut session = DictationSession::new(&mut vad, &settings.vad_config(), &worker, &wishes, 0, |_| {});
         for chunk in pcm.chunks(CHUNK_SAMPLES) {

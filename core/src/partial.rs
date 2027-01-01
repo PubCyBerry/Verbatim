@@ -119,14 +119,6 @@ impl Pace {
         }
     }
 
-    /// 말이 잠깐 멈췄을 때 확정할 글을 미리 받아써도 되는지 여부. 다시 말하면 버리는 계산이므로 오래 걸리면 하지 않는다.
-    pub fn due_early(self, audio_ms: u64) -> bool {
-        match self.cost.predict(self.before_ms + audio_ms) {
-            None => !self.fixed_cost,
-            Some(wall_ms) => wall_ms <= BUDGET_MS,
-        }
-    }
-
     /// 오래 이어진 받아쓰기에서도 뽑을지 여부. [`due`](Self::due)에 더해 본다.
     ///
     /// `since_ms`는 앞 구간에서 뽑은 것까지 쳐서 지난 중간 결과를 요청한 뒤에 들은 시간이다. 구간마다 새로 세면 구간이 짧을수록 자주 뽑는다.
