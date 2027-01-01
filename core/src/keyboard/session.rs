@@ -8,7 +8,7 @@ use super::{
     resuming::Resuming,
     spacing::Around,
     swap::{Left, Paper, Swap, ending},
-    undoing::Miss,
+    undoing::{Miss, Undo},
 };
 use crate::{
     keys::Action,
@@ -163,6 +163,16 @@ impl Session {
         self.stale |= typing.is_unseen();
         self.typing = Some(typing);
         Some(edits)
+    }
+
+    /// 말한 글이 `undo`로 되돌릴 글 그대로인지 여부. 입력란의 글은 [`Undo::fits`]로 따로 본다.
+    pub fn can_undo(&self, undo: &Undo) -> bool {
+        !undo.now().is_empty() && self.typing.as_ref().is_some_and(|typing| typing.typed() == undo.now())
+    }
+
+    /// 다시 받아쓴 글을 되돌릴 수 없게 됐다. 같은 버튼이 말한 글을 지우는 것으로 바뀌지 않게, 말한 글을 더 지우지 못하게 한다.
+    pub fn give_up_undo(&mut self) {
+        self.stale |= self.typing.as_ref().is_some_and(|typing| !typing.typed().is_empty() && !typing.speaks());
     }
 
     /// 이번에 말한 글을 입력란에서 없애고 받아쓰기를 끝낸다. 그사이에 사용자가 고쳤으면 그대로 둔다.
