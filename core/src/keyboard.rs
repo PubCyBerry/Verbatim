@@ -690,12 +690,22 @@ struct Fitted {
     held: Option<char>,
 }
 
-/// 전사가 끝난 구간의 글과, 앱이 바꾼 낱말의 자리와 들은 말.
+/// 앱이 바꾼 낱말.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Swapped {
+    range: Range<usize>,
+    /// 들은 말.
+    said: String,
+    /// 배운 것을 잊을 때 쓰는 들은 말과 바꾼 말.
+    pair: (String, String),
+}
+
+/// 전사가 끝난 구간의 글과, 앱이 바꾼 낱말.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Spoken {
     id: i32,
     text: String,
-    swaps: Vec<(Range<usize>, String)>,
+    swaps: Vec<Swapped>,
     /// 눌러서 바꿀 수 있는 말.
     offers: Vec<Offer>,
 }
@@ -705,25 +715,23 @@ impl Spoken {
     fn take(&mut self, offer: &Offer) {
         self.offers.retain(|other| !other.is_same(offer));
         let mut places = offer.places(&self.text);
-        places.retain(|(at, _)| self.swaps.iter().all(|(swap, _)| swap.end <= at.start || at.end <= swap.start));
+        places.retain(|(at, _)| {
+            self.swaps.iter().all(|Swapped { range, .. }| range.end <= at.start || at.end <= range.start)
+        });
         let moved = |at: usize| {
             let before = places.iter().filter(|(place, _)| place.end <= at);
             before.fold(at, |at, (place, new)| at + new.len() - place.len())
         };
-        let old = self.swaps.iter().map(|(range, said)| (moved(range.start)..moved(range.end), said.clone()));
-        let new = places.iter().map(|(range, new)| {
+        let mut swaps = self.swaps.clone();
+        swaps.iter_mut().for_each(|swap| swap.range = moved(swap.range.start)..moved(swap.range.end));
+        swaps.extend(places.iter().map(|(range, new)| {
             let start = moved(range.start);
-            (start..start + new.len(), self.text[range.clone()].to_owned())
-        });
-        let mut swaps: Vec<_> = old.chain(new).collect();
-        swaps.sort_by_key(|(range, _)| range.start);
+            let pair = (offer.wrong.clone(), offer.right.clone());
+            Swapped { range: start..start + new.len(), said: self.text[range.clone()].to_owned(), pair }
+        }));
+        swaps.sort_by_key(|swap| swap.range.start);
         self.text = dictionary::put(&self.text, &[], &places).0;
         self.swaps = swaps;
-    }
-
-    /// 바꾼 말과 들은 말.
-    fn words(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.swaps.iter().map(|(range, said)| (&self.text[range.clone()], said.as_str()))
     }
 }
 
@@ -2089,7 +2097,7 @@ impl Typing {
             };
             let Some((at, skip)) = find(0).or_else(|| find(number)) else { continue };
             end = at;
-            for (range, word) in swaps.iter().rev() {
+            for Swapped { range, said: word, .. } in swaps.iter().rev() {
                 let inside = |(place, _): &(usize, char)| range.contains(place);
                 let first = said.iter().position(inside).and_then(|first| (at + first).checked_sub(skip));
                 let last = said.iter().rposition(inside).and_then(|last| (at + last).checked_sub(skip));
@@ -2102,9 +2110,9 @@ impl Typing {
         heard
     }
 
-    /// 되돌리면 들은 말로 돌아가는 낱말. 바꾼 말과 들은 말이다.
-    pub fn swaps(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.spoken.iter().flat_map(Spoken::words)
+    /// 되돌리면 들은 말로 돌아가는 낱말의 들은 말과 바꾼 말.
+    pub fn swaps(&self) -> impl Iterator<Item = &(String, String)> {
+        self.spoken.iter().flat_map(|spoken| &spoken.swaps).map(|swap| &swap.pair)
     }
 
     /// 전사가 끝난 구간의 글과 앱이 바꾼 낱말을 적는다.
@@ -2116,7 +2124,8 @@ impl Typing {
             let inner = now.trim_matches(|c: char| !c.is_alphanumeric());
             let start = guess.range.start + (inner.as_ptr() as usize - now.as_ptr() as usize);
             let said = guess.said.trim_matches(|c: char| !c.is_alphanumeric());
-            (!inner.is_empty()).then(|| (start..start + inner.len(), said.to_owned()))
+            let pair = guess.pair.unwrap_or_else(|| (said.to_owned(), inner.to_owned()));
+            (!inner.is_empty()).then(|| Swapped { range: start..start + inner.len(), said: said.to_owned(), pair })
         });
         let (text, offers) = (segment.text.clone(), segment.offers.clone());
         let spoken = Spoken { id: segment.id, swaps: swaps.collect(), text, offers };
@@ -2930,7 +2939,8 @@ mod tests {
         assert!(typing.told().starts_with("음 customer"));
         typing.retell("customer 피드백과 user 얘기를 봐요.", None);
         assert_eq!(typing.untidy().unwrap().to, heard);
-        assert_eq!(typing.swaps().collect::<Vec<_>>(), [("customer", "커스터머"), ("user", "유저")]);
+        let pairs = [("커스터머", "customer"), ("유저", "user")];
+        assert!(typing.swaps().map(|(wrong, right)| (&**wrong, &**right)).eq(pairs));
         typing.revert();
         assert_eq!((typing.typed(), typing.untidy()), (heard, None));
         assert_eq!(typing.swaps().count(), 0);
@@ -2995,8 +3005,10 @@ mod tests {
         let swap = typing.offering(&name).unwrap();
         assert_eq!(swap.to, "Hexagon이 빨라요. 김민서는 Hexagon을 써요.");
         typing.take(&name, &swap.to);
-        let pairs = [("Hexagon이", "헥사곤이"), ("김민서가", "김민수가"), ("Hexagon을", "헥사곤을")];
-        assert!(typing.swaps().eq(pairs), "{:?}", typing.swaps().collect::<Vec<_>>());
+        // 되돌리면 잊을 짝은 고른 짝 그대로다.
+        let pairs = [("헥사곤", "Hexagon"), ("김민수", "김민서"), ("헥사곤", "Hexagon")];
+        let noted = typing.swaps().map(|(wrong, right)| (&**wrong, &**right));
+        assert!(noted.eq(pairs), "{:?}", typing.swaps().collect::<Vec<_>>());
         assert_eq!(typing.untidy().unwrap().to, "헥사곤이 빨라요. 음 김민수가 헥사곤을 써요.");
         typing.revert();
         assert_eq!((typing.typed(), typing.offer()), ("헥사곤이 빨라요. 음 김민수가 헥사곤을 써요.", None));

@@ -1460,19 +1460,17 @@ impl Controller {
 
     /// 앱이 바로잡은 낱말을 음성 모델이 적은 말로 되돌린다.
     pub(super) fn reject_guess(&self, id: u64, segment: i32, range: Range<usize>, old: &str) {
-        let said = RefCell::new(None);
+        let pair = RefCell::new(None);
         let changed = self.change_text(id, |segments| {
             let Some(index) = segments.iter().position(|s| s.id == segment) else { return Vec::new() };
             let mut segment = segments[index].clone();
             let same = segment.text.get(range.clone()) == Some(old);
             let guess = fix::guesses(&segment).into_iter().find(|guess| guess.range == range);
-            *said.borrow_mut() = guess.map(|guess| guess.said);
+            *pair.borrow_mut() = guess.map(|guess| guess.pair.unwrap_or((guess.said, old.to_owned())));
             if same && fix::reject(&mut segment, &range) { vec![(index, segment)] } else { Vec::new() }
         });
         if changed.is_some() {
-            if let Some(said) = said.into_inner() {
-                self.reject_words(&[(said, old.to_owned())]);
-            }
+            self.reject_words(pair.into_inner().as_slice());
             self.view.answer(Event::Fixed { more: 0 });
         } else {
             self.view.notice(say::app::text_moved());
