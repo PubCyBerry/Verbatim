@@ -554,7 +554,7 @@ mod tests {
         let done = fixed(say(Fixing::behind("목요일에 봐요.", read), &["목요일을.", "금요일로 바꿔."]));
         let (was, now) = ("목요일에 봐요.".to_owned(), "금요일에 봐요.".to_owned());
         assert_eq!((done.swap.place, &done.swap.from, &done.swap.to), (Place::Behind, &was, &now));
-        assert_eq!(done.summary, "금요일로 바꿈");
+        assert_eq!(done.summary, "금요일로 변경");
         assert!(done.undo.fits("네. 금요일에 봐요."));
         for moved in [
             "",
@@ -595,7 +595,7 @@ mod tests {
             let found = found.as_ref().map(|line| (line.target.as_str(), line.ahead));
             assert_eq!(found, wanted, "{before:?} {after:?}");
         }
-        assert_eq!(Miss::Empty.text(), "고칠 글이 없습니다");
+        assert_eq!(Miss::Empty.text(), "수정할 텍스트가 없습니다");
     }
 
     #[test]
@@ -643,7 +643,7 @@ mod tests {
         assert!(done.undo.fits(&format!("{long}금요일")) && done.undo.fits(&format!("나{long}금요일")));
         assert!(!done.undo.fits("가가금요일"));
         let done = fixed(say(Fixing::selected("내일 봐요", 5, "네. "), &["내일은 빼"]));
-        assert_eq!(done.summary, "내일 뺌");
+        assert_eq!(done.summary, "내일 삭제");
         // 앱이 글을 잘라서 알려 줬거나 그림이 섞여 있다.
         assert_eq!(Fixing::selected("내일", 5, "").unwrap_err(), Miss::Unreadable);
         assert_eq!(Fixing::selected("내일\u{fffc}", 3, "").unwrap_err(), Miss::Unreadable);
@@ -665,10 +665,10 @@ mod tests {
             outcome => outcome.unwrap_err().text(),
         };
         assert_eq!(miss(&["더 공손하게"]), Miss::NoWriter.text());
-        assert_eq!(miss(&[]), "들은 말이 없습니다");
+        assert_eq!(miss(&[]), "인식된 음성이 없습니다");
         assert_eq!(Miss::Unread.text(), "'목요일을 금요일로'처럼 말해 주세요");
-        assert_eq!(miss(&["수요일을 금요일로 바꿔"]), "'수요일'을 찾지 못했습니다");
-        assert_eq!(miss(&["회의는 빼"]), "'회의'를 찾지 못했습니다");
+        assert_eq!(miss(&["수요일을 금요일로 바꿔"]), "'수요일'을 찾을 수 없습니다");
+        assert_eq!(miss(&["회의는 빼"]), "'회의'를 찾을 수 없습니다");
         // 글에 없는 때나 수는 언어 모델에 맡기지 않는다. 낱말은 뜻으로 가리킨 것일 수 있다.
         let on = |target: &str, said: &str| say(Fixing::behind(target, target), &[said]);
         let missing = |what: &str| Err(Miss::Missing(what.to_owned()));
@@ -705,9 +705,9 @@ mod tests {
             assert!(matches!(on(target, said), Ok(Outcome::Unread(_))), "{said}");
         }
         let done = fixed(on("1. 청소\n2. 빨래\n3. 장보기", "빨래는 빼 줘"));
-        assert_eq!((done.swap.to.as_str(), done.summary.as_str()), ("1. 청소\n2. 장보기", "빨래 뺌"));
+        assert_eq!((done.swap.to.as_str(), done.summary.as_str()), ("1. 청소\n2. 장보기", "빨래 삭제"));
         let twice = say(Fixing::behind("월요일과 월요일", "월요일과 월요일"), &["월요일은 빼"]);
-        assert_eq!(twice.unwrap_err().text(), "두 곳에 있어 바꾸지 않았습니다");
+        assert_eq!(twice.unwrap_err().text(), "2곳에 있어 수정하지 않았습니다");
         let undo = say(Fixing::behind("목요일에 봐요.", "목요일에 봐요."), &["되돌려 줘."]);
         assert_eq!(undo, Ok(Outcome::Undo));
     }

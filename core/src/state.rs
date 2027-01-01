@@ -599,7 +599,7 @@ pub struct State {
     pub importing: Option<Importing>,
     /// 말을 마친 뒤 앱이 저절로 화자를 다시 나누고 있는 기록. 사용자가 시킨 것이 아니므로 알림에는 나오지 않는다.
     pub redividing: Option<u64>,
-    /// 두는 기간이 "남기지 않음"일 때 다 받아쓴 음성 파일의 기록. 목록에 없으므로 이 번호로 다시 연다. 다음 파일을 고르면 없어진다.
+    /// 두는 기간이 "저장 안 함"일 때 다 받아쓴 음성 파일의 기록. 목록에 없으므로 이 번호로 다시 연다. 다음 파일을 고르면 없어진다.
     pub unkept: Option<u64>,
     /// 마이크 대신 샘플 음성을 넣는 중인지 여부.
     pub replaying: bool,
@@ -1005,8 +1005,8 @@ mod tests {
         let title = |segments: &[Segment]| state.discarding(segments).map(|(title, _)| title);
         assert_eq!(title(&[]), None);
         assert_eq!(title(&[said(50, "앞서 한 말."), said(100, "")]), None);
-        assert_eq!(title(&[said(100, "네.")]), Some("받아쓴 글을 버릴까요?"));
-        assert_eq!(title(&[said(50, "앞서 한 말."), said(120, "네.")]), Some("이번에 말한 글을 버릴까요?"));
+        assert_eq!(title(&[said(100, "네.")]), Some("받아쓴 내용을 삭제할까요?"));
+        assert_eq!(title(&[said(50, "앞서 한 말."), said(120, "네.")]), Some("이번에 말한 내용을 삭제할까요?"));
     }
 
     #[test]
@@ -1021,13 +1021,13 @@ mod tests {
         }
         // 다른 모델도 쓰면 남긴다.
         assert_eq!(state.npu_left_by(model), None);
-        let kept = format!("NPU용 encoder는 {}도 쓰므로 남깁니다.", other.title());
+        let kept = format!("NPU 가속 파일은 {}에서도 사용하므로 유지됩니다.", other.title());
         assert!(state.delete_note(model).ends_with(&kept), "{}", state.delete_note(model));
         state.model_mut(other).file.installed = false;
         assert_eq!(state.npu_left_by(model), state.npu_of(model).map(|npu| (npu, 4_106_371_072)));
         assert_eq!(
             state.delete_note(model),
-            "파일 1.40 GB와 NPU용 encoder 4.11 GB를 기기에서 지웁니다. 다시 쓰려면 5.51 GB를 새로 받아야 합니다."
+            "1.40 GB 파일과 4.11 GB NPU 가속 파일이 삭제됩니다. 다시 사용하려면 5.51 GB를 다운로드해야 합니다."
         );
         // 받고 있는 모델도 곧 쓴다.
         state.model_mut(other).file.transfer = Some(Transfer::default());
@@ -1074,18 +1074,18 @@ mod tests {
             let npu = entry.npu.as_mut().unwrap();
             (npu.file.installed, npu.stored_bytes) = (true, 500_000_000);
         }
-        let also = format!("함께 CPU로 바뀌는 모델: {}.", other.title());
-        assert_eq!(state.npu_file_note(model).unwrap(), "NPU로 실행합니다. 용량 500 MB");
+        let also = format!("다음 모델도 CPU로 실행됩니다: {}.", other.title());
+        assert_eq!(state.npu_file_note(model).unwrap(), "NPU로 실행합니다. 500 MB");
         assert!(state.delete_npu_note(model).ends_with(&also), "{}", state.delete_npu_note(model));
         // 다른 모델이 기기에 없거나 이미 CPU로 실행하면 적지 않는다.
         state.model_mut(other).file.installed = false;
         assert!(!state.delete_npu_note(model).contains(&also));
         state.model_mut(other).file.installed = true;
         state.model_mut(model).npu.as_mut().unwrap().check = Some(DeviceCheck::failed("wrong"));
-        assert_eq!(state.npu_file_note(model).unwrap(), "검증에 실패해 CPU로 실행합니다. 용량 500 MB");
+        assert_eq!(state.npu_file_note(model).unwrap(), "NPU 확인에 실패해 CPU로 실행합니다. 500 MB");
         assert!(state.delete_npu_note(model).ends_with(&also));
         state.npu = None;
-        assert_eq!(state.npu_file_note(model).unwrap(), "NPU를 쓰지 않아 CPU로 실행합니다. 용량 500 MB");
+        assert_eq!(state.npu_file_note(model).unwrap(), "NPU를 사용하지 않아 CPU로 실행합니다. 500 MB");
         assert!(!state.delete_npu_note(model).contains(&also));
     }
 
@@ -1094,7 +1094,7 @@ mod tests {
         for model in catalog::WRITERS {
             let mut state = State::new(Settings { writer: model, ..Settings::default() });
             assert!(state.settings.clean && !state.tidies());
-            assert_eq!(state.tidy_need().unwrap().label(), "받기");
+            assert_eq!(state.tidy_need().unwrap().label(), "다운로드");
             state.model_mut(model).file.installed = true;
             assert!(state.tidies() && state.tidy_need().is_none(), "{}", model.id);
             // 껐으면 받으라고 하지 않는다.
@@ -1121,7 +1121,7 @@ mod tests {
         state.model_mut(second).file.transfer = None;
         for wait in [Wait::Free, Wait::Connection] {
             state.model_mut(first).file.transfer = transfer(429, Some(wait));
-            assert_eq!(label(&state), "기다리는 중");
+            assert_eq!(label(&state), "대기 중");
         }
         // 쓸 수 있는 모델이 있으면 다른 것을 받는 중인지 적지 않는다.
         state.model_mut(catalog::DEFAULT_WRITER).file.installed = true;
@@ -1196,11 +1196,11 @@ mod tests {
         state.model_mut(writer).file.short_bytes = 1_100_000_000;
         assert_eq!(
             state.file_note(writer).unwrap(),
-            "저장 공간 1.10 GB를 더 비우면 이 모델이 2.63 GB로 줄고 여는 시간도 짧아집니다"
+            "저장 공간 1.10 GB를 확보하면 모델 용량이 2.63 GB로 줄고 더 빨리 불러옵니다"
         );
         let bigger = catalog::WRITERS[1];
         state.model_mut(bigger).file.short_bytes = 361_000_000;
-        assert_eq!(state.file_note(bigger).unwrap(), "저장 공간 361 MB를 더 비우면 이 모델을 여는 시간이 짧아집니다");
+        assert_eq!(state.file_note(bigger).unwrap(), "저장 공간 361 MB를 확보하면 모델을 더 빨리 불러옵니다");
         state.model_mut(bigger).file.suspect = true;
         assert_eq!(state.file_note(bigger).unwrap(), models::writer_suspect());
         // 작은 파일로 바꾼 언어 모델은 그 크기를 센다.

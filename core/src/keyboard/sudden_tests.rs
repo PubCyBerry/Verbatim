@@ -310,13 +310,15 @@ const EVENTS: [Event; 55] = [
     ("정리를 확인하는 중", |scene, now| scene.set_landing(true, now)),
     ("정리를 확인함", |scene, now| scene.set_landing(false, now)),
     ("쉬며 정리함", |scene, _| scene.set_paused(true)),
-    ("정리하는 중", |scene, now| scene.set_arranging(true, now)),
+    ("정리 중", |scene, now| scene.set_arranging(true, now)),
     ("정리 끝", |scene, now| scene.set_arranging(false, now)),
     ("바꾼 언어로 다시 받아쓰는 중", |scene, now| scene.show_rehearing(now)),
     ("글을 고름", |scene, _| scene.set_fixable(true, true)),
     ("고칠 수 있음", |scene, _| scene.set_fixable(true, false)),
     ("고칠 수 없음", |scene, _| scene.set_fixable(false, false)),
-    ("고칠 글", |scene, now| scene.set_fixing(Some(Caption::Target("내일 세 시에 만나요".to_owned())), now)),
+    ("수정할 텍스트", |scene, now| {
+        scene.set_fixing(Some(Caption::Target("내일 세 시에 만나요".to_owned())), now)
+    }),
     ("들은 지시", |scene, now| scene.set_fixing(Some(Caption::Said("네 시로 바꿔 줘".to_owned())), now)),
     ("생각하기", |scene, now| scene.think("네 시로 바꿔 줘".to_owned(), now)),
     ("고치기 끝", |scene, now| scene.set_fixing(None, now)),
@@ -327,7 +329,7 @@ const EVENTS: [Event; 55] = [
     ("고친 글 치움", |scene, now| scene.set_fixed(None, now)),
     ("듣기", |scene, now| scene.set_face(Face::Listening { since: 0, unheard: None }, now)),
     ("들리지 않음", |scene, now| scene.set_face(Face::Listening { since: 0, unheard: Some(Unheard::Taken) }, now)),
-    ("전사", |scene, now| scene.set_face(Face::Transcribing, now)),
+    ("처리 시간", |scene, now| scene.set_face(Face::Transcribing, now)),
     ("준비", |scene, now| scene.set_face(Face::Ready, now)),
     ("다시 받아씀", |scene, now| {
         scene.set_rewriting(true, now);
@@ -337,7 +339,7 @@ const EVENTS: [Event; 55] = [
     ("쓸 수 없음", |scene, now| scene.set_face(Face::Blocked { reason: keyboard::needs_model(), fix: true }, now)),
     ("고치기 거절", |scene, now| scene.refuse(Target::Fix, now)),
     ("붙여넣기 거절", |scene, now| scene.refuse(Target::Paste, now)),
-    ("말하는 언어", |scene, _| {
+    ("인식 언어", |scene, _| {
         let next = LANGUAGES.iter().find(|language| language.label() != scene.speech).unwrap();
         scene.set_speech(next.label());
     }),
@@ -583,8 +585,8 @@ fn change_at_random() {
         let wide = round % 8 > 5;
         let mut phone = Phone::new(voice, floats, wide);
         let first = match (voice, wide) {
-            (true, false) => "음성 판",
-            (false, false) => "자판",
+            (true, false) => "음성 입력",
+            (false, false) => "키보드",
             (true, true) => "태블릿의 음성 판",
             (false, true) => "나눈 자판",
         };
@@ -598,7 +600,7 @@ fn change_at_random() {
             // 판을 바꾸는 버튼은 손가락으로 0.2초 안에 두 번 누를 수 없다.
             let least = if ["자판과 음성 판", "이모지", "기호"].contains(&event) { 12 } else { 3 };
             let frames = [3, 12, 40, 90, 320][(dice((round, step, "프레임")) % 5) as usize].max(least);
-            let board = if phone.scene.voice() { "음성 판" } else { "자판" };
+            let board = if phone.scene.voice() { "음성 입력" } else { "키보드" };
             for (what, how) in phone.watch(frames) {
                 let entry = found.entry(format!("{board} {what}")).or_insert_with(|| (0, path.clone(), how.clone()));
                 entry.0 += 1;

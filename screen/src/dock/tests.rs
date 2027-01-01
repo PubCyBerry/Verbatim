@@ -142,7 +142,7 @@ fn the_microphone_starts_when_touched_and_the_page_opens_when_it_listens() {
 #[test]
 fn the_press_that_started_does_not_reach_done_or_discard() {
     // 손을 떼기 전에 막대가 늘어나 손가락 아래에 다른 버튼이 와도 같은 누름으로는 눌리지 않는다.
-    for name in ["완료", "버리기"] {
+    for name in ["완료", "취소"] {
         let mut rig = Rig::new(SHAPE);
         rig.touch(TouchKind::Down, rig.at("받아쓰기 시작"), 1000);
         rig.listen(true, 1100);
@@ -191,7 +191,7 @@ fn finishing_twice_does_not_start_again() {
     let done = rig.at("완료");
     assert_eq!(rig.tap(done, 3000), STOP);
     rig.listen(false, 3080);
-    assert!(rig.find("이어서 말하기").is_some());
+    assert!(rig.find("이어서 녹음").is_some());
     assert_eq!(rig.tap(done, 3200), []);
     let resume = [Order::Ask(Command::Start { resume: true }), Order::Feel(Haptic::Start)];
     assert_eq!(rig.tap(done, 3800), resume);
@@ -206,7 +206,7 @@ fn listening_goes_on_when_another_page_is_open() {
     assert_eq!(rig.screen.page_name(), PageName::Home);
     rig.screen.take_orders();
     // 듣는 중에 마이크의 자리를 누르면 멈추지 않고 받아쓰는 페이지로 돌아간다.
-    assert_eq!(rig.tap(rig.at("받아쓰는 화면 열기"), 3000), []);
+    assert_eq!(rig.tap(rig.at("받아쓰기 화면 열기"), 3000), []);
     assert_eq!(rig.screen.page_name(), PageName::Dictation);
 }
 
@@ -223,18 +223,18 @@ fn the_bar_says_why_nothing_is_heard() {
     rig.state.unheard = Some(Unheard::Slow);
     rig.tell(1400);
     rig.frame(1500);
-    rig.at("마이크 여는 중");
+    rig.at("마이크 준비 중");
     rig.state.unheard = Some(Unheard::Taken);
     rig.tell(2000);
     rig.frame(3000);
-    rig.at("다른 앱이 마이크 쓰는 중");
+    rig.at("다른 앱에서 마이크 사용 중");
     // 그동안에도 끝내거나 버릴 수 있다.
-    rig.at("버리기");
+    rig.at("취소");
     rig.at("완료");
     rig.state.unheard = None;
     rig.tell(4000);
     rig.frame(5000);
-    assert!(rig.find("다른 앱이 마이크 쓰는 중").is_none());
+    assert!(rig.find("다른 앱에서 마이크 사용 중").is_none());
 }
 
 #[test]
@@ -243,14 +243,14 @@ fn discarding_asks_only_when_something_was_said() {
     rig.listen(true, 1000);
     rig.frame(2000);
     let discard = [Order::Ask(Command::Discard), Order::Feel(Haptic::Discard)];
-    assert_eq!(rig.tap(rig.at("버리기"), 2000), discard);
+    assert_eq!(rig.tap(rig.at("취소"), 2000), discard);
     assert_eq!(rig.screen.page_name(), PageName::Home);
 
     let mut rig = Rig::new(SHAPE);
     rig.listen(true, 1000);
     rig.apply(said("네."), 1500);
     rig.frame(2000);
-    assert_eq!(rig.tap(rig.at("버리기"), 2000), []);
+    assert_eq!(rig.tap(rig.at("취소"), 2000), []);
     assert_eq!(rig.screen.page_name(), PageName::Dictation);
 
     // 이어 말하기 전의 글만 있으면 묻지 않는다.
@@ -262,7 +262,7 @@ fn discarding_asks_only_when_something_was_said() {
     }
     rig.apply(old, 1500);
     rig.frame(2000);
-    assert_eq!(rig.tap(rig.at("버리기"), 2000), discard);
+    assert_eq!(rig.tap(rig.at("취소"), 2000), discard);
 }
 
 #[test]
@@ -439,10 +439,10 @@ fn a_notice_is_put_away_by_a_swipe() {
 #[test]
 fn a_deleted_record_can_be_restored_from_the_notice() {
     let mut rig = Rig::new(SHAPE);
-    rig.screen.go(Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: Some(Command::RestoreRecord) }, ms(1000));
+    rig.screen.go(Act::Notice { text: "기록을 삭제했습니다".to_owned(), undo: Some(Command::RestoreRecord) }, ms(1000));
     rig.frame(1000);
     rig.frame(1600);
-    let undo = rig.find("되돌리기").unwrap().rect;
+    let undo = rig.find("실행취소").unwrap().rect;
     assert!(undo.w >= REACH && undo.h >= REACH);
     assert_eq!(rig.tap(undo.center(), 2000), [Order::Ask(Command::RestoreRecord)]);
     assert_eq!(rig.screen.notice_text(), None);
@@ -455,7 +455,7 @@ fn a_denied_permission_is_explained_before_the_system_settings_open() {
     rig.frame(1600);
     assert_eq!(rig.screen.notice_text().as_deref(), Some("마이크 권한이 필요합니다"));
     assert!(rig.screen.take_orders().is_empty(), "nothing opens until the button is pressed");
-    assert!(rig.find("되돌리기").is_none());
+    assert!(rig.find("실행취소").is_none());
     assert_eq!(rig.tap(rig.at("설정 열기"), 2000), [Order::Ask(Command::OpenAppSettings)]);
 }
 
@@ -463,18 +463,18 @@ fn a_denied_permission_is_explained_before_the_system_settings_open() {
 fn a_notice_is_seen_and_used_over_a_window() {
     // 창의 버튼은 아래쪽에 있으므로 창이 열려 있는 동안에는 알림을 위쪽에 놓는다.
     let mut rig = Rig::new(SHAPE);
-    let notice = Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: Some(Command::RestoreRecord) };
+    let notice = Act::Notice { text: "기록을 삭제했습니다".to_owned(), undo: Some(Command::RestoreRecord) };
     rig.screen.go(notice.clone(), ms(1000));
     rig.frame(1000);
     rig.frame(1600);
-    assert!(rig.at("기록을 지웠습니다").1 > SHAPE.height / 2.0);
+    assert!(rig.at("기록을 삭제했습니다").1 > SHAPE.height / 2.0);
     rig.screen.go(Act::Show(Window::Discard), ms(1700));
     rig.frame(1700);
     rig.frame(2600);
-    let rect = rig.find("기록을 지웠습니다").unwrap().rect;
+    let rect = rig.find("기록을 삭제했습니다").unwrap().rect;
     assert_eq!(rect.y, SHAPE.insets[0] + 16.0);
     assert!(rig.stage.placed().last().is_some_and(|(at, _)| at.y < SHAPE.height / 2.0), "it is drawn on top");
-    assert_eq!(rig.tap(rig.at("되돌리기"), 2700), [Order::Ask(Command::RestoreRecord)]);
+    assert_eq!(rig.tap(rig.at("실행취소"), 2700), [Order::Ask(Command::RestoreRecord)]);
     assert!(rig.find("홈").is_none(), "the window is still open");
 }
 
@@ -519,7 +519,7 @@ fn the_whole_bar_that_started_does_not_reach_the_buttons_at_its_ends() {
             rig.screen.go(Act::Open(PageName::Dictation), ms(100));
             rig.frame(100);
             rig.frame(1000);
-            let at = (x, rig.at("이어서 말하기").1);
+            let at = (x, rig.at("이어서 녹음").1);
             rig.touch(TouchKind::Down, at, 1000);
             rig.listen(true, 1000);
             rig.screen.take_orders();
@@ -539,8 +539,10 @@ fn everything_fits_with_large_letters_and_narrow_screens() {
             rig.stage.scale = scale;
             // 화면 아래로 이어지는 내용이 없는 페이지.
             rig.screen.go(Act::Open(PageName::History), ms(100));
-            rig.screen
-                .go(Act::Notice { text: "기록을 지웠습니다".to_owned(), undo: Some(Command::RestoreRecord) }, ms(100));
+            rig.screen.go(
+                Act::Notice { text: "기록을 삭제했습니다".to_owned(), undo: Some(Command::RestoreRecord) },
+                ms(100),
+            );
             for (listening, now) in [(false, 1000), (true, 2000)] {
                 rig.listen(listening, now);
                 rig.frame(now + 1000);

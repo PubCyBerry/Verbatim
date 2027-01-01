@@ -2072,7 +2072,7 @@ fn the_text_behind_the_cursor_is_not_typed_again_after_reopening() {
     let segment = |id, state, text: &str| Segment { id, state, text: text.to_owned(), ..Segment::default() };
     for app in [App::Plain, App::Messenger, App::Restless, App::Paragraphs] {
         for (drops, ahead) in [(false, ""), (true, ""), (false, "뒤의 글"), (true, "뒤의 글")] {
-            for next in ["결과", "지우기", "글자"] {
+            for next in ["결과", "삭제", "글자"] {
                 let mut keyboard = Keyboard::new(app, FIELD, false, ("", ahead));
                 keyboard.next = 1;
                 keyboard.hear(&segment(0, SegmentState::Done, "내일 만나요."));
@@ -2091,13 +2091,13 @@ fn the_text_behind_the_cursor_is_not_typed_again_after_reopening() {
                 keyboard.reopen();
                 match next {
                     "결과" => keyboard.hear(&segment(1, SegmentState::Done, "저녁에 봐요.")),
-                    "지우기" => keyboard.hand("", Hand::Erase),
+                    "삭제" => keyboard.hand("", Hand::Erase),
                     _ => keyboard.hand("가", Hand::Commit),
                 }
                 let text = keyboard.input.text();
                 let expected = match next {
                     "결과" => "내일 만나요. 저녁에",
-                    "지우기" => "내일 만나. 저녁에",
+                    "삭제" => "내일 만나. 저녁에",
                     _ => "내일 만나요가. 저녁에",
                 };
                 assert_eq!(text.trim_end_matches(ahead).trim_end(), expected, "{app:?} drops={drops} {ahead:?} {next}");
@@ -3323,7 +3323,7 @@ fn numbers_in_a_called_text_are_not_a_list_put_by_the_app() {
 #[path = "review_tests.rs"]
 mod review;
 
-/// "지우기"를 누른다. 앱의 `take_back`과 같다.
+/// "삭제"를 누른다. 앱의 `take_back`과 같다.
 fn take_back(keyboard: &mut Keyboard) {
     done(keyboard.grip(&mut ()));
     let mut typing = std::mem::take(keyboard.typing());
@@ -4540,7 +4540,7 @@ fn words_stay_when_the_app_is_stuck_while_they_are_replaced() {
     }
 }
 
-/// 글이 바뀔 때마다 입력란을 다시 여는 앱이 "지우기"를 누르는 순간 답을 멈춰도, 손으로 친 글자는 남는다. 말한 글은 남아도 된다.
+/// 글이 바뀔 때마다 입력란을 다시 여는 앱이 "삭제"를 누르는 순간 답을 멈춰도, 손으로 친 글자는 남는다. 말한 글은 남아도 된다.
 #[test]
 fn typed_letters_stay_when_the_app_is_stuck_while_speech_is_taken_back() {
     let mut lost = Vec::new();

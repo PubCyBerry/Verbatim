@@ -88,16 +88,16 @@ fn a_stopped_sound_keeps_its_place_and_rests() {
     let Look::Live(look) = &items[0].look else { panic!("the button is live") };
     assert_eq!((drawn(&items[0], seconds(90)), look.next(seconds(90))), ("12:34 / 45:10".to_owned(), Next::Rest));
     let node = items[0].node.as_ref().unwrap();
-    assert_eq!((node.name.as_str(), node.value.as_deref()), ("녹음 듣기, 45분 10초", Some("12:34 / 45:10")));
+    assert_eq!((node.name.as_str(), node.value.as_deref()), ("녹음 재생, 45분 10초", Some("12:34 / 45:10")));
 }
 
 #[test]
 fn a_reader_hears_what_the_button_does_and_how_long_the_sound_is() {
     let playing = Heard { at_ms: 0, since: Some(seconds(1)) };
     let read = |name, heard| lay(&saved(name, heard), (360.0, 1.0), seconds(1)).0[0].node.clone().unwrap().name;
-    assert_eq!(read(None, None), "녹음 듣기, 45분 10초");
-    assert_eq!(read(Some("통화.m4a"), None), "통화.m4a 듣기, 45분 10초");
-    assert_eq!(read(Some("통화.m4a"), Some(playing)), "듣기 멈추기");
+    assert_eq!(read(None, None), "녹음 재생, 45분 10초");
+    assert_eq!(read(Some("통화.m4a"), None), "통화.m4a 재생, 45분 10초");
+    assert_eq!(read(Some("통화.m4a"), Some(playing)), "일시정지");
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn the_button_and_the_text_below_stay_where_they_are() {
 fn everything_fits_and_can_be_pressed() {
     let long = "아주긴파일이름".repeat(12) + ".m4a";
     let hour = Heard { at_ms: 3_599_000, since: Some(seconds(1)) };
-    let mut all = vec![Sound::Taping, Sound::Missing("음성 키보드로 말한 글은 녹음하지 않습니다")];
+    let mut all = vec![Sound::Taping, Sound::Missing("음성 키보드에서는 녹음이 저장되지 않습니다")];
     for name in ["통화.m4a", &long, "مرحبا بكم في الاجتماع.m4a"] {
         all.extend([(None, false), (None, true), (Some(754_000), false), (Some(754_000), true)].map(
             |(until_ms, before)| Sound::Saved {
@@ -166,8 +166,8 @@ fn the_file_says_when_the_speakers_come() {
     };
     let owned = |name: &str, value: &str| (name.to_owned(), value.to_owned());
     let name = "통화.m4a";
-    assert_eq!(read(&importing(name, Step::Writing, true)), owned(name, "34%, 화자는 끝난 뒤에 나눕니다"));
-    assert_eq!(read(&importing(name, Step::Splitting, true)), owned(name, "화자를 나누는 중입니다"));
+    assert_eq!(read(&importing(name, Step::Writing, true)), owned(name, "34%, 화자 구분은 마지막에 진행됩니다"));
+    assert_eq!(read(&importing(name, Step::Splitting, true)), owned(name, "화자를 구분하는 중입니다"));
     assert_eq!(read(&importing(name, Step::Writing, false)), owned(name, "34%"));
     // 글만 바뀌고 자리는 그대로다.
     let rects =
@@ -181,12 +181,12 @@ fn a_record_without_a_recording_tells_why() {
     let why = |source, at_ms| missing(&Record { source, segments: vec![segment(at_ms)], ..Record::default() });
     let keyboard = why(Source::Keyboard, None);
     let (lost, unknown) = (why(Source::App, Some(0)), why(Source::App, None));
-    assert_eq!(keyboard, Sound::Missing("음성 키보드로 말한 글은 녹음하지 않습니다"));
-    assert_eq!(lost, Sound::Missing("녹음을 지웠거나 저장하지 못했습니다"));
+    assert_eq!(keyboard, Sound::Missing("음성 키보드에서는 녹음이 저장되지 않습니다"));
+    assert_eq!(lost, Sound::Missing("녹음이 삭제되었거나 저장되지 않았습니다"));
     assert_eq!(unknown, Sound::Missing("녹음이 없습니다"));
     // 끄고 시작했다가 켠 뒤에 녹음을 지웠으면, 지운 것이 까닭이다.
     let off = |at_ms| missing(&Record { untaped: true, segments: vec![segment(at_ms)], ..Record::default() });
-    assert_eq!(off(None), Sound::Missing("설정에서 녹음을 꺼 두고 말한 글입니다"));
+    assert_eq!(off(None), Sound::Missing("녹음 저장이 꺼져 있었습니다"));
     assert_eq!(off(Some(0)), lost);
 }
 

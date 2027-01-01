@@ -311,7 +311,7 @@ fn key_id(code: Code, nth: usize) -> i32 {
     FIRST + nth as i32 * SPAN + own
 }
 
-/// 화면 낭독기에 띄어쓰기의 누르기와 따로 알리는 "한/영 바꾸기"의 번호. 시스템이 쓰는 번호와 겹치지 않게 앱의 자원 번호 모양으로 둔다.
+/// 화면 낭독기에 띄어쓰기의 누르기와 따로 알리는 "한/영 전환"의 번호. 시스템이 쓰는 번호와 겹치지 않게 앱의 자원 번호 모양으로 둔다.
 pub const SWITCH: i32 = 0x7f0f_0001;
 
 /// 엔터를 누르면 하는 일.
@@ -2731,7 +2731,7 @@ impl Scene {
         self.renamed |= self.fixing.is_some() != fixing.is_some();
         self.ordered |= matches!(fixing, Some(Caption::Target(_) | Caption::Said(_)));
         if self.fixing.is_some() && fixing.is_none() {
-            // 답이 와서 "멈추기"가 저절로 사라질 때 그것을 누르던 손가락도 있다.
+            // 답이 와서 "중지"가 저절로 사라질 때 그것을 누르던 손가락도 있다.
             self.keep_clear(now);
         }
         self.fixing = fixing;
@@ -4107,7 +4107,7 @@ impl Scene {
             Face::Ready => nodes.add(Target::Mic, bar, say::keyboard::start_dictation()),
             Face::Listening { unheard, .. } => {
                 let [discard, done] = self.end_zones();
-                nodes.add(Target::Discard, discard, say::terms::discard());
+                nodes.add(Target::Discard, discard, say::terms::cancel());
                 if self.docked() {
                     nodes.add(Target::Expand, bar, say::keyboard::expand());
                 }

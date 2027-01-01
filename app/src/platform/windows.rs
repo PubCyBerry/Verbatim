@@ -213,7 +213,7 @@ pub fn run(trial: Option<Trial>) {
             check(say::desk::sounds(), sounds, Choice::Sounds),
             check(say::desk::ghost(), ghost, Choice::Ghost),
             check(say::terms::auto_format(), controller.view.settings().clean, Choice::Clean),
-            check("로그인할 때 켜기", startup::is_on(), Choice::Startup),
+            check("Windows 시작 시 자동 실행", startup::is_on(), Choice::Startup),
             Item::Gap,
             Item::Group(say::terms::speech_recognition().into(), controller.view.read(model_rows)),
             Item::Group(say::home::language_models().into(), controller.view.read(|s| writer_rows(s, readying))),
@@ -264,7 +264,7 @@ pub fn run(trial: Option<Trial>) {
             Choice::Startup => {
                 if let Err(e) = startup::set(!startup::is_on()) {
                     error!("Verbatim", "starting at login cannot be changed: {e}");
-                    tray::tell("로그인할 때 켜기를 바꾸지 못했습니다");
+                    tray::tell("자동 실행 설정을 변경하지 못했습니다");
                 }
             }
             Choice::Quit => return false,
@@ -1204,7 +1204,7 @@ mod tests {
         assert!(
             matches!(chosen(writer_rows(&state, false)), Some(Choice::Model(model)) if model == catalog::DEFAULT_WRITER)
         );
-        let told = |readying| writer_rows(&state, readying)[0].text.ends_with("\t준비하는 중");
+        let told = |readying| writer_rows(&state, readying)[0].text.ends_with("\t준비 중");
         assert_eq!([told(true), told(false)], [true, false]);
     }
 
@@ -1250,6 +1250,6 @@ mod tests {
         assert_eq!(texts("a", Some("CPU")), ["자동", "CPU", "내장\tCPU", "외장"]);
         assert_eq!(texts("cpu", Some("CPU")), ["자동", "CPU", "내장", "외장"]);
         // 뽑아 둔 GPU를 골랐다.
-        assert_eq!(texts("c", None)[4], "고른 GPU (연결되지 않음)");
+        assert_eq!(texts("c", None)[4], "선택한 GPU(연결 안 됨)");
     }
 }

@@ -23,8 +23,7 @@ impl Appearance {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::System if cfg!(windows) => say::follow_windows(),
-            Self::System => say::follow_phone(),
+            Self::System => say::system_default(),
             Self::Light => say::light(),
             Self::Dark => say::dark(),
         }

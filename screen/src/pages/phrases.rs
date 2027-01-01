@@ -84,7 +84,7 @@ impl PhraseForm {
         let new = self.original.is_none();
         input(
             CALL,
-            (terms::trigger(), say::records::trigger_example()),
+            (say::records::trigger(), say::records::trigger_example()),
             &self.call,
             (Keys::Next, new, true),
             &mut stack,
@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(screen.frame(Time::ZERO, &mut stage), Next::Rest);
         let nodes: Vec<_> = screen.nodes()[5..9].iter().map(|placed| &placed.node).collect();
         let names: Vec<_> = nodes.iter().map(|node| node.name.as_str()).collect();
-        assert_eq!(names, ["자주 쓰는 글", "자주 쓰는 글 넣기", "인사", "계좌"]);
+        assert_eq!(names, ["단축어", "단축어 추가", "인사", "계좌"]);
         let shown = nodes[2].value.as_deref().unwrap();
         assert!(shown.starts_with("첫 줄 둘째 줄 긴 글") && shown.ends_with('…'), "{shown}");
     }
@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn a_new_phrase_is_saved_as_it_was_written() {
         let mut form = PhraseForm::new(None, &data(vec![phrase("계좌", "1")]));
-        assert_eq!((form.title(), form.act("save")), ("자주 쓰는 글 넣기", vec![]));
+        assert_eq!((form.title(), form.act("save")), ("단축어 추가", vec![]));
         form.typed(CALL, " 집 주소 ");
         assert_eq!(form.act("save"), []);
         form.typed(TEXT, "가온로 1\n\n  2층\n");
@@ -219,14 +219,14 @@ mod tests {
     fn a_known_phrase_can_be_changed_or_removed() {
         let known = data(vec![phrase("계좌", "1"), phrase("인사", "안녕하세요")]);
         let mut form = PhraseForm::new(Some("계좌".to_owned()), &known);
-        assert_eq!((form.title(), form.problem), ("자주 쓰는 글 고치기", None));
+        assert_eq!((form.title(), form.problem), ("단축어 편집", None));
         form.typed(TEXT, "2");
         let save = Command::SavePhrase { call: Some("계좌".to_owned()), phrase: phrase("계좌", "2") };
         assert!(form.act("save")[0] == Act::Do(Order::Ask(save)));
         // 되돌리면 창에서 고치던 글이 아니라 있던 글이 돌아온다.
         let undo = Command::SavePhrase { call: None, phrase: phrase("계좌", "1") };
         let delete = Act::Do(Order::Ask(Command::DeletePhrase("계좌".to_owned())));
-        let notice = Act::Notice { text: "자주 쓰는 글을 뺐습니다".to_owned(), undo: Some(undo) };
+        let notice = Act::Notice { text: "단축어를 삭제했습니다".to_owned(), undo: Some(undo) };
         assert_eq!(form.act("delete"), [delete, Act::Back, notice]);
     }
 }

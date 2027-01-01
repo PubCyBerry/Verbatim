@@ -363,7 +363,7 @@ mod tests {
             controller.stop_import();
             until("it ends", || importing(controller).is_none() && !controller.is_taken());
             let told = told.lock().unwrap();
-            assert_eq!(told.first().map(String::as_str), Some("파일 받아쓰기를 멈췄습니다"), "{opened} {told:?}");
+            assert_eq!(told.first().map(String::as_str), Some("파일 받아쓰기를 중지했습니다"), "{opened} {told:?}");
             assert_eq!(told.iter().filter(|text| *text != "gone").count(), 1, "{opened} {told:?}");
         }
     }

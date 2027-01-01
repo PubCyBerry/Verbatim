@@ -171,7 +171,7 @@ fn text_is_laid_under_the_head() {
     assert!(rig.find("오늘 9:00").is_some(), "{:?}", rig.texts());
     assert_eq!(
         rig.names(),
-        ["뒤로", "오늘 9:00, 5초, RTFx 10", "모두 복사", "더 보기", "내일 봐요.", "네, 좋아요.", "이어서 말하기"]
+        ["뒤로", "오늘 9:00, 5초, RTFx 10", "모두 복사", "더 보기", "내일 봐요.", "네, 좋아요.", "이어서 녹음"]
     );
 }
 
@@ -189,7 +189,7 @@ fn a_record_with_only_its_sound_tells_how_long_the_sound_is() {
         let record = Record { id: 7, tape_ms: 16_000, file, ..Record::default() };
         rig.screen.apply(Event::Record(Box::new(record)), ms(rig.now));
         rig.settle();
-        rig.texts().iter().any(|(text, ..)| text.contains("까지 받아씀"))
+        rig.texts().iter().any(|(text, ..)| text.contains("까지 완료"))
     };
     assert_eq!((told(0), told(5_000)), (false, true));
 }
@@ -202,7 +202,7 @@ fn a_tap_on_a_segment_opens_it() {
     rig.tap(MARGIN + 150.0, TOP + 10.0);
     rig.settle();
     // 창이 열리면 뒤에 있는 것은 읽지 않는다.
-    let facts = ["닫기", "0:00", "음성 2.5초", "전사 0.25초", "RTFx 10"];
+    let facts = ["닫기", "0:00", "음성 2.5초", "처리 시간 0.25초", "RTFx 10"];
     assert_eq!(rig.names(), facts);
     assert!(rig.screen.back(ms(rig.now)));
     rig.settle();
@@ -249,7 +249,7 @@ fn a_paragraph_that_is_pushed_down_is_not_drawn_again() {
 #[test]
 fn listening_follows_the_end_and_shows_the_dot() {
     let mut rig = Rig::dictating(Vec::new(), true);
-    assert_eq!(rig.find("듣고 있습니다"), Some((MARGIN, TOP)));
+    assert_eq!(rig.find("듣는 중입니다"), Some((MARGIN, TOP)));
     let session = Session { record: 1_798_016_400_000, ..Session::default() };
     let heard = State {
         recording: true,
@@ -258,12 +258,12 @@ fn listening_follows_the_end_and_shows_the_dot() {
     };
     rig.send(Event::State(Box::new(State { unheard: Some(Unheard::Opening), ..heard.clone() })));
     rig.settle();
-    assert_eq!(rig.find("듣고 있습니다"), None);
+    assert_eq!(rig.find("듣는 중입니다"), None);
     assert!(rig.screen.nodes().iter().all(|placed| !placed.node.name.is_empty()), "nothing without a name is read");
     rig.send(Event::State(Box::new(State { unheard: Some(Unheard::Taken), ..heard.clone() })));
     rig.settle();
-    assert_eq!(rig.find("듣고 있습니다"), None);
-    assert_eq!(rig.find("다른 앱이 마이크 쓰는 중"), Some((MARGIN, TOP)));
+    assert_eq!(rig.find("듣는 중입니다"), None);
+    assert_eq!(rig.find("다른 앱에서 마이크 사용 중"), Some((MARGIN, TOP)));
     rig.send(Event::State(Box::new(heard)));
     rig.settle();
     let mut all = Vec::new();
@@ -275,7 +275,7 @@ fn listening_follows_the_end_and_shows_the_dot() {
         rig.frame();
     }
     rig.settle();
-    assert_eq!(rig.find("듣고 있습니다"), None);
+    assert_eq!(rig.find("듣는 중입니다"), None);
     // 마지막 문단의 아래에 빈 곳(32)과 막대의 자리(120)를 둔다.
     let last = rig.find("40번 문단").unwrap().1;
     assert_eq!(last + 32.0, 800.0 - 120.0 - BELOW);
@@ -366,11 +366,11 @@ fn the_dot_never_blinks_when_the_words_go_to_a_new_line() {
 #[test]
 fn what_was_said_can_be_seen() {
     let mut rig = Rig::dictating(vec![refined(1, "음, 내일 제가 제가 갈게요.")], false);
-    assert_eq!((rig.find("음,"), rig.find("말한 그대로 보기").is_some()), (None, true));
+    assert_eq!((rig.find("음,"), rig.find("원문 보기").is_some()), (None, true));
     let button = rig.screen.nodes().iter().find(|placed| placed.node.name.contains("정리 2")).unwrap().clone();
     assert!(rig.screen.perform(button.key, Gesture::Click, ms(rig.now)));
     rig.settle();
-    assert!(rig.find("음,").is_some() && rig.find("정리한 글 보기").is_some());
+    assert!(rig.find("음,").is_some() && rig.find("정리된 텍스트 보기").is_some());
     // 보이는 글을 복사하고, 무엇을 복사했는지 알린다.
     rig.screen.take_orders();
     let copy = rig.screen.nodes().iter().find(|placed| placed.node.name == "모두 복사").unwrap().key;
@@ -433,7 +433,7 @@ fn chosen(rig: &mut Rig, from: (usize, usize), to: (usize, usize)) -> Result<(i3
     rig.settle();
     let field = |order| if let Order::Edit(Some(field)) = order { Some(field.text) } else { None };
     let Some(old) = rig.screen.take_orders().into_iter().filter_map(field).next_back() else {
-        let notice = rig.names().into_iter().find(|name| name.ends_with("습니다") || name.ends_with("주세요"));
+        let notice = rig.names().into_iter().find(|name| name.ends_with("습니다") || name.ends_with("하세요"));
         return Err(notice.expect("it says why"));
     };
     // 고친 글을 어디에 넣는지 본다.
@@ -462,8 +462,8 @@ fn chosen_words_are_told_by_their_segment_and_place() {
     assert_eq!(chosen(&mut rig, (0, 10), (0, 13)), place(2, "좋아요"));
     // 앞뒤의 띄어 쓴 곳은 뺀다.
     assert_eq!(chosen(&mut rig, (0, 9), (0, 14)), place(2, "좋아요."));
-    assert_eq!(chosen(&mut rig, (0, 4), (0, 10)).unwrap_err(), "한 번에 한 사람이 이어 말한 글만 고칠 수 있습니다");
-    assert_eq!(chosen(&mut rig, (0, 6), (0, 7)).unwrap_err(), "고칠 글을 다시 골라 주세요");
+    assert_eq!(chosen(&mut rig, (0, 4), (0, 10)).unwrap_err(), "한 화자가 이어서 말한 내용만 수정할 수 있습니다");
+    assert_eq!(chosen(&mut rig, (0, 6), (0, 7)).unwrap_err(), "수정할 텍스트를 다시 선택하세요");
     assert!(chosen(&mut rig, (7, 0), (7, 2)).is_err());
 }
 
@@ -479,7 +479,7 @@ fn words_that_changed_while_choosing_are_not_fixed() {
     rig.screen.fix((0, 0), (0, 2), ms(rig.now));
     rig.settle();
     assert!(!rig.screen.take_orders().iter().any(|order| matches!(order, Order::Edit(Some(_)))));
-    rig.find("고칠 글을 다시 골라 주세요").expect("it says why");
+    rig.find("수정할 텍스트를 다시 선택하세요").expect("it says why");
 }
 
 #[test]
@@ -695,10 +695,10 @@ fn old_text_stays_while_new_text_arrives_after_coming_back() {
 #[test]
 fn a_failed_segment_keeps_its_reason() {
     let mut rig = Rig::dictating(vec![listening(1, "")], true);
-    rig.send(Event::Notice("전사하지 못한 구간이 있습니다".to_owned()));
+    rig.send(Event::Notice("일부 구간을 받아쓰지 못했습니다".to_owned()));
     rig.send(Event::Segments(vec![Segment { state: SegmentState::Failed, ..segment(1, "") }]));
     rig.record(false);
-    assert_eq!(rig.screen.notice_text().as_deref(), Some("전사하지 못한 구간이 있습니다"));
+    assert_eq!(rig.screen.notice_text().as_deref(), Some("일부 구간을 받아쓰지 못했습니다"));
 }
 
 #[test]
@@ -848,7 +848,7 @@ fn the_text_is_below_the_head_at_once_when_the_screen_turns() {
 #[test]
 fn a_text_that_was_cut_short_says_so_below_it() {
     let cut =
-        |id: i32, text: &str| Segment { note: Some("출력이 중간에 끊김".to_owned()), ..segment(id, text) };
+        |id: i32, text: &str| Segment { note: Some("결과가 중간에 끊김".to_owned()), ..segment(id, text) };
     let rows = |rig: &Rig| {
         let mut rows: Vec<_> = rig.texts().into_iter().filter(|(.., y)| *y > TOP).map(|(t, _, y)| (t, y)).collect();
         rows.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -899,7 +899,7 @@ fn a_tap_on_the_name_above_a_bubble_opens_the_name() {
     let (x, y) = name.rect.center();
     rig.tap(x, y);
     rig.settle();
-    assert_eq!(rig.screen.title(), "화자의 이름");
+    assert_eq!(rig.screen.title(), "화자 이름");
 }
 
 /// 자동 포맷이 줄만 나눈 곳에서 화자가 바뀌어도, 이름을 누르는 곳이 앞의 글을 덮지 않는다.

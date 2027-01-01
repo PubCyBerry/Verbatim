@@ -23,12 +23,12 @@ fn main() -> windows::core::Result<()> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
     let mut sketch = Sketch::new(Gpu::software()?, family()?, density, 1.0)?;
     let left = Show::Left {
-        why: "커서가 옮겨져 나머지를 적지 않았습니다".into(),
+        why: "커서가 이동해 입력을 중지했습니다".into(),
         text: "장소는 도서관 2층 회의실이고, 올 때 자료를 가져오면 돼요.".into(),
         puts: true,
     };
     let kept = Show::Left {
-        why: "글이 바뀌어 되돌리지 않았습니다".into(),
+        why: "텍스트가 변경되어 되돌릴 수 없습니다".into(),
         text: "내일 가져갈 것은 물이랑 이름표랑 충전기예요. 모임은 세 시예요".into(),
         puts: false,
     };

@@ -428,7 +428,7 @@ mod tests {
         stop(controller);
         controller.view.update(|s| s.replaying = false);
         assert!(!recorded());
-        // 두는 기간이 "남기지 않음"이다.
+        // 두는 기간이 "저장 안 함"이다.
         controller.change([Change::Keep(Keep::Never)]);
         listen(controller, Source::App, false, 2);
         hear(controller, 0.125);
@@ -515,7 +515,7 @@ mod tests {
         let record = listen(controller, Source::App, false, 0);
         assert_eq!(controller.leave_unread("까닭".to_owned()), "까닭", "nothing was recorded");
         hear(controller, 0.5);
-        assert_eq!(controller.leave_unread("까닭".to_owned()), "까닭. 녹음은 기록에 남겼습니다");
+        assert_eq!(controller.leave_unread("까닭".to_owned()), "까닭. 녹음은 기록에 저장했습니다");
         assert_eq!(controller.with_lost_tape("까닭".to_owned()), "까닭");
         stop(controller);
         assert_eq!(controller.view.read(|s| s.session.clone()).unwrap().tape_ms, 100);
@@ -674,7 +674,7 @@ mod tests {
         listen(controller, Source::App, false, 1);
         assert_eq!(controller.with_lost_tape("까닭".to_owned()), "까닭");
         hear(controller, 0.5);
-        assert_eq!(controller.with_lost_tape("까닭".to_owned()), "까닭. 녹음도 남지 않았습니다");
+        assert_eq!(controller.with_lost_tape("까닭".to_owned()), "까닭. 녹음도 저장되지 않았습니다");
         say(controller, 1, 0);
         assert_eq!(controller.with_lost_tape("까닭".to_owned()), "까닭");
         stop(controller);
@@ -745,7 +745,7 @@ mod tests {
         controller.discard(Source::App);
         assert_eq!(controller.records.lock().unwrap().load(first).unwrap().segments.len(), 1);
         assert_eq!(louds(controller, again), [0.125, 0.25]);
-        assert_eq!(*notices.lock().unwrap(), ["이 말의 소리는 다시 받아쓴 기록과 함께 쓰는 녹음에 남아 있습니다"]);
+        assert_eq!(*notices.lock().unwrap(), ["다른 기록에서 사용 중이라 녹음은 삭제되지 않았습니다"]);
         // 그 뒤에 새로 말한 것을 버리면 그 소리까지 없어진다.
         let next = listen(controller, Source::App, true, 2);
         hear(controller, 0.5);
@@ -803,7 +803,7 @@ mod tests {
         say(controller, 1, 0);
         stop(controller);
         assert!(next > again);
-        assert_eq!(*notices.lock().unwrap(), ["녹음을 함께 쓰는 기록이 있어 새 기록에 적습니다"]);
+        assert_eq!(*notices.lock().unwrap(), ["다른 기록에서 사용 중인 녹음이라 새 기록으로 저장합니다"]);
         let segment = Segment { state: SegmentState::Done, text: "다시".to_owned(), ..Segment::default() };
         assert!(controller.write_import(again, vec![segment], 100, Some(catalog::DEFAULT)));
         controller.end_import(again, |file| file.done = true, None);

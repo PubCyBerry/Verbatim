@@ -509,6 +509,6 @@ mod tests {
         controller.settle();
         let shown = controller.view.read(|s| s.comparison.clone()).unwrap();
         assert!(shown.finished() && !controller.is_comparing());
-        assert!(shown.takes.iter().all(|take| take.stage == Stage::Failed("지운 모델".to_owned())), "{shown:?}");
+        assert!(shown.takes.iter().all(|take| take.stage == Stage::Failed("삭제된 모델".to_owned())), "{shown:?}");
     }
 }

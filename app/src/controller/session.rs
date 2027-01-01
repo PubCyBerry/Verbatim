@@ -219,7 +219,7 @@ pub struct Sessions {
     typing: Option<Dictation>,
     /// 새 받아쓰기에 자리를 내준 뒤에도 전사나 저장이 남아 있는 받아쓰기.
     closing: Vec<Dictation>,
-    /// 받아쓰고 있는 음성 파일. 두는 기간이 "남기지 않음"이면 다 받아쓴 뒤에도 다음 파일을 받아쓸 때까지 여기에만 있다.
+    /// 받아쓰고 있는 음성 파일. 두는 기간이 "저장 안 함"이면 다 받아쓴 뒤에도 다음 파일을 받아쓸 때까지 여기에만 있다.
     file: Option<Dictation>,
     /// 마지막에 지운 받아쓰기. 파일이 없어 [`Records`]가 되돌릴 수 없을 때만 있다. 남기지 않기로 한 글일 수 있으므로 새로 말하기
     /// 시작하거나, 앱이 가려지거나, [`UNDO`]가 지나면 버린다.
@@ -1530,7 +1530,7 @@ impl Controller {
         self.fix_all(id, right, listed, Event::SpellingsFixed, |segments| spellings::replace(segments, right, chosen));
     }
 
-    /// 여러 곳을 `replace`로 고치고, 고친 수를 `told`로 알린다. `listed`는 사전에서 `right`의 "다르게 적히는 말"에 넣을 모양.
+    /// 여러 곳을 `replace`로 고치고, 고친 수를 `told`로 알린다. `listed`는 사전에서 `right`의 "잘못 인식되는 표기"에 넣을 모양.
     fn fix_all(
         &self,
         id: u64,
@@ -2357,7 +2357,7 @@ pub(super) mod tests {
         let (controller, _dir) = controller();
         let notices = notices(controller);
         controller.act(Command::RestoreRecord);
-        assert_eq!(*notices.lock().unwrap(), ["기록을 되돌리지 못했습니다"]);
+        assert_eq!(*notices.lock().unwrap(), ["기록을 복구하지 못했습니다"]);
     }
 
     #[test]
@@ -3769,7 +3769,7 @@ pub(super) mod tests {
         second.read_records();
         let notices = notices(second);
         second.undo_tidy(100);
-        assert_eq!(*notices.lock().unwrap(), ["정리하기 전으로 되돌렸습니다"]);
+        assert_eq!(*notices.lock().unwrap(), ["정리 전으로 되돌렸습니다"]);
         assert_eq!(fs::read(&file).unwrap(), before);
     }
 
@@ -3827,7 +3827,7 @@ pub(super) mod tests {
         controller.start_segment(0, 0);
         finish(controller, 0, "음 사과요.");
         controller.tidy(record);
-        assert_eq!(*notices.lock().unwrap(), ["받아쓰기가 끝난 뒤에 다시 눌러 주세요"]);
+        assert_eq!(*notices.lock().unwrap(), ["받아쓰기가 끝난 후 다시 시도하세요"]);
         stop(controller);
         controller.change([Change::Clean(true)]);
         controller.tidy(record);

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::say::common;
 
-/// "계속"을 누르면 같은 까닭으로 이만큼 묻지 않는다.
+/// "계속 녹음"을 누르면 같은 까닭으로 이만큼 묻지 않는다.
 pub const HUSHED: u64 = 10 * MINUTE;
 
 const MINUTE: u64 = 60_000;
@@ -31,7 +31,7 @@ const WALKING: f32 = 0.7;
 /// 흔들림을 이만큼 받지 못하면 앞에 모은 것을 버린다.
 const LOST: u64 = 15_000;
 
-/// "녹음 자동 종료". 말이 이만큼 없으면 녹음을 끝낼지 묻고, 답이 없으면 일시정지한다.
+/// "자동 종료". 말이 이만큼 없으면 녹음을 끝낼지 묻고, 답이 없으면 일시정지한다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Ending {
@@ -74,7 +74,7 @@ pub struct Question {
     pub stops_at: u64,
 }
 
-/// 멈출 때를 알리는 글. 예: "오후 3:24에 멈춥니다"
+/// 멈출 때를 알리는 글. 예: "오후 3:24 종료 예정"
 pub fn stops_note(hour: u32, minute: u32) -> String {
     let said = if hour < 12 { common::stops_in_the_morning } else { common::stops_in_the_afternoon };
     said((hour + 11) % 12 + 1, minute)
@@ -222,7 +222,7 @@ impl Watch {
         (self.rested && self.count(walks) >= ENOUGH).then_some(first.0)
     }
 
-    /// "계속"을 눌렀다.
+    /// "계속 녹음"을 눌렀다.
     pub fn go_on(&mut self, now: u64) {
         if let Some((reason, _)) = self.asked.take() {
             self.hushed[reason as usize] = now + HUSHED;
@@ -294,7 +294,7 @@ mod tests {
     fn the_time_it_stops_is_written_as_people_say_it() {
         let notes = [(0, 5), (9, 30), (12, 0), (15, 24)].map(|(hour, minute)| stops_note(hour, minute));
         let times = ["오전 12:05", "오전 9:30", "오후 12:00", "오후 3:24"];
-        assert_eq!(notes, times.map(|time| format!("{time}에 멈춥니다")));
+        assert_eq!(notes, times.map(|time| format!("{time} 종료 예정")));
     }
 
     #[test]

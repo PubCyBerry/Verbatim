@@ -199,7 +199,7 @@ impl Similar {
         Self { offer, chosen, unlisted: HashSet::new(), living: Living::default() }
     }
 
-    /// 지금 고른 대로 고치면 사전의 "다르게 적히는 말"에 넣을 수 있는 모양과 그 번호. 고치기 전의 모양이 0번이다.
+    /// 지금 고른 대로 고치면 사전의 "잘못 인식되는 표기"에 넣을 수 있는 모양과 그 번호. 고치기 전의 모양이 0번이다.
     fn heard(&self) -> Vec<(u64, &str)> {
         let Offer { wrong, listed, listable, forms, .. } = &self.offer;
         if !listed || self.chosen.is_empty() {

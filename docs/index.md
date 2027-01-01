@@ -90,21 +90,21 @@ okf_version: "0.2"
 
 # docs/guides
 
-* [자동 포맷과 사전](guides/formatting-and-dictionary.md) - 받아쓴 글을 정리하는 규칙과 때, 사전이 고치는 말과 고치지 않는 말, 고친 낱말 배우기, 평소 말투로 적기, 자주 쓰는 글
+* [자동 정리와 사전](guides/formatting-and-dictionary.md) - 받아쓴 글을 정리하는 규칙과 때, 사전이 고치는 말과 고치지 않는 말, 고친 단어 배우기, 평소 말투로 적기, 단축어
 
 * [제한 사항](guides/limitations.md) - 중간 결과, 긴 말과 짧은 말, 언어, 음성 키보드, NPU, 화자 구분의 알려진 한계
 
-* [기록과 음성 파일](guides/records-and-files.md) - 기록과 녹음에 저장하는 것, 두는 기간, 지우기와 보내기, 음성 파일 받아쓰기
+* [기록과 음성 파일](guides/records-and-files.md) - 기록과 녹음에 저장하는 것, 보관 기간, 지우기와 보내기, 음성 파일 받아쓰기
 
 * [사용 방법](guides/using-the-app.md) - 앱의 화면과 조작과 설정, 모델을 받는 방법
 
-* [음성 키보드](guides/voice-keyboard.md) - 음성 판과 자판의 조작, 말한 글이 정리되는 때, 붙여넣기, 말로 고치기, 한 손으로 쓰기
+* [음성 키보드](guides/voice-keyboard.md) - 음성 판과 자판의 조작, 말한 글이 정리되는 때, 붙여넣기, 음성으로 수정, 한 손으로 쓰기
 
 * [Windows 앱](guides/windows.md) - Windows용 파일을 받아 처음 켜는 방법, 막는 창이 나올 때 할 일, 말로 글을 적는 방법, 파일이 있는 폴더와 지우는 방법
 
 # docs/reference
 
-* [백그라운드 동작](reference/background-work.md) - 앱을 가린 동안 이어 가는 일과 알림, 모델을 열고 닫는 때, 받기의 재시도, 녹음 자동 종료의 조건
+* [백그라운드 동작](reference/background-work.md) - 앱을 가린 동안 이어 가는 일과 알림, 모델을 열고 닫는 때, 받기의 재시도, 자동 종료의 조건
 
 * [받아쓰기의 처리 과정](reference/dictation-pipeline.md) - 마이크의 소리가 글이 될 때까지의 단계와 기본값, 앞의 말을 함께 듣기, 다시 받아쓰기, 단어 타임스탬프, 화자 구분
 

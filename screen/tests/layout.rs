@@ -109,8 +109,8 @@ struct Size {
 
 /// 앞의 둘은 Galaxy S25, 나머지는 갤럭시 탭 S7+와 그 화면을 나눈 것이다.
 const SIZES: [&Size; 6] = [
-    &Size { name: "세로", width: 360.0, height: 780.0, insets: [32.0, 0.0, 24.0, 0.0], keyboard: 300.0 },
-    &Size { name: "가로", width: 780.0, height: 360.0, insets: [24.0, 0.0, 24.0, 32.0], keyboard: 200.0 },
+    &Size { name: "세로 모드", width: 360.0, height: 780.0, insets: [32.0, 0.0, 24.0, 0.0], keyboard: 300.0 },
+    &Size { name: "가로 모드", width: 780.0, height: 360.0, insets: [24.0, 0.0, 24.0, 32.0], keyboard: 200.0 },
     &tablet("태블릿 세로", 824.0, 1318.0),
     &tablet("태블릿 가로", 1318.0, 824.0),
     &tablet("태블릿 절반", 653.0, 824.0),
@@ -896,13 +896,13 @@ fn only_large_screens_offer_to_split_the_keyboard() {
     for size in SIZES {
         let mut phone = Phone::new(Case::Usual, 1.0, size);
         open(&mut phone, "typing");
-        let count = phone.inks().0.iter().filter(|ink| ink.text == "자판 나누기").count();
+        let count = phone.inks().0.iter().filter(|ink| ink.text == "분할 키보드").count();
         let expected = if size.width.min(size.height) < 600.0 { 0 } else { 1 };
         assert_eq!(count, expected, "{}", size.name);
         // 켜 둔 채 앱을 좁은 창으로 띄워도 끌 수 있다.
         phone.ask(Command::Change(Change::Split([true, false])));
         phone.wait(Time::from_secs(1), false);
-        assert!(phone.inks().0.iter().any(|ink| ink.text == "자판 나누기"), "{}", size.name);
+        assert!(phone.inks().0.iter().any(|ink| ink.text == "분할 키보드"), "{}", size.name);
     }
 }
 

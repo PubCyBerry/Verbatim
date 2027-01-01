@@ -11,17 +11,17 @@ words! {
     dictionary { ko: "사전", en: "Dictionary", ja: "辞書", zh: "词典" }
     settings { ko: "설정", en: "Settings", ja: "設定", zh: "设置" }
     models { ko: "모델", en: "Models", ja: "モデル", zh: "模型" }
-    typing { ko: "자판 및 입력 옵션", en: "Layout and typing", ja: "キー配列と入力オプション", zh: "键盘布局和输入选项" }
+    typing { ko: "레이아웃 및 입력", en: "Layout and typing", ja: "キー配列と入力オプション", zh: "键盘布局和输入选项" }
     gestures { ko: "제스처 및 피드백", en: "Gestures and feedback", ja: "ジェスチャーとフィードバック", zh: "手势和反馈" }
 
     // 받아쓰기. 영어의 Dictation처럼 직접 말하는 것만 뜻하는 언어에서는, 파일과 녹음을 받아쓸 때 "전사"의 낱말을 쓴다.
     dictation { ko: "받아쓰기", en: "Dictation", ja: "音声入力", zh: "听写" }
-    transcription { ko: "전사", en: "Transcription", ja: "文字起こし", zh: "转写" }
+    transcription { ko: "처리 시간", en: "Processing time", ja: "文字起こし", zh: "转写" }
     transcribe_file { ko: "파일 받아쓰기", en: "Transcribe a file", ja: "ファイルの文字起こし", zh: "转写文件" }
     transcribe_again { ko: "다시 받아쓰기", en: "Transcribe again", ja: "もう一度文字起こし", zh: "重新转写" }
     listening { ko: "듣는 중", en: "Listening", ja: "聞き取り中", zh: "正在聆听" }
     /// 받아쓰는 언어. 화면의 언어는 [`locale`]이다.
-    language { ko: "말하는 언어", en: "Spoken language", ja: "話す言語", zh: "说话的语言" }
+    language { ko: "인식 언어", en: "Dictation language", ja: "話す言語", zh: "说话的语言" }
     /// 받아쓰는 언어를 고르지 않았을 때.
     korean_and_english {
         ko: "자동(한국어와 영어)",
@@ -34,73 +34,67 @@ words! {
 
     // 글 정리
     tidying { ko: "정리", en: "Cleanup", ja: "整理", zh: "整理" }
-    auto_format { ko: "자동 포맷", en: "Auto format", ja: "自動整形", zh: "自动调整格式" }
-    tidy_again { ko: "다시 정리하기", en: "Clean up again", ja: "もう一度整理", zh: "重新整理" }
-    drop_stop { ko: "문장 끝 부호 빼기", en: "Omit final punctuation", ja: "文末の記号を省く", zh: "省略句末标点" }
-    fix_by_voice { ko: "말로 고치기", en: "Edit by voice", ja: "声で修正", zh: "语音修改" }
-    find_same { ko: "이름과 용어 맞추기", en: "Match names and terms", ja: "名前と用語をそろえる", zh: "统一名称和术语" }
+    auto_format { ko: "자동 정리", en: "Auto cleanup", ja: "自動整形", zh: "自动调整格式" }
+    tidy_again { ko: "다시 정리", en: "Clean up again", ja: "もう一度整理", zh: "重新整理" }
+    drop_stop { ko: "문장 끝 마침표 생략", en: "Omit final period", ja: "文末の記号を省く", zh: "省略句末标点" }
+    fix_by_voice { ko: "음성으로 수정", en: "Edit by voice", ja: "声で修正", zh: "语音修改" }
+    find_same { ko: "용어 통일", en: "Make terms consistent", ja: "名前と用語をそろえる", zh: "统一名称和术语" }
 
     // 화자
     speaker { ko: "화자", en: "Speaker", ja: "話者", zh: "说话人" }
     new_speaker { ko: "새 화자", en: "New speaker", ja: "新しい話者", zh: "新说话人" }
     diarization { ko: "화자 구분", en: "Speaker labels", ja: "話者の区別", zh: "区分说话人" }
-    divide_again { ko: "화자 다시 나누기", en: "Redo speaker labels", ja: "話者を分け直す", zh: "重新区分说话人" }
+    divide_again { ko: "화자 다시 구분", en: "Redo speaker labels", ja: "話者を分け直す", zh: "重新区分说话人" }
 
     // 녹음
-    play_recording { ko: "녹음 듣기", en: "Play recording", ja: "録音を再生", zh: "播放录音" }
-    save_recording { ko: "녹음도 저장", en: "Save recordings too", ja: "録音も保存", zh: "同时保存录音" }
-    auto_stop { ko: "녹음 자동 종료", en: "Stop recording automatically", ja: "録音の自動終了", zh: "自动结束录音" }
-    keep_for { ko: "기록을 두는 기간", en: "Keep transcripts", ja: "記録を残す期間", zh: "记录保留时间" }
+    play_recording { ko: "녹음 재생", en: "Play recording", ja: "録音を再生", zh: "播放录音" }
+    save_recording { ko: "녹음 저장", en: "Save recordings", ja: "録音も保存", zh: "同时保存录音" }
+    auto_stop { ko: "자동 종료", en: "Auto-stop", ja: "録音の自動終了", zh: "自动结束录音" }
+    keep_for { ko: "보관 기간", en: "Keep transcripts", ja: "記録を残す期間", zh: "记录保留时间" }
 
     // 음성 키보드
     voice_keyboard { ko: "음성 키보드", en: "Voice keyboard", ja: "音声キーボード", zh: "语音键盘" }
     autofill {
-        ko: "인증번호와 비밀번호 제안",
-        en: "Code and password suggestions",
+        ko: "자동 완성",
+        en: "Autofill",
         ja: "確認コードとパスワードの候補",
         zh: "验证码和密码建议",
     }
-    voice_panel { ko: "음성 판", en: "Voice panel", ja: "音声パネル", zh: "语音面板" }
-    key_layout { ko: "자판", en: "Key layout", ja: "キー配列", zh: "键盘布局" }
+    voice_panel { ko: "음성 입력", en: "Voice typing", ja: "音声パネル", zh: "语音面板" }
+    key_layout { ko: "레이아웃", en: "Layout", ja: "キー配列", zh: "键盘布局" }
     qwerty { ko: "쿼티", en: "QWERTY", ja: "QWERTY", zh: "QWERTY" }
     cheonjiin { ko: "천지인", en: "Cheonjiin", ja: "天地人", zh: "天地人" }
-    korean_layout { ko: "한글 자판", en: "Korean layout", ja: "ハングルのキー配列", zh: "韩文键盘布局" }
+    korean_layout { ko: "한글 키보드", en: "Korean keyboard", ja: "ハングルのキー配列", zh: "韩文键盘布局" }
     /// 받아쓰는 언어가 아니라 자판의 한글과 영문을 바꾸는 키.
-    language_key { ko: "한/영 키", en: "Language key", ja: "韓/英キー", zh: "韩/英键" }
+    language_key { ko: "언어 키", en: "Language key", ja: "韓/英キー", zh: "韩/英键" }
     switch_languages { ko: "언어 변경 방법", en: "Switch languages with", ja: "言語の切り替え方法", zh: "切换语言的方式" }
-    erase_speed { ko: "지우기 속도", en: "Delete speed", ja: "削除の速さ", zh: "删除速度" }
-    phrases { ko: "자주 쓰는 글", en: "Saved phrases", ja: "定型文", zh: "常用语" }
-    trigger { ko: "부르는 말", en: "Trigger phrase", ja: "呼び出す言葉", zh: "触发词" }
+    erase_speed { ko: "백스페이스 키 속도", en: "Backspace speed", ja: "削除の速さ", zh: "删除速度" }
+    phrases { ko: "단축어", en: "Text shortcuts", ja: "定型文", zh: "常用语" }
     /// 사용자가 고친 낱말에서 배워 받아쓴 글을 고치는 데 쓰는 것.
-    lessons { ko: "내가 쓰는 말", en: "Your wording", ja: "自分の言葉づかい", zh: "我的用语" }
+    lessons { ko: "학습한 표현", en: "Learned phrases", ja: "自分の言葉づかい", zh: "我的用语" }
 
     // 모델과 기기
     speech_recognition { ko: "음성 모델", en: "Speech models", ja: "音声モデル", zh: "语音模型" }
-    npu_encoder { ko: "NPU용 encoder", en: "NPU encoder", ja: "NPU用encoder", zh: "NPU 用 encoder" }
+    npu_encoder { ko: "NPU 가속 파일", en: "NPU acceleration file", ja: "NPU用encoder", zh: "NPU 用 encoder" }
     in_use { ko: "사용 중", en: "In use", ja: "使用中", zh: "使用中" }
-    compare_models { ko: "음성 모델 비교", en: "Compare speech models", ja: "音声モデルの比較", zh: "比较语音模型" }
+    compare_models { ko: "모델 비교", en: "Compare models", ja: "音声モデルの比較", zh: "比较语音模型" }
     /// 모델을 CPU, GPU, NPU 가운데 어디에서 실행하는지.
-    device { ko: "실행 장치", en: "Run on", ja: "実行デバイス", zh: "运行设备" }
+    device { ko: "프로세서", en: "Processor", ja: "実行デバイス", zh: "运行设备" }
     /// 화면의 글을 적는 언어. 받아쓰는 언어는 [`language`]다.
-    locale { ko: "화면 언어", en: "App language", ja: "表示言語", zh: "界面语言" }
+    locale { ko: "앱 언어", en: "App language", ja: "表示言語", zh: "界面语言" }
     /// 밝은 모드와 어두운 모드 가운데 쓸 것.
-    appearance { ko: "화면 모드", en: "Appearance", ja: "外観モード", zh: "外观" }
+    appearance { ko: "테마", en: "Theme", ja: "外観モード", zh: "外观" }
 
     // 버튼
-    download { ko: "받기", en: "Download", ja: "ダウンロード", zh: "下载" }
+    download { ko: "다운로드", en: "Download", ja: "ダウンロード", zh: "下载" }
     cancel { ko: "취소", en: "Cancel", ja: "キャンセル", zh: "取消" }
     save { ko: "저장", en: "Save", ja: "保存", zh: "保存" }
     back { ko: "뒤로", en: "Back", ja: "戻る", zh: "返回" }
     /// 잘못 받아쓴 글을 바르게 고친다.
-    fix { ko: "고치기", en: "Fix", ja: "直す", zh: "修正" }
+    fix { ko: "수정", en: "Edit", ja: "直す", zh: "修正" }
     done { ko: "완료", en: "Done", ja: "完了", zh: "完成" }
-    stop { ko: "멈추기", en: "Stop", ja: "停止", zh: "停止" }
+    stop { ko: "중지", en: "Stop", ja: "停止", zh: "停止" }
     pause { ko: "일시정지", en: "Pause", ja: "一時停止", zh: "暂停" }
-    /// 저장하지 않은 글을 버린다.
-    discard { ko: "버리기", en: "Discard", ja: "破棄", zh: "放弃" }
-    /// 저장한 것을 없앤다.
-    delete { ko: "지우기", en: "Delete", ja: "削除", zh: "删除" }
-    /// 사전이나 목록에서 하나를 뺀다.
-    remove { ko: "빼기", en: "Remove", ja: "外す", zh: "移除" }
-    undo { ko: "되돌리기", en: "Undo", ja: "元に戻す", zh: "撤销" }
+    delete { ko: "삭제", en: "Delete", ja: "削除", zh: "删除" }
+    undo { ko: "실행취소", en: "Undo", ja: "元に戻す", zh: "撤销" }
 }

@@ -635,11 +635,11 @@ mod tests {
         assert_eq!(ask.answer(good).change.text, good);
         let wrong = "내일 세 시에 회의실에서 뵙겠습니다. 자료는 가져가지 않겠습니다.";
         let answer = ask.answer(wrong);
-        assert_eq!((answer.refused, answer.noted), (None, Some("새로 생긴 것: 않겠습니다".to_owned())));
+        assert_eq!((answer.refused, answer.noted), (None, Some("추가됨: 않겠습니다".to_owned())));
         assert_eq!(answer.change.text, wrong);
         assert!(!answer.change.parts.is_empty());
         let answer = ask.answer("내일 네 시에 회의실에서 뵙겠습니다. 자료는 제가 가져가겠습니다.");
-        assert_eq!(answer.noted.as_deref(), Some("새로 생긴 것: 네 시"));
+        assert_eq!(answer.noted.as_deref(), Some("추가됨: 네 시"));
         // 글로 볼 수 없는 답은 넣지 않는다.
         assert_eq!(ask.answer("").refused, Some(Refusal::Empty));
         assert!(matches!(ask.answer("내일 세 시에 會議室에서 뵙겠습니다.").refused, Some(Refusal::Language(_))));

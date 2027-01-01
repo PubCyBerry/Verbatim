@@ -71,7 +71,7 @@ struct Held {
 const DOWN: i32 = 0;
 const MOVE: i32 = 2;
 
-/// 메뉴의 "고치기". 시스템이 쓰는 번호와 겹치지 않는다.
+/// 메뉴의 "수정". 시스템이 쓰는 번호와 겹치지 않는다.
 const FIX: i32 = 1;
 
 thread_local! {
@@ -720,7 +720,7 @@ extern "system" fn on_menu(mut env: JNIEnv, view: JObject, item: jint) -> jboole
     handled.into()
 }
 
-/// 메뉴의 맨 앞에 "고치기"를 더한다. 누르면 시스템의 항목처럼 `onTextContextMenuItem`이 불린다.
+/// 메뉴의 맨 앞에 "수정"를 더한다. 누르면 시스템의 항목처럼 `onTextContextMenuItem`이 불린다.
 fn offer_fix(env: &mut JNIEnv, menu: &JObject) -> JniResult<()> {
     /// `MenuItem.SHOW_AS_ACTION_ALWAYS`
     const ALWAYS: i32 = 2;

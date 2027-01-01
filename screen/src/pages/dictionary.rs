@@ -186,7 +186,7 @@ pub fn saves(old: bool, ready: bool, stack: &mut Stack, room: &mut Room) {
     if !old {
         return stack.button(save, room);
     }
-    let delete = Button::new(Id::one("delete"), terms::remove(), Act::Own("delete", 0));
+    let delete = Button::new(Id::one("delete"), terms::delete(), Act::Own("delete", 0));
     let (buttons, height) = pair(delete, save, stack.width, room);
     let place = |item: Item| Item { rect: Rect { y: item.rect.y + stack.y, ..item.rect }, ..item };
     stack.items.extend(buttons.into_iter().map(place));

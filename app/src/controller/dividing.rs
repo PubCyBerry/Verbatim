@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(found.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [0, 1]);
         let cut = Seconds { left: 2, ended: Ended::Cut };
         let halted = controller.listen_through(RECORD, cut, &mut ear(|_| ()));
-        assert_eq!(halted, Err(Halt::Failed("녹음을 끝까지 읽지 못했습니다")));
+        assert_eq!(halted, Err(Halt::Failed("녹음을 모두 불러오지 못했습니다")));
     }
 
     #[test]

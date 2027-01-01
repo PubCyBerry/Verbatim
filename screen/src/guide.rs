@@ -225,7 +225,7 @@ mod tests {
         let mut rig = Rig::new();
         assert!(rig.points());
         assert!(!rig.names().iter().any(|name| name == "설정"), "only the next thing can be reached");
-        assert_eq!(rig.press("받기 "), [Order::Ask(Command::Download(catalog::DEFAULT))]);
+        assert_eq!(rig.press("다운로드 "), [Order::Ask(Command::Download(catalog::DEFAULT))]);
         rig.tell(|s| s.model_mut(catalog::DEFAULT).file.transfer = Some(Transfer::default()));
         assert_eq!(rig.press(say::home::turn_on_keyboard()), [Order::Ask(Command::SetUpKeyboard)]);
         rig.tell(|s| {
@@ -235,7 +235,7 @@ mod tests {
         let orders = rig.press(say::home::start_dictation());
         assert!(orders.contains(&Order::Ask(Command::Start { resume: false })), "{orders:?}");
         rig.tell(|s| s.hears = true);
-        assert_eq!(rig.press("받기 "), [Order::Ask(Command::Download(catalog::DEFAULT_WRITER))]);
+        assert_eq!(rig.press("다운로드 "), [Order::Ask(Command::Download(catalog::DEFAULT_WRITER))]);
         rig.tell(|s| s.model_mut(catalog::DEFAULT_WRITER).file.transfer = Some(Transfer::default()));
         assert!(!rig.points(), "everything is done");
         assert!(rig.names().iter().any(|name| name == "설정"));
@@ -275,7 +275,7 @@ mod tests {
     fn a_window_takes_the_place_of_the_guide() {
         let mut rig = Rig::new();
         rig.tell(|s| (s.engine, s.keyboard, s.hears) = (ready(), Setup::Chosen, true));
-        rig.press("받기 ");
+        rig.press("다운로드 ");
         rig.screen.apply(Event::AsksToNotify(Notify::Received), Time::from_millis(rig.now));
         rig.settle();
         assert!(!rig.points());

@@ -74,7 +74,7 @@ impl Show {
         };
         self.add("들리지 않음", 0x1, true, late, unheard(Unheard::Taken));
         self.add("자판에서 들리지 않음", 0x1, false, late, unheard(Unheard::Blocked));
-        self.add("전사 중", 0x1, true, late, |scene| scene.set_face(Face::Transcribing, 0));
+        self.add("받아쓰는 중", 0x1, true, late, |scene| scene.set_face(Face::Transcribing, 0));
         let blocked = |reason, fix| move |scene: &mut Scene| scene.set_face(Face::Blocked { reason, fix }, 0);
         self.add("막힘", 0x1, true, late, blocked("음성 모델이 필요합니다", true));
         self.add("언어", 0x1, true, late, |scene| scene.press(Target::Speech, 0));
@@ -83,7 +83,7 @@ impl Show {
             scene.set_copied(true);
             scene.set_fixable(true, true);
         });
-        self.add("지우기", 0x1, true, late, |scene| scene.set_undo(true));
+        self.add("삭제", 0x1, true, late, |scene| scene.set_undo(true));
         self.add("지우기와 붙여넣기", 0x1, true, late, |scene| {
             scene.set_undo(true);
             scene.set_copied(true);
@@ -96,7 +96,7 @@ impl Show {
             scene.set_arranging(true, 0);
             scene.tick(1000);
         };
-        self.add("정리하는 중", 0x1, true, &[1000, 1060, 1120, 1180, 9000], arrange);
+        self.add("정리 중", 0x1, true, &[1000, 1060, 1120, 1180, 9000], arrange);
         self.add("정리가 끝남", 0x1, true, &[2040, 2080, 2160], |scene| {
             arrange(scene);
             scene.set_arranging(false, 2000);
@@ -111,7 +111,7 @@ impl Show {
             scene.set_tidied(true, 0);
         });
         self.add("자판에서 되돌리기, 붙여넣기 없음", 0x1, false, late, |scene| scene.set_tidied(true, 0));
-        self.add("정리하는 중, 자동", 0x1, true, late, |scene| {
+        self.add("정리 중, 자동", 0x1, true, late, |scene| {
             scene.set_speech("자동(한국어와 영어)");
             arrange(scene);
         });
@@ -173,10 +173,10 @@ impl Show {
         });
         self.add("글이 아닌 답", 0x1, true, &[500], |scene| {
             scene.set_fixable(true, false);
-            scene.notify("다른 언어의 글자가 섞여 그대로 두었습니다: 會".to_owned(), 0);
+            scene.notify("다른 언어가 섞여 수정하지 않았습니다: 會".to_owned(), 0);
         });
         self.add("긴 알림", 0x1, true, &[500], |scene| {
-            scene.notify("메모리가 모자랍니다. 최근 앱에서 쓰지 않는 앱을 닫고 다시 해 주세요".to_owned(), 0);
+            scene.notify("메모리가 부족합니다. 사용하지 않는 앱을 종료한 후 다시 시도하세요".to_owned(), 0);
         });
         self.add("자판에서 선택", 0x1, false, late, |scene| scene.set_fixable(true, true));
         self.add("한글", 0x1, false, late, |scene| {
@@ -219,7 +219,7 @@ impl Show {
         const MORE: Code = Code::Layer(Layer::More);
         self.add("기호", 0x1, false, late, |scene| open(scene, &[SYMBOLS]));
         self.add("둘째 기호", 0x1, false, late, |scene| open(scene, &[SYMBOLS, MORE]));
-        self.add("숫자 줄", 0x1, false, late, |scene| scene.set_number_row(true));
+        self.add("숫자 키", 0x1, false, late, |scene| scene.set_number_row(true));
         self.add("숫자 줄과 기호", 0x1, false, late, |scene| {
             scene.set_number_row(true);
             open(scene, &[SYMBOLS]);
@@ -235,7 +235,7 @@ impl Show {
         });
         self.add("이메일", 0x21, false, late, |_| {});
         self.add("자판의 알림", 0x1, false, &[500], |scene| {
-            scene.notify("메모리가 모자랍니다. 최근 앱에서 쓰지 않는 앱을 닫고 다시 해 주세요".to_owned(), 0);
+            scene.notify("메모리가 부족합니다. 사용하지 않는 앱을 종료한 후 다시 시도하세요".to_owned(), 0);
         });
         self.add("자판의 붙여넣기와 선택", 0x1, false, late, |scene| {
             scene.set_copied(true);

@@ -656,7 +656,7 @@ fn what_was_copied_is_shown_before_it_is_pasted() {
     let mut scene = open(TEXT, false);
     scene.set_copied(true);
     scene.set_preview(Some(Preview::Hidden));
-    assert_eq!(find(&scene, Target::Paste).unwrap().label, "붙여넣기, 가려진 내용");
+    assert_eq!(find(&scene, Target::Paste).unwrap().label, "붙여넣기, 숨겨진 내용");
     // 누르면 한 번 붙여넣고, 다시 보여 줄 것이 없으면 마이크 버튼이 가운데로 돌아온다.
     assert!(has(&press(&mut scene, Target::Paste, 0, 30), &Order::Type(Action::Paste)));
     scene.set_preview(None);
@@ -679,7 +679,7 @@ fn the_buttons_stay_at_the_hand_while_words_come_and_go() {
             scene.set_preview(preview("내일 10시에 만나요"));
         }),
         ("복사한 글을 접음", |scene| scene.set_preview(None)),
-        ("알림", |scene| scene.notify("고칠 글이 없습니다".to_owned(), 1000)),
+        ("알림", |scene| scene.notify("수정할 텍스트가 없습니다".to_owned(), 1000)),
         ("알림을 치움", |scene| scene.clear_notice()),
         ("자동 완성 제안", |scene| scene.set_offers(true)),
         ("자동 완성 제안 없음", |scene| scene.set_offers(false)),
@@ -1006,7 +1006,7 @@ fn a_word_to_swap_is_shown_without_moving_the_ring() {
         scene.set_hint(hint("김민수", "김민서"));
         assert_eq!(ring(&scene), before, "{what}");
         let node = find(&scene, Target::Hint, 5000).expect(&what);
-        assert_eq!(node.label, "바꾸기, 김민수, 김민서");
+        assert_eq!(node.label, "변경, 김민수, 김민서");
         let pill = node.rect;
         assert!(pill.h >= 40.0 && pill.x >= 0.0 && pill.x + pill.w <= 360.0, "{what}: {pill:?}");
         assert!(scene.footprint(5000).unwrap().iter().any(|area| area.union(pill) == *area), "{what}");
@@ -1090,12 +1090,12 @@ fn hints_come_one_by_one_and_those_seen_but_not_taken_are_told() {
     // 정리하는 동안에는 기다린다.
     assert!(hinting.follow(&mut scene, Some(&mut typing), false, 0).is_none() && label(&scene).is_none());
     assert!(hinting.follow(&mut scene, Some(&mut typing), true, 100).is_none());
-    assert_eq!(label(&scene).as_deref(), Some("바꾸기, 헥사곤, Hexagon"));
+    assert_eq!(label(&scene).as_deref(), Some("변경, 헥사곤, Hexagon"));
     let taken = hinting.take().unwrap();
     let to = typing.offering(&taken).unwrap().to;
     typing.take(&taken, &to);
     assert!(hinting.follow(&mut scene, Some(&mut typing), true, 2000).is_none());
-    assert_eq!(label(&scene).as_deref(), Some("바꾸기, 김민수, 김민서"));
+    assert_eq!(label(&scene).as_deref(), Some("변경, 김민수, 김민서"));
     // 보고도 누르지 않고 이어 말했다.
     scene.set_face(LISTENING, 4000);
     let passed = hinting.follow(&mut scene, Some(&mut typing), false, 4000);
@@ -1373,7 +1373,7 @@ fn a_picture_can_be_pasted_right_after_speaking() {
                 // 이름이 바뀌거나 한쪽이 없어져도 두 버튼은 제자리에 있다.
                 for (tidied, fixed) in [(false, false), (true, false), (true, true)] {
                     scene.set_tidied(tidied, 0);
-                    scene.set_fixed(fixed.then(|| "금요일로 바꿈".to_owned()), 0);
+                    scene.set_fixed(fixed.then(|| "금요일로 변경".to_owned()), 0);
                     assert_eq!((rect(&scene, Target::Paste, 1000), rect(&scene, Target::Undo, 1000)), (paste, undo));
                 }
                 scene.set_fixed(None, 0);
@@ -1470,10 +1470,10 @@ fn whatever_changes_the_buttons_is_drawn_again() {
             let what = random(15);
             match what {
                 0 => scene.set_undo(on),
-                1 => scene.set_fixed(on.then(|| "금요일로 바꿈".to_owned()), now),
+                1 => scene.set_fixed(on.then(|| "금요일로 변경".to_owned()), now),
                 2 => scene.set_copied(on),
                 3 => scene.set_fixable(on, random(2) == 0),
-                4 => scene.set_fixing(on.then(|| Caption::Target("고칠 글".to_owned())), now),
+                4 => scene.set_fixing(on.then(|| Caption::Target("수정할 텍스트".to_owned())), now),
                 5 => scene.think("공손하게".to_owned(), now),
                 6 => scene.rest(now),
                 7 => scene.show_card(on.then(card), now),
@@ -1848,7 +1848,7 @@ fn a_fixed_text_can_be_restored() {
         scene.set_copied(copied);
         scene.set_undo(true);
         assert!(has(&press(&mut scene, Target::Undo, 0, 30), &Order::Undo));
-        scene.set_fixed(Some("금요일로 바꿈".to_owned()), 0);
+        scene.set_fixed(Some("금요일로 변경".to_owned()), 0);
         let orders = press(&mut scene, Target::Undo, 0, 30);
         assert!(has(&orders, &Order::Unfix) && !has(&orders, &Order::Undo));
         // 다 되돌리면 그 자리가 빈다. 거듭 누른 손가락이 받아쓴 글을 지우지 않는다.
@@ -1862,13 +1862,13 @@ fn a_fixed_text_can_be_restored() {
         scene.set_undo(true);
         assert!(has(&press(&mut scene, Target::Undo, 0, 30), &Order::Undo));
         // 알림은 고리의 밖에 있으므로 그동안에도 되돌릴 수 있다.
-        scene.notify("'회의'를 찾지 못했습니다".to_owned(), 0);
+        scene.notify("'회의'를 찾을 수 없습니다".to_owned(), 0);
         assert!(scene.nodes(0).iter().any(|node| node.target == Target::Undo));
         assert!(scene.wake().is_some());
         scene.tick(5000);
         assert!(rect(&scene, Target::Undo, 5000).w > 0.0);
         // 다시 받아쓰면 되돌릴 수 없다.
-        scene.set_fixed(Some("금요일로 바꿈".to_owned()), 0);
+        scene.set_fixed(Some("금요일로 변경".to_owned()), 0);
         scene.set_face(LISTENING, 0);
         scene.set_face(Face::Ready, 1000);
         assert!(!scene.nodes(2000).iter().any(|node| node.target == Target::Undo));
@@ -1945,7 +1945,7 @@ fn a_double_tap_on_a_starting_button_keeps_listening() {
 
 #[test]
 fn a_late_finger_does_not_stop_the_order_just_given() {
-    // 완료를 두 번 눌렀거나, 지시가 스스로 끝난 직후에 막대를 눌렀다. 그 자리는 이미 "멈추기"다.
+    // 완료를 두 번 눌렀거나, 지시가 스스로 끝난 직후에 막대를 눌렀다. 그 자리는 이미 "중지"다.
     for pressed in [true, false] {
         let mut scene = open(TEXT, true);
         scene.set_fixable(true, false);
@@ -2123,7 +2123,7 @@ fn a_card_stays_inside_every_screen() {
 #[test]
 fn a_notice_can_wait_until_what_is_shown_was_read() {
     let until = |scene: &Scene| scene.notice.as_ref().map(|(_, until)| *until);
-    let text = || "뒤가 빠졌거나 틀렸을 수 있습니다".to_owned();
+    let text = || "뒷부분이 누락되었거나 정확하지 않을 수 있습니다".to_owned();
     // 보이는 것이 없으면 바로 보인다.
     let mut scene = open(TEXT, true);
     scene.tell_after(text(), 1000);
@@ -2163,13 +2163,13 @@ fn a_note_is_read_with_the_text() {
     let mut scene = open(TEXT, true);
     scene.show_card(Some(card().with_note(Some("이름을 확인해 주세요".to_owned()))), 0);
     let node = scene.nodes(1000).into_iter().find(|node| node.target == Target::Card).expect("the card is shown");
-    assert_eq!(node.label, "고친 글, 이름을 확인해 주세요, 내일 봬요.");
+    assert_eq!(node.label, "수정된 텍스트, 이름을 확인해 주세요, 내일 봬요.");
 }
 
 #[test]
 fn a_notice_can_outlive_the_field_that_showed_it() {
     let mut scene = open(TEXT, true);
-    scene.notify("화면이 바뀌어 지시를 버렸습니다".to_owned(), 0);
+    scene.notify("화면이 바뀌어 취소되었습니다".to_owned(), 0);
     let notice = scene.take_notice();
     scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, true);
     assert_eq!((scene.wake(), scene.take_notice()), (None, None));
@@ -2456,15 +2456,15 @@ fn every_notice_fits_the_strip() {
     ];
     // 앱의 다른 곳에서 알리는 글. 키보드가 열려 있으면 여기에도 나온다.
     let others = [
-        "마이크 권한이 없어 받아쓰기를 시작할 수 없습니다",
+        "받아쓰기를 시작하려면 마이크 권한을 허용하세요",
         "저장 공간이 부족해 기록을 저장하지 못했습니다. 앱으로 돌아오면 다시 저장합니다",
-        "저장 공간이 부족해 화자의 이름을 저장하지 못했습니다. 공간을 비운 뒤 다시 적어 주세요",
-        "저장 공간이 부족합니다. 12.3 GB를 더 비워 주세요",
-        "NPU로 실행하던 중 앱이 종료되어 모델을 CPU로 엽니다",
-        "세 번 열지 못해 NPU를 쓰지 않습니다. 모델 목록에서 다시 검증하세요",
-        "인터넷 연결이 끊겨 받기를 멈췄습니다. 앱을 열면 이어 받습니다",
-        "Wi-Fi가 없어 받기를 멈췄습니다. 앱을 열면 이어 받습니다",
-        "답이 도중에 끊겼습니다",
+        "저장 공간이 부족해 화자의 이름을 저장하지 못했습니다. 저장 공간을 확보한 후 다시 입력하세요",
+        "저장 공간이 부족합니다. 12.3 GB가 더 필요합니다",
+        "NPU 사용 중 앱이 종료되어 CPU로 실행합니다",
+        "NPU 실행에 세 번 실패했습니다. 모델 화면에서 다시 확인하세요",
+        "인터넷 연결이 끊겼습니다. 앱을 열면 이어서 다운로드합니다",
+        "Wi-Fi 연결이 끊겼습니다. 앱을 열면 이어서 다운로드합니다",
+        "답변이 중간에 끊겼습니다",
     ];
     let english = within(Locale::English, || misses.iter().map(Miss::text).collect::<Vec<_>>());
     let texts = misses.iter().map(Miss::text).chain(failures.iter().map(|failure| failure.text().to_owned()));
@@ -2490,7 +2490,7 @@ fn a_tidied_text_is_reverted_before_it_is_removed() {
         scene.set_tidied(true, 0);
         // 이름만 바뀐다. 말하는 언어의 버튼은 그대로 있다.
         let node = undo(&scene, 1000).expect("it can be reverted");
-        assert_eq!((node.rect, node.label.as_str()), (place, "정리하기 전으로 되돌리기"));
+        assert_eq!((node.rect, node.label.as_str()), (place, "정리 전으로 되돌리기"));
         assert!(scene.nodes(1000).iter().any(|node| node.target == Target::Speech));
         // 거듭 눌러도 한 번만 되돌리고, 말한 글을 지우거나 붙여넣지 않는다.
         let (orders, last) =
@@ -2503,7 +2503,7 @@ fn a_tidied_text_is_reverted_before_it_is_removed() {
         assert!(scene.wake().is_some());
         scene.tick(last + 1100);
         let node = undo(&scene, last + 1100).expect("the speech can be removed");
-        assert_eq!((node.rect, node.label.as_str()), (place, "받아쓴 글 지우기"));
+        assert_eq!((node.rect, node.label.as_str()), (place, "받아쓴 내용 삭제"));
         assert!(has(&press(&mut scene, Target::Undo, last + 1200, 30), &Order::Undo));
     }
 }
@@ -2522,7 +2522,7 @@ fn a_tidied_text_is_reverted_on_the_letter_board() {
             assert_eq!(find(&scene, Target::Undo, 0), None);
             scene.set_tidied(true, 0);
             let node = find(&scene, Target::Undo, 1000).expect("it can be reverted");
-            assert_eq!(node.label, "정리하기 전으로 되돌리기");
+            assert_eq!(node.label, "정리 전으로 되돌리기");
             // 이모지 버튼까지 있으면 좁은 화면에서는 붙여넣기가 가운데의 마이크 버튼과 겹치므로 두지 않는다.
             assert_eq!(find(&scene, Target::Paste, 1000).is_some(), copied && (!emojis || width > 400.0));
             let mut end = 0.0;
@@ -2572,7 +2572,7 @@ fn nothing_can_be_pressed_before_a_tidied_text_is_seen() {
             scene.set_tidied(true, 1000);
             scene.set_landing(false, 1000);
             let undo = find(&scene, Target::Undo).expect("it can be reverted");
-            assert_eq!((undo.rect.center(), undo.label.as_str()), ((x, y), "정리하기 전으로 되돌리기"));
+            assert_eq!((undo.rect.center(), undo.label.as_str()), ((x, y), "정리 전으로 되돌리기"));
         } else {
             // 들어가지 않았으면 말한 글은 잠시 뒤부터 전처럼 지울 수 있다.
             scene.set_landing(false, 1000);
@@ -2653,7 +2653,7 @@ fn a_text_tidied_while_listening_can_be_reverted_afterwards() {
             assert_eq!(undo(&scene, at).is_some(), *face != Face::Transcribing, "{face:?}");
         }
         let node = undo(&scene, 9000).expect("it can be reverted");
-        assert_eq!(node.label, "정리하기 전으로 되돌리기");
+        assert_eq!(node.label, "정리 전으로 되돌리기");
     }
 }
 
@@ -2662,7 +2662,7 @@ fn a_fix_by_order_is_reverted_before_the_tidying() {
     let mut scene = open(TEXT, true);
     scene.set_undo(true);
     scene.set_tidied(true, 0);
-    scene.set_fixed(Some("금요일로 바꿈".to_owned()), 0);
+    scene.set_fixed(Some("금요일로 변경".to_owned()), 0);
     assert!(has(&press(&mut scene, Target::Undo, 1000, 30), &Order::Unfix));
     scene.set_fixed(None, 1000);
     assert!(has(&press(&mut scene, Target::Undo, 3000, 30), &Order::Untidy));
@@ -2789,8 +2789,8 @@ fn a_screen_reader_switches_the_language_from_the_space_bar() {
         scene.set_gestures(Gestures { switch, ..Gestures::default() }, 0);
         let nodes = scene.nodes(0);
         let marked: Vec<_> = nodes.iter().filter(|node| node.switches).map(|node| node.label.as_str()).collect();
-        assert_eq!(marked, if switch.swipes() { vec!["띄어쓰기"] } else { vec![] });
-        assert_eq!(nodes.iter().any(|node| node.label == "한/영 바꾸기"), switch.has_key());
+        assert_eq!(marked, if switch.swipes() { vec!["스페이스"] } else { vec![] });
+        assert_eq!(nodes.iter().any(|node| node.label == "한/영 전환"), switch.has_key());
         scene.switch_language(100);
         assert_eq!(scene.keys().language(), Language::Latin);
         assert_eq!(typed(&scene.take_orders()), "");
@@ -3173,10 +3173,10 @@ fn an_answer_floats_beside_the_ring_until_it_is_read() {
         assert!(area.x >= ring.x + ring.w || area.x + area.w <= ring.x, "{side:?} {ring:?} {area:?}");
         assert!(area.x >= 0.0 && area.x + area.w <= 360.0, "{side:?} {area:?}");
         // 무엇으로 얼마나 걸려 고쳤는지는 적지 않는다.
-        scene.set_fixed(Some("고쳤습니다".to_owned()), 3000);
+        scene.set_fixed(Some("수정했습니다".to_owned()), 3000);
         let mut strokes = Strokes::default();
         scene.draw(&mut strokes, 3100);
-        assert!(!strokes.0.iter().any(|(_, stroke)| stroke.contains("고쳤습니다")));
+        assert!(!strokes.0.iter().any(|(_, stroke)| stroke.contains("수정했습니다")));
         // 긴 글이어도 고리보다 높아지지 않는다.
         let long = Card { text: "내일 회의는 세 시에 봬요. ".repeat(40), ..card() };
         scene.show_card(Some(long), 4000);
@@ -3271,7 +3271,7 @@ fn a_space_is_typed_from_the_ring() {
         assert!(!orders.iter().any(|order| matches!(order, Order::Type(_))), "{side:?} {orders:?}");
         // 듣는 동안에는 다른 버튼과 함께 숨는다.
         scene.set_face(LISTENING, 8000);
-        assert!(!scene.nodes(9000).iter().any(|node| node.label == "띄어쓰기"));
+        assert!(!scene.nodes(9000).iter().any(|node| node.label == "스페이스"));
     }
 }
 
@@ -3919,7 +3919,7 @@ fn two_taps_do_not_move_the_buttons_when_the_row_is_in_use() {
         }),
         ("듣기", |scene| scene.set_face(LISTENING, 0)),
         ("낮은 화면", |scene| scene.resize(Shape { width: 780.0, screen: 360.0, ..SHAPE })),
-        ("음성 판", |scene| scene.keys().show(Layer::Voice)),
+        ("음성 입력", |scene| scene.keys().show(Layer::Voice)),
     ];
     for (name, act) in cases {
         let mut scene = gripped(Some(Side::Left), false);

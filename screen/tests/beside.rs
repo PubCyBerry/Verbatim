@@ -179,7 +179,7 @@ fn a_record_deleted_from_the_list_closes_beside_it() {
     rig.wait(600);
     rig.touch(TouchKind::Up, row);
     rig.wait(600);
-    rig.tap(rig.named("기록 지우기").unwrap().rect.center());
+    rig.tap(rig.named("기록 삭제").unwrap().rect.center());
     rig.wait(600);
     assert_eq!((rig.screen.page_name(), rig.chosen()), (PageName::History, None));
 }
@@ -209,6 +209,6 @@ fn an_open_window_survives_turning_the_screen() {
     for shape in [NARROW, WIDE] {
         rig.screen.resize(shape, rig.at());
         rig.wait(600);
-        assert!(rig.named("기록 지우기").is_some());
+        assert!(rig.named("기록 삭제").is_some());
     }
 }

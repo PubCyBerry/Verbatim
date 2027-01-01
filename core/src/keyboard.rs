@@ -4186,7 +4186,7 @@ mod tests {
         state.engine = Engine::Loading { model: crate::catalog::DEFAULT, checking: false };
         assert_eq!(Face::of(&state, true), Face::Ready);
         state.recording = true;
-        assert_eq!(reason(&state, true), ("앱에서 받아쓰는 중입니다", false));
+        assert_eq!(reason(&state, true), ("앱에서 받아쓰기 중입니다", false));
         state.by = Source::Keyboard;
         assert_eq!(Face::of(&state, true), Face::Listening { since: 0, unheard: None });
         state.unheard = Some(Unheard::Taken);
@@ -4198,10 +4198,10 @@ mod tests {
         assert_eq!(Face::of(&state, true), Face::Transcribing);
         // 앱에서 한 말이 모델을 기다리는 동안에는 새로 듣지 못한다.
         state.by = Source::App;
-        assert_eq!(reason(&state, true), ("앱에서 한 말을 받아쓰는 중입니다", false));
+        assert_eq!(reason(&state, true), ("앱에서 말한 내용을 받아쓰는 중입니다", false));
         // 모델이 열려 있으면 말끝을 듣는 중이어도 바로 이어서 듣는다.
         state.engine = Engine::Failed(String::new());
-        assert_eq!(reason(&state, true), ("모델을 열지 못했습니다", true));
+        assert_eq!(reason(&state, true), ("모델을 불러오지 못했습니다", true));
         state.held = false;
         state.engine = Engine::Loading { model: crate::catalog::DEFAULT, checking: false };
         assert_eq!(Face::of(&state, true), Face::Ready);
