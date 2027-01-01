@@ -47,7 +47,7 @@ const RECORDS: &[Done] = &[
     ("screen/src/pages/dictation.rs", &[]),
     ("screen/src/pages/dictionary.rs", &[]),
     ("screen/src/pages/history.rs", &[]),
-    ("screen/src/pages/lessons.rs", &[]),
+    ("screen/src/pages/finder.rs", &[]),
     ("screen/src/pages/phrases.rs", &[]),
     ("screen/src/pages/record.rs", &[]),
     ("screen/src/pages/sound.rs", &[]),

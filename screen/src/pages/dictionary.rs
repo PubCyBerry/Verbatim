@@ -1,7 +1,7 @@
-//! 사전. 받아쓴 글에 다르게 적힌 말을 사전의 단어로 고친다.
+//! 사전. 직접 추가한 단어, 자동 학습된 단어, 단축어를 한 목록에 둔다.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use verbatim_core::tokens::{HAIR, REACH, S2, S4};
+use verbatim_core::tokens::{HAIR, ICON_L, ICON_S, REACH, S2, S4};
 
 use verbatim_core::{
     dictionary::Entry,
@@ -10,13 +10,15 @@ use verbatim_core::{
     say::{self, terms},
 };
 
-use super::{lessons, phrases};
+use super::finder::Finder;
 use crate::{
     data::Data,
     item::{Act, Id, Item, Keys, Look, Order, Press, Role},
     page::{Page, Plan, Room, Window},
     stage::Time,
-    widgets::{Button, CAPTION, Input, Kind, LABEL, OUT, Side, Stack, Words, icon_button, pair, text},
+    widgets::{
+        Button, CAPTION, Input, Kind, LABEL, OUT, Side, Stack, Words, ending, icon_button, pair, pills, shortened, text,
+    },
 };
 
 const HEAD: Face = Face::new(Style::Head);
@@ -24,92 +26,216 @@ const HEAD: Face = Face::new(Style::Head);
 /// 줄의 위아래에 비우는 폭(dp).
 const PAD: f32 = S4;
 
+/// 사전에 있는 것의 종류.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sort {
+    Added,
+    Learned,
+    Shortcut,
+}
+
+impl Sort {
+    const ALL: [Self; 3] = [Self::Added, Self::Learned, Self::Shortcut];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Added => terms::added_words(),
+            Self::Learned => terms::lessons(),
+            Self::Shortcut => terms::phrases(),
+        }
+    }
+
+    /// 이름 옆에 작게 두는 표시. 대부분인 직접 추가한 단어에는 두지 않는다.
+    fn mark(self) -> Option<Icon> {
+        match self {
+            Self::Added => None,
+            Self::Learned => Some(Icon::Tidy),
+            Self::Shortcut => Some(Icon::Paste),
+        }
+    }
+}
+
+/// 목록의 한 줄. `index`는 그 종류의 목록에서의 차례다.
+struct Line<'a> {
+    sort: Sort,
+    index: usize,
+    name: &'a str,
+    below: String,
+}
+
+fn lines(data: &Data) -> Vec<Line<'_>> {
+    let added = data.dictionary.iter().map(|entry| (Sort::Added, entry.word.as_str(), entry.heard.join(", ")));
+    let learned = data.lessons.iter().map(|lesson| (Sort::Learned, lesson.right.as_str(), lesson.wrong.clone()));
+    // 여러 줄이어도 한 줄로 이어 앞부분만 보여 준다.
+    let whole = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shortcuts = data.phrases.iter().map(|phrase| (Sort::Shortcut, phrase.call.as_str(), whole(&phrase.text)));
+    let line = |(index, (sort, name, below))| Line { sort, index, name, below };
+    let mut lines: Vec<_> = added
+        .enumerate()
+        .map(line)
+        .chain(learned.enumerate().map(line))
+        .chain(shortcuts.enumerate().map(line))
+        .collect();
+    lines.sort_by_cached_key(|line| line.name.to_lowercase());
+    lines
+}
+
 #[derive(Default)]
-pub struct Dictionary;
+pub struct Dictionary {
+    finder: Finder,
+    /// 고른 종류. `None`이면 모두 보인다.
+    only: Option<Sort>,
+}
+
+impl Dictionary {
+    /// 고른 종류에서 찾는 말이 든 줄.
+    fn shown<'a>(&self, data: &'a Data) -> Vec<Line<'a>> {
+        let query = self.finder.query.trim().to_lowercase();
+        let mut lines = lines(data);
+        lines.retain(|line| {
+            let found = || line.name.to_lowercase().contains(&query) || line.below.to_lowercase().contains(&query);
+            self.only.is_none_or(|only| line.sort == only) && found()
+        });
+        lines
+    }
+
+    /// 있는 종류. 하나뿐이면 고를 것이 없다.
+    fn sorts(data: &Data) -> Vec<Sort> {
+        let has = [!data.dictionary.is_empty(), !data.lessons.is_empty(), !data.phrases.is_empty()];
+        Sort::ALL.into_iter().zip(has).filter(|(_, has)| *has).map(|(sort, _)| sort).collect()
+    }
+}
 
 impl Page for Dictionary {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
-        stack.title(terms::dictionary(), room);
-        stack.space(S2, room);
-        let add = Act::Show(Window::Word(None));
-        section("words", terms::added_words(), Some((say::records::add_word(), add)), &mut stack, room);
-        if data.dictionary.is_empty() {
-            note(Id::one("no-words"), say::records::no_words(), &mut stack, room);
+        let sorts = Self::sorts(data);
+        // 고른 종류의 마지막 것을 지웠으면 모두 보인다.
+        self.only = self.only.filter(|only| sorts.len() > 1 && sorts.contains(only));
+        let add = match self.only {
+            Some(Sort::Shortcut) => (Icon::Plus, say::records::add_phrase(), Act::Show(Window::Phrase(None))),
+            _ => (Icon::Plus, say::records::add_word(), Act::Show(Window::Word(None))),
+        };
+        self.finder.head(terms::dictionary(), say::records::search_words(), Some(add), &mut stack, room);
+        stack.space(S4, room);
+        if sorts.len() > 1 {
+            let names: Vec<_> =
+                [say::records::all_words()].into_iter().chain(sorts.iter().map(|sort| sort.name())).collect();
+            let chosen = self.only.and_then(|only| sorts.iter().position(|&sort| sort == only)).map_or(0, |at| at + 1);
+            let (items, height) = pills("only", &names, chosen, (stack.left, stack.y), stack.width, room);
+            stack.items.extend(items);
+            stack.y += height;
+            stack.space(S2, room);
         }
-        let last = data.dictionary.len().saturating_sub(1);
-        for (i, Entry { word, heard }) in data.dictionary.iter().enumerate() {
-            row("word", word, &heard.join(", "), Window::Word(Some(word.clone())), i < last, &mut stack, room);
+        let lines = self.shown(data);
+        if sorts.is_empty() {
+            stack.words(Id::one("no-words"), say::records::no_words(), LABEL, room.colors.ink_2, room);
+        } else if lines.is_empty() {
+            stack.empty(say::records::none_found(), room);
         }
-        lessons::lay(data, &mut stack, room);
-        phrases::lay(data, &mut stack, room);
+        // 끄면 이미 배운 단어도 받아쓰기에 쓰지 않는다.
+        let learned = self.only == Some(Sort::Learned) || sorts == [Sort::Learned];
+        if learned && !data.state.settings.lessons {
+            stack.space(S2, room);
+            stack.words(Id::one("off"), say::records::learning_is_off(), LABEL, room.colors.ink_2, room);
+        }
+        let last = lines.len().saturating_sub(1);
+        for (i, line) in lines.iter().enumerate() {
+            row(line, i < last, &mut stack, room);
+        }
         Plan { name: terms::dictionary().to_owned(), ..stack.finish(room) }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
-        lessons::act(name, number, data)
+        match name {
+            "search" => self.finder.toggle(),
+            "only" => self.only = (number as usize).checked_sub(1).and_then(|at| Self::sorts(data).get(at).copied()),
+            "forget" => {
+                let Some(lesson) = data.lessons.get(number as usize) else { return Vec::new() };
+                let forget = Command::ForgetLesson { wrong: lesson.wrong.clone(), right: lesson.right.clone() };
+                let undo = Some(Command::RestoreLesson(lesson.clone()));
+                let text = say::records::lesson_forgotten().to_owned();
+                return vec![Act::Do(Order::Ask(forget)), Act::Notice { text, undo }];
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn back(&mut self) -> bool {
+        std::mem::take(&mut self.finder).open
+    }
+
+    fn typed(&mut self, _: Id, text: &str, _: &Data) -> Vec<Act> {
+        text.clone_into(&mut self.finder.query);
+        Vec::new()
     }
 }
 
-/// 묶음의 제목. `add`가 있으면 오른쪽 끝에 더하는 버튼을 둔다.
-pub fn section(kind: &'static str, title: &str, add: Option<(&str, Act)>, stack: &mut Stack, room: &mut Room) {
-    let (button, line) = (room.dp(REACH), room.metrics(HEAD).line);
-    stack.space(S4, room);
-    let height = button.max(line);
-    let at = (stack.left, stack.y + ((height - line) / 2.0).round());
-    stack.items.push(text(Id(kind, 0), title, at, HEAD, room.colors.ink, room).node(Role::Heading, title));
-    if let Some((name, act)) = add {
-        let at = (stack.left + stack.width - button, stack.y + ((height - button) / 2.0).round());
-        stack.items.push(icon_button(Id(kind, 1), Icon::Plus, name, at, true, act, room));
-    }
-    stack.y += height;
-    stack.space(8.0, room);
-}
-
-/// 묶음이 비어 있을 때의 안내.
-pub fn note(id: Id, text: &str, stack: &mut Stack, room: &mut Room) {
-    stack.words(id, text, LABEL, room.colors.ink_2, room);
-}
-
-/// 누르면 `window`를 여는 줄. `detail`은 이름 아래에 적고 없으면 비운다. 보이지 않으면 자리만 비운다.
-pub fn row(
-    kind: &'static str,
-    name: &str,
-    detail: &str,
-    window: Window,
-    lined: bool,
-    stack: &mut Stack,
-    room: &mut Room,
-) {
-    let title = Words::new(name, HEAD, stack.width, room);
-    let below = (!detail.is_empty()).then(|| Words::new(detail, LABEL, stack.width, room));
-    let (pad, out, thin) = (room.dp(PAD), room.dp(OUT), room.dp(HAIR).max(1.0));
-    let line = if lined { thin } else { 0.0 };
-    let height = pad * 2.0 + title.height() + below.as_ref().map_or(0.0, Words::height) + line;
+/// 직접 추가한 단어와 단축어는 누르면 편집하고, 자동 학습된 단어는 오른쪽의 버튼으로 지운다. 보이지 않으면 자리만 비운다.
+fn row(line: &Line, lined: bool, stack: &mut Stack, room: &mut Room) {
+    let learned = line.sort == Sort::Learned;
+    let (pad, out, button) = (room.dp(PAD), room.dp(OUT), room.dp(REACH));
+    let (mark, gap, thin) = (room.dp(ICON_S), room.dp(S2), room.dp(HAIR).max(1.0));
+    let (whole, head) = (stack.width, room.metrics(HEAD).line);
+    let width = if learned { whole - button } else { whole };
+    let beside = if line.sort.mark().is_some() { mark + gap } else { 0.0 };
+    let name = Words::new(line.name, HEAD, width - beside, room);
+    let inner = pad * 2.0 + name.height() + if line.below.is_empty() { 0.0 } else { room.metrics(LABEL).line };
+    let height = inner + if lined { thin } else { 0.0 };
     let top = stack.y;
     stack.y += height;
     if !room.is_near(top, height) {
         return;
     }
-    let (width, colors) = (stack.width, room.colors);
+    let below = shortened(&line.below, LABEL, width, room);
+    let (base, colors) = (room.metrics(LABEL).baseline, room.colors);
     let look = Look::paint(|painter| {
-        title.draw(painter, (out, pad), width, Side::Start, colors.ink);
-        if let Some(below) = &below {
-            below.draw(painter, (out, pad + title.height()), width, Side::Start, colors.ink_2);
+        name.draw(painter, (out, pad), width, Side::Start, colors.ink);
+        if let Some(icon) = line.sort.mark() {
+            painter.icon(icon, (out + name.width() + gap + mark / 2.0, pad + head / 2.0), mark, 0.0, colors.ink_3);
         }
+        let units = 0..below.letters.units().len();
+        painter.glyphs(&below.letters, units, out, pad + name.height() + base, LABEL, colors.ink_2);
         if lined {
-            painter.fill(Rect::new(out, height - thin, width, thin), 0.0, colors.line);
+            painter.fill(Rect::new(out, height - thin, whole, thin), 0.0, colors.line);
         }
     });
-    let rect = Rect::new(stack.left - out, top, width + out * 2.0, height);
+    let (kind, window) = match line.sort {
+        Sort::Added => ("word", Some(Window::Word(Some(line.name.to_owned())))),
+        Sort::Learned => ("lesson", None),
+        Sort::Shortcut => ("phrase", Some(Window::Phrase(Some(line.name.to_owned())))),
+    };
     let mut hash = DefaultHasher::new();
-    name.hash(&mut hash);
-    let mut item = Item::new(Id(kind, hash.finish()), rect, look);
-    item = item.act(Act::Show(window), Press::Wide).node(Role::Button, name);
-    if let Some(node) = item.node.as_mut().filter(|_| !detail.is_empty()) {
-        node.value = Some(detail.to_owned());
-    }
+    (line.name, learned.then_some(&line.below)).hash(&mut hash);
+    let id = hash.finish();
+    let mut item = Item::new(Id(kind, id), Rect::new(stack.left - out, top, whole + out * 2.0, height), look);
+    item = match window {
+        Some(window) => item.act(Act::Show(window), Press::Wide).node(Role::Button, line.name),
+        None => item.node(Role::Text, line.name),
+    };
+    // 표시는 보이기만 하므로 종류를 함께 읽는다.
+    let sort = line.sort.mark().map(|_| line.sort.name());
+    let shown = (!line.below.is_empty()).then(|| String::from_utf16_lossy(below.letters.units()));
+    let value: Vec<_> = shown.into_iter().chain(sort.map(str::to_owned)).collect();
+    item.node.iter_mut().for_each(|node| node.value = (!value.is_empty()).then(|| value.join(", ")));
     stack.items.push(item);
+    if learned {
+        // 그림의 칠한 부분이 줄의 오른쪽 끝에 맞게 버튼의 여백만큼 내보낸다.
+        let middle = ending(Icon::Close, room.dp(ICON_L), stack.left + whole);
+        let at = ((middle - button / 2.0).round(), top + ((inner - button) / 2.0).round());
+        let (name, act) = (say::records::forget(line.name), Act::Own("forget", line.index as u64));
+        stack.items.push(icon_button(Id("forget-lesson", id), Icon::Close, &name, at, false, act, room));
+    }
+}
+
+/// 새로 추가하는 창의 위에서 단어와 단축어 가운데 고른다.
+pub fn choose(chosen: usize, stack: &mut Stack, room: &mut Room) {
+    let names = [say::records::word(), terms::phrases()];
+    let (items, height) = pills("sort", &names, chosen, (0.0, stack.y), stack.width, room);
+    stack.items.extend(items);
+    stack.y += height;
+    stack.space(S4, room);
 }
 
 /// 단어를 넣거나 고치거나 빼는 창의 내용. 폭을 받아 왼쪽 위 (0, 0)에서 배치한다.
@@ -144,6 +270,9 @@ impl WordForm {
     pub fn lay(&self, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let mut stack = Stack::within(width);
         let new = self.original.is_none();
+        if new {
+            choose(0, &mut stack, room);
+        }
         input(
             WORD,
             (say::records::word(), say::records::word_example()),
@@ -178,6 +307,7 @@ impl WordForm {
                 let undo = Command::SaveWord { word: None, entry: entry.clone() };
                 return removed(Command::DeleteWord(entry.word.clone()), say::records::word_removed(), undo);
             }
+            ("sort", ..) if self.original.is_none() => return vec![Act::Back, Act::Show(Window::Phrase(None))],
             _ => return Vec::new(),
         };
         vec![Act::Do(Order::Ask(command)), Act::Back]

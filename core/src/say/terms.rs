@@ -70,10 +70,10 @@ words! {
     switch_languages { ko: "언어 변경 방법", en: "Switch languages with", ja: "言語の切り替え方法", zh: "切换语言的方式" }
     erase_speed { ko: "백스페이스 키 속도", en: "Backspace speed", ja: "削除の速さ", zh: "删除速度" }
     phrases { ko: "단축어", en: "Text shortcuts", ja: "定型文", zh: "常用语" }
-    /// 사용자가 사전에 넣은 단어.
-    added_words { ko: "추가한 단어", en: "Added words", ja: "追加した単語", zh: "添加的词语" }
+    /// 사용자가 사전에 추가한 단어.
+    added_words { ko: "직접 추가", en: "Added", ja: "追加した単語", zh: "手动添加" }
     /// 사용자가 고친 낱말에서 배워 받아쓴 글을 고치는 데 쓰는 것.
-    lessons { ko: "자동 학습된 단어", en: "Learned words", ja: "自動で学習した単語", zh: "自动学习的词语" }
+    lessons { ko: "자동 학습", en: "Learned", ja: "自動学習", zh: "自动学习" }
 
     // 모델과 기기
     speech_recognition { ko: "음성 모델", en: "Speech models", ja: "音声モデル", zh: "语音模型" }

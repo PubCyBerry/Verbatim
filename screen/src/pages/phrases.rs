@@ -1,35 +1,18 @@
-//! 사전의 아래에 두는 자주 쓰는 글. 부르는 말만 말하면 음성 키보드가 글을 넣는다.
+//! 사전의 단축어를 추가하고 편집하는 창. 부르는 말만 말하면 음성 키보드가 글을 넣는다.
 
 use verbatim_core::{
     ipc::Command,
     phrases::{Phrase, Problem, check},
-    say::{self, terms},
+    say,
 };
 
-use super::dictionary::{input, note, removed, row, saves, section};
+use super::dictionary::{choose, input, removed, saves};
 use crate::{
     data::Data,
     item::{Act, Id, Item, Keys, Order},
     page::{Room, Window},
-    widgets::{CAPTION, LABEL, OUT, Stack, shortened},
+    widgets::{CAPTION, Stack},
 };
-
-/// 묶음의 제목과 줄을 놓는다.
-pub fn lay(data: &Data, stack: &mut Stack, room: &mut Room) {
-    let add = (say::records::add_phrase(), Act::Show(Window::Phrase(None)));
-    section("phrases", terms::phrases(), Some(add), stack, room);
-    if data.phrases.is_empty() {
-        return note(Id::one("no-phrases"), say::records::no_phrases(), stack, room);
-    }
-    let last = data.phrases.len() - 1;
-    for (i, Phrase { call, text }) in data.phrases.iter().enumerate() {
-        // 여러 줄이어도 한 줄로 이어 앞부분만 보여 준다.
-        let whole = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let line = shortened(&whole, LABEL, stack.width - room.dp(OUT), room);
-        let line = String::from_utf16_lossy(line.letters.units());
-        row("phrase", call, &line, Window::Phrase(Some(call.clone())), i < last, stack, room);
-    }
-}
 
 /// 자주 쓰는 글을 넣거나 고치거나 빼는 창의 내용. 폭을 받아 왼쪽 위 (0, 0)에서 배치한다.
 pub struct PhraseForm {
@@ -69,6 +52,9 @@ impl PhraseForm {
     pub fn lay(&self, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let mut stack = Stack::within(width);
         let new = self.original.is_none();
+        if new {
+            choose(1, &mut stack, room);
+        }
         input(
             CALL,
             (say::records::trigger(), say::records::trigger_example()),
@@ -108,6 +94,7 @@ impl PhraseForm {
                 let undo = Command::SavePhrase { call: None, phrase: phrase.clone() };
                 return removed(Command::DeletePhrase(phrase.call.clone()), say::records::phrase_removed(), undo);
             }
+            ("sort", ..) if self.original.is_none() => return vec![Act::Back, Act::Show(Window::Word(None))],
             _ => return Vec::new(),
         };
         vec![Act::Do(Order::Ask(command)), Act::Back]
@@ -135,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn phrases_are_listed_below_the_words() {
+    fn a_long_text_is_shown_in_one_line() {
         let insets = [24.0, 0.0, 16.0, 0.0];
         let shape =
             Shape { width: 360.0, height: 800.0, density: 1.0, insets, typing: false, dark: false, reduced: true };
@@ -144,11 +131,11 @@ mod tests {
         screen.apply(Event::Phrases(vec![phrase("인사", &long), phrase("계좌", "1")]), Time::ZERO);
         screen.go(Act::Open(PageName::Dictionary), Time::ZERO);
         assert_eq!(screen.frame(Time::ZERO, &mut stage), Next::Rest);
-        let nodes: Vec<_> = screen.nodes()[4..8].iter().map(|placed| &placed.node).collect();
+        let nodes: Vec<_> = screen.nodes()[3..5].iter().map(|placed| &placed.node).collect();
         let names: Vec<_> = nodes.iter().map(|node| node.name.as_str()).collect();
-        assert_eq!(names, ["단축어", "단축어 추가", "인사", "계좌"]);
-        let shown = nodes[2].value.as_deref().unwrap();
-        assert!(shown.starts_with("첫 줄 둘째 줄 긴 글") && shown.ends_with('…'), "{shown}");
+        assert_eq!(names, ["계좌", "인사"]);
+        let shown = nodes[1].value.as_deref().unwrap();
+        assert!(shown.starts_with("첫 줄 둘째 줄 긴 글") && shown.ends_with("…, 단축어"), "{shown}");
     }
 
     #[test]
