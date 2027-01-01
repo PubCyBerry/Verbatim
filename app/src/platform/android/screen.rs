@@ -33,7 +33,7 @@ use jni::{
 };
 use verbatim_core::{
     ipc::{Command, Event},
-    keyboard::Setup,
+    keyboard::{Setup, paint::Color},
     paint::Colors,
 };
 use verbatim_engine::error;
@@ -42,7 +42,7 @@ use verbatim_screen::{
 };
 
 use super::{
-    APP, App, call_parent, describe, insets, keyboard, load_class, match_system_bars, read_extras,
+    APP, App, call_parent, describe, insets, is_dark, keyboard, load_class, match_system_bars, read_extras,
     reader::{self, Check, Entry, Focus},
     system_service,
 };
@@ -115,6 +115,8 @@ struct Ui {
     failures: u32,
     /// 다른 스레드에 맡긴 글의 폭.
     measuring: Measuring,
+    /// 창의 바탕과 지금 칠한 색.
+    backdrop: Option<(GlobalRef, Color)>,
 }
 
 impl Ui {
@@ -287,6 +289,7 @@ fn open(env: &mut JNIEnv, activity: &JObject, again: bool) -> JniResult<()> {
                 drawn: false,
                 failures: 0,
                 measuring: Measuring::default(),
+                backdrop: None,
                 nodes,
                 entries: Vec::new(),
                 title: String::new(),
@@ -333,7 +336,7 @@ fn resize(env: &mut JNIEnv, view: &JObject, (width, height): (i32, i32)) -> JniR
 }
 
 fn colors() -> Colors {
-    if with_ui(|ui| ui.shape.dark) == Some(true) { Colors::DARK } else { Colors::LIGHT }
+    Colors::between(f32::from(with_ui(|ui| ui.screen.is_dark()) == Some(true)))
 }
 
 /// 화면이 보이는지를 제어부에 넘긴다. 넘기는 사이에 UI 스레드가 새 값을 넘겼으면 이전 값으로 덮어썼을 수 있으므로 다시 넘긴다.
@@ -521,6 +524,7 @@ fn step(env: &mut JNIEnv, now: Time) -> JniResult<()> {
     let Some((next, drawn)) = draw(env, now)? else { return Ok(()) };
     // 그리지 못했으면 화면에 앞의 모습을 남긴다.
     if drawn {
+        tint_backdrop(env)?;
         present(env)?;
         report();
     }
@@ -638,14 +642,11 @@ fn reduced(env: &mut JNIEnv) -> JniResult<bool> {
 }
 
 /// 시스템의 설정에서 화면의 모드, 글자의 크기, 움직임을 줄이는지를 다시 읽는다.
-fn configure(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
-    // Configuration.UI_MODE_NIGHT_MASK, UI_MODE_NIGHT_YES
-    const NIGHT_MASK: i32 = 0x30;
-    const NIGHT: i32 = 0x20;
+pub fn configure(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
     let resources = env.call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
     let form = "()Landroid/content/res/Configuration;";
     let configuration = env.call_method(&resources, "getConfiguration", form, &[])?.l()?;
-    let dark = env.get_field(&configuration, "uiMode", "I")?.i()? & NIGHT_MASK == NIGHT;
+    let dark = is_dark(env, &configuration)?;
     let display = env.call_method(&resources, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", &[])?.l()?;
     let density = env.get_field(&display, "density", "F")?.f()?;
     let reduced = reduced(env)?;
@@ -654,19 +655,37 @@ fn configure(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
         ui.tools.set_density(density);
         ui.shape = Shape { density, dark, reduced, ..ui.shape };
         ui.screen.resize(ui.shape, clock());
+        if VISIBLE.load(Ordering::SeqCst) == 0 {
+            // 보이지 않는 동안 바뀐 색을 다시 보일 때 이어서 바꾸지 않는다.
+            ui.screen.skip_tint();
+        }
         JniResult::Ok(())
     })
     .unwrap_or(Ok(()))?;
 
     // 화면을 돌리거나 창의 크기를 바꾸는 동안 View의 밖으로 보이는 색이다.
-    let canvas = if dark { Colors::DARK } else { Colors::LIGHT }.canvas;
+    let canvas = with_ui(|ui| ui.screen.colors()).unwrap_or(Colors::between(f32::from(dark))).canvas;
     let color = JValue::Int(canvas.0 as i32);
     let drawable = env.new_object("android/graphics/drawable/ColorDrawable", "(I)V", &[color])?;
     let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
     let form = "(Landroid/graphics/drawable/Drawable;)V";
     env.call_method(&window, "setBackgroundDrawable", form, &[(&drawable).into()])?;
-    match_system_bars(env, activity)?;
+    let drawable = env.new_global_ref(drawable)?;
+    with_ui(|ui| ui.backdrop = Some((drawable, canvas)));
+    match_system_bars(env, activity, dark)?;
     field::restyle(env)
+}
+
+/// 화면의 바탕은 창의 바탕이다. 모드를 바꾸는 동안 프레임마다 화면의 색에 맞춘다.
+fn tint_backdrop(env: &mut JNIEnv) -> JniResult<()> {
+    let stale = with_ui(|ui| {
+        let canvas = ui.screen.colors().canvas;
+        let (drawable, shown) = ui.backdrop.as_mut().filter(|(_, shown)| *shown != canvas)?;
+        *shown = canvas;
+        Some((drawable.clone(), canvas))
+    });
+    let Some((drawable, canvas)) = stale.flatten() else { return Ok(()) };
+    call(env, &drawable, "setColor", "(I)V", &[JValue::Int(canvas.0 as i32)])
 }
 
 /// `object`가 지금 화면의 `part`인지 여부. 앱을 잇따라 열면 새 activity가 보인 뒤에도 앞 activity의 View와 vsync가 잠깐 불린다. 그것을

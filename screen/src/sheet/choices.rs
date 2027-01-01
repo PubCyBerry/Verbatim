@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use verbatim_core::{
+    appearance::Appearance,
     catalog::{LANGUAGES, Model},
     ending::Ending,
     haptic::Haptic,
@@ -99,6 +100,18 @@ pub fn ending() -> Choices<Ending> {
         options: Ending::ALL.map(|ending| (ending, ending.label().to_owned())).to_vec(),
         read: |state| state.settings.ending,
         change: |_, value| Change::Ending(value),
+        asks: |_, _| None,
+        picked: None,
+        closes: None,
+    }
+}
+
+pub fn appearance() -> Choices<Appearance> {
+    Choices {
+        title: terms::appearance(),
+        options: Appearance::ALL.map(|appearance| (appearance, appearance.label().to_owned())).to_vec(),
+        read: |state| state.settings.appearance,
+        change: |_, value| Change::Appearance(value),
         asks: |_, _| None,
         picked: None,
         closes: None,

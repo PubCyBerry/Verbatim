@@ -36,6 +36,7 @@ use jni::{
     objects::{GlobalRef, JClass, JFloatArray, JObject, JObjectArray, JString, JValue, JValueOwned},
 };
 use verbatim_core::{
+    appearance::Appearance,
     audio::{CHUNK_SAMPLES, SAMPLE_RATE},
     autotest::{Extra, Extras},
     haptic::Haptic,
@@ -60,6 +61,7 @@ pub use self::{
 use super::{Battery, BatteryStatus, Dirs, Permission};
 use crate::{
     audio::{AudioSource, HIDDEN_CHUNKS},
+    controller,
     driver::Exit,
     panics,
 };
@@ -286,24 +288,49 @@ fn read_extras(env: &mut JNIEnv, intent: &JObject) -> JniResult<Extras> {
     Ok(extras)
 }
 
-/// 상태 표시줄과 내비게이션 막대의 글자를 밝은 화면에서는 어둡게, 어두운 화면에서는 밝게 한다.
-///
-/// 시스템의 화면 모드가 바뀌어도 activity를 다시 만들지 않으므로 처음 정해진 색이 남는다.
-fn match_system_bars(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
+/// 시스템이 어두운 모드의 자원을 쓰는지 여부. `configuration`은 activity나 service의 `Configuration`이다.
+fn is_night(env: &mut JNIEnv, configuration: &JObject) -> JniResult<bool> {
     // Configuration.UI_MODE_NIGHT_MASK, UI_MODE_NIGHT_YES
     const NIGHT_MASK: i32 = 0x30;
     const NIGHT: i32 = 0x20;
-    let resources = env.call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
-    let signature = "()Landroid/content/res/Configuration;";
-    let configuration = env.call_method(&resources, "getConfiguration", signature, &[])?.l()?;
-    let light = env.get_field(&configuration, "uiMode", "I")?.i()? & NIGHT_MASK != NIGHT;
+    Ok(env.get_field(configuration, "uiMode", "I")?.i()? & NIGHT_MASK == NIGHT)
+}
 
+/// 어두운 모드로 그릴지 여부. 사용자가 고른 화면 모드가 먼저다.
+fn is_dark(env: &mut JNIEnv, configuration: &JObject) -> JniResult<bool> {
+    let system = is_night(env, configuration)?;
+    Ok(controller().view.settings().appearance.is_dark(system))
+}
+
+/// 고른 화면 모드를 시스템에 알린다. 시스템이 기억해 두었다가 앱을 켤 때 처음 보이는 바탕부터 그 모드로 그린다.
+pub fn set_appearance(appearance: Appearance) {
+    // UiModeManager.MODE_NIGHT_AUTO, MODE_NIGHT_NO, MODE_NIGHT_YES. 앱에 대해서는 AUTO가 시스템의 설정을 따르는 것이다.
+    let mode = match appearance {
+        Appearance::System => 0,
+        Appearance::Light => 1,
+        Appearance::Dark => 2,
+    };
+    let told = with_env(|env, context| {
+        let manager = system_service(env, context, "uimode")?;
+        env.call_method(&manager, "setApplicationNightMode", "(I)V", &[JValue::Int(mode)])?.v()
+    });
+    if let Err(e) = told {
+        error!("Verbatim", "setApplicationNightMode: {e}");
+    }
+    // 시스템의 모드와 같은 것을 고르면 시스템이 바뀌었다고 알리지 않는다.
+    on_ui_thread(screen::configure);
+}
+
+/// 상태 표시줄과 내비게이션 막대의 글자를 밝은 화면에서는 어둡게, 어두운 화면에서는 밝게 한다.
+///
+/// 화면 모드가 바뀌어도 activity를 다시 만들지 않으므로 처음 정해진 색이 남는다.
+fn match_system_bars(env: &mut JNIEnv, activity: &JObject, dark: bool) -> JniResult<()> {
     let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
     // WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS, APPEARANCE_LIGHT_NAVIGATION_BARS
     const LIGHT_BARS: i32 = 8 | 16;
     let bars = env.call_method(&window, "getInsetsController", "()Landroid/view/WindowInsetsController;", &[])?.l()?;
     if !bars.is_null() {
-        let arguments = [JValue::Int(if light { LIGHT_BARS } else { 0 }), JValue::Int(LIGHT_BARS)];
+        let arguments = [JValue::Int(if dark { 0 } else { LIGHT_BARS }), JValue::Int(LIGHT_BARS)];
         env.call_method(&bars, "setSystemBarsAppearance", "(II)V", &arguments)?;
     }
     Ok(())

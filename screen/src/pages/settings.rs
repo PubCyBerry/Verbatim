@@ -35,6 +35,7 @@ const TYPING: u64 = 14;
 const ENDING: u64 = 15;
 const AUTOFILL: u64 = 16;
 const LOCALE: u64 = 17;
+const APPEARANCE: u64 = 18;
 
 #[derive(Default)]
 pub struct Settings {
@@ -49,7 +50,11 @@ impl Page for Settings {
 
         // 모르는 언어로 바뀌어도 되돌릴 곳을 찾을 수 있게 맨 앞에 둔다.
         let locale = settings.locale.map_or_else(say::settings::follow_phone, Locale::name);
-        let rows = vec![Row::new(LOCALE, terms::locale()).value(locale).opens(Act::Show(Window::Locale))];
+        let appearance = Row::new(APPEARANCE, terms::appearance()).value(settings.appearance.label());
+        let rows = vec![
+            Row::new(LOCALE, terms::locale()).value(locale).opens(Act::Show(Window::Locale)),
+            appearance.opens(Act::Show(Window::Appearance)),
+        ];
         stack.group(say::settings::display(), rows, living, room);
 
         let language = catalog::language_label(settings.language.as_deref());

@@ -21,7 +21,7 @@ use super::{
     with_keyboard,
 };
 use crate::platform::android::{
-    describe, load_class,
+    describe, is_dark, load_class,
     reader::{self, Entry, Focus},
 };
 use verbatim_engine::error;
@@ -255,14 +255,11 @@ pub fn tell_insets(env: &mut JNIEnv, insets: &JObject) -> JniResult<()> {
 
 /// 화면의 크기와 배율을 읽는다. 폭과 시스템이 가리는 폭은 배치할 때 정해진다. 함께 돌려주는 값은 어두운 모드인지 여부다.
 pub fn read_shape(env: &mut JNIEnv, service: &JObject) -> JniResult<(Shape, bool)> {
-    // Configuration.UI_MODE_NIGHT_MASK, UI_MODE_NIGHT_YES
-    const NIGHT_MASK: i32 = 0x30;
-    const NIGHT: i32 = 0x20;
     let resources = env.call_method(service, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
     let metrics = env.call_method(&resources, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", &[])?.l()?;
     let form = "()Landroid/content/res/Configuration;";
     let configuration = env.call_method(&resources, "getConfiguration", form, &[])?.l()?;
-    let night = env.get_field(&configuration, "uiMode", "I")?.i()? & NIGHT_MASK == NIGHT;
+    let night = is_dark(env, &configuration)?;
     let shape = Shape {
         width: env.get_field(&metrics, "widthPixels", "I")?.i()? as f32,
         insets: [0.0; 3],

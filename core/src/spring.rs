@@ -27,6 +27,8 @@ pub const LEAVE: Spring = Spring::new(300, 1.0);
 /// 나타날 때와 사라질 때 투명도가 바뀌는 시간. 사라지는 것은 더 볼 일이 없으므로 먼저 비켜 준다.
 pub const FADE_IN: Duration = Duration::from_millis(180);
 pub const FADE_OUT: Duration = Duration::from_millis(110);
+/// 밝은 모드와 어두운 모드를 바꿀 때 화면 전체의 색.
+pub const TINT: Duration = Duration::from_millis(280);
 
 /// 폭이 화면만 한 줄을 눌렀을 때 눌린 면이 드러나는 시간과 사라지는 시간. 손가락이 닿은 것은 바로 알리고, 뗀 뒤에는 어디를
 /// 눌렀는지 볼 수 있게 천천히 지운다.

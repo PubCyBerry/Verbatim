@@ -38,6 +38,7 @@ const OVERLAP: f32 = 2.0;
 /// 글을 옮겨 영어로도 보는 페이지와 창. 이름은 `sample.rs`의 것이다.
 const ENGLISH: &[&str] = &[
     "locale",
+    "appearance",
     "segment",
     "speaker",
     "move",
@@ -959,11 +960,12 @@ fn every_page_and_window_is_listed() {
         Window::Ended => 28,
         Window::Trim(_) => 29,
         Window::CostsData(_) => 30,
+        Window::Appearance => 32,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
     assert_eq!(listed, (0..12).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
-    assert_eq!(listed, (0..32).collect());
+    assert_eq!(listed, (0..33).collect());
     let case = |case: &Case| match case {
         Case::Usual => 0,
         Case::Crowded => 1,

@@ -97,6 +97,8 @@ words! {
     device { ko: "실행 장치", en: "Run on", ja: "実行デバイス", zh: "运行设备" }
     /// 화면의 글을 적는 언어. 받아쓰는 언어는 [`language`]다.
     locale { ko: "화면 언어", en: "App language", ja: "表示言語", zh: "界面语言" }
+    /// 밝은 모드와 어두운 모드 가운데 쓸 것.
+    appearance { ko: "화면 모드", en: "Appearance", ja: "外観モード", zh: "外观" }
 
     // 버튼
     download { ko: "받기", en: "Download", ja: "ダウンロード", zh: "下载" }

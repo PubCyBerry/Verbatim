@@ -18,6 +18,7 @@ use std::{
 
 pub use verbatim_core::download::get;
 use verbatim_core::{
+    appearance::Appearance,
     audio::{WavError, decode_wav, samples_to_ms},
     autotest::{Extra, Extras},
     ending::Reason,
@@ -143,6 +144,8 @@ pub fn open_autofill() {}
 pub fn autofill_name() -> Option<String> {
     None
 }
+
+pub fn set_appearance(_appearance: Appearance) {}
 
 pub fn play_on_keyboard(_playback: Playback) {}
 

@@ -236,6 +236,11 @@ words! {
 
     // 고르는 창
     keep_records { ko: "기록을 두는 기간", en: "Keep transcripts", ja: "記録を残す期間", zh: "记录保留时间" }
+
+    // 화면 모드
+    follow_windows { ko: "Windows 설정 따르기", en: "Match Windows", ja: "Windowsの設定に合わせる", zh: "跟随 Windows 设置" }
+    light { ko: "밝게", en: "Light", ja: "ライト", zh: "浅色" }
+    dark { ko: "어둡게", en: "Dark", ja: "ダーク", zh: "深色" }
 }
 
 #[cfg(test)]

@@ -27,6 +27,7 @@ const COMMON: &[Done] = &[
 
 /// 홈, 모델, 설정.
 const SETTINGS: &[Done] = &[
+    ("core/src/appearance.rs", &[]),
     ("core/src/keys/gesture.rs", &[]),
     ("screen/src/dock.rs", &[]),
     ("screen/src/pages/autofill.rs", &[]),
