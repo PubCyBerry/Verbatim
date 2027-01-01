@@ -2016,12 +2016,20 @@ impl Typing {
     /// 다 말한 글을 사용자의 말투로 바꾸는 방법과 그 뒤에 넣지 않을 마침표. 바꿀 것이 없거나 사용자가 손을 댔거나 되돌렸으면 `None`이다.
     /// 바꾼 뒤에는 [`Self::retell`]을 부른다.
     pub fn wear(&self, manner: &Manner) -> Option<(Swap, Option<char>)> {
-        if self.whole_from().is_none() || !self.waiting.is_empty() || self.typed.is_empty() {
+        // 뒤에 글이 있으면 말한 것이 문장의 끝이 아닐 수 있다.
+        let ends = self.around.after.trim().is_empty();
+        if !ends || self.whole_from().is_none() || !self.waiting.is_empty() || self.typed.is_empty() {
             return None;
         }
-        let (mut swap, mut held) = self.reshape(&manner.endings(self.typed.marked()));
+        let said = self.typed.marked();
+        let worn = manner.endings(said);
+        let (mut swap, mut held) = self.reshape(&worn);
         let bare = final_stop(&swap.to).map_or(&*swap.to, |stop| &swap.to[..swap.to.len() - stop.len_utf8()]);
-        let mark = manner.mark(bare, self.marks.any()).filter(|_| self.around.after.trim().is_empty());
+        let mark = manner.mark(bare, self.marks.any());
+        // 말투가 바꾼 것이 없으면 글을 다시 넣지 않는다.
+        if worn == said && mark.is_none() {
+            return None;
+        }
         if let Some(mark) = mark {
             (swap.to, held) = (format!("{bare}{mark}"), None);
         }
@@ -2750,6 +2758,37 @@ mod tests {
         waits.update(&segment(1, Queued, ""));
         typing.hand("가", true);
         assert_eq!((typing.wear(&manner), waits.wear(&manner)), (None, None));
+    }
+
+    /// 배운 것이 없거나 뒤에 글이 있으면 글을 다시 넣지 않는다. 다시 넣으면 뒤와 띄운 것이 없어진다.
+    #[test]
+    fn a_text_the_manner_does_not_change_is_left_alone() {
+        let mut learned = Manner::default();
+        (0..30).for_each(|_| ["다 왔오...", "내일 봐용~"].iter().for_each(|text| learned.count(text)));
+        let bare = Field { marks: Marks::ENDS, drops_stop: true, ..SENTENCE };
+        let fields = [SENTENCE, bare, Field { lines: false, ..SENTENCE }, Field { lines: false, ..bare }];
+        let says: [&[&str]; 5] = [
+            &["벌써 먹었어."],
+            &["이제 나왔어.", "내일 봐요."],
+            &["할 일은 세 가지야.\n1. 청소\n2. 빨래\n3. 장보기"],
+            &["할 일은 세 가지야.\n1. 청소\n2. 빨래\n3. 장보기", "그리고 내일 봐요."],
+            &["내일 봐!", "언제 와?"],
+        ];
+        for (field, says) in fields.into_iter().flat_map(|field| says.map(|says| (field, says))) {
+            for before in ["", "앞말", "앞말 ", "앞말.", "앞말\n", "1. 우유\n2. 빵"] {
+                for after in ["", "뒷말", " 뒷말", "\n뒷말", ".", " "] {
+                    let around = Around::new(before.to_owned(), after.to_owned());
+                    let mut typing = Typing::new(around, field, 0);
+                    for (id, text) in (0..).zip(says) {
+                        typing.update(&segment(id, Done, text));
+                    }
+                    assert_eq!(typing.wear(&Manner::default()), None, "{before:?} {says:?} {after:?}");
+                    if !after.trim().is_empty() {
+                        assert_eq!(typing.wear(&learned), None, "{before:?} {says:?} {after:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
