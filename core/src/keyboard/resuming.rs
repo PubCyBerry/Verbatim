@@ -68,6 +68,13 @@ impl Resuming {
                 line.compose(&composed)?;
                 true
             }
+            Standing::Behind => match keys.behind(before) {
+                Some(old) if line.underline_behind(&old)? => {
+                    line.compose(&composed)?;
+                    true
+                }
+                _ => false,
+            },
             Standing::Changed => false,
         };
         if goes_on {
