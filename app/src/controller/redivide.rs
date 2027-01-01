@@ -18,8 +18,9 @@ use verbatim_core::{
     audio::SAMPLE_RATE,
     catalog,
     divide::{Power, may_start},
+    record::{Record, Source},
 };
-use verbatim_engine::{error, info};
+use verbatim_engine::{error, followup::Found, info};
 
 use super::{
     Controller,
@@ -39,8 +40,8 @@ const FILE: &str = "redividing.json";
 /// 한 기록에 이만큼 시작하고도 끝내지 못했으면 그만둔다. 앱이 끝난 까닭이 그 녹음일 수 있다.
 const MOST_TRIES: u8 = 3;
 
-/// 충전하거나 식기를 기다리는 기록이 있으면 앱이 보이는 동안 이 간격으로 본다.
-const LOOK_EVERY: Duration = Duration::from_secs(30);
+/// 충전하거나 식기를 기다리는 동안 이 간격으로 본다.
+const LOOK_EVERY: Duration = if cfg!(test) { Duration::from_millis(5) } else { Duration::from_secs(30) };
 
 /// 이만큼(샘플) 들을 때마다 계속해도 되는지 본다. 모델은 30.4초마다 실행된다.
 const CHECK_EVERY: usize = 30 * SAMPLE_RATE;
@@ -87,12 +88,15 @@ impl Redivider {
         self.change(|waiting| waiting.retain(|(waits, _)| *waits != id));
     }
 
-    /// 시작한 횟수를 하나 더하거나(`true`) 뺀다.
-    fn count(&self, id: u64, started: bool) {
+    fn waits(&self, id: u64) -> bool {
+        self.waiting.lock().unwrap().iter().any(|(waits, _)| *waits == id)
+    }
+
+    /// 시작한 횟수를 하나 더한다.
+    fn count(&self, id: u64) {
         self.change(|waiting| {
-            for (_, tries) in waiting.iter_mut().filter(|(waits, _)| *waits == id) {
-                *tries = if started { tries.saturating_add(1) } else { tries.saturating_sub(1) };
-            }
+            let started = waiting.iter_mut().filter(|(waits, _)| *waits == id);
+            started.for_each(|(_, tries)| *tries = tries.saturating_add(1));
         });
     }
 }
@@ -136,7 +140,7 @@ impl Controller {
                 match self.next_redivide() {
                     Next::Divide(id) => {
                         let Ok(mut ear) = self.another_diarizer() else { break };
-                        self.redivide_one(id, &mut ear);
+                        self.redivide_one(id, &mut ear, &power);
                     }
                     Next::Soon => self.await_change(GLANCE),
                     Next::Later if self.view.visible() => self.await_change(LOOK_EVERY),
@@ -160,8 +164,12 @@ impl Controller {
         if !self.may_divide() {
             return Next::Soon;
         }
-        let (waiting, power) = (self.redivider.all(), power());
-        for &(id, tries) in &waiting {
+        self.next_waiting(power())
+    }
+
+    /// 기다리는 기록 가운데 지금 나눌 것. 나눌 수 없게 된 것은 차례에서 뺀다.
+    fn next_waiting(&self, power: Power) -> Next {
+        for (id, tries) in self.redivider.all() {
             let length_ms = self.records.lock().unwrap().tape_ms(id);
             if tries >= MOST_TRIES || length_ms == 0 || !self.suits_redivide(id) {
                 self.redivider.drop(id);
@@ -174,9 +182,7 @@ impl Controller {
 
     /// 끝나면 [`redivide`](Self::redivide)를 다시 부르는 일을 하고 있는지 여부. 말하거나, 음성 키보드를 열어 두었거나, 파일을 받아쓴다.
     fn gives_way(&self) -> bool {
-        self.listening()
-            || self.view.watches(verbatim_core::record::Source::Keyboard)
-            || self.importer.taken.load(Ordering::SeqCst)
+        self.listening() || self.view.watches(Source::Keyboard) || self.importer.taken.load(Ordering::SeqCst)
     }
 
     /// 사용자가 그사이에 이름을 붙이거나 지웠으면 하지 않는다.
@@ -184,8 +190,8 @@ impl Controller {
         self.record_of(id).is_some_and(|record| record.divides_by_itself())
     }
 
-    /// 기록 `id`의 화자를 다시 나눈다.
-    fn redivide_one(&self, id: u64, ear: &mut dyn Ear) {
+    /// 기록 `id`의 화자를 다시 나눈다. 끝내지 못하면 차례를 기다리는 것으로 남고, 시작한 횟수도 줄지 않는다.
+    fn redivide_one(&self, id: u64, ear: &mut dyn Ear, power: &dyn Fn() -> Power) {
         let source = {
             let records = self.records.lock().unwrap();
             records.tape(id).and_then(|path| Recorded::open(&path, records.tape_samples(id)).ok())
@@ -193,45 +199,60 @@ impl Controller {
         let Some(source) = source else {
             return self.redivider.drop(id);
         };
-        let (started, length_ms) = (Instant::now(), self.records.lock().unwrap().tape_ms(id));
-        self.redivider.count(id, true);
+        let tape_ms = || self.records.lock().unwrap().tape_ms(id);
+        let (started, length_ms, mut check_at) = (Instant::now(), tape_ms(), 0);
+        self.redivider.count(id);
         self.view.update(|s| s.redividing = Some(id));
-        let (mut checked, mut put_off) = (0, false);
         let found = self.listen_to_all(id, source, ear, &mut |heard| {
-            while self.gives_way() || !self.may_divide() {
-                // 같은 기록에 이어 말하면 녹음이 길어진다. 다 말한 뒤에 처음부터 한다.
-                if self.is_open_again(id) {
-                    put_off = true;
+            loop {
+                // 그사이에 사용자가 직접 다시 나누기 시작했다.
+                if !self.redivider.waits(id) {
                     return Err(Halt::Stopped);
                 }
-                self.await_change(GLANCE);
-            }
-            if heard >= checked + CHECK_EVERY {
-                checked = heard;
-                put_off = !may_start(length_ms, power());
-                if put_off || !self.suits_redivide(id) {
+                if self.gives_way() || !self.may_divide() {
+                    // 같은 기록에 이어 말하면 녹음이 길어진다. 다 말한 뒤에 처음부터 한다.
+                    if self.is_open_again(id) {
+                        return Err(Halt::Stopped);
+                    }
+                    self.await_change(GLANCE);
+                    continue;
+                }
+                if heard < check_at {
+                    return Ok(());
+                }
+                if !self.suits_redivide(id) {
                     return Err(Halt::Stopped);
                 }
+                let power = power();
+                if power.is_hot() {
+                    // 이 계산이 데운 것일 수 있다. 처음부터 다시 하면 또 데워지므로, 들은 데까지 두고 식기를 기다린다.
+                    self.await_change(LOOK_EVERY);
+                    continue;
+                }
+                if !may_start(length_ms, power) {
+                    return Err(Halt::Stopped);
+                }
+                check_at = heard + CHECK_EVERY;
+                return Ok(());
             }
-            Ok(())
         });
-        match &found {
+        let ended = match &found {
             Ok(found) => {
                 let changed = self.put_found(id, found);
-                info!(
-                    "Verbatim",
-                    "divided by itself: audio={length_ms}ms wall={}ms changed={changed}",
-                    millis(started)
-                );
-                self.redivider.drop(id);
+                let wall_ms = millis(started);
+                info!("Verbatim", "divided by itself: audio={length_ms}ms wall={wall_ms}ms changed={changed}");
+                true
             }
             // 사용자의 잘못이 아니고 하던 일도 아니므로 알리지 않는다.
             Err(Halt::Failed(why)) => {
                 error!("Verbatim", "could not divide {id} by itself: {why}");
-                self.redivider.drop(id);
+                true
             }
-            Err(Halt::Stopped) if put_off => self.redivider.count(id, false),
-            Err(Halt::Stopped) => self.redivider.drop(id),
+            Err(Halt::Stopped) => false,
+        };
+        // 그사이에 이어 말해 녹음이 길어졌으면, 새로 넣은 차례에 처음부터 다시 한다.
+        if ended && tape_ms() == length_ms {
+            self.redivider.drop(id);
         }
         self.view.update(|s| s.redividing = None);
     }
@@ -241,12 +262,10 @@ impl Controller {
         self.view.read(|s| s.recording && s.session.as_ref().is_some_and(|session| session.record == id))
     }
 
-    /// 구한 화자를 넣고, 바뀌었는지 돌려준다. 듣는 사이에 사용자가 이름을 붙이거나 화자를 고쳤으면 넣지 않는다.
-    fn put_found(&self, id: u64, found: &verbatim_engine::followup::Found) -> bool {
-        let edit = |record: &mut verbatim_core::record::Record| {
-            record.divides_by_itself() && record.divide(found.clone()).is_some()
-        };
-        self.edit_speakers(id, edit) == Some(true)
+    /// 구한 화자를 넣고, 바뀌었는지 돌려준다. 듣는 사이에 사용자가 이름을 붙이거나 화자를 고치거나 직접 다시 나눴으면 넣지 않는다.
+    fn put_found(&self, id: u64, found: &Found) -> bool {
+        let edit = |record: &mut Record| record.divide_by_itself(found.clone());
+        self.redivider.waits(id) && self.edit_speakers(id, edit) == Some(true)
     }
 }
 
@@ -257,21 +276,25 @@ fn power() -> Power {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, thread};
+    use std::{cell::Cell, fs, thread};
 
     use verbatim_core::{
         audio::{encode_pcm, wav_header},
+        divide::HOT,
         ipc::Command,
-        record::{Record, Source},
         speaker::SpeakerTurn,
         state::{Segment, SegmentState},
     };
-    use verbatim_engine::{diarizer::Span, followup::Found};
+    use verbatim_engine::diarizer::Span;
 
     use super::*;
     use crate::controller::session::tests::{controller, start};
 
     const RECORD: u64 = 7;
+
+    fn full() -> Power {
+        Power { plugged: true, percent: Some(100), heat: 0 }
+    }
 
     /// 처음부터 끝까지 한 사람이라고 답한다. 1초를 들을 때마다 `then`을 한다.
     struct Same<F> {
@@ -338,7 +361,7 @@ mod tests {
             // 알림을 띄우는 일로 세지 않는다.
             assert!(controller.view.work().idle());
         });
-        controller.redivide_one(RECORD, &mut { working });
+        controller.redivide_one(RECORD, &mut { working }, &full);
         assert_eq!((speakers(controller), controller.view.read(|s| s.redividing)), (vec![1; 4], None));
         assert!(controller.redivider.all().is_empty());
         let texts = |record: &Record| record.segments.iter().map(|s| s.text.clone()).collect::<Vec<_>>();
@@ -355,16 +378,72 @@ mod tests {
         let (controller, _dir) = controller();
         wait_for(controller);
         assert!(controller.suits_redivide(RECORD));
-        controller.redivide_one(
-            RECORD,
-            &mut same(|heard| {
-                if heard == 2 {
-                    controller.name_speaker(RECORD, 2, "지은");
-                }
-            }),
-        );
+        let mut ear = same(|heard| {
+            if heard == 2 {
+                controller.name_speaker(RECORD, 2, "지은");
+            }
+        });
+        controller.redivide_one(RECORD, &mut ear, &full);
         assert_eq!(speakers(controller), [1, 2, 1, 2]);
         assert!(controller.redivider.all().is_empty() && !controller.suits_redivide(RECORD));
+    }
+
+    #[test]
+    fn a_hot_phone_waits_without_starting_over_but_an_unplugged_one_counts() {
+        let (controller, _dir) = controller();
+        wait_for(controller);
+        let looks = Cell::new(0);
+        let hot_at_first = || {
+            looks.set(looks.get() + 1);
+            Power { heat: if looks.get() <= 3 { HOT } else { 0 }, ..full() }
+        };
+        let mut ear = same(|_| {});
+        controller.redivide_one(RECORD, &mut ear, &hot_at_first);
+        assert_eq!((ear.heard, looks.get(), speakers(controller)), (4, 4, vec![1; 4]));
+
+        controller.act(Command::DeleteRecord(RECORD));
+        wait_for(controller);
+        let low = || Power { plugged: false, percent: Some(1), heat: 0 };
+        assert_eq!(controller.next_waiting(low()), Next::Later);
+        for tries in 1..=MOST_TRIES {
+            assert_eq!(controller.next_waiting(full()), Next::Divide(RECORD));
+            controller.redivide_one(RECORD, &mut ear, &low);
+            assert_eq!(controller.redivider.all(), [(RECORD, tries)]);
+        }
+        assert_eq!((ear.heard, controller.next_waiting(full())), (4, Next::Rest));
+        assert!(controller.redivider.all().is_empty());
+    }
+
+    #[test]
+    fn dividing_by_hand_stops_it_and_undoing_stays_undone() {
+        let (controller, _dir) = controller();
+        wait_for(controller);
+        let mut ear = same(|heard| {
+            if heard == 2 {
+                // 손으로 나누기 시작하면 차례에서 빠진다.
+                controller.redivider.drop(RECORD);
+            }
+        });
+        controller.redivide_one(RECORD, &mut ear, &full);
+        assert_eq!((ear.heard, speakers(controller)), (2, vec![1, 2, 1, 2]));
+    }
+
+    #[test]
+    fn what_was_said_near_the_end_gets_its_own_turn() {
+        let (controller, _dir) = controller();
+        wait_for(controller);
+        let mut ear = same(|heard| {
+            if heard == 4 {
+                // 끝날 즈음 1초를 이어 말했다.
+                let path = controller.records.lock().unwrap().tape(RECORD).unwrap();
+                let mut bytes = wav_header(5 * SAMPLE_RATE as u64).to_vec();
+                encode_pcm(&vec![0.0; 5 * SAMPLE_RATE], &mut bytes);
+                fs::write(path, bytes).unwrap();
+                controller.want_redivide(RECORD);
+            }
+        });
+        controller.redivide_one(RECORD, &mut ear, &full);
+        assert_eq!(controller.redivider.all(), [(RECORD, 0)]);
     }
 
     #[test]
@@ -377,7 +456,7 @@ mod tests {
             _ => (),
         });
         thread::scope(|scope| {
-            let working = scope.spawn(|| controller.redivide_one(RECORD, &mut ear));
+            let working = scope.spawn(|| controller.redivide_one(RECORD, &mut ear, &full));
             controller.view.wait(|s, _| s.recording);
             thread::sleep(GLANCE);
             assert!(!working.is_finished() && controller.gives_way());
@@ -400,7 +479,7 @@ mod tests {
         wait_for(controller);
         let reopened = || Redivider::open(&dir.path().join("files")).all();
         for tries in 1..=MOST_TRIES {
-            controller.redivider.count(RECORD, true);
+            controller.redivider.count(RECORD);
             assert_eq!(reopened(), [(RECORD, tries)]);
         }
         // 다시 말하면 처음부터 센다.

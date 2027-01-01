@@ -30,10 +30,17 @@ pub struct Power {
     pub heat: i32,
 }
 
+impl Power {
+    /// 식을 때까지 기다려야 하는지 여부.
+    pub fn is_hot(self) -> bool {
+        self.heat >= HOT
+    }
+}
+
 /// 앱이 `length_ms`짜리 녹음의 화자를 지금 저절로 다시 나눠도 되는지 여부.
 pub fn may_start(length_ms: u64, power: Power) -> bool {
     let charged = power.percent.is_none_or(|percent| percent >= LOW_BATTERY);
-    power.heat < HOT && (power.plugged || length_ms <= SHORT_MS && charged)
+    !power.is_hot() && (power.plugged || length_ms <= SHORT_MS && charged)
 }
 
 /// 화자를 다시 나누기 전의 화자.
@@ -111,6 +118,25 @@ impl Record {
         Some(counts)
     }
 
+    /// 앱이 저절로 구한 화자를 넣고, 바뀌었는지 돌려준다.
+    ///
+    /// 앞서 나눈 기록에 이어 말한 것이면, 되돌렸을 때 앞서 나눈 화자가 아니라 말하는 동안 구한 화자로 돌아가게 한다.
+    pub fn divide_by_itself(&mut self, found: Vec<(i32, Vec<SpeakerTurn>)>) -> bool {
+        let first = self.divided.clone();
+        if !self.divides_by_itself() || self.divide(found).is_none() {
+            return false;
+        }
+        if let Some(mut first) = first
+            && let Some(last) = self.divided.take()
+        {
+            let later = last.heard.into_iter().filter(|(id, _)| first.heard.iter().all(|(known, _)| known != id));
+            let later: Vec<_> = later.collect();
+            first.heard.extend(later);
+            self.divided = Some(first);
+        }
+        true
+    }
+
     /// 화자를 다시 나누기 전으로 되돌린다. 나눈 뒤에 붙인 이름과 손수 바꾼 화자도 그전으로 돌아간다. 되돌릴 것이 없으면 false.
     pub fn undo_divide(&mut self) -> bool {
         let Some(old) = self.divided.take() else { return false };
@@ -180,6 +206,21 @@ mod tests {
         assert!(!Record { undivided: true, ..talk.clone() }.divides_by_itself());
         assert!(!Record { source: Source::Keyboard, ..talk.clone() }.divides_by_itself());
         assert!(!Record { file: Some(crate::import::Origin::default()), ..talk }.divides_by_itself());
+    }
+
+    #[test]
+    fn undoing_goes_back_to_what_was_heard_while_talking() {
+        let mut talk = record(&[1, 2, 1, 3]);
+        assert!(talk.divide_by_itself(found(&[1, 2, 1, 1])));
+        assert_eq!(speakers(&talk), [1, 2, 1, 1]);
+        // 이어 말한 구간도 둘로 나뉘었다.
+        let later = record(&[1, 1, 1, 1, 2, 4]).segments.split_off(4);
+        talk.segments.extend(later);
+        assert!(talk.divide_by_itself(found(&[1, 2, 1, 1, 2, 2])));
+        assert_eq!(speakers(&talk), [1, 2, 1, 1, 2, 2]);
+        assert!(talk.undo_divide());
+        assert_eq!(speakers(&talk), [1, 2, 1, 3, 2, 4]);
+        assert!(!talk.divide_by_itself(found(&[1, 2, 1, 1, 2, 2])));
     }
 
     #[test]

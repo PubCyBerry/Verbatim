@@ -54,6 +54,8 @@ impl Controller {
             return self.view.notice(say::app::file_busy());
         }
         self.importer.stopped.store(false, Ordering::SeqCst);
+        // 저절로 나누려고 기다리거나 쉬고 있었으면 그만둔다.
+        self.redivider.drop(id);
         let source = {
             let records = self.records.lock().unwrap();
             records.tape(id).and_then(|path| Recorded::open(&path, records.tape_samples(id)).ok())
@@ -72,7 +74,6 @@ impl Controller {
                 Ok(found) => {
                     info!("Verbatim", "divided again: audio={total_ms}ms wall={}ms", millis(started));
                     let people = self.put_speakers(id, &found);
-                    self.redivider.drop(id);
                     self.release_import();
                     if let Some(people) = people {
                         self.view.answer(Event::Divided { record: id, people });
