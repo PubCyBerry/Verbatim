@@ -144,6 +144,7 @@ impl ModelFiles {
             packed_bytes: self.packed_bytes(model),
             short_bytes: 0,
             suspect: false,
+            dropped: false,
             transfer: None,
         }
     }

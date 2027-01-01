@@ -336,8 +336,6 @@ impl App {
                 let from = app.records[0].id;
                 app.again(from, from + 1);
                 app.finish_import(true);
-                // 받아 둔 다른 모델로 확정한다. 모델의 창에서 켜고 끄는 줄이 보인다.
-                (app.state.settings.model, app.state.settings.second) = (catalog::ALL[1], Some(catalog::DEFAULT));
                 for record in &mut app.records[..2] {
                     (record.tape_ms, record.model) = (3_725_000, Some(catalog::DEFAULT));
                 }

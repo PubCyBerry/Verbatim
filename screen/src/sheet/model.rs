@@ -16,7 +16,7 @@ use crate::{
     item::{Act, Id, Item, Order},
     page::{Room, Window},
     stage::Time,
-    widgets::{Button, CAPTION, Fact, Kind, Living, Row, Stack, flip, link},
+    widgets::{Button, CAPTION, Fact, Kind, Living, Row, Stack, link},
 };
 
 /// 이 모델을 열 때 쓰는 장치.
@@ -66,9 +66,6 @@ pub fn download_label(file: FileState, bytes: u64) -> String {
         done => say::home::resume_size(&fmt::bytes(bytes.saturating_sub(done))),
     }
 }
-
-/// "확정할 때만 이 모델로"의 줄.
-const SETTLE: u64 = 3;
 
 fn ask(command: Command) -> Act {
     Act::Do(Order::Ask(command))
@@ -216,28 +213,13 @@ impl Body for Detail {
             stack.y += room.metrics(CAPTION).line;
             stack.space(20.0, room);
         }
-        if state.second_choices().contains(&model) {
-            let on = state.second_model() == Some(model);
-            let note = if on { state.second.note() } else { "" };
-            let note = if note.is_empty() { say::home::settle_note() } else { note };
-            let row = Row::new(SETTLE, say::home::settle_with()).detail(note).switch(on);
-            stack.block(vec![row], &mut self.living, room);
-            stack.space(16.0, room);
-        }
         self.actions(files.file, in_use(state, model), &mut stack, room);
         (stack.items, stack.y)
     }
 
-    fn act(&mut self, name: &'static str, _: u64, data: &Data, _: Time) -> Vec<Act> {
+    fn act(&mut self, _: &'static str, _: u64, _: &Data, _: Time) -> Vec<Act> {
         let model = self.model;
-        if name != "choose" {
-            let on = data.state.second_model() != Some(model);
-            return flip(on, Command::Change(Change::Second(on.then_some(model))));
-        }
-        let change = match model.writer {
-            Some(_) => Change::Writer(model),
-            None => Change::Model(model),
-        };
+        let change = if model.writer.is_some() { Change::Writer(model) } else { Change::Model(model) };
         vec![ask(Command::Change(change)), Act::Back]
     }
 }

@@ -177,21 +177,19 @@ words! {
         zh: "未下载，因此用 CPU 运行",
     }
     use_model { ko: "사용하기", en: "Use this model", ja: "使用する", zh: "使用" }
-    /// 지금 쓰는 모델은 그대로 두고, 끝난 말을 이 모델로 한 번 더 받아쓴다.
+    /// 말하는 동안에는 지금 모델로 보여 주고, 끝난 말은 더 정확한 모델로 한 번 더 듣는다.
     settle_with {
-        ko: "확정할 때만 이 모델로",
-        en: "Use only for the final text",
-        ja: "確定するときだけこのモデルを使う",
-        zh: "仅在定稿时使用此模型",
+        ko: "확정은 더 정확한 모델로",
+        en: "Finalize with a more accurate model",
+        ja: "確定はより正確なモデルで",
+        zh: "用更准确的模型定稿",
     }
     settle_note {
-        ko: "말하는 동안에는 지금 모델로 보여 주고, 말이 끊기면 이 모델로 한 번 더 받아써 바꿉니다",
-        en: "The current model shows text as you speak. When you pause, this one rewrites it",
-        ja: "話している間は今のモデルで表示し、話が途切れるとこのモデルで書き直します",
-        zh: "说话时用当前模型显示，停顿后用此模型重新转写并替换",
+        ko: "말하는 동안에는 고른 모델로 보여 주고, 말이 끝나면 받아 둔 더 정확한 모델로 한 번 더 듣습니다",
+        en: "Your model shows text as you speak. When you pause, the more accurate one you downloaded listens again",
+        ja: "話している間は選んだモデルで表示し、話し終わるとダウンロード済みのより正確なモデルでもう一度聞き取ります",
+        zh: "说话时用所选模型显示，说完后用已下载的更准确的模型再听一遍",
     }
-    /// 모델의 목록에서 [`settle_with`]를 켠 모델에 붙이는 표지.
-    settles { ko: "확정용", en: "Final text", ja: "確定用", zh: "定稿用" }
     parameters { ko: "파라미터", en: "Parameters", ja: "パラメータ", zh: "参数" }
     memory { ko: "메모리", en: "Memory", ja: "メモリ", zh: "内存" }
     model_card { ko: "모델 카드", en: "Model card", ja: "モデルカード", zh: "模型卡" }

@@ -130,12 +130,6 @@ impl Models {
         if !recommended.is_empty() {
             tags.push((Words::single(say::home::recommended(), CAPTION, room), colors.accent_soft, colors.accent));
         }
-        // 지금 쓰는 모델은 아니지만 함께 쓰고 있다.
-        let settles =
-            if state.second_model() == Some(model) { format!(", {}", say::home::settles()) } else { String::new() };
-        if !settles.is_empty() {
-            tags.push((Words::single(say::home::settles(), CAPTION, room), colors.accent_soft, colors.accent));
-        }
         // 표지를 모두 나란히 놓은 크기.
         let wide: f32 = tags.iter().map(|(words, ..)| words.width() + between * 2.0).sum();
         let badge = (wide + between * (tags.len() - 1) as f32, tags[0].0.height() + inset * 2.0);
@@ -189,7 +183,7 @@ impl Models {
         let rect = Rect::new(stack.left - out, stack.y, width + out * 2.0, height);
         let item = Item::new(Id("model", number), rect, look)
             .act(Act::Show(Window::Model(model)), Press::Wide)
-            .node(Role::Button, format!("{}{recommended}{settles}, {status}, {}", model.title(), facts.read()));
+            .node(Role::Button, format!("{}{recommended}, {status}, {}", model.title(), facts.read()));
         stack.items.push(item);
         if let Some(transfer) = file.transfer {
             let bar = self.living.progress(number, transfer, (stack.left, stack.y + below), width, room);

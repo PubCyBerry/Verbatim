@@ -728,7 +728,7 @@ impl Controller {
         let reloads = reopen || after.model != before.model || after.device != before.device || threads_changed;
         if reloads {
             self.reload();
-        } else if after.second != before.second {
+        } else if (after.settles, after.second) != (before.settles, before.second) {
             self.sync_second();
         }
         if !reloads && after.word_timestamps != before.word_timestamps {
