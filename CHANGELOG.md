@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.19.0](https://github.com/PubCyBerry/Verbatim/compare/v0.18.1...v0.19.0) (2027-01-01)
+
+
+### Features
+
+* **app:** 다른 앱에서 쓰는 말로 바꾼 화면의 글 ([cf40008](https://github.com/PubCyBerry/Verbatim/commit/cf4000853d29a13f79566a1f235d07ee60793a4c))
+* **npu:** S25에서 짧은 말을 더 빨리 전사하는 Nano의 NPU 파일을 받기 ([64cd966](https://github.com/PubCyBerry/Verbatim/commit/64cd9662557ee659c2e165b087e85c168aa435ed))
+* **screen:** 사전을 한 목록으로 보이고, 종류로 고르고 검색하기 ([6b850aa](https://github.com/PubCyBerry/Verbatim/commit/6b850aa1b345e2186d68b87144b27bb59385d582)), refs [#1005](https://github.com/PubCyBerry/Verbatim/issues/1005)
+* **screen:** 설정을 쓰는 사람의 차례로 다시 묶고, 언어 모델과 배운 단어를 따로 두기 ([5066e55](https://github.com/PubCyBerry/Verbatim/commit/5066e55b42f363baa599ecb910f0d4814ab0fdae)), refs [#1005](https://github.com/PubCyBerry/Verbatim/issues/1005)
+
+
+### Bug Fixes
+
+* **keyboard:** 분할 키보드에서도 빈 곳을 두 번 눌러 버튼 옮기기 ([d0cea7d](https://github.com/PubCyBerry/Verbatim/commit/d0cea7d11be5463c50c2cc6977047bebb59945d5)), refs [#1018](https://github.com/PubCyBerry/Verbatim/issues/1018)
+* **keyboard:** 어느 화면에서든 고리를 끝까지 옮기고 창이 화면을 넘지 않는 음성 키보드 ([33c5e5c](https://github.com/PubCyBerry/Verbatim/commit/33c5e5ca85af7a5dc59069901bf178b7abf6ec5f)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+* **keyboard:** 화면을 돌리거나 접어도 비슷한 높이에 있는 고리 ([9cb158e](https://github.com/PubCyBerry/Verbatim/commit/9cb158ea2f8ea425e57484f7e06ed652e074541b)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+
 ## [0.18.1](https://github.com/PubCyBerry/Verbatim/compare/v0.18.0...v0.18.1) (2027-01-01)
 
 
