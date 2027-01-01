@@ -13,7 +13,7 @@ use verbatim_core::{
     compare::Compare,
     ipc::Command,
     paint::Rect,
-    sizes::{SIZES, Size},
+    sizes::{SIZES, Size, any_density},
 };
 use verbatim_screen::{
     Act, Calendar, Id, Mark, Next, Order, PageName, Screen, Shape, Time, Touch, TouchKind,
@@ -50,18 +50,20 @@ struct Phone {
 
 impl Phone {
     fn new(case: Case, size: Size, text: f32, key: &str) -> Self {
+        let density = any_density((key, text.to_bits()));
+        let bar = (24.0 * density).round();
         let shape = Shape {
-            width: size.width,
-            height: size.height,
-            density: 1.0,
-            insets: [24.0, 0.0, 24.0, 0.0],
+            width: (size.width * density).round(),
+            height: (size.height * density).round(),
+            density,
+            insets: [bar, 0.0, bar, 0.0],
             typing: false,
             dark: false,
             reduced: true,
         };
         let app = app(case);
         let screen = Screen::new(Box::new(FakeCalendar), shape);
-        let stage = FakeStage { scale: text.min(most_text(size.width)), exact: true, ..FakeStage::default() };
+        let stage = FakeStage { scale: text.min(most_text(size.width)) * density, exact: true, ..FakeStage::default() };
         let mut phone = Self { screen, stage, app, shape, text, now: Time::ZERO };
         for event in phone.app.start() {
             phone.screen.apply(event, phone.now);
@@ -120,31 +122,40 @@ impl Phone {
         }
     }
 
+    fn keyboard(&self) -> f32 {
+        (self.shape.height * 0.5).min(340.0 * self.shape.density).round()
+    }
+
+    /// 창의 크기와 글자의 배율을 바꾼다.
+    fn fit(&mut self, size: Size) {
+        let density = self.shape.density;
+        (self.shape.width, self.shape.height) = ((size.width * density).round(), (size.height * density).round());
+        let scale = self.text.min(most_text(size.width)) * density;
+        if self.stage.scale != scale {
+            (self.stage.scale, self.stage.fonts) = (scale, self.stage.fonts + 1);
+        }
+        if self.shape.typing {
+            self.shape.insets[2] = self.keyboard();
+        }
+    }
+
     /// 화면 키보드를 열거나 닫는다.
     fn cover(&mut self, open: bool) {
         self.shape.typing = open;
-        self.shape.insets[2] = if open { (self.shape.height * 0.5).min(340.0) } else { 24.0 };
+        self.shape.insets[2] = if open { self.keyboard() } else { self.shape.insets[0] };
         self.screen.resize(self.shape, self.now);
     }
 
     /// 크기를 바꾸고 한 번만 그린다.
     fn turn_only(&mut self, size: Size) {
-        (self.shape.width, self.shape.height) = (size.width, size.height);
-        self.stage.scale = self.text.min(most_text(size.width));
+        self.fit(size);
         self.screen.resize(self.shape, self.now);
         self.screen.frame(self.now, &mut self.stage);
         self.screen.take_orders();
     }
 
     fn turn(&mut self, size: Size) {
-        (self.shape.width, self.shape.height) = (size.width, size.height);
-        let scale = self.text.min(most_text(size.width));
-        if self.stage.scale != scale {
-            (self.stage.scale, self.stage.fonts) = (scale, self.stage.fonts + 1);
-        }
-        if self.shape.typing {
-            self.shape.insets[2] = (size.height * 0.5).min(340.0);
-        }
+        self.fit(size);
         // 기기에서는 화면을 다시 만들면 그려 둔 층이 없어질 수 있다.
         self.screen.resize(self.shape, self.now);
         self.settle();
@@ -199,7 +210,7 @@ impl Phone {
             let marks = record(|painter| laid.item.draw((laid.item.rect.w, laid.item.rect.h), self.now, painter));
             collect(&marks, (laid.rect.x, laid.rect.y), &mut all);
         }
-        all.retain(|(_, y, _)| *y > top + LINE * self.text * 0.75 - more && *y < end + more);
+        all.retain(|(_, y, _)| *y > top + LINE * self.text * self.shape.density * 0.75 - more && *y < end + more);
         all.sort_by(|a, b| (a.1, a.0).partial_cmp(&(b.1, b.0)).expect("a place"));
         all.into_iter().map(|(_, y, text)| (y - top, text.replace([' ', '\n'], ""))).collect()
     }
@@ -325,7 +336,8 @@ fn what_was_being_read_stays_on_the_screen() {
             let Some(&(item, _)) = phone.readable().iter().find(|(_, rect)| rect.y >= phone.top()) else { return };
             // 글은 줄이 다시 나뉘므로 항목이 아니라 적힌 말로 찾는다.
             let prose = ["record", LISTED].contains(&key);
-            let near = |(at, line): &(f32, String)| *at < LINE * text * 5.0 && line.chars().count() >= 8;
+            let near =
+                |(at, line): &(f32, String)| *at < LINE * text * phone.shape.density * 5.0 && line.chars().count() >= 8;
             let line = phone.lines(0.0).into_iter().find(near);
             let words: String = line.iter().flat_map(|(_, line)| line.chars().take(8)).filter(|c| *c != '…').collect();
             for (size, what) in [(to, "읽던 곳이 화면에서 벗어남"), (from, "되돌려도 읽던 곳이 화면에 없음")]
@@ -333,7 +345,7 @@ fn what_was_being_read_stays_on_the_screen() {
                 phone.turn(size);
                 let stays = match prose {
                     // 머리의 높이가 달라져 읽던 줄이 몇 줄 밀릴 수 있다.
-                    true => phone.told(LINE * text * 4.0).contains(&words),
+                    true => phone.told(LINE * text * phone.shape.density * 4.0).contains(&words),
                     false => phone.shows(item),
                 };
                 if !stays {
@@ -385,7 +397,7 @@ fn what_was_being_typed_stays() {
                 }
                 if !phone.shape.typing {
                     report.add(format!("{key} {field:?}: 키보드가 닫힘"), at);
-                } else if found.rect.y < 24.0 - 0.5 || found.rect.y + found.rect.h > end + 0.5 {
+                } else if found.rect.y < phone.shape.insets[0] - 0.5 || found.rect.y + found.rect.h > end + 0.5 {
                     report.add(format!("{key} {field:?}: 적던 칸이 가림"), at);
                 }
             }
@@ -476,7 +488,10 @@ fn a_finger_or_a_fling_goes_on_over_a_turn() {
             phone.screen.resize(phone.shape, phone.now);
             phone.screen.nudge(phone.shape.height, phone.now);
             phone.settle();
-            let (x, mut y) = (phone.shape.width.min(to.width) * 0.5, phone.shape.height.min(to.height) * 0.7);
+            let (x, mut y) = (
+                from.width.min(to.width) * 0.5 * phone.shape.density,
+                from.height.min(to.height) * 0.7 * phone.shape.density,
+            );
             let touch = |phone: &mut Phone, kind, y: f32| {
                 phone.now += Time::from_millis(16);
                 phone.screen.touch(Touch { kind, pointer: 0, x, y, at: phone.now });
@@ -485,7 +500,7 @@ fn a_finger_or_a_fling_goes_on_over_a_turn() {
             };
             touch(&mut phone, TouchKind::Down, y);
             for _ in 0..6 {
-                y -= 12.0;
+                y -= 12.0 * phone.shape.density;
                 touch(&mut phone, TouchKind::Move, y);
             }
             if lets_go {
@@ -498,13 +513,15 @@ fn a_finger_or_a_fling_goes_on_over_a_turn() {
                     phone.now += Time::from_millis(16);
                     phone.screen.frame(phone.now, &mut phone.stage);
                 } else {
-                    y -= 4.0;
+                    y -= 4.0 * phone.shape.density;
                     touch(&mut phone, TouchKind::Move, y);
                 }
                 let is = phone.readable();
                 let moved = was.iter().filter_map(|(id, a)| is.iter().find(|(b, _)| b == id).map(|(_, b)| b.y - a.y));
                 let most = moved.fold(0.0_f32, |most, by| most.max(by.abs()));
-                if most > 60.0 || was.len() > 2 && !was.iter().any(|(id, _)| is.iter().any(|(b, _)| b == id)) {
+                if most > 60.0 * phone.shape.density
+                    || was.len() > 2 && !was.iter().any(|(id, _)| is.iter().any(|(b, _)| b == id))
+                {
                     report.add(format!("{key}: 튐 놓음={lets_go} {step}번째 프레임"), &format!("{at} {most}"));
                 }
                 was = is;
@@ -523,7 +540,7 @@ fn an_anchor_that_is_gone_is_let_go() {
             phone.screen.nudge(phone.shape.height * 1.5, phone.now);
             phone.settle();
             let Some((id, _)) = first(&phone) else { continue };
-            (phone.shape.width, phone.shape.height) = (to.width, to.height);
+            phone.fit(to);
             phone.screen.resize(phone.shape, phone.now);
             // 화면을 그리기 전에 그 기록이 없어진다.
             phone.ask(Command::DeleteRecord(id.1));

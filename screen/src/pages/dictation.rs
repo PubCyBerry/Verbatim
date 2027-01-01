@@ -268,7 +268,8 @@ impl Paper {
     /// 머리의 버튼과 측정값을 놓고, 머리가 끝나는 높이를 돌려준다.
     fn head(&mut self, source: Source, data: &Data, room: &mut Room, items: &mut Vec<Item>) -> f32 {
         let size = room.dp(BUTTON);
-        let top = room.insets[0] + room.dp(ABOVE_BAR + (BAR - BUTTON) / 2.0);
+        // 다른 페이지의 뒤로 버튼([`Stack::back`])과 같은 차례로 반올림한다. 한 번에 하면 배율에 따라 1픽셀 어긋난다.
+        let top = room.insets[0] + room.dp(ABOVE_BAR) + ((room.dp(BAR) - size) / 2.0).round();
         let (left, width) = room.column();
         let right = left + width;
         let (angle, name) = if source.live { (DOWN, say::records::minimize()) } else { (0.0, terms::back()) };

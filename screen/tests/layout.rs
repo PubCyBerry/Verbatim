@@ -22,7 +22,7 @@ use verbatim_core::{
     paint::{Icon, Metrics, Rect, Ruler},
     say::{self, Locale},
     settings::Change,
-    sizes::{SIZES, Size, random},
+    sizes::{DEVICES, SIZES, Size, any_density, density, random},
 };
 use verbatim_screen::{
     Act, Calendar, Grab, Id, Laid, Look, Mark, Next, Order, PageName, Role, Screen, Shape, Time, Touch, TouchKind,
@@ -31,8 +31,6 @@ use verbatim_screen::{
     most_text, record,
     sample::{App, Case, pages, windows},
 };
-
-const DENSITY: f32 = 3.0;
 
 /// 넓은 화면의 왼쪽에 붙은 막대의 폭(dp).
 const RAIL: f32 = 88.0;
@@ -108,6 +106,8 @@ struct View {
     width: f32,
     height: f32,
     insets: [f32; 4],
+    /// 1 dp의 px. 없으면 볼 때마다 아무 배율이나 고른다.
+    density: Option<f32>,
     /// 이 화면에서 볼 글자 크기.
     texts: &'static [f32],
     /// 화면 키보드의 높이. 기기에서 잰 것이 아니라 대강의 값이다.
@@ -146,6 +146,7 @@ fn view(name: String, Size { width, height, .. }: Size, buttons: bool) -> View {
         width,
         height,
         insets,
+        density: None,
         texts: &TEXTS,
         keyboard: (height * 0.55).min(340.0),
     }
@@ -191,11 +192,14 @@ struct Ink {
 
 impl Phone {
     fn new(case: Case, text: f32, size: &'static View) -> Self {
+        // 정해 둔 배율만 보면, 화면의 크기를 설정에서 바꾼 기기에서만 생기는 잘못을 놓친다.
+        let seed = (&size.name, text.to_bits(), format!("{case:?}"));
+        let density = size.density.unwrap_or_else(|| any_density(seed));
         let shape = Shape {
-            width: size.width * DENSITY,
-            height: size.height * DENSITY,
-            density: DENSITY,
-            insets: size.insets.map(|dp| dp * DENSITY),
+            width: (size.width * density).round(),
+            height: (size.height * density).round(),
+            density,
+            insets: size.insets.map(|dp| (dp * density).round()),
             typing: false,
             dark: false,
             // 움직이는 모습은 다른 시험이 본다. 여기에서는 멈춘 뒤의 자리만 본다.
@@ -203,7 +207,7 @@ impl Phone {
         };
         let mut phone = Self {
             screen: Screen::new(Box::new(FakeCalendar), shape),
-            stage: FakeStage { scale: text.min(most_text(size.width)) * DENSITY, exact: true, ..FakeStage::default() },
+            stage: FakeStage { scale: text.min(most_text(size.width)) * density, exact: true, ..FakeStage::default() },
             app: app(case),
             shape,
             now: Time::ZERO,
@@ -263,7 +267,7 @@ impl Phone {
     fn type_in(&mut self, open: bool) {
         let size = self.made.2;
         self.shape.typing = open;
-        self.shape.insets[2] = if open { size.keyboard } else { size.insets[2] } * DENSITY;
+        self.shape.insets[2] = (if open { size.keyboard } else { size.insets[2] } * self.shape.density).round();
         self.screen.resize(self.shape, self.now);
     }
 
@@ -330,13 +334,14 @@ impl Phone {
     }
 
     fn check(&mut self) -> Vec<String> {
+        let density = self.shape.density;
         let mut found = self.tangled();
         let (inks, covers) = self.inks();
         let laid = self.screen.laid(self.now);
         let Shape { width, height, insets, .. } = self.shape;
         let bottom = self.bottom();
-        let least = TOUCHABLE * DENSITY - 0.5;
-        let dp = |px: f32| (px / DENSITY).round();
+        let least = TOUCHABLE * density - 0.5;
+        let dp = |px: f32| (px / density).round();
         for Laid { item, rect, .. } in laid.iter().filter(|laid| laid.front || !self.over) {
             let id = name(item.id);
             let pressed = item.act.is_some() || item.hold.is_some() || item.field.is_some();
@@ -364,7 +369,7 @@ impl Phone {
             // 뒤를 어둡게 하는 면은 화면을 모두 덮는다.
             let used = (pressed || item.node.is_some()) && rect.h < height;
             // 왼쪽에 붙은 막대는 키보드가 열려도 움직이지 않아 아래쪽이 가려진다.
-            let in_rail = width >= 800.0 * DENSITY && width > height && rect.x + rect.w <= RAIL * DENSITY;
+            let in_rail = width >= 800.0 * density && width > height && rect.x + rect.w <= RAIL * density;
             if self.shape.typing && item.pinned && used && !in_rail && rect.y + rect.h > bottom + 0.5 {
                 found.push(format!(
                     "{id}: 세로로 {}~{} dp에 있어 키보드({} dp부터)에 가림",
@@ -407,7 +412,7 @@ impl Phone {
             for above in &inks[i + 1..] {
                 let shared = overlap(below.rect, above.rect);
                 let seen = !below.behind || !above.behind;
-                if !seen || shared.w < OVERLAP * DENSITY || shared.h < OVERLAP * DENSITY {
+                if !seen || shared.w < OVERLAP * density || shared.h < OVERLAP * density {
                     continue;
                 }
                 let hidden = |(order, cover): &(usize, Rect)| {
@@ -439,6 +444,7 @@ impl Phone {
 
     /// 함께 있는 누를 것끼리 겹친 곳. 줄 안의 버튼처럼 하나가 다른 하나에 들어 있는 것은 괜찮다.
     fn tangled(&self) -> Vec<String> {
+        let density = self.shape.density;
         let laid = self.screen.laid(self.now);
         let pressed = |laid: &&Laid| {
             laid.front && laid.item.act.is_some() && !laid.item.for_reader && laid.rect.h < self.shape.height
@@ -448,7 +454,7 @@ impl Phone {
         for (i, a) in pressed.iter().enumerate() {
             for b in &pressed[i + 1..] {
                 let shared = overlap(a.rect, b.rect);
-                let apart = shared.w < OVERLAP * DENSITY || shared.h < OVERLAP * DENSITY;
+                let apart = shared.w < OVERLAP * density || shared.h < OVERLAP * density;
                 if !apart && a.item.pinned == b.item.pinned && !holds(a.rect, b.rect) && !holds(b.rect, a.rect) {
                     found.push(format!("{}, {}: 누르는 곳이 겹침", name(a.item.id), name(b.item.id)));
                 }
@@ -654,10 +660,21 @@ impl Report {
         views: &'static [View],
         visit: impl Fn(&mut Phone) -> BTreeSet<String> + Sync,
     ) {
-        let title = Case::ALL.iter().find(|(.., other)| *other == case).unwrap().1;
         let shapes = views.iter().flat_map(|size| size.texts.iter().map(move |&text| (size, text)));
         let shapes: Vec<_> =
             shapes.flat_map(|(size, text)| locales(place).iter().map(move |&l| (size, text, l))).collect();
+        self.look(place, case, shapes, visit);
+    }
+
+    /// 화면의 크기, 글자 크기, 언어마다 본다.
+    fn look(
+        &mut self,
+        place: &str,
+        case: Case,
+        shapes: Vec<(&'static View, f32, Locale)>,
+        visit: impl Fn(&mut Phone) -> BTreeSet<String> + Sync,
+    ) {
+        let title = Case::ALL.iter().find(|(.., other)| *other == case).unwrap().1;
         let next = AtomicUsize::new(0);
         let look = || {
             let mut found = Vec::new();
@@ -783,6 +800,37 @@ fn every_window_fits() {
     }
 }
 
+/// 기기 17종에서 화면의 크기를 설정에서 바꿔 가며 모든 페이지와 창을 본다. 기기와 방향마다 크기 하나를 고르고, 페이지마다 다른 크기를 고른다.
+#[test]
+fn everything_fits_at_any_display_size() {
+    static VIEWS: OnceLock<Vec<View>> = OnceLock::new();
+    const STEPS: usize = 21;
+    let views = VIEWS.get_or_init(|| {
+        let made = DEVICES.into_iter().flat_map(|(short, long, dpi)| {
+            (0..STEPS).flat_map(move |step| {
+                [(short, long), (long, short)].map(|(width, height)| {
+                    let percent = 85 + step as u32 * 3;
+                    let dp = density(dpi, percent);
+                    let size = Size { name: "", width: width / dp, height: height / dp };
+                    let name = format!("{width}x{height} {dpi}dpi {percent}%");
+                    View { density: Some(dp), ..view(name, size, step % 2 == 1) }
+                })
+            })
+        });
+        made.collect()
+    });
+    let mut report = Report::default();
+    let keys = pages(0).map(|(key, ..)| key).into_iter().chain(windows(0).map(|(key, ..)| key));
+    for (i, key) in keys.enumerate() {
+        let case = if i % 2 == 0 { Case::Crowded } else { Case::Usual };
+        let some = (0..DEVICES.len() * 2).map(|at| &views[(at / 2 * STEPS + (i * 5 + at * 2) % STEPS) * 2 + at % 2]);
+        report.look(key, case, some.map(|size| (size, TEXTS[i % 3], locales(key)[0])).collect(), |phone| {
+            open(phone, key);
+            phone.aligned().into_iter().chain(phone.faults()).collect()
+        });
+    }
+}
+
 /// 입력란을 하나씩 눌러 키보드를 열고, 적는 칸과 나머지가 키보드의 위에 있는지 본다.
 #[test]
 fn everything_fits_above_the_keyboard() {
@@ -820,8 +868,11 @@ fn everything_fits_above_the_keyboard() {
                     }
                     let rect = phone.place(field);
                     if rect.y < phone.shape.insets[0] - 0.5 || rect.y + rect.h > phone.bottom() + 0.5 {
-                        let (top, end, bottom) =
-                            (rect.y / DENSITY, (rect.y + rect.h) / DENSITY, phone.bottom() / DENSITY);
+                        let (top, end, bottom) = (
+                            rect.y / phone.shape.density,
+                            (rect.y + rect.h) / phone.shape.density,
+                            phone.bottom() / phone.shape.density,
+                        );
                         found.insert(format!(
                             "{}: 적는 칸이 세로로 {top:.0}~{end:.0} dp에 있어 보이지 않음(키보드는 {bottom:.0} dp부터)",
                             name(field)
@@ -854,6 +905,7 @@ impl Phone {
 
     /// 줄과 묶음의 끝에서 조금 벗어난 그림, 면, 글의 처음.
     fn ragged(&mut self) -> BTreeSet<String> {
+        let density = self.shape.density;
         let mut found = BTreeSet::new();
         let shown = self.screen.laid(self.now);
         let laid: Vec<_> = shown.iter().filter(|laid| laid.front && !laid.item.pinned).collect();
@@ -863,7 +915,11 @@ impl Phone {
         };
         let left = column.rect.x;
         let Shape { width, insets, .. } = self.shape;
-        let right = width + insets[3] - insets[1] - left;
+        // 창의 제목은 내용의 폭을 다 쓴다. 가려지는 폭이 왼쪽과 오른쪽에서 다르면 여백도 다르다.
+        let right = match column.item.id.0 {
+            "title" if self.over => left + column.rect.w,
+            _ => width + insets[3] - insets[1] - left,
+        };
         for Laid { item, rect, .. } in laid.iter().filter(|laid| !APART.contains(&laid.item.id.0)) {
             let size = (item.rect.w, item.rect.h);
             let marks = record(|painter| item.draw(size, self.now, painter));
@@ -891,11 +947,11 @@ impl Phone {
                 };
                 let mut look = |side: &str, at: f32, edge: f32| {
                     let off = (at - edge).abs();
-                    if off > 0.6 * DENSITY && off < NEAR * DENSITY {
+                    if off > (0.6 * density).max(1.5) && off < NEAR * density {
                         found.insert(format!(
                             "{}: \"{what}\"의 {side} 끝이 {:.1} dp 벗어남",
                             name(item.id),
-                            off / DENSITY
+                            off / density
                         ));
                     }
                 };
@@ -910,13 +966,14 @@ impl Phone {
 
     /// 글이 한 줄만 있는 둥근 면에서, 글의 줄이 면의 가운데에 있지 않은 것.
     fn off_center(&mut self) -> BTreeSet<String> {
+        let density = self.shape.density;
         let mut found = BTreeSet::new();
         for Laid { item, rect, .. } in self.screen.laid(self.now) {
             let Look::Marks(marks) = &item.look else { continue };
             let mut flat = Vec::new();
             flatten(marks, (rect.x, rect.y, 1.0), None, &mut flat);
             let mut fills = flat.iter().filter_map(|(mark, ..)| match mark {
-                Mark::Fill { rect, radius, .. } if *radius > rect.h * 0.45 && rect.h > 14.0 * DENSITY => Some(*rect),
+                Mark::Fill { rect, radius, .. } if *radius > rect.h * 0.45 && rect.h > 14.0 * density => Some(*rect),
                 _ => None,
             });
             let mut texts = flat.iter().filter_map(|(mark, ..)| match mark {
@@ -931,7 +988,7 @@ impl Phone {
             let Metrics { line, baseline: down, .. } = self.stage.metrics(face);
             let off = baseline - down + line / 2.0 - fill.center().1;
             if off.abs() > 1.0 {
-                found.insert(format!("{}: 글이 면의 가운데에서 {:.1} dp 벗어남", name(item.id), off / DENSITY));
+                found.insert(format!("{}: 글이 면의 가운데에서 {:.1} dp 벗어남", name(item.id), off / density));
             }
         }
         found
@@ -948,7 +1005,7 @@ fn what_opens_over_a_page_is_in_the_middle_of_it() {
         for (key, id) in [("more", "panel"), ("delete-model", "card")] {
             let mut phone = Phone::new(Case::Usual, 1.0, view);
             open(&mut phone, key);
-            let center = phone.place(Id::one(id)).center().0 / DENSITY;
+            let center = phone.place(Id::one(id)).center().0 / phone.shape.density;
             assert!((center - middle).abs() < 1.0, "{} {key}: {center}, not {middle}", view.name);
         }
     }
@@ -986,13 +1043,15 @@ fn large_screens_keep_the_words_in_a_column() {
             let left = size.insets[3] + bar + 20.0 + (whole - width) / 2.0;
             let mut phone = Phone::new(Case::Usual, 1.0, size);
             open(&mut phone, key);
+            let density = phone.shape.density;
             let (inks, _) = phone.inks();
             let laid = phone.screen.laid(phone.now);
             // 화자의 줄처럼 옆으로 미는 것은 폭을 넘어도 된다.
-            for ink in inks.iter().filter(|ink| ink.rect.x >= bar * DENSITY && !slides(&laid, &ink.rect)) {
-                let (from, to) = (ink.rect.x / DENSITY, (ink.rect.x + ink.rect.w) / DENSITY);
+            for ink in inks.iter().filter(|ink| ink.rect.x >= bar * density && !slides(&laid, &ink.rect)) {
+                let (from, to) = (ink.rect.x / density, (ink.rect.x + ink.rect.w) / density);
                 let name = format!("{} {key} {}: {:?} {from}~{to}", size.name, ink.item, ink.text);
-                assert!(from >= left - 0.5 && to <= left + width + 0.5, "{name} is outside {left}~{}", left + width);
+                let near = (1.5 / density).max(0.5);
+                assert!(from >= left - near && to <= left + width + near, "{name} is outside {left}~{}", left + width);
             }
         }
     }
