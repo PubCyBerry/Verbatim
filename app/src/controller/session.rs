@@ -3453,7 +3453,7 @@ pub(super) mod tests {
     fn count(dir: &TempDir, word: &str) -> u64 {
         let saved: serde_json::Value = serde_json::from_str(&learned(dir)).unwrap();
         let words = saved["words"].as_array().unwrap();
-        words.iter().find(|known| known[0] == word).map_or(0, |known| known[1].as_u64().unwrap())
+        words.iter().find(|known| known[0] == word).map_or(0, |known| known[1].as_f64().unwrap().round() as u64)
     }
 
     #[test]

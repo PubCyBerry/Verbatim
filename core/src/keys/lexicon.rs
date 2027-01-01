@@ -3,6 +3,8 @@
 //! 목록은 `core/examples/lexicon/`가 만든다. 한 줄은 낱말과 두 자리 수이고, 수는 자주 쓰는 정도다. 줄은 글쇠의 순서로 정렬되어
 //! 있어, 메모리에 풀어 두지 않고 글에서 바로 이분 탐색한다.
 
+use std::sync::OnceLock;
+
 use super::{aim, words::Strokes};
 
 const KOREAN: &str = include_str!("lexicon/ko.txt");
@@ -42,6 +44,20 @@ pub fn contains(word: &str) -> bool {
             .any(|(listed, _)| listed == word)
     };
     Strokes::of(word).filter(|strokes| !strokes.get().is_empty()).is_some_and(same)
+}
+
+/// 목록에 있는 낱말이면 자주 쓰는 정도.
+pub(crate) fn level(word: &str) -> Option<u8> {
+    let strokes = Strokes::of(word).filter(|strokes| !strokes.get().is_empty())?;
+    starting(strokes.get()).find(|(listed, _)| *listed == word).map(|(_, level)| level)
+}
+
+/// 정도 `level`인 낱말을 그 언어에서 쓰는 비율.
+pub(crate) fn share(level: u8, korean: bool) -> f32 {
+    static ALL: OnceLock<[f32; 2]> = OnceLock::new();
+    let uses = |level: u8| 10_f32.powf(f32::from(level) / 20.0);
+    let all = ALL.get_or_init(|| [false, true].map(|korean| words(korean).map(|(_, level)| uses(level)).sum()));
+    uses(level) / all[usize::from(korean)]
 }
 
 /// 글쇠가 `start`로 시작하는 낱말.

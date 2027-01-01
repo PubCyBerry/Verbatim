@@ -1736,3 +1736,65 @@ fn a_piece_begun_in_a_field_that_must_not_be_learned_is_not_counted_after_it_cha
         assert!(phone.keys.memory.habits.is_empty(), "{input_type:#x}: {}", saved(&phone));
     }
 }
+
+/// 앱의 보내기 버튼을 누른다. 앱이 칸을 비우고 커서를 알린다.
+fn send(phone: &mut Phone) {
+    (phone.text, phone.cursor, phone.composing) = (Vec::new(), (0, 0), None);
+    phone.notify();
+    phone.deliver();
+}
+
+#[test]
+fn the_last_word_before_the_send_button_is_learned() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    for _ in 0..2 {
+        // 띄어쓰기도 엔터도 치지 않고, 마지막 글자를 조합하던 채로 보낸다.
+        phone.type_keys("ㅈㅣㄱㅡㅁ ㅁㅏㄹㅏㅌㅏㅇ");
+        send(&mut phone);
+    }
+    let kept = saved(&phone);
+    assert!(kept.contains("지금") && kept.contains("마라탕"), "{kept}");
+    phone.type_keys("ㅁㅏ");
+    assert_eq!(phone.suggestions()[0], "마라탕");
+}
+
+#[test]
+fn a_field_opened_again_after_sending_learns_the_last_word() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    for _ in 0..2 {
+        phone.type_keys("ㅁㅏㄹㅏㅌㅏㅇ");
+        phone = Phone::with(phone.keys, PLAIN, 0, "");
+    }
+    assert!(saved(&phone).contains("마라탕"));
+    // 글이 남은 채로 다시 열리면 적는 중이다. 조각을 배우지 않는다.
+    let mut phone = Phone::open(PLAIN, 0, "");
+    for _ in 0..3 {
+        phone.type_keys("ㅁㅏㄹㅏ");
+        phone = Phone::with(phone.keys, PLAIN, 0, "마라");
+    }
+    assert!(phone.keys.memory.habits.is_empty());
+}
+
+#[test]
+fn a_field_emptied_by_the_user_is_not_sent() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    for _ in 0..3 {
+        phone.type_keys("ㅁㅏㄹㅏㅌㅏㅇ ");
+        // 모두 골라 지운다.
+        let end = phone.text.len();
+        phone.touch(0, end);
+        phone.press(Code::Delete);
+    }
+    assert!(!saved(&phone).contains("마라탕"));
+}
+
+#[test]
+fn a_password_sent_again_and_again_from_a_plain_field_is_not_kept() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    phone.latin();
+    for _ in 0..5 {
+        phone.type_keys("correcthorse");
+        send(&mut phone);
+    }
+    assert!(!saved(&phone).contains("correct"));
+}
