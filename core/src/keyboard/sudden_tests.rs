@@ -19,7 +19,7 @@ use crate::{
     clip::Preview,
     keys::{Code, Cursor, Editor, Gestures, Grip, Layer, Memory, Side},
     rewrite::Part,
-    say::{Locale, fixing, keyboard, within},
+    say::{Locale, fixing, keyboard, locale, within},
     state::Unheard,
     tokens::S10,
 };
@@ -421,7 +421,7 @@ fn lean_and_change() {
         }
     }
     found.dedup();
-    assert!(found.is_empty(), "LEAN {}가지\n{}", found.len(), found.join("\n"));
+    assert!(found.is_empty(), "LEAN {:?} {}가지\n{}", locale(), found.len(), found.join("\n"));
 }
 
 /// 움직임을 줄이면 첫 프레임 뒤에 아무것도 움직이지 않는다.
@@ -602,7 +602,7 @@ fn change_at_random() {
         .iter()
         .map(|(what, (times, path, how))| format!("{times:4} {what} [{how}] ({})", path.join(" > ")))
         .collect();
-    assert!(found.is_empty(), "한 프레임에 바뀐 것 {}가지\n{}", found.len(), list.join("\n"));
+    assert!(found.is_empty(), "{:?}에서 한 프레임에 바뀐 것 {}가지\n{}", locale(), found.len(), list.join("\n"));
 }
 
 #[test]

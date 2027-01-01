@@ -267,6 +267,8 @@ fn every_word_fits_in_both_languages() {
     let shapes = [
         ("휴대폰", PHONE, false),
         ("휴대폰, 큰 글자", Shape { font: 1.3, ..PHONE }, false),
+        ("좁은 휴대폰", Shape { width: 320.0, ..PHONE }, false),
+        ("좁은 휴대폰, 큰 글자", Shape { width: 320.0, font: 1.3, ..PHONE }, false),
         ("태블릿", TABLET, false),
         ("나눈 자판", TABLET, true),
     ];
@@ -299,9 +301,11 @@ fn every_word_fits_in_both_languages() {
                             scene.draw(&mut page, now);
                         }
                         let board = if voice { "음성 판" } else { "자판" };
-                        for fault in faults(&page.puts) {
+                        // 제안하는 긴 낱말은 앞부분으로 알아볼 수 있어 줄이지 않고 끝을 자른다.
+                        let cut: Vec<_> = scene.suggested.iter().map(|word| format!("잘림 {:?}", &**word)).collect();
+                        for fault in faults(&page.puts).into_iter().filter(|fault| !cut.contains(fault)) {
                             let at = found.entry(format!("{board} {state}: {fault}")).or_default();
-                            at.insert(format!("{name} {grip:?} 이모지={emojis}"));
+                            at.insert(format!("{locale:?} {name} {grip:?} 이모지={emojis}"));
                         }
                     }
                 }
