@@ -105,6 +105,9 @@ fn draw(only: &str, place: impl Fn(&str) -> PathBuf) -> Result<()> {
     let content = output(chrome()?.arg("--dump-dom").arg(format!("{}#shots={only}", address(&page))))?;
     let (images, faults) = read(&content);
     ensure!(!images.is_empty(), "Chrome drew nothing");
+    // 페이지의 이름이 바뀌었으면 그 그림만 옛것으로 남는다.
+    let asked = only.split(',').filter(|name| !name.is_empty()).count();
+    ensure!(asked == 0 || images.len() == asked, "only {} of {asked} pictures were drawn: {only}", images.len());
     for (name, png) in &images {
         fs::write(place(name), unbase64(png).with_context(|| format!("{name} is broken"))?)?;
     }
