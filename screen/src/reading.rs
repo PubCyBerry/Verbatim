@@ -634,7 +634,7 @@ impl Reading {
                 (item.glides, item.enter) = (false, Enter::Fade);
                 items.push(item.node(Role::Text, say::models::cut_short()));
             }
-            self.touches(&story, index, (left, origin), source, room, items);
+            self.touches(&story, index, (left, origin, scrolled), source, room, items);
         }
         let until = story.orphans_until();
         if now < until {
@@ -723,12 +723,12 @@ impl Reading {
         items.push(item.act(Act::Own("speaker", speaker as u64), Press::Small).node(Role::Button, name));
     }
 
-    /// 문단의 구간마다 누르고 읽는 자리를 놓는다.
+    /// 문단의 구간마다 누르고 읽는 자리를 놓는다. 끝나지 않는 문단에는 구간이 수천 개일 수 있으므로, 문단처럼 보이는 곳과 그 가까이만 놓는다.
     fn touches(
         &mut self,
         story: &Story,
         index: usize,
-        (left, origin): (f32, f32),
+        (left, origin, scrolled): (f32, f32, f32),
         source: Source,
         room: &mut Room,
         items: &mut Vec<Item>,
@@ -738,10 +738,13 @@ impl Reading {
         for (key, range) in story.parts(index) {
             let spots = story.spots(index, range.clone(), room.ruler);
             let Some(first) = spots.first().map(|spot| spot.rect) else { continue };
+            let whole = spots.iter().map(|spot| spot.rect).fold(first, union);
+            if !room.is_near(origin + whole.y - scrolled, whole.h) {
+                continue;
+            }
             let pending = source.segments.iter().any(|segment| segment.id == key.0 && segment.pending());
             let act = (!pending).then_some(Act::Own("segment", key.0 as u64));
             let place = |rect: Rect| rect.shifted(left, origin);
-            let whole = spots.iter().map(|spot| spot.rect).fold(first, union);
             let text = String::from_utf16_lossy(&units.units()[range]);
             let mut read = Item::new(Id("read", number(key)), place(whole), Look::none());
             read.node = Some(Node { live: source.live && !pending, ..Node::new(Role::Text, text) });
