@@ -376,8 +376,11 @@ extern "system" fn on_insets<'a>(mut env: JNIEnv<'a>, _: JObject<'a>, insets: JO
         let mut side = |name| env.get_field(&covered, name, "I")?.i();
         let sides = [side("left")?, side("right")?, side("bottom")?];
         let sides = sides.map(|side| side as f32);
-        if keyboard.shape.insets != sides {
+        // 접는 기기를 펼친 직후에는 화면의 위를 가리는 높이가 접은 화면의 값으로 읽힌다. 시스템이 막대를 다시 놓은 뒤에 여기로 온다.
+        let top = read_shape(env, &keyboard.service)?.0.top;
+        if keyboard.shape.insets != sides || keyboard.shape.top != top {
             keyboard.shape.insets = sides;
+            keyboard.shape.top = top;
             keyboard.scene.resize(keyboard.shape);
             keyboard.view.request_layout(env)?;
             // 창을 처음 배치하는 도중에 오면 위의 요청은 View의 크기만 바꾸고 창의 크기는 그대로 둔다. 그러면 창의 아래로 넘친
