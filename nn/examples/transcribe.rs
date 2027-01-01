@@ -9,6 +9,7 @@
 //!   --gpu <number|software>       run the model on a GPU of this PC (see the `gpu` example), Windows only
 //!   --memory                      print the size of each part and the memory of the process
 //!   --store <dir>                 keep the packed weights in this folder and read them from there
+//!   --cold                        drop the packed weights from the page cache before opening, not on Windows
 //!   --words                       also print the word timestamps
 //! ```
 
@@ -52,6 +53,9 @@ fn main() -> Result<()> {
     };
     let store = options.iter().position(|option| option == "--store").map(|at| options.get(at + 1));
     let store = store.map(|dir| dir.ok_or("missing folder")).transpose()?;
+    if options.iter().any(|option| option == "--cold") {
+        cool(Path::new(store.ok_or("--cold needs --store")?))?;
+    }
     let started = Instant::now();
     let mut session = Session::open_on(Path::new(model), threads.parse()?, external, store.map(Path::new))?;
     println!("opened in {:.0} ms, {} kernels", ms(started), cpu().name);
@@ -119,6 +123,45 @@ fn main() -> Result<()> {
         println!("{} {} {}", word.start_ms, word.end_ms, word.text);
     }
     Ok(())
+}
+
+/// `dir`의 파일을 page cache에서 내리고, 내리기 전과 뒤에 메모리에 있는 비율을 적는다. 시스템이 이 요청을 듣지 않을 수 있다.
+#[cfg(unix)]
+fn cool(dir: &Path) -> Result<()> {
+    use std::os::fd::AsRawFd;
+
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let file = fs::File::open(&path)?;
+        // 아직 저장소에 쓰지 않은 것은 내려가지 않는다.
+        file.sync_all()?;
+        let before = cached(&file)?;
+        // SAFETY: 열려 있는 파일이고, 길이 0은 파일의 끝까지를 뜻한다.
+        unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        println!("{}: {before:.0}% in memory, {:.0}% after dropping", path.display(), cached(&file)?);
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn cool(_: &Path) -> Result<()> {
+    Err("--cold does not work on Windows".into())
+}
+
+/// 파일에서 메모리에 있는 부분의 비율(%).
+#[cfg(unix)]
+fn cached(file: &fs::File) -> Result<f64> {
+    // SAFETY: 재는 동안 이 파일을 고치지 않는다.
+    let map = unsafe { memmap2::Mmap::map(file)? };
+    // SAFETY: 늘 있는 값이다.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    let mut pages = vec![0u8; map.len().div_ceil(page)];
+    // SAFETY: 연결한 범위만 묻고, 쪽마다 한 바이트를 받을 자리가 있다.
+    if unsafe { libc::mincore(map.as_ptr().cast_mut().cast(), map.len(), pages.as_mut_ptr().cast()) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let present = pages.iter().filter(|page| **page & 1 == 1).count();
+    Ok(present as f64 * 100.0 / pages.len() as f64)
 }
 
 #[cfg(windows)]
