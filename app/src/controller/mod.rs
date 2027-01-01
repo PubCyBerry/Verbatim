@@ -142,6 +142,8 @@ pub struct Controller {
     owes_notifications: AtomicBool,
     /// 음성 키보드를 켜는 시스템의 설정을 열었는지 여부. 켜고 돌아오면 고르는 창을 이어서 연다.
     turning_on_keyboard: AtomicBool,
+    /// 음성 키보드에서 앱을 열어, 짚어 주는 것을 다음에 앱을 열 때로 미뤘는지 여부.
+    guide_waits: AtomicBool,
     /// 음성 키보드가 글을 적는 입력란.
     field: Mutex<Field>,
     /// 음성 키보드로 방금 한 말의 소리.
@@ -256,6 +258,7 @@ impl Controller {
             comparing: Mutex::default(),
             asking: Mutex::default(),
             owes_asking: Mutex::default(),
+            guide_waits: AtomicBool::default(),
             told_images: AtomicBool::default(),
             owes_images: AtomicBool::default(),
             meeting: Mutex::default(),
@@ -382,6 +385,9 @@ impl Controller {
         } else {
             if !self.view.read(|s| Work::of(s).idle()) {
                 self.owes_notifications.store(true, Ordering::SeqCst);
+            }
+            if self.guide_waits.swap(false, Ordering::SeqCst) {
+                self.view.update(|s| s.guide = true);
             }
             self.drop_trashed();
             self.hide_comparison();

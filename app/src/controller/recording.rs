@@ -318,8 +318,12 @@ impl Controller {
     }
 
     /// 음성 키보드에서 녹음이나 사진 권한을 받으려고 앱을 연다. 권한은 activity만 물을 수 있으므로 앱이 앞으로 나온 뒤에 묻는다.
+    /// 하던 일로 곧 돌아갈 사람이므로 이번에는 다음에 누를 것을 짚어 주지 않는다. 음성 모델이 없으면 받으러 온 것이라 짚어 준다.
     /// `speaks`는 다른 앱에서 마이크를 눌러 여는 것인지 여부다.
     pub fn ask_when_opened(&self, speaks: bool) {
+        if self.view.update(|s| s.engine != Engine::NoModel && std::mem::take(&mut s.guide)) {
+            self.guide_waits.store(true, Ordering::SeqCst);
+        }
         let hears = platform::allowed(Permission::Microphone);
         *self.owes_asking.lock().unwrap() = (!hears).then(|| Asking::Keyboard { pressed: speaks.then(Instant::now) });
         self.owes_images.store(self.told_images.swap(false, Ordering::SeqCst) && hears, Ordering::SeqCst);
@@ -994,6 +998,24 @@ mod tests {
         // 사진을 허용하러 왔거나 앱 안의 입력란에서 눌렀다.
         assert!(!controller.goes_back(None));
         assert!(!controller.goes_back(Instant::now().checked_sub(AWAY)));
+    }
+
+    #[test]
+    fn whoever_comes_from_the_keyboard_is_guided_the_next_time() {
+        let (controller, _dir) = controller();
+        let guides = || controller.view.read(|s| s.guide);
+        controller.view.update(|s| (s.engine, s.guide) = (Engine::NoModel, true));
+        controller.ask_when_opened(true);
+        assert!(guides(), "the model is what they came for");
+        controller.view.update(|s| s.engine = Engine::Failed(String::new()));
+        for guide in [true, false] {
+            controller.view.update(|s| s.guide = guide);
+            controller.ask_when_opened(false);
+            controller.set_visible(true);
+            assert!(!guides());
+            controller.set_visible(false);
+            assert_eq!(guides(), guide, "only what was put off comes back");
+        }
     }
 
     #[test]
