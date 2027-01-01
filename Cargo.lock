@@ -2293,6 +2293,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "verbatim-device"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "verbatim-engine"
 version = "0.0.0"
 dependencies = [
