@@ -467,7 +467,9 @@ impl Sheet {
         if cursor.start != cursor.end {
             return true;
         }
-        if self.at == Some(cursor.start) && cursor.composed == cursor.end {
+        // 조합하던 글을 모두 지웠으면 밑줄이 없다.
+        let underlined = if self.underlined().is_empty() { -1 } else { cursor.end };
+        if self.at == Some(cursor.start) && cursor.composed == underlined {
             // 마지막으로 보낸 글이 들어갔다.
             self.earlier.clear();
         }

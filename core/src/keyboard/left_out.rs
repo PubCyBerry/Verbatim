@@ -20,8 +20,10 @@ impl LeftOut {
     pub fn leave(&mut self, typing: &Typing, until: i32, segments: &[Segment], hearing: bool, now: u64) {
         let owed = |segment: &Segment| segment.pending() || !segment.text.trim().is_empty();
         let mut left = segments.iter().filter(|segment| segment.id < until && typing.expects(segment.id));
-        if !typing.has_ended() && (hearing || left.any(owed)) {
-            self.ids = Some((typing.last.map_or(0, |last| last + 1)..until, now));
+        let ids = typing.last.map_or(0, |last| last.saturating_add(1))..until;
+        // 넣지 않는 구간이 없으면, 앞서 떠난 칸의 말을 아직 알리지 않았을 수 있으므로 그대로 둔다.
+        if !typing.has_ended() && !ids.is_empty() && (hearing || left.any(owed)) {
+            self.ids = Some((ids, now));
         }
     }
 
@@ -129,6 +131,20 @@ mod tests {
             let said = [segment(0, SegmentState::Done, "앞의 말."), segment(1, SegmentState::Done, "뒤의 말.")];
             assert_eq!(left.is_ready(&said, false), told, "{before} {shown:?}");
         }
+    }
+
+    /// 앞의 칸에 두고 온 말을 아직 받아쓰는데, 새 칸에서도 떠난다. 새 칸에서 넣지 않은 말이 없으면 앞의 것을 잊지 않는다.
+    #[test]
+    fn leaving_nothing_keeps_what_was_left_before() {
+        let mut left = LeftOut::default();
+        let said = |state| [segment(0, state, "앞의 말."), segment(1, SegmentState::Listening, "새 칸")];
+        left.leave(&Typing::new("", Field::default(), 0), 1, &said(SegmentState::Queued), true, 0);
+        let mut next = Typing::new("", Field::default(), 1);
+        next.update(&segment(1, SegmentState::Done, "새 칸"));
+        next.settle();
+        left.leave(&next, 2, &said(SegmentState::Queued), true, 0);
+        assert!(!left.is_ready(&said(SegmentState::Queued), true));
+        assert!(left.is_ready(&said(SegmentState::Done), true));
     }
 
     #[test]

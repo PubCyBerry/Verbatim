@@ -712,3 +712,28 @@ fn forgetting_the_text_while_closed_changes_nothing_after_opening() {
         assert_eq!(run(true), run(false), "{before:?} {steps:?}");
     }
 }
+
+/// 조합하던 글자를 모두 지운 것이 입력란에 들어갔으면, 그 글자로 되돌아가지 않는다. 커서가 우연히 같은 글자의 뒤로 옮겨 가도 덮지 않는다.
+#[test]
+fn a_letter_that_was_erased_is_not_looked_for() {
+    for (before, after) in [("ㄷ", ""), ("", "ㄷ"), ("앞 ㄷ", "뒤")] {
+        for cursor in 0..=(before.chars().count() + after.chars().count()) {
+            let mut keyboard = typist(App::Plain, (before, after), false);
+            press(&mut keyboard, 'ㄷ');
+            // 글이 바뀔 때마다 다시 여는 칸이라는 것을 안다.
+            keyboard.reopen();
+            press(&mut keyboard, 'X');
+            told(&mut keyboard);
+            keyboard.input.cut = true;
+            for key in ['X', 'ㅏ', 'ㅋ'] {
+                press(&mut keyboard, key);
+            }
+            keyboard.input.cut = false;
+            keyboard.input.cursor = cursor;
+            (keyboard.input.underlined, keyboard.input.loose) = (None, None);
+            keyboard.input.updates.clear();
+            keyboard.reopen();
+            assert_eq!(keyboard.input.text(), format!("{before}{after}"), "{before:?} {cursor}");
+        }
+    }
+}
