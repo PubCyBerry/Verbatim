@@ -50,6 +50,15 @@ pub fn forget_pictures(at: Option<u64>) {
     PICTURE.lock().unwrap().take_if(|(known, _)| Some(*known) != at);
 }
 
+/// 찍은 지 오래된 그림의 작은 그림을 버린다. 버렸으면 `true`다.
+///
+/// 다시 만들지 않으므로 키보드를 닫을 때마다 버리지 않는다. 찍은 다음 다른 앱에서 키보드를 열 때 버튼에 보여야 한다.
+pub fn forget_old_picture() -> bool {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    let old = |at: u64| now.saturating_sub(at) >= RECENT_SECONDS * 1000;
+    PICTURE.lock().unwrap().take_if(|(at, _)| old(*at)).is_some()
+}
+
 /// 사진 목록이 바뀌면 알게 한다. 프로세스가 끝날 때까지 듣는다. 권한이 없어도 들을 수 있고, 볼 수 있는지는 볼 때마다 확인한다.
 pub fn listen(env: &mut JNIEnv, app: &JObject, handler: &JObject) -> JniResult<()> {
     let class = load_class(env, app, "dev.verbatim.demo.ImagesObserver")?;
@@ -98,6 +107,7 @@ pub fn look() {
                     Err(_) => error!("Verbatim", "screenshots: no small picture"),
                 }
                 keyboard::look_again();
+                keyboard::forget_picture_after(RECENT_SECONDS * 1000);
             }
             Ok(None) => {}
             Err(e) => error!("Verbatim", "screenshots: {e}"),

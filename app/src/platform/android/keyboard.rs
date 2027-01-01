@@ -228,7 +228,7 @@ struct Keyboard {
     /// 글을 바꾸다가 연결이 끊겨 확인하지 못한 채 두고 온 것.
     left: Option<Left>,
     /// 글을 바꾸는 사이에 앱이 칸을 비워 없어진 글. 보낸 것일 수 있으므로 사용자가 되돌리기를 눌러야 다시 넣는다.
-    lost: Option<String>,
+    lost: Option<Lost>,
     /// 선택한 범위의 길이(UTF-16). 선택하지 않았으면 `None`.
     selected: Option<usize>,
     /// 손으로 조합하고 있는 글.
@@ -257,6 +257,8 @@ struct Keyboard {
     link: Option<GlobalRef>,
     /// 시스템이 키보드를 닫았는지 여부. 닫혀 있는 동안에는 깨어나지 않는다.
     closed: bool,
+    /// 마지막으로 닫힌 시각.
+    closed_at: u64,
     /// 말하는 도중에 키보드만 닫혀 마지막 결과를 기다리고 있으면 그것.
     parting: Option<Parting>,
     /// [`Scene::tick`]을 부르기로 한 시각.
@@ -287,6 +289,13 @@ enum Again {
     Wanted,
     /// 이 번호의 답을 기다린다.
     Running(u64),
+}
+
+/// 글을 바꾸는 사이에 앱이 칸을 비워 없어진 글.
+struct Lost {
+    text: String,
+    /// 말해서 넣었고 앱의 기록에도 남는 글인지 여부.
+    recorded: bool,
 }
 
 /// 닫힌 입력란에서 조합하던 글.
@@ -733,6 +742,7 @@ impl Keyboard {
             missed: Vec::new(),
             link: None,
             closed: true,
+            closed_at: 0,
             parting: None,
             armed: None,
         })
@@ -827,7 +837,9 @@ impl Keyboard {
             // 줄바꿈을 받지 않는 앱이 아니다. 짧은 글이나 다른 칸에는 줄을 나눠 넣을 수 있다.
             Put::Cut => Err(Miss::Cut),
             Put::Gone => {
-                self.lost = Some(swap.from.clone()).filter(|text| !text.is_empty());
+                let said = self.typing.as_ref().is_some_and(|typing| typing.typed().contains(swap.from.trim()));
+                let lost = Lost { text: swap.from.clone(), recorded: said && self.keeps_words() };
+                self.lost = Some(lost).filter(|lost| !lost.text.is_empty());
                 self.show_undo();
                 Err(Miss::Moved)
             }
@@ -2310,8 +2322,8 @@ impl Keyboard {
     /// 저절로 다듬은 글을 다듬기 전의 글로 되돌린다.
     fn untidy(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         self.scene.set_tidied(false, uptime());
-        if let Some(text) = self.lost.take() {
-            return self.restore(env, &text);
+        if let Some(lost) = self.lost.take() {
+            return self.restore(env, &lost.text);
         }
         let Some(swap) = self.typing.as_ref().and_then(Typing::untidy).filter(|_| !self.stale) else { return Ok(()) };
         match self.swap(env, &swap)? {
@@ -4576,6 +4588,7 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     }
     with_keyboard(env, |keyboard, env| {
         (keyboard.closed, keyboard.armed, keyboard.flicks) = (true, None, None);
+        keyboard.closed_at = uptime();
         let [near, far, space] = keyboard.scene.hand_measures();
         info!("Verbatim", "keyboard: hand near={near:?} far={far:?} space={space:?}");
         keyboard.forget_sending();
@@ -4593,6 +4606,9 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         finished
     });
     forget_later();
+    if peek(|keyboard| keyboard.lost.is_some()) == Some(true) {
+        forget_lost_later();
+    }
     if waits {
         let misses = peek(|keyboard| keyboard.turn.misses_keyboard()) == Some(true);
         // 새 칸에 보인 뒤에 닫혔으면 그동안의 시간(ms)도 적는다. 시스템이 닫는 데 걸리는 시간은 기기마다 다를 수 있다.
@@ -4639,6 +4655,9 @@ fn wait_for_words(parting: Parting) {
     });
 }
 
+/// 닫힌 뒤, 되돌리라고 누를 수 있게 둔 글을 지우기까지의 시간(ms). 앱의 기록에 남는 글만 지운다.
+const UNDONE: u64 = 60_000;
+
 /// 닫힌 입력란에서 이어서 조합할 수 있는 시간이 지나면, 친 글과 읽은 글을 메모리에서 지운다. 입력란을 열면 다시 읽는다.
 fn forget_later() {
     post(HELD, |env| {
@@ -4649,6 +4668,37 @@ fn forget_later() {
             }
             Ok(())
         });
+        forget_old_picture(env);
+        Ok(())
+    });
+}
+
+/// 앱이 칸을 비워 없어진 말한 글을 [`UNDONE`] 뒤에 지운다. 기록에 없는 글은 되찾을 곳이 없으므로 다음 칸을 열 때까지 둔다.
+///
+/// 바꾸다가 끊겨 확인하지 못한 것(`left`)도 그대로 둔다. 잊으면 고른 채 남은 글을 풀지 못해, 다음에 치는 글자가 그 글을 덮는다.
+fn forget_lost_later() {
+    post(UNDONE, |env| {
+        with_keyboard(env, |keyboard, _| {
+            if keyboard.closed && uptime().saturating_sub(keyboard.closed_at) >= UNDONE {
+                keyboard.lost.take_if(|lost| lost.recorded);
+            }
+            Ok(())
+        });
+        Ok(())
+    });
+}
+
+/// 찍은 화면의 작은 그림이 오래되었으면 버린다. 열려 있으면 버튼에 보이는 중일 수 있으므로 닫힌 뒤에 버린다.
+fn forget_old_picture(env: &mut JNIEnv) {
+    if peek(|keyboard| keyboard.closed) != Some(false) && screenshots::forget_old_picture() {
+        with_keyboard(env, |keyboard, env| keyboard.view.set_picture(env, None));
+    }
+}
+
+/// 찍은 화면의 작은 그림을 `time`(ms) 뒤에 버린다.
+pub fn forget_picture_after(time: u64) {
+    post(time, |env| {
+        forget_old_picture(env);
         Ok(())
     });
 }
