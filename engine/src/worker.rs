@@ -2,7 +2,7 @@
 //!
 //! 작업은 두 종류다.
 //! - final: VAD가 닫은 구간. 들어온 순서대로 빠짐없이 실행한다.
-//!   처음 모델의 글을 얻은 뒤 다른 모델로 다시 받아쓰면 그 글부터 알린다. 새 말이 시작되면 그만두고 처음 글로 확정한다.
+//!   글을 얻은 뒤 한글로 적힌 영어를 찾으려고 다시 들으면 그 글부터 알린다. 새 말이 시작되면 그만두고 처음 글로 확정한다.
 //! - partial: 말하는 중인 구간의 중간 결과. 하나만 두고, final이 들어오면 실행 중이던 partial을 중단한다.
 
 use std::{
@@ -33,7 +33,7 @@ pub enum AsrEvent {
         id: i32,
         result: Transcript,
     },
-    /// 다시 받아쓰기 전에 알리는, 처음 모델의 확정할 글. 다시 받아쓴 결과는 `Final`로 온다.
+    /// 다시 듣기 전에 알리는, 처음 글. 다시 들은 결과는 `Final`로 온다.
     First {
         id: i32,
         result: Transcript,
@@ -236,10 +236,6 @@ impl AsrWorker {
                     if job.kind == Kind::Final {
                         worker.remember(&job, &result);
                         result = rewrite(result, &job.pcm, &job.options, &|said| worker.begin_rewrite(&job, said));
-                        // 그사이에 처음 글로 확정했으면 그대로 둔다.
-                        if !worker.lock().settled {
-                            worker.before.lock().unwrap().rewrite(job.id, &result);
-                        }
                     }
                     worker.finish(job, result);
                 }
@@ -819,10 +815,7 @@ mod tests {
             said.words = vec![verbatim_core::speaker::Word { text: before.join(" "), start_ms: 0, end_ms: 1 }];
             said
         };
-        let rewrite = |said: Transcript, pcm: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
-            if pcm.len() == 30 && begin(&said) { again(said) } else { said }
-        };
-        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
+        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| {
             if let AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } = e {
                 event.send(result.words.first().map_or("-".to_owned(), |word| word.text.clone())).unwrap();
             }
@@ -838,9 +831,8 @@ mod tests {
         // 중간 결과도 함께 듣고, 자신은 남기지 않는다.
         while !worker.offer_partial(2, near(1), pcm(5), AsrOptions::default()) {}
         assert_eq!(next(), "10 20");
-        assert_eq!(run(2, near(1), 30), "-");
-        // 다시 받아쓴 글이 다음 구간의 앞 글이 된다.
-        assert_eq!(run(3, near(2), 40), "10 20 again");
+        assert_eq!(run(2, near(1), 30), "10 20");
+        assert_eq!(run(3, near(2), 40), "10 20 30");
         // 오래 쉬었으면 따로 듣는다.
         assert_eq!(run(4, Link::default(), 50), "");
         assert_eq!(run(5, near(4), 60), "50");
@@ -1093,7 +1085,7 @@ mod tests {
             }
         });
         let heard = heard;
-        // 처음 모델이 1번을 받아쓰는 동안 2번이 들어온다.
+        // 1번을 받아쓰는 동안 2번이 들어온다.
         worker.submit_final(1, None, pcm(10), AsrOptions::default());
         worker.submit_final(2, None, pcm(10), AsrOptions::default());
         heard.send(()).unwrap();

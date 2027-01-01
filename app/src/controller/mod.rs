@@ -98,7 +98,7 @@ pub struct Controller {
     reload_queued: AtomicBool,
     /// 쓰는 동안에는 닫히지 않는다. 쓰기 lock은 바꿔 넣을 때만 잡고, 모델을 정리하는 동안에는 잡지 않는다.
     engine: RwLock<Option<Engine>>,
-    /// 처음 모델의 글을 얻고 다시 받아쓰기 시작한 마지막 구간의 번호.
+    /// 처음 글을 얻고 다시 받아쓰기 시작한 마지막 구간의 번호.
     rewriting: AtomicI32,
     /// 번호가 이보다 작은 구간은 다시 받아쓰지 않는다. 모델이 열리기 전에 정한 것을 연 뒤에 넘긴다.
     plain_before: AtomicI32,

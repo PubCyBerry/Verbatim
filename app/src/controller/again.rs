@@ -171,10 +171,6 @@ impl Controller {
         }
     }
 
-    pub(super) fn holds_chosen(&self) -> bool {
-        self.importer.chosen.held.load(Ordering::SeqCst)
-    }
-
     /// 다시 받아쓰려고 연 모델.
     pub(super) fn chosen_asr(&self) -> Option<Arc<Mutex<Asr>>> {
         self.importer.chosen.asr.lock().unwrap().clone()
@@ -240,7 +236,7 @@ impl Controller {
 
     #[cfg(test)]
     pub fn chosen_is_closed(&self) -> bool {
-        !self.holds_chosen() && self.chosen_asr().is_none()
+        !self.importer.chosen.held.load(Ordering::SeqCst) && self.chosen_asr().is_none()
     }
 
     /// 다시 받아쓰려고 연 모델을 닫는다.

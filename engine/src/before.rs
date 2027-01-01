@@ -116,23 +116,6 @@ impl Before {
         self.spoken.drain(..self.spoken.len() - keep.count());
     }
 
-    /// 다른 모델로 다시 받아쓴 글로 바꾼다. 여러 언어가 섞였으면 모두 버린다.
-    pub fn rewrite(&mut self, id: i32, result: &Transcript) {
-        if result.mixed && self.spoken.last().is_some_and(|last| last.id == id) {
-            return self.clear();
-        }
-        let text = result.text.trim();
-        if let Some(last) = self.spoken.last_mut().filter(|last| last.id == id && last.text != text) {
-            *last = Arc::new(Spoken {
-                id,
-                pcm: last.pcm.clone(),
-                text: text.to_owned(),
-                language: last.language.clone(),
-                words: result.words.clone(),
-            });
-        }
-    }
-
     /// 버리거나 지운 구간이 있으면 모두 잊는다.
     pub fn forget(&mut self, gone: impl Fn(i32) -> bool) {
         if self.spoken.iter().any(|spoken| gone(spoken.id)) {

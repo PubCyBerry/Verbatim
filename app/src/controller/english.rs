@@ -24,7 +24,6 @@ pub(super) trait Transcriber {
     fn on_npu(&self) -> bool;
     fn on_gpu(&self) -> bool;
     fn set_threads(&mut self, threads: usize);
-    fn obey(&mut self, abort: &Abort);
 }
 
 impl Transcriber for Asr {
@@ -46,10 +45,6 @@ impl Transcriber for Asr {
 
     fn set_threads(&mut self, threads: usize) {
         self.set_threads(threads);
-    }
-
-    fn obey(&mut self, abort: &Abort) {
-        self.obey(abort);
     }
 }
 
@@ -163,10 +158,6 @@ mod tests {
 
         fn set_threads(&mut self, threads: usize) {
             self.threads = Some(threads);
-        }
-
-        fn obey(&mut self, abort: &Abort) {
-            self.abort = abort.clone();
         }
     }
 
