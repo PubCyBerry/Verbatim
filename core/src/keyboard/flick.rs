@@ -8,9 +8,9 @@
 use crate::keys::Side;
 
 /// 돌린 것으로 보는 가장 느린 빠르기(rad/s).
-const FAST: f32 = 3.0;
+const FAST: f32 = 4.0;
 /// 돌린 각도(rad). 이보다 적게 돌면 부딪힌 것이고, 많이 돌면 고쳐 쥔 것이다.
-const LEAST: f32 = 0.35;
+const LEAST: f32 = 0.45;
 const MOST: f32 = 3.2;
 /// 한쪽으로 도는 데 걸리는 가장 긴 시간과, 되돌아오기를 기다리는 시간(ms). 손목만이 아니라 팔이 함께 돌아 길다.
 const SWING: u64 = 600;
@@ -247,8 +247,8 @@ mod tests {
             }),
             ("돌린 채로 두기", |hand| (hand.turn(9.0, 200, 0.1), hand.rest(600)).1),
             ("천천히 돌렸다가 되돌리기", |hand| {
-                hand.turn(2.5, 500, 0.1);
-                hand.turn(-2.5, 500, 0.1);
+                hand.turn(3.5, 500, 0.1);
+                hand.turn(-3.5, 500, 0.1);
             }),
             ("걷기", |hand| {
                 for _ in 0..20 {

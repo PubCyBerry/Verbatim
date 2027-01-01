@@ -73,6 +73,8 @@ const FINISHED: u64 = 1000;
 
 /// 손을 뗀 뒤 버튼을 다른 손 쪽으로 옮기기까지 기다리는 시간(ms). 거듭 누르거나 이어서 누르는 동안에는 옮기지 않는다.
 const REACH_AGAIN: u64 = 400;
+/// 손을 떼고 이만큼(ms) 안에 끝난 것은 휴대폰을 돌린 것이 아니라 누를 때 밀린 것이 되돌아온 것이다.
+const SETTLES: u64 = 300;
 
 /// 붙여넣기 버튼의 자리에 있던 것이 사라지거나 그것을 누른 뒤, 붙여넣기 버튼을 내놓지 않는 시간(ms). 거듭 누르는 손가락이 복사한
 /// 글을 넣으면 되돌릴 버튼이 없고, 복사한 것이 비밀번호일 수도 있다.
@@ -1464,7 +1466,8 @@ impl Scene {
     /// 휴대폰을 `hand`에 쥐고 빠르게 돌렸다. 버튼을 던진 것처럼 반대쪽으로 보낸다. 어느 쪽에도 있지 않으면 쥔 손 쪽으로 보낸다. 손목은 한쪽으로만
     /// 편하게 돌므로 돌린 방향으로 갈 곳을 고르게 하지 않는다.
     pub fn flick(&mut self, hand: Side, now: u64) {
-        if !self.watches_flicks() || !self.fingers.is_empty() || self.carry.is_some() {
+        let touches = !self.fingers.is_empty() || self.carry.is_some() || now < self.lifted_at + SETTLES;
+        if !self.watches_flicks() || touches {
             return;
         }
         let side = match self.toward() {
