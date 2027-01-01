@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod again_tests;
+#[cfg(test)]
+mod any_screen_tests;
 pub mod arranging;
 pub mod asking;
 pub mod card;

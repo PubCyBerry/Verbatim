@@ -3420,7 +3420,7 @@ impl Scene {
     }
 
     /// 점에 있는 것. 판의 키는 자판의 로직이 찾으므로 여기에 들지 않는다.
-    fn under(&self, x: f32, y: f32, now: u64) -> Option<Target> {
+    pub(super) fn under(&self, x: f32, y: f32, now: u64) -> Option<Target> {
         let on = |rect: Rect| rect.contains(x, y);
         let strip = self.strip();
         if self.voice() && !self.picking {
