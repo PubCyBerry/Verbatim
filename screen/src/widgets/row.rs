@@ -197,8 +197,12 @@ impl Row {
         let space = inner - tail;
         // 값이 길면 제목은 가장 긴 낱말의 폭까지 줄고, 그다음에는 값이 줄을 나눈다.
         let own = if self.value.is_empty() { 0.0 } else { room.line(&self.value, BODY).width };
-        let (value_width, title_width) = if own > 0.0 {
-            let least = narrowest(&self.title, BODY, room).max(narrowest(&self.detail, CAPTION, room));
+        let least = narrowest(&self.title, BODY, room).max(narrowest(&self.detail, CAPTION, room));
+        // 글자가 커서 어느 쪽이든 낱말이 잘리면 값을 글의 아래에 놓는다.
+        let stacked = own > 0.0 && least + gap + narrowest(&self.value, BODY, room) > space;
+        let (value_width, title_width) = if stacked {
+            (space, space)
+        } else if own > 0.0 {
             // 올림한 폭이 제목의 낱말을 자르지 않게 남는 폭은 내림한다.
             let value = own.ceil().min((space - gap - least).max(space / 4.0).floor());
             (value, space - gap - value)
@@ -211,6 +215,7 @@ impl Row {
         let under = self.below.map(|below| (below, room.dp(S2), Living::progress_height(below, title_width, room)));
         let left_height = title.height()
             + detail.as_ref().map_or(0.0, Words::height)
+            + value.as_ref().filter(|_| stacked).map_or(0.0, Words::height)
             + under.map_or(0.0, |(_, gap, tall)| gap + tall);
         let mut tallest = left_height.max(value.as_ref().map_or(0.0, Words::height));
         if let Tail::Progress(transfer) = &self.tail {
@@ -227,8 +232,13 @@ impl Row {
                 detail.draw(painter, (pad_x, top + title.height()), title_width, Side::Start, color);
             }
             if let Some(value) = &value {
-                let at = (pad_x + title_width + gap, (height - value.height()) / 2.0);
-                value.draw(painter, at, value_width, Side::End, colors.ink_2);
+                let (at, side) = if stacked {
+                    let above = title.height() + detail.as_ref().map_or(0.0, Words::height);
+                    ((pad_x, top + above), Side::Start)
+                } else {
+                    ((pad_x + title_width + gap, (height - value.height()) / 2.0), Side::End)
+                };
+                value.draw(painter, at, value_width, side, colors.ink_2);
             }
             if opens {
                 let center = (ending(Icon::Right, chevron, width - pad_x), height / 2.0);

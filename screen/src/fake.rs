@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use verbatim_core::paint::{Bounds, Face, LayerId, Letter, Letters, Metrics, Painter, Pose, Rect, Ruler, Spot};
+use verbatim_core::{
+    latin,
+    paint::{Bounds, Face, LayerId, Letter, Letters, Metrics, Painter, Pose, Rect, Ruler, Spot},
+};
 
 use crate::{
     data::{Calendar, Local},
@@ -28,6 +31,8 @@ pub struct FakeStage {
     pub drawn: usize,
     /// 글자의 크기에 곱하는 수.
     pub scale: f32,
+    /// 로마자를 어림하지 않고 [`latin`]의 폭으로 잴지 여부. 글이 들어가는지 볼 때 켠다.
+    pub exact: bool,
 }
 
 impl FakeStage {
@@ -85,8 +90,10 @@ impl Ruler for FakeStage {
     }
 
     fn widths(&mut self, text: &Letters, face: Face, out: &mut Vec<f32>) {
-        let em = self.metrics(face).em;
-        out.extend(text.units().iter().map(|unit| match unit {
+        let (em, exact) = (self.metrics(face).em, self.exact);
+        let known = |unit: u16| char::from_u32(unit.into()).and_then(|letter| latin::advance(letter, face.weight()));
+        out.extend(text.units().iter().map(|&unit| match unit {
+            _ if exact && known(unit).is_some() => known(unit).unwrap_or_default() * em,
             0x20 | 0x0a => em / 4.0,
             0..0x80 => em / 2.0,
             // 두 부호로 된 글자의 뒤쪽.

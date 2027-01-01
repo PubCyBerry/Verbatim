@@ -3,7 +3,7 @@
 //! 페이지나 창을 새로 만들면 [`pages`]와 [`windows`]에 넣는 것으로 검사가 시작된다. 넣지 않으면 이 파일이 컴파일되지 않거나
 //! `every_page_and_window_is_listed`가 실패한다.
 //!
-//! 글자의 폭은 [`FakeStage`]의 것이다. 한글을 기기의 글꼴보다 조금 넓게 잡으므로, 여기에서 들어가는 글은 기기에서도 들어간다.
+//! 글자의 폭은 [`FakeStage`]의 것이다. 로마자는 글꼴에서 잰 폭으로 재고, 한글은 기기의 글꼴보다 조금 넓게 잡으므로, 여기에서 들어가는 글은 기기에서도 들어간다.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -84,6 +84,10 @@ const ENGLISH: &[&str] = &[
     "switch",
     "grip",
 ];
+/// 한 줄보다 길어 나눌 수밖에 없는 낱말의 처음. 예시 자료에 일부러 넣었다.
+const LONG: &str = "Pneumono";
+/// 낱말이 나뉘어도 되는 곳. 받아쓴 글은 말풍선보다 긴 낱말이 있을 수 있다.
+const SPOKEN: &str = "para(";
 const STEP: Time = Time::from_millis(50);
 
 /// 검사하는 화면의 크기. 길이의 단위는 dp다.
@@ -137,6 +141,8 @@ struct Ink {
     item: String,
     text: String,
     rect: Rect,
+    /// 이 줄의 끝에서 둘로 나뉜 로마자 낱말.
+    split: Option<String>,
 }
 
 impl Phone {
@@ -152,7 +158,7 @@ impl Phone {
         };
         let mut phone = Self {
             screen: Screen::new(Box::new(FakeCalendar), shape),
-            stage: FakeStage { scale: text * DENSITY, ..FakeStage::default() },
+            stage: FakeStage { scale: text * DENSITY, exact: true, ..FakeStage::default() },
             app: App::new(case, FakeCalendar.now()),
             shape,
             now: Time::ZERO,
@@ -348,6 +354,11 @@ impl Phone {
                 ));
             }
         }
+        for ink in inks.iter().filter(|ink| !ink.behind) {
+            if let Some(word) = ink.split.as_ref().filter(|_| !ink.item.starts_with(SPOKEN)) {
+                found.push(format!("{}: 낱말 \"{word}\"이 두 줄로 나뉨", ink.item));
+            }
+        }
         for (i, below) in inks.iter().enumerate() {
             for above in &inks[i + 1..] {
                 let shared = overlap(below.rect, above.rect);
@@ -391,6 +402,11 @@ impl Phone {
             let seen = clip.map_or(own, |clip| overlap(own, clip));
             let mut flat = Vec::new();
             flatten(&marks, (rect.x, rect.y, 1.0), None, &mut flat);
+            let starts = flat.iter().filter_map(|(mark, ..)| match mark {
+                Mark::Glyphs { text, range, .. } => Some((text.clone(), range.start)),
+                _ => None,
+            });
+            let flat_lines: Vec<_> = starts.collect();
             for (mark, (x, y, scale), within) in flat {
                 order += 1;
                 let place =
@@ -408,12 +424,16 @@ impl Phone {
                         // 글자가 실제로 차지하는 높이. 줄의 높이로 보면 붙어 있는 두 줄이 겹친다.
                         let rect = place(Rect::new(*left, baseline - em * 0.75, wide, em * 0.9));
                         let rect = within.map_or(rect, |within| overlap(rect, within));
+                        // 줄임표로 줄인 글은 나머지를 그리지 않는다.
+                        let goes_on = flat_lines.contains(&(text.clone(), range.end));
+                        let split =
+                            split_word(text.units(), range.end).filter(|word| goes_on && !word.starts_with(LONG));
                         let text = short(&text.units()[range.clone()]);
                         // 세로로 스크롤되어 보이지 않는 글은 지나간다.
                         if text.trim().is_empty() || !touches(overlap(rect, seen), screen) {
                             continue;
                         }
-                        inks.push(Ink { order, behind: self.over && !front, item: name(item.id), text, rect });
+                        inks.push(Ink { order, behind: self.over && !front, item: name(item.id), text, rect, split });
                     }
                     Mark::Block { text, width, at, face, .. } => {
                         let high = self.stage.block(text, *width, *face).height;
@@ -422,7 +442,14 @@ impl Phone {
                         let blank = (baseline - em * 0.75) * 2.0;
                         let rect = place(Rect::new(at.0, at.1 + blank / 2.0, *width, high - blank));
                         let text = short(text.units());
-                        inks.push(Ink { order, behind: self.over && !front, item: name(item.id), text, rect });
+                        inks.push(Ink {
+                            order,
+                            behind: self.over && !front,
+                            item: name(item.id),
+                            text,
+                            rect,
+                            split: None,
+                        });
                     }
                     _ => {}
                 }
@@ -433,6 +460,14 @@ impl Phone {
 }
 
 /// 알아볼 만큼만 남긴 글.
+/// `at`에서 줄을 나눌 때 가운데가 잘린 로마자 낱말.
+fn split_word(units: &[u16], at: usize) -> Option<String> {
+    let letter = |unit: &&u16| u8::try_from(**unit).is_ok_and(|unit| unit.is_ascii_alphabetic());
+    let (before, after) = units.split_at(at);
+    let (head, tail) = (before.iter().rev().take_while(letter).count(), after.iter().take_while(letter).count());
+    (head > 0 && tail > 0).then(|| String::from_utf16_lossy(&units[at - head..at + tail]))
+}
+
 fn short(units: &[u16]) -> String {
     let text = String::from_utf16_lossy(units);
     match text.char_indices().nth(16) {

@@ -36,6 +36,7 @@ pub mod keyboard;
 pub mod keyed;
 pub mod keys;
 pub mod language;
+pub mod latin;
 pub mod lessons;
 pub mod mishear;
 pub mod moves;
