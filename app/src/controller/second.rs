@@ -236,7 +236,10 @@ impl Controller {
         if !self.files.installed(model) || !begin(&said) {
             return (said, None);
         }
+        let started = Instant::now();
         let Some(mut second) = self.open_second(model) else { return (said, None) };
+        // 가중치를 저장할 공간이 없거나 메모리에서 자꾸 밀려나는 기기에서는 여는 데도 오래 걸린다.
+        let opened_late = started.elapsed() > PATIENCE;
         let mut options = self.with_corrected(options, true).into_owned();
         if said.unwritten {
             // 한 언어만 받아쓰는 모델이 놓친 말은 그 언어로 한 말로 본다. 뚜렷하게 다른 언어로 한 말은 다시 받아쓰는 모델이 그 언어로 적는다.
@@ -248,7 +251,7 @@ impl Controller {
         let cost = Mutex::new(cost);
         let (result, slow) = rewrite(model, said, first, &second.asr, &cost, abort, pcm, options, PATIENCE, &blank);
         *second.cost = Some((model, cost.into_inner().unwrap()));
-        if slow && self.usable_second() == Some(model) {
+        if (slow || opened_late) && self.usable_second() == Some(model) {
             self.show_second(state::Second::Slow);
         }
         // 저장해 두면 다음에는 바로 열린다. 저장하는 동안에는 가중치가 메모리에 남는다.
