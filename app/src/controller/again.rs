@@ -187,7 +187,7 @@ impl Controller {
     pub(super) fn open_chosen(&'static self, model: Model) -> Result<(), &'static str> {
         self.show_import(Step::Opening);
         self.importer.chosen.held.store(true, Ordering::SeqCst);
-        self.close_second();
+        self.finish_second();
         if !self.files.installed(model) {
             return Err(say::app::chosen_missing());
         }
@@ -213,8 +213,21 @@ impl Controller {
             millis(started),
             platform::rss_bytes() >> 20
         );
-        self.save_second(&asr);
+        self.save_chosen(&asr);
         Ok(())
+    }
+
+    /// 다시 놓은 가중치를 파일로 저장하고 그 파일을 쓰게 한다. [`save_weights`](Self::save_weights)와 같은 까닭이다.
+    fn save_chosen(&'static self, asr: &Arc<Mutex<Asr>>) {
+        let Some(unsaved) = asr.lock().unwrap().unsaved() else { return };
+        let asr = Arc::downgrade(asr);
+        self.save(unsaved, move || {
+            // 저장하는 사이에 닫았을 수 있다.
+            let Some(asr) = asr.upgrade() else { return };
+            if let Err(e) = asr.lock().unwrap().reopen() {
+                error!("Verbatim", "could not use the saved weights of the chosen model: {e}");
+            }
+        });
     }
 
     #[cfg(test)]
@@ -222,13 +235,11 @@ impl Controller {
         !self.holds_chosen() && self.chosen_asr().is_none()
     }
 
-    /// 다시 받아쓰려고 연 모델을 닫고, 닫아 둔 모델을 다시 연다.
-    pub(super) fn close_chosen(&'static self) {
+    /// 다시 받아쓰려고 연 모델을 닫는다.
+    pub(super) fn close_chosen(&self) {
         let asr = self.importer.chosen.asr.lock().unwrap().take();
         drop(asr);
-        if self.importer.chosen.held.swap(false, Ordering::SeqCst) {
-            self.sync_second();
-        }
+        self.importer.chosen.held.store(false, Ordering::SeqCst);
     }
 }
 

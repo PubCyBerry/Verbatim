@@ -632,16 +632,15 @@ impl Unheard {
     }
 }
 
-/// 말이 끝난 구간을 다시 받아쓰는 모델의 상태. 열려 있지 않으면 전사 모델의 글로 확정한다.
+/// 말이 끝난 구간을 다시 받아쓰는 모델을 마지막으로 쓴 결과. 쓰지 못한 구간은 전사 모델의 글로 확정한다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Second {
     #[default]
     Closed,
-    Opening,
     Ready,
-    /// 메모리가 모자라 닫았거나 열지 않았다.
+    /// 마지막으로 쓰려 할 때 메모리가 모자라 열지 않았다. 다음에 다시 연다.
     Short,
-    /// 다시 받아쓰는 데 너무 오래 걸려 닫았다.
+    /// 다시 받아쓰는 데 너무 오래 걸려 더 쓰지 않는다.
     Slow,
     Failed,
 }
@@ -652,7 +651,6 @@ impl Second {
         match self {
             Self::Closed => "",
             Self::Ready => models::second_ready(),
-            Self::Opening => models::second_opening(),
             Self::Short => models::second_short(),
             Self::Slow => models::second_slow(),
             Self::Failed => models::second_failed(),

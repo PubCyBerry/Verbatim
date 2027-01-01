@@ -485,7 +485,6 @@ impl Controller {
             // 단어 경계 head와, NPU에서 실행하다가 CPU로 바뀐 encoder의 가중치는 연 뒤에 생긴다.
             self.save_weights(&engine.asr);
             engine.asr.lock().unwrap().trim();
-            self.second.trim();
         }
     }
 

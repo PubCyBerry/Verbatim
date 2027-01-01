@@ -22,7 +22,7 @@ use verbatim_core::{
     rewrite::{self, Ask, Writer as Kind},
     say,
     settings::Change,
-    state::{Ready, Second, State},
+    state::{Ready, State},
     writer::{Done, Failure, Reply, Status, Step},
 };
 use verbatim_engine::{
@@ -484,10 +484,6 @@ impl Controller {
                     }
                     let idle = open.as_ref().is_some_and(|open| self.writer.is_idle(open.used, Instant::now()));
                     let short = platform::available_memory() < SPARE_MEMORY;
-                    // 언어 모델보다 다시 받아쓰는 모델을 먼저 닫는다.
-                    if short && !idle && self.give_up_second(Second::Short, None) {
-                        continue;
-                    }
                     if idle || short {
                         info!("Verbatim", "closing the writer: idle={idle} short={short}");
                         self.close(&mut open);
@@ -733,15 +729,15 @@ impl Controller {
         }
     }
 
-    /// `model`을 열 메모리가 남아 있는지 본다. 모자라면 다시 받아쓰는 모델을 닫고 다시 본다.
+    /// `model`을 열 메모리가 남아 있는지 본다.
     fn make_room(&self, model: Model) -> Result<(), Failure> {
         let bundled = self.files.bundled(model);
         let needed = SPARE_MEMORY + model.writer.map_or(model.size_bytes, |writer| writer.needed_bytes(bundled));
-        let enough = || platform::available_memory() >= needed;
-        if enough() || self.give_up_second(Second::Short, None) && enough() {
+        let available = platform::available_memory();
+        if available >= needed {
             return Ok(());
         }
-        let (available, needed) = (platform::available_memory() >> 20, needed >> 20);
+        let (available, needed) = (available >> 20, needed >> 20);
         info!(
             "Verbatim",
             "no memory for the writer: available={available}MB needed={needed}MB bundled={bundled} beside={}",

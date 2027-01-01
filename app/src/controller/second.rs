@@ -1,11 +1,11 @@
 //! 말이 끝난 구간을 다른 전사 모델로 다시 받아써 확정한다.
 //!
-//! 말하는 동안에는 빠른 모델로 보여 주고, 확정할 때만 느리지만 덜 틀리는 모델을 쓴다. 이 모델이 없어도 받아쓰기는 되므로, 열리지 않았거나
+//! 말하는 동안에는 빠른 모델로 보여 주고, 확정할 때만 느리지만 덜 틀리는 모델을 쓴다. 이 모델이 없어도 받아쓰기는 되므로, 열지 못했거나
 //! 메모리가 모자라면 기다리지 않고 처음 글로 확정한다.
 
 use std::{
     cell::Cell,
-    sync::{Arc, Mutex, MutexGuard, atomic::Ordering, mpsc},
+    sync::{Mutex, MutexGuard, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -15,14 +15,14 @@ use verbatim_core::{
     catalog::{self, Model},
     partial::Cost,
     speaker::Word,
-    state,
+    state::{self, State},
 };
 use verbatim_engine::{
     asr::{Abort, Asr, AsrOptions, Placement, Transcript, may_have_english},
     error, info,
 };
 
-use super::{Controller, engine::millis, session::Owner, spawn, writer::SPARE_MEMORY};
+use super::{Controller, engine::millis, session::Owner, spawn};
 use crate::platform;
 
 /// 다른 앱이 쓸 수 있는 메모리가 이보다 적으면 열지 않는다. 가중치는 파일에서 읽은 것이라 시스템이 비울 수 있지만, 비우면 다시 읽느라 느려진다.
@@ -83,186 +83,109 @@ impl Transcriber for Asr {
     }
 }
 
+/// 말이 끝난 구간을 다시 받아쓰는 모델은 쓸 때마다 열고 다 쓰면 닫는다. 저장한 가중치로 열면 오래 걸리지 않고, 열어 두는 동안 차지할 메모리를 다른
+/// 앱과 언어 모델이 쓸 수 있다.
 #[derive(Default)]
 pub(super) struct Second {
-    slot: Mutex<Slot>,
-    /// 모델 두 개를 함께 열지 않게 한다.
-    opening: Mutex<()>,
-    /// 열려 있는 모델이 전사하는 데 걸린 시간. 앞에 한 말을 얼마나 함께 들을지 정한다.
-    cost: Mutex<Cost>,
-}
-
-#[derive(Default)]
-struct Slot {
-    /// 열려 있거나 여는 중인 모델과 스레드 수. 열지 못했거나 닫아 두기로 했어도 남아 있어, 설정을 바꾸거나 전사 모델을 다시 열 때까지 다시 열지
-    /// 않는다.
-    wanted: Option<(Model, usize)>,
-    /// 바꿀 때마다 늘어난다. 여는 사이에 바뀌었으면 연 것을 버린다.
-    turn: u64,
-    asr: Option<Arc<Mutex<Asr>>>,
+    /// 큰 모델 두 개가 함께 메모리에 놓이지 않게, 열어 쓰는 동안 잡는다. 안에는 마지막으로 쓴 모델이 전사하는 데 걸린 시간이 있다. 앞에 한 말을 얼마나
+    /// 함께 들을지 정하는 데 쓴다.
+    one: Mutex<Option<(Model, Cost)>>,
 }
 
 impl Second {
-    fn slot(&self) -> MutexGuard<'_, Slot> {
-        self.slot.lock().unwrap()
-    }
-
     pub fn is_broken(&self) -> bool {
-        self.slot.is_poisoned() || self.opening.is_poisoned() || self.cost.is_poisoned()
-    }
-
-    /// 열려 있는 모델.
-    pub fn open(&self) -> Option<(Model, Arc<Mutex<Asr>>)> {
-        let slot = self.slot();
-        Some((slot.wanted?.0, slot.asr.clone()?))
-    }
-
-    /// 모델은 열어 둔 채 계산에 쓰는 메모리만 돌려준다.
-    pub fn trim(&self) {
-        if let Some((_, asr)) = self.open() {
-            asr.lock().unwrap().trim();
-        }
+        self.one.is_poisoned()
     }
 }
 
+/// 한 번 쓰려고 연 모델. 버리면 닫힌다.
+pub(super) struct Opened {
+    pub model: Model,
+    /// `cost`보다 먼저 버려야, 닫힌 뒤에 다른 모델을 열 수 있다.
+    pub asr: Mutex<Asr>,
+    cost: MutexGuard<'static, Option<(Model, Cost)>>,
+}
+
 impl Controller {
-    /// 지금 설정에 맞는 모델을 뒤에서 연다. 필요하지 않거나 전사 모델이 열려 있지 않으면 닫는다.
+    /// 설정이 바뀌었거나 전사 모델을 열었을 때 부른다. 다시 받아쓸 모델의 가중치를 저장해 둔 것이 없으면 뒤에서 만든다. 처음 만들 때는 몇 초가
+    /// 걸려, 말이 끝난 뒤에 하면 글이 늦는다.
     pub(super) fn sync_second(&'static self) {
-        let ready = self.engine.read().unwrap().is_some();
-        let wanted = self.view.read(|s| s.second_model().filter(|_| ready).map(|model| (model, s.settings.threads)));
-        let (wanted, turn, old) = {
-            let mut slot = self.second.slot();
-            // 다시 받아쓰려고 고른 모델이 열려 있으면 큰 모델 세 개가 함께 메모리에 놓인다.
-            let wanted = wanted.filter(|_| !self.holds_chosen());
-            if slot.wanted == wanted {
+        let model = self.view.read(|s| s.second_model());
+        self.show_second(if model.is_some() { state::Second::Ready } else { state::Second::Closed });
+        let Some(model) = model.filter(|&model| !self.is_stored(model)) else { return };
+        spawn("verbatim-second", move || {
+            let _one = self.second.one.lock().unwrap();
+            // 기다리는 사이에 설정을 바꿨거나 다른 곳에서 만들었을 수 있다.
+            if self.view.read(|s| s.second_model()) != Some(model) || self.is_stored(model) || self.holds_chosen() {
                 return;
             }
-            slot.wanted = wanted;
-            slot.turn += 1;
-            (wanted, slot.turn, slot.asr.take())
-        };
-        self.show_second(if wanted.is_some() { state::Second::Opening } else { state::Second::Closed });
-        // 큰 모델을 닫는 데도 시간이 걸리므로 부른 스레드를 붙잡지 않는다.
-        spawn("verbatim-second", move || {
-            drop(old);
-            if let Some((model, threads)) = wanted {
-                self.open_second(model, threads, turn);
+            match self.open_beside(model).map(|asr| asr.and_then(|asr| asr.unsaved())) {
+                Ok(Some(unsaved)) if self.may_save(&unsaved) => self.store(unsaved, || {}),
+                Ok(_) => {}
+                Err(e) => {
+                    error!("Verbatim", "could not open the second model: model={} {e}", model.id);
+                    self.show_second(state::Second::Failed);
+                }
             }
         });
     }
 
-    /// 다시 받아쓰는 모델을 닫는다. 하던 전사는 마친다. [`sync_second`](Self::sync_second)를 부르면 다시 연다.
-    ///
-    /// 여는 중이었으면 그 일이 끝날 때까지 기다린다. 바로 다른 모델을 열면 큰 모델 두 개가 함께 메모리에 놓인다.
-    pub(super) fn close_second(&self) {
-        let old = {
-            let mut slot = self.second.slot();
-            slot.turn += 1;
-            slot.wanted = None;
-            slot.asr.take()
-        };
-        self.show_second(state::Second::Closed);
-        drop(old);
-        drop(self.second.opening.lock().unwrap());
-    }
-
-    /// 열려 있으면 닫고, 전사 모델을 다시 열 때까지 열지 않는다. 닫았는지 여부를 돌려준다. `which`가 있으면 그 모델이 열려 있을 때만 닫는다. 쓰는
-    /// 사이에 다른 모델로 바꿨을 수 있다.
-    pub(super) fn give_up_second(&self, why: state::Second, which: Option<&Arc<Mutex<Asr>>>) -> bool {
-        let old = self.second.slot().asr.take_if(|asr| which.is_none_or(|which| Arc::ptr_eq(asr, which)));
-        let was_open = old.is_some();
-        if was_open {
-            info!("Verbatim", "closing the second model: {why:?}, available={}MB", platform::available_memory() >> 20);
-            self.show_second(why);
-        }
-        was_open
+    /// 다시 받아쓰려고 연 모델이 닫힐 때까지 기다린다. 큰 모델을 열거나 파일을 지우기 전에 부른다.
+    pub(super) fn finish_second(&self) {
+        drop(self.second.one.lock().unwrap());
     }
 
     fn show_second(&self, second: state::Second) {
         self.view.update(|s| s.second = second);
     }
 
-    fn open_second(&'static self, model: Model, threads: usize, turn: u64) {
-        let _one = self.second.opening.lock().unwrap();
-        let waits = || self.second.slot().turn == turn;
-        if !waits() {
-            return;
-        }
+    /// 전사 모델을 둔 채 `model`을 CPU로 연다. 메모리가 모자라면 `None`.
+    fn open_beside(&'static self, model: Model) -> Result<Option<Asr>, String> {
         let started = Instant::now();
-        let path = self.files.path(model);
-        // 가중치를 처음 다시 놓을 때는 모두 메모리에 만든다.
-        let saved = Asr::is_saved(&path, &self.files.packed_dir(model), false);
-        let needed = if saved { 0 } else { model.size_bytes };
+        let saved = self.is_stored(model);
         let available = platform::available_memory();
-        let opened = if available < needed + ROOM_TO_OPEN {
+        // 가중치를 처음 다시 놓을 때는 모두 메모리에 만든다.
+        if available < if saved { 0 } else { model.size_bytes } + ROOM_TO_OPEN {
             info!("Verbatim", "no memory for the second model: model={} available={}MB", model.id, available >> 20);
-            Err(state::Second::Short)
-        } else {
-            self.load_second(model, threads, saved, &waits).map_err(|e| {
-                error!("Verbatim", "could not open the second model: model={} {e}", model.id);
-                state::Second::Failed
-            })
-        };
-        match opened {
-            Ok(None) => {}
-            Ok(Some(asr)) => {
-                let asr = Arc::new(Mutex::new(asr));
-                {
-                    let mut slot = self.second.slot();
-                    if slot.turn != turn {
-                        return;
-                    }
-                    slot.asr = Some(asr.clone());
-                    *self.second.cost.lock().unwrap() = Cost::default();
-                    // 여기에서 적어야, 바로 뒤에 닫은 까닭을 덮지 않는다.
-                    self.show_second(state::Second::Ready);
-                }
-                info!(
-                    "Verbatim",
-                    "second model ready: model={} threads={threads} load={}ms saved={saved} rss={}MB available={}MB",
-                    model.id,
-                    millis(started),
-                    platform::rss_bytes() >> 20,
-                    platform::available_memory() >> 20
-                );
-                self.save_second(&asr);
-            }
-            // 여는 사이에 닫았으면 그때 적은 상태를 그대로 둔다.
-            Err(why) if waits() => self.show_second(why),
-            Err(_) => {}
-        }
-    }
-
-    /// 읽는 사이에 `waits`가 거짓이 되면 `None`.
-    fn load_second(
-        &'static self,
-        model: Model,
-        threads: usize,
-        saved: bool,
-        waits: &impl Fn() -> bool,
-    ) -> Result<Option<Asr>, String> {
-        self.preload(model, false)?;
-        if saved {
-            // 처음 확정할 때 저장소에서 읽느라 늦어지지 않게 한다.
-            self.files.preload_packed(model).map_err(|e| e.to_string())?;
-        }
-        if !waits() {
             return Ok(None);
         }
-        self.open_asr(model, threads, Placement::Cpu).map(Some)
+        let threads = self.view.settings().threads;
+        let asr = self.preload(model, false).and_then(|()| self.open_asr(model, threads, Placement::Cpu))?;
+        info!(
+            "Verbatim",
+            "second model opened: model={} load={}ms saved={saved} available={}MB",
+            model.id,
+            millis(started),
+            available >> 20
+        );
+        Ok(Some(asr))
     }
 
-    /// 다시 놓은 가중치를 파일로 저장하고 그 파일을 쓰게 한다. [`save_weights`](Self::save_weights)와 같은 까닭이다.
-    pub(super) fn save_second(&'static self, asr: &Arc<Mutex<Asr>>) {
-        let Some(unsaved) = asr.lock().unwrap().unsaved() else { return };
-        let asr = Arc::downgrade(asr);
-        self.save(unsaved, move || {
-            // 저장하는 사이에 닫았을 수 있다.
-            let Some(asr) = asr.upgrade() else { return };
-            if let Err(e) = asr.lock().unwrap().reopen() {
-                error!("Verbatim", "could not use the saved weights of the second model: {e}");
+    /// `model`을 한 번 쓰려고 연다. 다른 일이 모델을 열어 쓰고 있거나 메모리가 모자라면 기다리지 않고 `None`을 돌려준다.
+    pub(super) fn open_second(&'static self, model: Model) -> Option<Opened> {
+        let cost = self.second.one.try_lock().ok()?;
+        // 녹음을 다시 받아쓰려고 고른 모델이 열려 있으면 큰 모델 세 개가 함께 메모리에 놓인다.
+        if !self.files.installed(model) || self.holds_chosen() {
+            return None;
+        }
+        let chosen = self.view.read(|s| s.second_model()) == Some(model);
+        let opened = self.open_beside(model).unwrap_or_else(|e| {
+            error!("Verbatim", "could not open the second model: model={} {e}", model.id);
+            if chosen {
+                self.show_second(state::Second::Failed);
             }
+            None
         });
+        if chosen && self.view.read(|s| s.second != state::Second::Failed) {
+            self.show_second(if opened.is_some() { state::Second::Ready } else { state::Second::Short });
+        }
+        opened.map(|asr| Opened { model, asr: Mutex::new(asr), cost })
+    }
+
+    /// 다시 받아쓸 모델. 너무 오래 걸렸거나 열지 못했으면, 설정을 바꾸거나 전사 모델을 다시 열 때까지 쓰지 않는다.
+    pub(super) fn usable_second(&self) -> Option<Model> {
+        let given_up = |s: &State| matches!(s.second, state::Second::Slow | state::Second::Failed);
+        self.view.read(|s| s.second_model().filter(|_| !given_up(s)))
     }
 
     /// 전사 스레드가 끝난 구간의 글을 얻은 뒤에 부른다. [`write_again`](Self::write_again)으로 글을 바꾸고, 한글로 적힌 영어를 찾는다.
@@ -290,13 +213,13 @@ impl Controller {
         if !wanted || !may_have_english(pcm, &result, options) || !begin(&result) || abort.is_set() {
             return result;
         }
-        let writer = writer.as_deref().unwrap_or(first);
+        let writer = writer.as_ref().map_or(first, |second| &second.asr);
         find_english(writer, abort, pcm, &mut result, options, ENGLISH_PATIENCE);
         result
     }
 
-    /// 다시 받아쓰는 모델이 열려 있으면 그 글로 바꾼다. 바꿨으면 그 모델도 돌려준다. 열려 있지 않아도 말소리에서 글이 나오지 않았으면 [`RESCUER`]를
-    /// 그 구간에만 연다.
+    /// 다시 받아쓸 모델을 골라 두었으면 열어서 그 글로 바꾼다. 고르지 않았어도 말소리에서 글이 나오지 않았으면 [`RESCUER`]를 쓴다. 바꿨으면 그
+    /// 모델도 돌려준다.
     fn write_again(
         &'static self,
         first: &Mutex<Asr>,
@@ -305,30 +228,35 @@ impl Controller {
         pcm: &[f32],
         options: &AsrOptions,
         begin: &dyn Fn(&Transcript) -> bool,
-    ) -> (Transcript, Option<Arc<Mutex<Asr>>>) {
+    ) -> (Transcript, Option<Opened>) {
         if !said.unwritten && !worth_rewriting(&said, options) {
             return (said, None);
         }
-        let options = &self.with_corrected(options, true);
-        let Some((model, second)) = self.second.open() else {
-            let rescued = said.unwritten;
-            return (if rescued { self.rescue(first, abort, said, pcm, options, begin) } else { said }, None);
-        };
-        if platform::available_memory() < SPARE_MEMORY {
-            self.give_up_second(state::Second::Short, Some(&second));
+        let Some(model) = self.usable_second().or(said.unwritten.then_some(RESCUER)) else { return (said, None) };
+        if !self.files.installed(model) || !begin(&said) {
             return (said, None);
         }
-        if !begin(&said) {
-            return (said, None);
+        let Some(mut second) = self.open_second(model) else { return (said, None) };
+        let mut options = self.with_corrected(options, true).into_owned();
+        if said.unwritten {
+            // 한 언어만 받아쓰는 모델이 놓친 말은 그 언어로 한 말로 본다. 뚜렷하게 다른 언어로 한 말은 다시 받아쓰는 모델이 그 언어로 적는다.
+            options.language = said.language.clone().or(options.language);
         }
+        let options = &options;
         let blank = self.leaves_nothing();
-        let (result, slow) =
-            rewrite(model, said, first, &second, &self.second.cost, abort, pcm, options, PATIENCE, &blank);
-        if slow {
-            self.give_up_second(state::Second::Slow, Some(&second));
+        let cost = second.cost.take().filter(|(used, _)| *used == model).map(|(_, cost)| cost).unwrap_or_default();
+        let cost = Mutex::new(cost);
+        let (result, slow) = rewrite(model, said, first, &second.asr, &cost, abort, pcm, options, PATIENCE, &blank);
+        *second.cost = Some((model, cost.into_inner().unwrap()));
+        if slow && self.usable_second() == Some(model) {
+            self.show_second(state::Second::Slow);
         }
-        let writer = (result.model == Some(model)).then_some(second);
-        (result, writer)
+        // 저장해 두면 다음에는 바로 열린다. 저장하는 동안에는 가중치가 메모리에 남는다.
+        if let Some(unsaved) = second.asr.lock().unwrap().unsaved() {
+            self.save(unsaved, || {});
+        }
+        let used = result.model == Some(model);
+        (result, used.then_some(second))
     }
 
     /// 다시 받아쓰는 구간에서, 다듬으면 글이 남지 않는 글인지 여부.
@@ -339,59 +267,6 @@ impl Controller {
             let refined = |owner: &Owner| self.refine(&text, &[], owner.source, owner.language.as_deref());
             owner.as_ref().is_some_and(|owner| refined(owner).text.is_empty())
         }
-    }
-
-    /// 지울 `model`이 [`RESCUER`]이면, 지금 그것으로 다시 받아쓰는 구간이 끝나고 닫힐 때까지 기다린다.
-    pub(super) fn finish_rescue(&self, model: Model) {
-        if model == RESCUER {
-            drop(self.second.opening.lock().unwrap());
-        }
-    }
-
-    /// 말소리에서 글이 나오지 않은 `said`를 [`RESCUER`]로 다시 받아쓰고 바로 닫는다. 받아 두지 않았거나 메모리가 모자라면 그대로 둔다.
-    fn rescue(
-        &'static self,
-        first: &Mutex<Asr>,
-        abort: &Abort,
-        said: Transcript,
-        pcm: &[f32],
-        options: &AsrOptions,
-        begin: &dyn Fn(&Transcript) -> bool,
-    ) -> Transcript {
-        // 큰 모델 두 개가 함께 메모리에 놓이지 않게 한다. 여는 중이면 말한 사람을 기다리게 하지 않는다.
-        let Ok(_one) = self.second.opening.try_lock() else { return said };
-        if !self.files.installed(RESCUER) || self.holds_chosen() {
-            return said;
-        }
-        let saved = self.is_stored(RESCUER);
-        let available = platform::available_memory();
-        if available < if saved { 0 } else { RESCUER.size_bytes } + ROOM_TO_OPEN {
-            info!("Verbatim", "no memory to write a silent segment again: available={}MB", available >> 20);
-            return said;
-        }
-        if !begin(&said) {
-            return said;
-        }
-        // 한 언어만 받아쓰는 모델이 놓친 말은 그 언어로 한 말로 본다. 뚜렷하게 다른 언어로 한 말은 다시 받아쓰는 모델이 그 언어로 적는다.
-        let language = said.language.clone().or_else(|| options.language.clone());
-        let options = &AsrOptions { language, ..options.clone() };
-        let started = Instant::now();
-        let threads = self.view.settings().threads;
-        let second = match self.preload(RESCUER, false).and_then(|()| self.open_asr(RESCUER, threads, Placement::Cpu)) {
-            Ok(asr) => Mutex::new(asr),
-            Err(e) => {
-                error!("Verbatim", "could not open {} for a silent segment: {e}", RESCUER.id);
-                return said;
-            }
-        };
-        info!("Verbatim", "opened {} for a silent segment in {}ms, saved={saved}", RESCUER.id, millis(started));
-        let blank = self.leaves_nothing();
-        let result = rewrite(RESCUER, said, first, &second, &Mutex::default(), abort, pcm, options, PATIENCE, &blank).0;
-        // 저장해 두면 다음에는 바로 열린다. 저장하는 동안에는 가중치가 메모리에 남는다.
-        if let Some(unsaved) = second.into_inner().unwrap().unsaved() {
-            self.save(unsaved, || {});
-        }
-        result
     }
 }
 
@@ -759,46 +634,55 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_opened_without_a_model_or_an_engine() {
+    fn nothing_is_opened_without_a_model() {
         let (controller, _dir) = controller();
         let other = catalog::ALL[1];
         let second = || controller.view.read(|s| s.second);
         controller.change([Change::Second(Some(other))]);
-        assert_eq!((second(), controller.second.slot().wanted), (state::Second::Closed, None));
-        // 파일이 있어도 전사 모델이 열려 있지 않으면 열지 않는다.
-        fs::File::create(controller.files.path(other)).unwrap().set_len(other.size_bytes).unwrap();
-        controller.view.update(|s| controller.refresh_models(s));
-        assert_eq!(controller.view.read(|s| s.second_model()), Some(other));
-        controller.sync_second();
-        assert_eq!((second(), controller.second.slot().wanted), (state::Second::Closed, None));
-        assert!(!controller.give_up_second(state::Second::Short, None));
+        assert_eq!((second(), controller.usable_second()), (state::Second::Closed, None));
+        assert!(controller.open_second(other).is_none());
         assert_eq!(second(), state::Second::Closed);
+    }
+
+    /// 받은 것으로 보이지만 열 수 없는 모델을 고른다.
+    fn choose_broken(controller: &'static Controller) -> Model {
+        let other = catalog::ALL[1];
+        fs::File::create(controller.files.path(other)).unwrap().set_len(other.size_bytes).unwrap();
+        controller.view.update(|s| {
+            controller.refresh_models(s);
+            (s.settings.second, s.second) = (Some(other), state::Second::Ready);
+        });
+        other
     }
 
     #[test]
     fn a_file_that_cannot_be_opened_is_told_and_not_tried_again() {
         let (controller, _dir) = controller();
-        let other = catalog::ALL[1];
-        fs::write(controller.files.path(other), b"not a model").unwrap();
-        controller.second.slot().turn = 5;
-        controller.open_second(other, 1, 4);
-        assert_eq!(controller.view.read(|s| s.second), state::Second::Closed);
-        controller.open_second(other, 1, 5);
-        assert_eq!(controller.view.read(|s| s.second), state::Second::Failed);
-        assert!(controller.second.open().is_none());
-        controller.close_second();
-        assert_eq!(controller.view.read(|s| s.second), state::Second::Closed);
+        let other = choose_broken(controller);
+        assert_eq!(controller.usable_second(), Some(other));
+        assert!(controller.open_second(other).is_none());
+        assert_eq!((controller.view.read(|s| s.second), controller.usable_second()), (state::Second::Failed, None));
+        // 너무 오래 걸린 모델도 쓰지 않는다. 메모리가 모자랐던 것은 다음에 다시 연다.
+        for (state, usable) in [(state::Second::Slow, None), (state::Second::Short, Some(other))] {
+            controller.show_second(state);
+            assert_eq!(controller.usable_second(), usable);
+        }
     }
 
     #[test]
-    fn closing_waits_for_a_model_that_is_being_opened() {
+    fn two_models_are_not_opened_together() {
         let (controller, _dir) = controller();
-        let opening = controller.second.opening.lock().unwrap();
-        let closing = thread::spawn(|| controller.close_second());
+        let other = choose_broken(controller);
+        let one = controller.second.one.lock().unwrap();
+        // 말한 사람을 기다리게 하지 않는다. 열어 보지 않았으므로 상태도 그대로다.
+        assert!(controller.open_second(other).is_none());
+        assert_eq!(controller.view.read(|s| s.second), state::Second::Ready);
+        // 지우거나 다른 모델을 열려면 닫힐 때까지 기다린다.
+        let waiting = thread::spawn(|| controller.finish_second());
         thread::sleep(Duration::from_millis(50));
-        assert!(!closing.is_finished());
-        drop(opening);
-        closing.join().unwrap();
+        assert!(!waiting.is_finished());
+        drop(one);
+        waiting.join().unwrap();
     }
 
     /// 실제 모델로 연 뒤 확정한 글이 고른 모델의 글인지 본다. 저장소의 `models`에 있는 것만 쓴다.
@@ -839,13 +723,11 @@ mod tests {
         println!("first: {}", said(None, true).text);
         for model in seconds {
             controller.change([Change::Second(Some(model))]);
-            assert!(controller.view.wait_within(Duration::from_secs(120), |s| s.second != state::Second::Opening));
-            let shown = || controller.view.read(|s| s.second);
-            assert_eq!(shown(), state::Second::Ready, "{}", model.id);
-            // 쓰는 사이에 바꾼 모델은 닫지 않는다.
-            let other = controller.engine.read().unwrap().as_ref().unwrap().asr.clone();
-            assert!(!controller.give_up_second(state::Second::Slow, Some(&other)));
-            assert_eq!(shown(), state::Second::Ready);
+            // 가중치를 뒤에서 만들어 둘 때까지 기다린다.
+            while !controller.is_stored(model) {
+                thread::sleep(Duration::from_millis(50));
+            }
+            controller.finish_second();
             // 중간 결과는 처음 모델의 글이다.
             let partial = said(None, false);
             for language in [None, Some("ko")] {
@@ -858,7 +740,8 @@ mod tests {
                     settled.text,
                     settled.words.iter().map(|word| (word.text.as_str(), word.start_ms)).collect::<Vec<_>>()
                 );
-                assert_eq!(settled.language.as_deref(), Some("ko"));
+                assert_eq!((settled.language.as_deref(), settled.model), (Some("ko"), Some(model)));
+                assert!(controller.second.one.try_lock().is_ok(), "the model is closed");
                 assert!(settled.retry_ms > 0 && !settled.words.is_empty() && !settled.text.is_empty());
                 assert_eq!(partial.retry_ms, 0);
             }
@@ -914,7 +797,7 @@ mod tests {
             println!("{}ms, of which {}ms again: {}", result.wall_ms, result.retry_ms, result.text);
             assert!(asked == 1 && result.text.contains("콘서트") && result.model == Some(RESCUER));
             assert_eq!(
-                (controller.second.open().is_none(), controller.view.read(|s| s.second)),
+                (controller.second.one.try_lock().is_ok(), controller.view.read(|s| s.second)),
                 (true, state::Second::Closed)
             );
             controller.settle();
