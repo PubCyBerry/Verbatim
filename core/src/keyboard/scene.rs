@@ -1454,10 +1454,10 @@ impl Scene {
         self.seat.follow(self.hands.side())
     }
 
-    /// 휴대폰을 옆으로 돌린 것을 보아야 하는지 여부. 버튼을 옮길 수 없는 판에서는 보지 않는다.
+    /// 휴대폰을 옆으로 돌린 것을 보아야 하는지 여부. 버튼을 옮길 수 없는 판과 비밀번호를 치는 칸에서는 보지 않는다.
     pub fn watches_flicks(&self) -> bool {
         let gestures = self.keys.gestures();
-        let moves = !self.low() && !self.paired() && !self.emojis_open();
+        let moves = !self.low() && !self.paired() && !self.emojis_open() && self.kind != Kind::Password;
         moves && gestures.flick && gestures.grip == Grip::Auto
     }
 
@@ -1485,10 +1485,9 @@ impl Scene {
         }
     }
 
-    /// 손이 바뀌어 버튼을 옮길 시각. 글을 치는 동안에는 띄어쓰기를 누를 때 옮기므로 여기에서는 기다린다. 음성 판에는 치던 자판이 보이지 않으므로
-    /// 옮겨도 된다.
+    /// 손이 바뀐 것을 알았을 때 버튼에 손가락이 닿아 있어 미룬 것을 옮길 시각.
     fn hand_moves(&self) -> Option<u64> {
-        let waits = self.typing && !self.voice() || !self.fingers.is_empty() || self.carry.is_some();
+        let waits = !self.fingers.is_empty() || self.carry.is_some();
         (!waits && self.seat != self.seat()).then_some(self.lifted_at + REACH_AGAIN)
     }
 
@@ -1931,14 +1930,7 @@ impl Scene {
 
     /// 다른 입력란으로 옮겼다. 글을 치기 전으로 본다.
     pub fn move_on(&mut self) {
-        self.stop_typing();
-    }
-
-    /// 글을 다 쳤다. 치는 동안 모아 두지 않던 버튼이 다시 모이므로, 그사이에 알아낸 손 쪽으로 바로 가게 한다.
-    fn stop_typing(&mut self) {
-        if std::mem::take(&mut self.typing) && !self.voice() {
-            self.seat = self.seat();
-        }
+        self.typing = false;
     }
 
     /// 마이크 버튼을 누를 수 있는지 여부. 알림이나 답을 막은 까닭이 있어도 그대로 있고, 막대가 위의 줄에 있을 때만 없다.
@@ -2566,7 +2558,7 @@ impl Scene {
                 self.clear_notice();
             }
             self.wave.clear();
-            self.stop_typing();
+            self.typing = false;
             (self.undo, self.fixed, self.card) = (false, None, None);
             (self.tidied, self.paused, self.landing, self.held_back) = (false, false, false, None);
             self.set_arranging(false, now);
@@ -3302,7 +3294,7 @@ impl Scene {
                 Action::VoiceEnd => self.orders.push(Order::Stop),
                 action => {
                     match action {
-                        Action::Submit => self.stop_typing(),
+                        Action::Submit => self.typing = false,
                         // 붙여넣기는 친 것으로 보지 않는다. 누른 자리로 마이크 버튼이 옮겨 오면 거듭 누른 손가락이 받아쓰기를 시작한다.
                         Action::Commit(_) | Action::Compose(_) => self.typing = true,
                         _ => {}
@@ -3628,14 +3620,14 @@ impl Scene {
         if self.kind == Kind::Password || !matches!(board.layer, Layer::Letters(_)) {
             return;
         }
-        match board.at(x, y) {
-            Some(key) if matches!(key.code, Code::Char(_)) => {
-                let (half, center) = (key.rect.w / 2.0, key.rect.center().0);
-                self.hands.letter(center * 2.0 - 1.0, (x - center) / half, self.contact);
-            }
-            // 낱말을 마치는 때에는 위의 줄에 손이 가지 않으므로, 누르려던 버튼이 달아나지 않는다.
-            Some(key) if key.code == Code::Space && self.carry.is_none() => self.move_to_hand(),
-            _ => {}
+        let Some(key) = board.at(x, y).filter(|key| matches!(key.code, Code::Char(_) | Code::Stroke(_))) else {
+            return;
+        };
+        let (half, center) = (key.rect.w / 2.0, key.rect.center().0);
+        self.hands.letter(center * 2.0 - 1.0, (x - center) / half, self.contact);
+        // 글자를 누르는 손가락은 위의 줄에 가지 않는다. 다른 손가락이 거기에 있으면 뗀 뒤에 옮긴다.
+        if self.fingers.iter().all(|finger| matches!(finger.target, Some(Target::Key(_)))) {
+            self.move_to_hand();
         }
     }
 
