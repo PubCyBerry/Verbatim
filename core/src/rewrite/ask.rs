@@ -217,7 +217,10 @@ impl Ask {
         } else {
             Some(sentences(&change.text).count()) == wanted_sentences(&self.said)
         };
-        if right && answer.refused.is_none() { second } else { first }
+        // 처음에 없던 값을 지어냈으면 처음의 잘못이 낫다.
+        let invents = |text: &str| added(&self.said, self.source(), text).is_some();
+        let right = right && answer.refused.is_none() && (invents(first) || !invents(second));
+        if right { second } else { first }
     }
 
     /// 모델의 답을 확인한다. `text`는 생각을 뺀 답이다.
@@ -580,6 +583,7 @@ mod tests {
         assert_eq!(one.better(text, joined), joined);
         // 다시 물어도 틀렸거나 막히면 처음의 답을 쓴다.
         assert_eq!(one.better(text, "오늘 회의는 네 시야. 장소는 5층이니 늦으면 문자 줘."), text);
+        assert_eq!(one.better(text, "오늘 회의는 다섯 시고 장소는 5층이니 늦으면 문자 줘."), text);
         assert!(gemma("두 문장으로").again(joined).is_none());
         assert!(gemma("더 공손하게").again(text).is_none());
         assert!(ask(order(text, "한 문장으로")).unwrap().again(text).is_none());

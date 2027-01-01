@@ -2573,7 +2573,7 @@ impl Keyboard {
 
     /// `since`에 맡긴 지시의 답이 왔다. 그 사이에 멈췄거나 다른 지시를 맡겼으면 버린다.
     ///
-    /// `answer`는 생각을 뺀 답과, 한 번 더 물어서 받은 답인지 여부와, 넣은 뒤에 보여 줄 짧은 글이다.
+    /// `answer`는 생각을 뺀 답과, 넣은 뒤에 보여 줄 짧은 글이다.
     fn answered(&mut self, env: &mut JNIEnv, since: u64, answer: Result<(String, String), Miss>) -> JniResult<()> {
         let Some(asking) = self.asking.take_if(|asking| asking.since() == since) else { return Ok(()) };
         self.end_asking(env)?;

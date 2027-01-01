@@ -203,7 +203,7 @@ const DAYS: [(&[&str], &str); 78] = [
 ];
 
 /// 오전이면 0, 오후면 12. "밤"은 시각에 따라 다르다.
-fn half_day(word: &str) -> Option<i64> {
+pub(super) fn half_day(word: &str) -> Option<i64> {
     match word {
         "오전" | "아침" | "새벽" | "am" => Some(0),
         "오후" | "저녁" | "낮" | "점심" | "pm" => Some(12),
