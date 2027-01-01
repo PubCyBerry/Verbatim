@@ -42,6 +42,7 @@ impl Controller {
     /// 기록 `id`를 `edit`로 고친다. 고칠 것이 없으면 `edit`가 false를 돌려준다.
     ///
     /// 고치는 데 오래 걸릴 수 있어 사본을 고친 뒤에 넣는다. 그사이에 기록이 바뀌었으면 바뀐 것으로 다시 하므로 `edit`를 여러 번 부를 수 있다.
+    /// 횟수에 한도가 없으므로, 받아쓰는 기록도 고치는 것은 구간이 오는 간격보다 짧게 끝나야 한다.
     /// `finished`면 아직 받아쓰는 기록은 고치지 않고 알린다.
     pub(super) fn edit_record(
         &self,
@@ -134,9 +135,14 @@ impl Controller {
         Put::Done
     }
 
-    /// 고쳤지만 저장하지 못해 이미 알린 기록인지 여부. 그 알림을 다른 알림으로 덮지 않는다.
-    pub(super) fn is_unsaved(&self, id: u64) -> bool {
-        self.sessions.lock().unwrap().find(id).is_some_and(|d| d.changed && d.warned)
+    /// `edited`의 결과를 알려도 되는지 여부. 고쳤지만 저장하지 못했으면 그 알림을 덮지 않는다.
+    pub(super) fn is_answered(&self, id: u64, edited: &Edited) -> bool {
+        let unsaved = || self.sessions.lock().unwrap().find(id).is_some_and(|d| d.changed && d.warned);
+        match edited {
+            Edited::Done { .. } => !unsaved(),
+            Edited::Same => true,
+            Edited::Failed => false,
+        }
     }
 }
 
@@ -215,6 +221,9 @@ mod tests {
                 }
                 let [open, kept] = [&pair[0].0, &pair[1].0].map(|c| c.records.lock().unwrap().load(id).unwrap());
                 assert_eq!(open, kept, "{log:?}");
+                let [open_usage, kept_usage] =
+                    [&pair[0].0, &pair[1].0].map(|c| c.records.lock().unwrap().usage.clone());
+                assert_eq!(open_usage, kept_usage, "{log:?}");
                 changed += usize::from(before.unwrap().0 != kept);
                 assert_eq!(pair[0].0.read_record(id).unwrap(), (kept, false), "{log:?}");
                 assert_eq!(pair[0].0.view.segments(), open.segments, "{log:?}");
