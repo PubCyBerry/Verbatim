@@ -3227,7 +3227,7 @@ impl Keyboard {
 
     // 화면 --------------------------------------------------------------------
 
-    /// 자이로는 음성 판이 보이는 동안에만 읽는다. 화면의 방향을 아직 모르면 다음에 다시 보고, 거꾸로 돌려 들었으면 새 방향으로 다시 읽는다.
+    /// 자이로는 휴대폰을 돌려 버튼을 옮길 수 있는 동안에만 읽는다. 화면의 방향을 아직 모르면 다음에 다시 보고, 거꾸로 돌려 들었으면 새 방향으로 다시 읽는다.
     fn watch_flicks(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         let watches = !self.closed && self.scene.watches_flicks();
         let rotation = if watches { self.view.rotation(env)? } else { None };

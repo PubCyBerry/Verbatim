@@ -131,7 +131,7 @@ pub struct Gestures {
     pub switch: Switch,
     #[serde(deserialize_with = "known_or_default")]
     pub grip: Grip,
-    /// 휴대폰을 옆으로 빠르게 돌리면 음성 판의 고리를 그쪽으로 옮길지 여부. `grip`이 [`Grip::Auto`]일 때만 쓴다.
+    /// 휴대폰을 옆으로 빠르게 돌리면 버튼을 그쪽으로 옮길지 여부. `grip`이 [`Grip::Auto`]일 때만 쓴다.
     pub flick: bool,
     /// 음성 판의 고리를 끌어다 둔 높이. 고리의 아래에 두는 dp이고, 0이면 입력란을 가리지 않는 가장 낮은 곳에 둔다.
     pub height: u16,
