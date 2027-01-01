@@ -8,6 +8,7 @@ use serde::{
 };
 
 use crate::{
+    appearance::Appearance,
     catalog::{self, Model},
     ending::Ending,
     keys::{Gestures, Grip, Hangul, Side},
@@ -63,6 +64,9 @@ pub struct Settings {
     /// 앱에서 받아쓰는 동안 말이 얼마나 없으면 녹음을 끝낼지 묻는지.
     #[serde(deserialize_with = "ending_or_default")]
     pub ending: Ending,
+    /// 밝은 모드와 어두운 모드 가운데 쓸 것. 음성 키보드도 따른다.
+    #[serde(deserialize_with = "appearance_or_default")]
+    pub appearance: Appearance,
     /// 음성 키보드의 글자 판 위에 숫자 줄을 둘지 여부.
     pub number_row: bool,
     /// 넓은 화면을 세로로 들었을 때 음성 키보드의 자판을 둘로 나눌지 여부.
@@ -119,6 +123,7 @@ impl Default for Settings {
             keep: Keep::default(),
             tape: true,
             ending: Ending::default(),
+            appearance: Appearance::default(),
             number_row: true,
             split_tall: false,
             split_wide: false,
@@ -158,6 +163,7 @@ pub enum Change {
     Keep(Keep),
     Tape(bool),
     Ending(Ending),
+    Appearance(Appearance),
     NumberRow(bool),
     SplitTall(bool),
     SplitWide(bool),
@@ -195,6 +201,7 @@ impl Settings {
             Change::Keep(v) => self.keep = v,
             Change::Tape(v) => self.tape = v,
             Change::Ending(v) => self.ending = v,
+            Change::Appearance(v) => self.appearance = v,
             Change::NumberRow(v) => self.number_row = v,
             Change::SplitTall(v) => self.split_tall = v,
             Change::SplitWide(v) => self.split_wide = v,
@@ -303,6 +310,7 @@ impl Settings {
             keep: d.keep,
             tape: d.tape,
             ending: d.ending,
+            appearance: d.appearance,
             number_row: d.number_row,
             split_tall: d.split_tall,
             split_wide: d.split_wide,
@@ -345,6 +353,12 @@ fn writer_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model
 fn keep_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keep, D::Error> {
     let name = String::deserialize(deserializer)?;
     Ok(Keep::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
+}
+
+/// 다음 버전에서 저장한 모르는 값은 운영체제의 설정을 따른다.
+fn appearance_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Appearance, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    Ok(Appearance::deserialize(IntoDeserializer::<Error>::into_deserializer(name)).unwrap_or_default())
 }
 
 /// 모르는 값이 저장돼 있어도 나머지 설정은 읽는다. 0.11.0의 `pause`와 `ask`도 처음 값으로 읽는다.
@@ -449,6 +463,10 @@ mod tests {
             let read: Settings = serde_json::from_str(&format!(r#"{{"ending":"{saved}"}}"#)).unwrap();
             assert_eq!(read.ending, ending, "{saved}");
         }
+        for (saved, appearance) in [("dark", Appearance::Dark), ("sepia", Appearance::System)] {
+            let read: Settings = serde_json::from_str(&format!(r#"{{"appearance":"{saved}"}}"#)).unwrap();
+            assert_eq!(read.appearance, appearance, "{saved}");
+        }
 
         let saved = r#"{"model":"nano-q8_0","language":"en","clean":false,"partials":false,"word_timestamps":false,
             "diarize":true,"threads":4,"device":"cpu","vad_threshold":0.5,"min_silence_ms":900,"keep":"week"}"#;
@@ -469,6 +487,7 @@ mod tests {
             keep: Keep::Week,
             tape: true,
             ending: Ending::TwoMinutes,
+            appearance: Appearance::System,
             number_row: true,
             split_tall: false,
             split_wide: false,

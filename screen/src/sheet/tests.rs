@@ -187,6 +187,7 @@ fn windows() -> Vec<Window> {
         Window::Second,
         Window::Keep,
         Window::Ending,
+        Window::Appearance,
         Window::Ended,
         Window::Trim(RECORD),
         Window::Hangul,

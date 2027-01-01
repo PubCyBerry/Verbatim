@@ -15,7 +15,7 @@ use verbatim_engine::error;
 use super::{call, release};
 use crate::{
     CONTROLLER,
-    platform::android::{describe, exit, match_system_bars, resource, service},
+    platform::android::{describe, exit, is_night, match_system_bars, resource, service},
 };
 
 /// 프로세스를 새로 시작해서 연 것임을 intent에 적는 이름. 있으면 다시 시작하지 않는다.
@@ -92,5 +92,9 @@ fn tell(env: &mut JNIEnv, activity: &JObject) -> JniResult<()> {
     call(env, &view, "setGravity", "(I)V", &[JValue::Int(CENTER)])?;
     call(env, &view, "setPadding", "(IIII)V", &[JValue::Int(margin); 4])?;
     call(env, activity, "setContentView", "(Landroid/view/View;)V", &[(&view).into()])?;
-    match_system_bars(env, activity)
+    // 바탕과 글의 색은 시스템의 자원을 따른다.
+    let form = "()Landroid/content/res/Configuration;";
+    let configuration = env.call_method(&resources, "getConfiguration", form, &[])?.l()?;
+    let dark = is_night(env, &configuration)?;
+    match_system_bars(env, activity, dark)
 }

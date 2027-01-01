@@ -76,6 +76,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Second => Box::new(choices::second(&data.state)),
         Window::Keep => Box::new(choices::keep()),
         Window::Ending => Box::new(choices::ending()),
+        Window::Appearance => Box::new(choices::appearance()),
         Window::Hangul => Box::new(choices::hangul()),
         Window::Pace => Box::new(choices::pace()),
         Window::Switch => Box::new(choices::switch()),

@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]
 
 pub mod alike;
+pub mod appearance;
 pub mod audio;
 pub mod autotest;
 pub mod bidi;

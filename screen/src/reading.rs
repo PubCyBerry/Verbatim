@@ -1120,7 +1120,7 @@ struct Bars {
 
 impl Live for Bars {
     fn version(&self) -> u64 {
-        self.shares.borrow().count << 1 | u64::from(self.colors == Colors::DARK)
+        self.shares.borrow().count << 8 | u64::from(self.colors.tone())
     }
 
     fn next(&self, now: Time) -> Next {
@@ -1377,7 +1377,7 @@ pub(crate) fn chosen_veil(mine: bool, colors: &Colors) -> Color {
     if !mine {
         return veil(base, base.mix(colors.accent, 0.24));
     }
-    let far = if *colors == Colors::DARK { WHITE } else { BLACK };
+    let far = if colors.is_dark() { WHITE } else { BLACK };
     veil(base, base.mix(far, 0.2))
 }
 
@@ -1394,7 +1394,7 @@ struct Paragraph {
 impl Live for Paragraph {
     fn version(&self) -> u64 {
         // 색이 바뀌어도 다시 그린다.
-        self.version << 2 | u64::from(self.mine) << 1 | u64::from(self.colors == Colors::DARK)
+        self.version << 9 | u64::from(self.mine) << 8 | u64::from(self.colors.tone())
     }
 
     fn next(&self, now: Time) -> Next {

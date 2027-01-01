@@ -27,6 +27,7 @@ use jni::{
     sys::{jboolean, jint},
 };
 use verbatim_core::{
+    appearance::Appearance,
     catalog::{self, LANGUAGES},
     clip::{self, Paste, Preview},
     guard::guard,
@@ -155,6 +156,8 @@ struct Keyboard {
     stuck: bool,
     /// 앱이 엔터에 따로 이름을 붙인 동작의 번호.
     action: Option<i32>,
+    /// 마지막으로 받은 설정의 화면 모드.
+    appearance: Appearance,
     /// 이 앱의 입력란인지 여부. 키보드와 앱의 화면이 같은 스레드를 쓰므로, 입력란을 읽으려고 기다리면 답을 받지 못하고 멈춘다.
     ours: bool,
     /// 이 입력란이 글 말고 받는 것의 종류. 예: `image/*`.
@@ -680,6 +683,7 @@ impl Keyboard {
             left_out: LeftOut::default(),
             stuck: false,
             action: None,
+            appearance: settings.appearance,
             ours: false,
             accepted: Vec::new(),
             pasted: None,
@@ -3179,7 +3183,20 @@ impl Keyboard {
         self.follow(env)
     }
 
+    /// 화면 모드가 바뀌었으면 색을 맞춘다. 시스템은 모드를 바꾼 것을 키보드에 늘 알리지는 않는다.
+    fn match_appearance(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let (_, dark) = view::read_shape(env, &self.service)?;
+        if self.scene.set_theme(dark) {
+            view::match_bar(env, &self.service, dark)?;
+        }
+        Ok(())
+    }
+
     fn on_state(&mut self, env: &mut JNIEnv, state: &State) -> JniResult<()> {
+        if self.appearance != state.settings.appearance {
+            self.appearance = state.settings.appearance;
+            self.match_appearance(env)?;
+        }
         self.scene.set_number_row(state.settings.number_row);
         self.scene.set_split([state.settings.split_tall, state.settings.split_wide], state.settings.side());
         self.scene.set_emojis(state.settings.emojis);
@@ -4317,6 +4334,7 @@ extern "system" fn on_start_input_view(mut env: JNIEnv, _: JObject, editor: JObj
 /// 보이는 키보드로 입력란을 연다.
 fn enter(env: &mut JNIEnv, editor: &JObject, restarting: bool) {
     with_keyboard(env, |keyboard, env| keyboard.view.request_insets(env));
+    with_keyboard(env, |keyboard, env| keyboard.match_appearance(env));
     with_keyboard(env, |keyboard, env| {
         // 어떤 칸인지 읽지 못했으면 비밀번호 칸일 수 있으므로 앞의 칸에서 하던 받아쓰기를 이어 가지 않는다.
         keyboard.open_field(env, editor, restarting).inspect_err(|_| {

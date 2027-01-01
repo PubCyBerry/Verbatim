@@ -707,6 +707,9 @@ impl Controller {
         if after.locale != before.locale {
             self.follow_locale();
         }
+        if after.appearance != before.appearance {
+            platform::set_appearance(after.appearance);
+        }
         if after.keep != before.keep {
             self.pause_learning();
             self.tidy_records();

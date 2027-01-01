@@ -2204,9 +2204,12 @@ impl Scene {
         self.dirty = true;
     }
 
-    pub fn set_theme(&mut self, dark: bool) {
-        self.theme = if dark { Theme::DARK } else { Theme::LIGHT };
-        self.dirty = true;
+    /// 색을 어두운 모드나 밝은 모드로 바꾼다. 이미 그 모드면 `false`다.
+    pub fn set_theme(&mut self, dark: bool) -> bool {
+        let theme = if dark { Theme::DARK } else { Theme::LIGHT };
+        let changed = self.theme != theme;
+        (self.theme, self.dirty) = (theme, self.dirty || changed);
+        changed
     }
 
     pub fn theme(&self) -> &Theme {

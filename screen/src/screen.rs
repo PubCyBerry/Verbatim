@@ -3,9 +3,11 @@
 use std::time::Duration;
 
 use verbatim_core::{
+    flow::{Track, Way},
     ipc::{Command, Event},
     paint::{Colors, Face, LayerId, Letters, Rect},
     say,
+    spring::TINT,
 };
 
 use crate::{
@@ -322,6 +324,10 @@ pub struct Screen {
     touched: Time,
     /// 목록에서 길게 눌러 읽기를 기다리는 기록과, 그때의 페이지.
     offered: Option<(u64, PageName)>,
+    /// 밝은 모드(0)와 어두운 모드(1)의 사이. 첫 프레임을 그리기 전에는 `None`이다.
+    tint: Option<Track>,
+    /// 이 프레임의 색.
+    colors: Colors,
     /// 마지막으로 그린 차례.
     order: Option<Vec<LayerId>>,
 }
@@ -361,6 +367,8 @@ impl Screen {
             ids,
             last_place: TOAST + 1,
             finger: None,
+            tint: None,
+            colors: Colors::between(f32::from(shape.dark)),
             carried: (0.0, 0.0),
             touched: Time::ZERO,
             offered: None,
@@ -485,7 +493,9 @@ impl Screen {
             self.order = None;
         }
         // 키보드가 열리고 닫히는 것은 움직임을 끝내지 않는다. 적는 칸이 있는 창은 올라오는 도중에 키보드가 열린다.
-        let only_covered = Shape { insets: shape.insets, typing: shape.typing, ..self.shape } == shape;
+        // 모드가 바뀌면 색만 바뀐다.
+        let Shape { insets, typing, dark, .. } = shape;
+        let only_covered = Shape { insets, typing, dark, ..self.shape } == shape;
         self.shape = shape;
         // 글자의 크기나 글꼴도 바뀌었을 수 있다. 바뀌지 않았으면 배치한 글이 폭을 이미 갖고 있다.
         self.measured.clear();
@@ -991,6 +1001,7 @@ impl Screen {
 
     /// `now`의 모습을 그리고 다음에 그릴 때를 돌려준다. 바탕은 칠하지 않으므로 그리는 쪽이 [`Self::colors`]의 `canvas`로 칠한다.
     pub fn frame(&mut self, now: Time, stage: &mut dyn Stage) -> Next {
+        let tinting = self.tint(now);
         self.hold(now);
         for place in self.places() {
             let due = self.board_mut(place).is_some_and(|board| board.wake.take_if(|wake| now >= *wake).is_some());
@@ -1028,7 +1039,7 @@ impl Screen {
             !done
         });
         let mut order = Vec::new();
-        let mut next = if self.gone.is_empty() { Next::Rest } else { Next::Vsync };
+        let mut next = if self.gone.is_empty() && !tinting { Next::Rest } else { Next::Vsync };
         let ghosts = |gone: &mut [Gone], level: Level, order: &mut Vec<LayerId>, stage: &mut dyn Stage| {
             for gone in gone.iter_mut().filter(|gone| gone.level == level) {
                 gone.surface.frame(now, gone.top, size, gone.height, stage);
@@ -1243,8 +1254,38 @@ impl Screen {
         self.pages.last().expect(HOME).name
     }
 
+    /// 이 프레임의 색. 모드를 바꾸는 동안에는 두 모드의 사이이므로, 바탕도 프레임마다 이 색으로 칠한다.
     pub fn colors(&self) -> Colors {
-        if self.shape.dark { Colors::DARK } else { Colors::LIGHT }
+        // 아직 그리지 않았으면 처음 그릴 색이다.
+        if self.tint.is_some() { self.colors } else { Colors::between(f32::from(self.is_dark())) }
+    }
+
+    /// 바뀐 모드의 색으로 바로 그린다. 화면이 보이지 않는 동안 바뀌었을 때 쓴다.
+    pub fn skip_tint(&mut self) {
+        self.tint = None;
+    }
+
+    /// 어두운 모드로 그릴지 여부. 색이 바뀌는 동안에는 바뀐 뒤의 모드다.
+    pub fn is_dark(&self) -> bool {
+        self.data.state.settings.appearance.is_dark(self.shape.dark)
+    }
+
+    /// 모드가 바뀌었으면 색을 이어서 바꾼다. 다음 프레임에도 바뀌면 `true`다.
+    fn tint(&mut self, now: Time) -> bool {
+        let to = f32::from(self.is_dark());
+        let track = self.tint.get_or_insert(Track::rest(to));
+        if self.shape.reduced {
+            *track = Track::rest(to);
+        } else if track.target() != to {
+            track.go(to, Way::Ease(TINT), now, now);
+        }
+        let (part, moves) = (track.at(now).at, now < track.end());
+        let colors = Colors::between(part);
+        if self.colors != colors {
+            self.colors = colors;
+            self.change(Cause::Change);
+        }
+        moves
     }
 
     /// 지금 보이는 곳. 뒤의 것이 위에 온다.
