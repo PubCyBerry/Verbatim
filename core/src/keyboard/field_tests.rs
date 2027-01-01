@@ -2301,6 +2301,36 @@ fn a_stuck_app_is_not_waited_for_twice_in_a_row() {
     }
 }
 
+/// 앞의 글이 한 번에 읽는 길이보다 긴 칸에서, 앱이 화면을 돌리면서 밑줄 친 글만 잃는다. 앞의 글은 그대로이므로 이어서 들어야 한다.
+#[test]
+fn listening_goes_on_when_a_long_field_loses_the_underlined_letters_on_a_turn() {
+    let mut wrong = Vec::new();
+    for length in [10, BEFORE - 2, BEFORE - 1, BEFORE, BEFORE + 1, BEFORE * 2] {
+        for letters in 1..=3 {
+            let around: String = ('가'..).take(length).collect();
+            let mut keyboard = Keyboard::new(App::Plain, FIELD, true, (&around, "뒷말"));
+            keyboard.start();
+            keyboard.next = 1;
+            let hear = |keyboard: &mut Keyboard, state, text: &str| {
+                let language = Some("ko".to_owned());
+                keyboard.hear(&Segment { id: 0, state, text: text.to_owned(), language, ..Segment::default() });
+            };
+            // 조합하는 글자가 있을 때 말하기 시작하면, 읽은 글에서 그 글자를 뺀 것만 앞의 글로 안다.
+            keyboard.hand(&"퓀".repeat(letters), Hand::Compose);
+            hear(&mut keyboard, SegmentState::Queued, "");
+            keyboard.close(true);
+            let goes_on = keyboard.turn();
+            hear(&mut keyboard, SegmentState::Done, "둘이에요.");
+            keyboard.wait(5000);
+            let text = keyboard.input.text();
+            if !goes_on || !text.starts_with(&around) || !text.contains("둘이에요") {
+                wrong.push(format!("{length} {letters} {goes_on}: {text:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// 글을 보낸 직후 앱이 답하지 않는 사이에 화면을 돌린다. 새 칸은 비어 있다.
 #[test]
 fn what_was_sent_does_not_come_back_after_a_turn() {
