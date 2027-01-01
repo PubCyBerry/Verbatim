@@ -1057,10 +1057,12 @@ mod tests {
         let offer = Offer { heard: wrong.clone(), text: right.clone(), wrong, right };
         let (controller, _dir) = controller();
         (0..2).for_each(|_| controller.tap_offer(&offer));
+        // 고른 적이 없는 다른 단어가 더 잘 들려도 고른 것으로 바꾼다.
+        let other = Offer { text: "콰리고추".to_owned(), right: "콰리고추".to_owned(), ..offer.clone() };
         dictate(controller, Source::App, 0, &["장을 봤어요."]);
         controller.start_segment(1, 0);
         let mut result = Transcript::written("음 과리고추 볶음이 맛있어요.", 2_000, 100);
-        result.offers = vec![offer];
+        result.offers = vec![other, offer];
         controller.on_final(1, result, Vec::new());
         controller.recording.lock().unwrap().take().unwrap().finish();
         let id = controller.saved_records()[0].id;

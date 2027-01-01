@@ -176,43 +176,50 @@ fn mark(segment: &mut Segment, mut fixes: Vec<Fix>) {
 
 /// 앱이 바로잡아 지금 보이는 낱말들. 사용자가 그 뒤에 고친 것은 빠진다.
 pub fn guesses(segment: &Segment) -> Vec<Guess> {
-    shown_guesses(segment).into_iter().map(|(_, guess)| guess).collect()
+    shown_fixes(segment).into_iter().filter(|(fix, _)| !fix.by.is_user()).map(|(_, guess)| guess).collect()
 }
 
-/// [`guesses`]와 같고, 낱말마다 [`Said::fixes`]에서의 자리가 함께 있다.
-fn shown_guesses(segment: &Segment) -> Vec<(usize, Guess)> {
-    let Some(said) = segment.said.as_ref().filter(|said| said.fixes.iter().any(|fix| !fix.by.is_user())) else {
-        return Vec::new();
-    };
-    let guessed = |edit: &Edit| {
-        let same = |fix: &Fix| (fix.start, fix.end, &fix.text) == (edit.start, edit.end, &edit.text);
-        said.fixes.iter().position(same).filter(|&at| !said.fixes[at].by.is_user())
-    };
+/// 고친 것 가운데 지금 글에 보이는 것과 그 자리.
+fn shown_fixes(segment: &Segment) -> Vec<(&Fix, Guess)> {
+    let Some(said) = segment.said.as_ref().filter(|said| !said.fixes.is_empty()) else { return Vec::new() };
     let mut shift = 0isize;
     let mut found = Vec::new();
     for edit in said.changes() {
         let start = edit.start.saturating_add_signed(shift);
         let range = start..start + edit.text.len();
         shift += edit.text.len() as isize - (edit.end - edit.start) as isize;
-        if let Some(at) = guessed(&edit)
+        let same = |fix: &&Fix| (fix.start, fix.end, &fix.text) == (edit.start, edit.end, &edit.text);
+        if let Some(fix) = said.fixes.iter().find(same)
             && segment.text.get(range.clone()) == Some(edit.text.as_str())
         {
-            let pair = said.fixes[at].pair.clone();
-            found.push((at, Guess { range, said: said.text[edit.start..edit.end].to_owned(), pair }));
+            let said = said.text[edit.start..edit.end].to_owned();
+            found.push((fix, Guess { range, said, pair: fix.pair.clone() }));
         }
     }
     found
 }
 
-/// 보이는 글에서 사전의 단어로 바꿀 수 있는 말과 그 자리. 이미 고친 말과 겹치거나, 말한 그대로 쓰기로 한 구간의 것은 뺀다.
+/// 보이는 글에서 `offer`로 바꿀 수 있는 자리와 거기에 넣을 글. 이미 고친 자리와, 말한 그대로 쓰기로 한 구간의 것은 뺀다.
+fn places(segment: &Segment, offer: &Offer) -> Vec<(Range<usize>, String)> {
+    if segment.said.as_ref().is_some_and(|said| said.kept) {
+        return Vec::new();
+    }
+    let fixed = shown_fixes(segment);
+    let mut places = offer.places(&segment.text);
+    places.retain(|(range, _)| fixed.iter().all(|(_, fix)| apart(&fix.range, range)));
+    places
+}
+
+fn apart(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.end <= b.start || b.end <= a.start
+}
+
+/// 보이는 글에서 사전의 단어로 바꿀 수 있는 말과 그 자리. 서로 겹치면 [`Segment::offers`]에서 앞에 있는 것을 쓴다.
 pub fn offers(segment: &Segment) -> Vec<(Range<usize>, &Offer)> {
-    let kept = segment.said.as_ref().is_some_and(|said| said.kept);
-    let fixes = segment.said.as_ref().map_or(&[][..], |said| &said.fixes);
     let mut found: Vec<(Range<usize>, &Offer)> = Vec::new();
-    for offer in segment.offers.iter().filter(|_| !kept) {
-        for (range, _) in offer.places(&segment.text) {
-            let fixed = fixes.iter().any(|fix| fix.text.contains(&segment.text[range.clone()]));
-            if !fixed && found.iter().all(|(other, _)| other.end <= range.start || range.end <= other.start) {
+    for offer in &segment.offers {
+        for (range, _) in places(segment, offer) {
+            if found.iter().all(|(other, _)| apart(other, &range)) {
                 found.push((range, offer));
             }
         }
@@ -223,22 +230,18 @@ pub fn offers(segment: &Segment) -> Vec<(Range<usize>, &Offer)> {
 
 /// `offer`의 말을 사전의 단어로 바꾼다. 앱이 바꾼 낱말처럼 보이고 되돌릴 수 있다. 바꾼 곳의 수를 돌려준다.
 pub fn take(segment: &mut Segment, offer: &Offer) -> usize {
-    let there: Vec<_> =
-        offers(segment).into_iter().filter(|(_, other)| other.is_same(offer)).map(|(at, _)| at).collect();
-    let places = offer.places(&segment.text);
     // 뒤에서부터 바꿔야 앞의 자리가 그대로다.
-    let taken = places.into_iter().rev().filter(|(range, _)| there.contains(range));
+    let places = places(segment, offer).into_iter().rev();
     let pair = || Some((offer.wrong.clone(), offer.right.clone()));
-    taken.filter(|(range, text)| change(segment, range.clone(), text, By::Listed, pair())).count()
+    places.filter(|(range, text)| change(segment, range.clone(), text, By::Listed, pair())).count()
 }
 
 /// 앱이 보이는 글의 `range`에 바로잡은 낱말을 음성 모델이 적은 말로 되돌린다. 그런 낱말이 없으면 `false`다.
 pub fn reject(segment: &mut Segment, range: &Range<usize>) -> bool {
-    let Some((at, _)) = shown_guesses(segment).into_iter().find(|(_, guess)| guess.range == *range) else {
-        return false;
-    };
+    let guess = shown_fixes(segment).into_iter().find(|(fix, guess)| !fix.by.is_user() && guess.range == *range);
+    let Some(fix) = guess.map(|(fix, _)| fix.clone()) else { return false };
     let Some(said) = &mut segment.said else { return false };
-    said.fixes.remove(at);
+    said.fixes.retain(|other| *other != fix);
     segment.show_said();
     forget_unchanged(segment);
     true
@@ -527,6 +530,34 @@ mod tests {
         one.use_said(true);
         assert!(shown(&one).is_empty());
         one.use_said(false);
+    }
+
+    #[test]
+    fn an_offer_is_left_out_only_where_it_meets_another_change() {
+        let offer = |heard: &str, text: &str| {
+            let [heard, text] = [heard, text].map(str::to_owned);
+            Offer { heard: heard.clone(), text: text.clone(), wrong: heard, right: text }
+        };
+        let shown = |one: &Segment| -> Vec<(usize, String)> {
+            offers(one).into_iter().map(|(range, offer)| (range.start, offer.text.clone())).collect()
+        };
+        // 같은 말이 또 있으면, 손으로 고친 곳이 아닌 곳은 그대로 물어본다.
+        let mut one = segment("김민수가 와요. 김민수가 가요.");
+        let second = one.text.rfind("김민수가").unwrap();
+        one.offers = vec![offer("김민수가", "김민서가")];
+        let first = "김민수가 와요".len();
+        assert!(apply(&mut one, 0..first, "김민수가 왔어요"));
+        assert_eq!(shown(&one), [(second + "왔어요".len() - "와요".len(), "김민서가".to_owned())]);
+        // 겹치면 잘 들린 것 하나만 보이지만, 다른 것을 골라도 바꾼다.
+        let text = "그 고들 배기김치가 좋아요.";
+        let [two, short] = [offer("고들 배기김치가", "고들빼기김치가"), offer("배기김치가", "백이김치가")];
+        for (all, seen) in [([&two, &short], "고들빼기김치가"), ([&short, &two], "백이김치가")] {
+            let mut one = segment(text);
+            one.offers = all.map(Clone::clone).to_vec();
+            assert_eq!(shown(&one).into_iter().map(|(_, text)| text).collect::<Vec<_>>(), [seen]);
+            assert_eq!((take(&mut one, &two), one.text.as_str()), (1, "그 고들빼기김치가 좋아요."));
+            assert_eq!((shown(&one).len(), take(&mut one, &short)), (0, 0));
+        }
     }
 
     #[test]
