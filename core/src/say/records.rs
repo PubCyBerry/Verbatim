@@ -204,7 +204,7 @@ words! {
 
     // 내가 쓰는 말
     /// 고친 낱말과 메신저의 말투를 함께 배운다.
-    learn_fixes { ko: "내가 쓰는 말 배우기", en: "Learn how I write", ja: "自分の書き方を学習", zh: "学习我的用语" }
+    learn_fixes { ko: "내가 쓰는 말 배우기", en: "Learn your wording", ja: "自分の言葉づかいを学習", zh: "学习我的用语" }
     learn_fixes_note {
         ko: "두 번 고친 낱말과 메신저에서 자주 치는 말끝을, 말한 글에도 그렇게 적습니다",
         en: "Words you correct twice and the way you end chat messages are used in what you dictate",
