@@ -48,10 +48,10 @@ pub struct Proposal {
 
 impl Asking {
     /// `before`는 이 글을 앞서 고친 것이다. 오래된 것부터 차례로 있다.
-    pub fn new(unread: Unread, model: Model, before: &[Turn], dictionary: &[String], now: u64) -> Result<Self, Miss> {
+    pub fn new(unread: Unread, model: Model, before: &[Turn], now: u64) -> Result<Self, Miss> {
         let Model { writer, think } = model;
         let (target, said) = (unread.target(), unread.said());
-        let ask = ask(Order { target, said, before, dictionary, writer, think });
+        let ask = ask(Order { target, said, before, writer, think });
         match ask {
             Ok(ask) => {
                 let limit = if think { THINKING } else { LIMIT };
@@ -60,11 +60,6 @@ impl Asking {
             Err(Unfit::Empty) => Err(Miss::Unread),
             Err(Unfit::TooLong(_)) => Err(Miss::TooLong),
         }
-    }
-
-    /// 고칠 글의 뒤에 넣지 않은 마침표를 알린다. 답을 확인할 때 쓴다.
-    pub fn with_stop(self, stop: Option<char>) -> Self {
-        Self { ask: self.ask.with_stop(stop), ..self }
     }
 
     /// 모델에 넘길 것.
@@ -102,10 +97,10 @@ impl Asking {
         self.until.saturating_sub(now)
     }
 
-    /// 답이 왔다. `text`는 생각을 뺀 답이고, `again`은 한 번 더 물어서 받은 답인지 여부다. `summary`는 넣은 뒤에 보여 줄 짧은 글이다.
-    pub fn answer(self, text: &str, again: bool, summary: String) -> Result<Proposal, Miss> {
+    /// 답이 왔다. `text`는 생각을 뺀 답이고, `summary`는 넣은 뒤에 보여 줄 짧은 글이다.
+    pub fn answer(self, text: &str, summary: String) -> Result<Proposal, Miss> {
         // 확인하다 panic이 나면 고칠 글을 그대로 둔다.
-        let checked = guard(|| if again { self.ask.answer_again(text) } else { self.ask.answer(text) });
+        let checked = guard(|| self.ask.answer(text));
         let Some(answer) = checked else { return Err(Miss::Failed(say::keyboard::unchecked().to_owned())) };
         if answer.change.parts.is_empty() {
             return Err(Miss::Unchanged);
@@ -114,8 +109,7 @@ impl Asking {
         if let Some(refusal) = answer.refused {
             return Err(Miss::Failed(refusal.text()));
         }
-        let noted = answer.noted.map(|noted| noted.note(self.unread.target(), &answer.change.text));
-        Ok(Proposal { fixed: self.unread.fixed(answer.change, summary), noted })
+        Ok(Proposal { fixed: self.unread.fixed(answer.change, summary), noted: answer.noted })
     }
 }
 
@@ -141,8 +135,8 @@ mod tests {
     }
 
     fn answer(answer: &str) -> Result<Proposal, Miss> {
-        let asking = Asking::new(unread(MEET, "공손하게 바꿔 줘"), MODEL, &[], &[], 0).unwrap();
-        asking.answer(answer, false, "고쳤습니다".to_owned())
+        let asking = Asking::new(unread(MEET, "공손하게 바꿔 줘"), MODEL, &[], 0).unwrap();
+        asking.answer(answer, "고쳤습니다".to_owned())
     }
 
     #[test]
@@ -160,14 +154,12 @@ mod tests {
     }
 
     #[test]
-    fn a_doubtful_answer_is_put_and_told() {
-        let done = answer("내일 세 시에 회의실에서 안 봬요.").unwrap();
-        assert_eq!(done.fixed.swap.to, "내일 세 시에 회의실에서 안 봬요.");
-        assert!(done.noted.is_some_and(|note| note.contains("하지 않는다는 말")));
-        // 되돌리면 고치기 전의 글이다.
-        assert!(done.fixed.undo.fits("네. 내일 세 시에 회의실에서 안 봬요.") && done.fixed.undo.was() == MEET);
+    fn a_value_nobody_said_is_put_and_told() {
         let done = answer("내일 네 시에 회의실에서 봬요.").unwrap();
-        assert_eq!(done.noted.as_deref(), Some("시각이 바뀌었을 수 있습니다: 세 시 → 네 시"));
+        assert_eq!(done.fixed.swap.to, "내일 네 시에 회의실에서 봬요.");
+        assert_eq!(done.noted.as_deref(), Some("새로 생긴 것: 네 시"));
+        // 되돌리면 고치기 전의 글이다.
+        assert!(done.fixed.undo.fits("네. 내일 네 시에 회의실에서 봬요.") && done.fixed.undo.was() == MEET);
     }
 
     #[test]
@@ -180,19 +172,11 @@ mod tests {
     }
 
     #[test]
-    fn what_was_dropped_is_told_after_the_text_is_put() {
-        let target = "내일 세 시에 회의실에서 봐. 회비 3만 원도 챙겨 와.";
-        let asking = Asking::new(unread(target, "짧게 줄여 줘"), MODEL, &[], &[], 0).unwrap();
-        let done = asking.answer("내일 세 시에 회의실에서 봐.", false, String::new()).unwrap();
-        assert!(done.noted.is_some_and(|note| note.contains("3만 원")));
-    }
-
-    #[test]
     fn a_later_order_knows_the_one_before_it() {
         let first = answer("내일 세 시에 회의실에서 봬요.").unwrap().fixed.turn();
         assert_eq!((first.said.as_str(), first.target.as_str()), ("공손하게 바꿔 줘", MEET));
         let messages = |target: &str| {
-            let asking = Asking::new(unread(target, "조금 더 짧게"), MODEL, std::slice::from_ref(&first), &[], 0);
+            let asking = Asking::new(unread(target, "조금 더 짧게"), MODEL, std::slice::from_ref(&first), 0);
             asking.unwrap().ask().messages.iter().any(|message| message.text.contains("공손하게 바꿔 줘"))
         };
         assert!(messages("내일 세 시에 회의실에서 봬요."));
@@ -202,7 +186,7 @@ mod tests {
 
     #[test]
     fn opening_the_model_is_not_counted_as_thinking() {
-        let start = |think| Asking::new(unread(MEET, "공손하게"), Model { think, ..MODEL }, &[], &[], 1000).unwrap();
+        let start = |think| Asking::new(unread(MEET, "공손하게"), Model { think, ..MODEL }, &[], 1000).unwrap();
         // 생각하는 모델은 답이 늦다.
         assert_eq!((start(true).left(1000), start(true).left(61_000)), (60_000, 0));
         let mut asking = start(false);
@@ -219,6 +203,6 @@ mod tests {
     #[test]
     fn a_long_text_is_not_asked() {
         let long = "가나다 ".repeat(200);
-        assert_eq!(Asking::new(unread(&long, "공손하게"), MODEL, &[], &[], 0).unwrap_err(), Miss::TooLong);
+        assert_eq!(Asking::new(unread(&long, "공손하게"), MODEL, &[], 0).unwrap_err(), Miss::TooLong);
     }
 }

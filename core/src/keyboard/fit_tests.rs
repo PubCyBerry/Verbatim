@@ -159,8 +159,13 @@ fn notices() -> Vec<String> {
         Miss::Late,
         Miss::Nothing,
     ];
-    let refusals =
-        [Refusal::Empty, Refusal::TooLong, Refusal::Language("會".to_owned()), Refusal::Tone, Refusal::Answered];
+    let refusals = [
+        Refusal::Empty,
+        Refusal::TooLong,
+        Refusal::Language("會".to_owned()),
+        Refusal::Tone,
+        Refusal::Chatter(String::new()),
+    ];
     let mut all: Vec<String> = plain.map(str::to_owned).into();
     all.extend(why.map(keyboard::tap_to_open));
     all.extend(misses.iter().map(Miss::text));
@@ -171,31 +176,7 @@ fn notices() -> Vec<String> {
 
 /// 고친 글의 카드에 적는 주의.
 fn cautions() -> Vec<String> {
-    let name = || "민수".to_owned();
-    let list = [
-        Refusal::HalfDay("열한 시".to_owned()),
-        Refusal::Dropped("3만 원".to_owned()),
-        Refusal::Sentences(12),
-        Refusal::Vanished,
-        Refusal::TooLong,
-        Refusal::Chatter("수정한 글".to_owned()),
-        Refusal::Left("내일".to_owned()),
-        Refusal::Emoji,
-        Refusal::Language("會".to_owned()),
-        Refusal::Name(name()),
-        Refusal::Negation,
-        Refusal::Answered,
-        Refusal::Asked,
-        Refusal::Rewritten,
-        Refusal::Condition,
-        Refusal::Tone,
-        Refusal::Promise("할게요".to_owned()),
-        Refusal::Roles(name()),
-    ];
-    let mut all: Vec<String> = list.iter().map(|refusal| refusal.note("내일 봐.", "내일 봬요.")).collect();
-    all.push(Refusal::Value("3만 원".to_owned()).note("회비는 3만 원이야.", "회비는 5만 원입니다."));
-    all.push(Refusal::Value("3만 원".to_owned()).note("회비는 3만 원이야.", "The fee is 50,000 won."));
-    all
+    vec![fixing::value_new("2027년 12월 31일 오후 11시 30분"), fixing::tone().to_owned()]
 }
 
 /// 이름과, 입력란을 연 뒤에 할 일.

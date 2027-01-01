@@ -2,12 +2,14 @@
 type: Decision
 title: 시킨 대로 고친 답은 의심스러워도 묻지 않고 넣고 달라진 것을 알림
 description: 고치기 버튼으로 시켜 언어 모델이 고친 글을 확인이 의심해도 바로 넣고, 무엇이 달라졌는지 알리게 한 결정
-status: accepted
+status: superseded by ADR-0028
 date: 2026-12-24
 tags: [language-model, keyboard]
 ---
 
 # 시킨 대로 고친 답은 의심스러워도 묻지 않고 넣고 달라진 것을 알림
+
+무엇을 알릴지는 [ADR-0028](0028-tell-only-added-values-after-rewrites.md)에서 바꿨다. 묻지 않고 넣는 것은 그대로다.
 
 ## 맥락과 문제
 

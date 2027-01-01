@@ -980,7 +980,7 @@ fn play_script(answer: &str, after: Duration, since: Instant, stopped: &dyn Fn()
         thread::sleep(left.min(STEP));
     }
     let total_ms = since.elapsed().as_millis() as u64;
-    Reply::Done(Done { text: answer.to_owned(), again: false, cut: false, thinking_ms: 0, total_ms })
+    Reply::Done(Done { text: answer.to_owned(), cut: false, thinking_ms: 0, total_ms })
 }
 
 #[cfg(test)]
@@ -1025,7 +1025,6 @@ mod tests {
             target: "내일 세 시에 회의실에서 봐. 자료는 내가 가져갈게.",
             said: "더 공손하게 바꿔 줘",
             before: &[],
-            dictionary: &[],
             writer: Kind::Lfm3,
             think,
         })

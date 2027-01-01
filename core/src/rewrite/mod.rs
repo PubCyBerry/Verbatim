@@ -3,8 +3,6 @@
 mod ask;
 mod change;
 pub(crate) mod check;
-mod claims;
-mod derived;
 
 pub(crate) mod diff;
 pub(crate) mod facts;
@@ -19,7 +17,7 @@ mod wish;
 
 pub use ask::{Answer, Ask, LONGEST, Message, Order, Role, THOUGHT, Turn, Unfit, ask, opening};
 pub use change::{Change, Part, apply};
-pub use check::{Refusal, Verdict, faults, judge};
+pub use check::{Refusal, added, refuse};
 pub use prompt::Writer;
 pub use read::{Instruction, read};
 

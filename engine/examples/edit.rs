@@ -111,7 +111,7 @@ fn edit(chat: &mut Chat, writer: Writer, target: &str, said: &str, options: &Opt
         }
     }
     let think = options.think.map_or(writer.thinks(), |think| think.is_some());
-    let order = Order { target, said, before: &[], dictionary: &[], writer, think };
+    let order = Order { target, said, before: &[], writer, think };
     let ask = match rewrite::ask(order) {
         Ok(ask) => ask,
         Err(Unfit::Empty) => return Ok(json!({ "by": "none", "miss": "empty", "final": target })),
@@ -144,7 +144,7 @@ fn edit(chat: &mut Chat, writer: Writer, target: &str, said: &str, options: &Opt
         }
     }
     let seconds = started.elapsed().as_secs_f64();
-    let answer = if first.is_some() { ask.answer_again(&made.text) } else { ask.answer(&made.text) };
+    let answer = ask.answer(&made.text);
     let changed = !answer.change.parts.is_empty();
     let text = if changed && answer.refused.is_none() { &answer.change.text } else { target };
     Ok(json!({
@@ -162,7 +162,7 @@ fn edit(chat: &mut Chat, writer: Writer, target: &str, said: &str, options: &Opt
         "changed": changed,
         "refused": answer.refused.as_ref().map(|refusal| format!("{refusal:?}")),
         "reason": answer.refused.as_ref().map(rewrite::Refusal::text),
-        "noted": answer.noted.as_ref().map(rewrite::Refusal::text),
+        "noted": answer.noted,
         "shown": answer.change.text,
         "parts": parts(Some(&answer.change)),
         "final": text,

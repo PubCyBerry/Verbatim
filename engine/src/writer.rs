@@ -106,7 +106,7 @@ impl Writer {
         };
         let (thinking_ms, total_ms) = (first.thinking_ms + second.thinking_ms, first.total_ms + second.total_ms);
         let better = guard(|| ask.better(&first.text, &second.text) == second.text).unwrap_or(false);
-        let chosen = if better { Done { again: true, ..second } } else { first };
+        let chosen = if better { second } else { first };
         Ok(Some(Done { thinking_ms, total_ms, ..chosen }))
     }
 
@@ -173,7 +173,6 @@ fn done(answer: Answer) -> Option<Done> {
     let times = answer.times;
     (answer.stop != Stop::Aborted).then(|| Done {
         text: answer.text,
-        again: false,
         cut: answer.stop == Stop::Limit,
         thinking_ms: times.thinking.as_millis() as u64,
         total_ms: (times.reading + times.thinking + times.answering).as_millis() as u64,
