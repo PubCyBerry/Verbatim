@@ -9,7 +9,7 @@ use crate::{
 
 enum Weights {
     Digits(Matrix),
-    /// `[rows][cols]`. 모델이 f32로 저장한 것은 양자화하지 않는다.
+    /// `[rows][cols]`. 모델이 f32로 저장한 것은 양자화하지 않는다. 정수여도 커널의 형식으로 놓을 수 없는 작은 행렬은 여기에 둔다.
     Floats(Vec<f32>),
 }
 
@@ -51,12 +51,23 @@ impl Linear {
     /// `<name>.weight`와, `bias`이면 `<name>.bias`를 읽는다.
     pub fn load(file: &File, pool: &mut Pool, name: &str, rows: usize, cols: usize, bias: bool) -> Result<Self> {
         let weight = format!("{name}.weight");
-        let weights = if file.is_float(&weight) {
-            Weights::Floats(file.floats(&weight, rows, cols)?)
-        } else {
-            Weights::Digits(file.matrix(pool, &weight, rows, cols, None)?)
-        };
         let bias = if bias { file.floats(&format!("{name}.bias"), rows, 1)? } else { Vec::new() };
+        Self::of_tensor(file, pool, &weight, bias, rows, cols)
+    }
+
+    /// 이름이 `weight`인 텐서와 이미 읽은 bias로 만든다.
+    pub fn of_tensor(
+        file: &File,
+        pool: &mut Pool,
+        weight: &str,
+        bias: Vec<f32>,
+        rows: usize,
+        cols: usize,
+    ) -> Result<Self> {
+        let weights = match file.is_packable(weight) {
+            true => Weights::Digits(file.matrix(pool, weight, rows, cols, None)?),
+            false => Weights::Floats(file.floats(weight, rows, cols)?),
+        };
         Ok(Self { weights, bias, rows, cols })
     }
 
