@@ -83,6 +83,8 @@ enum Line<'a> {
         ended: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         divided: Option<Box<Divided>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        undivided: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rest: Option<Box<Rest>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -852,7 +854,8 @@ pub fn set_name(names: &mut Vec<(i32, String)>, speaker: i32, name: &str) {
 }
 
 fn head(record: &Record) -> String {
-    let Record { id, source, names, own, moves, apart, file, model, ended, divided, rest, untaped, .. } = record;
+    let Record { id, source, names, own, moves, apart, file, model, ended, divided, undivided, rest, untaped, .. } =
+        record;
     line(&Line::Head {
         id: *id,
         source: *source,
@@ -864,6 +867,7 @@ fn head(record: &Record) -> String {
         model: *model,
         ended: *ended,
         divided: divided.clone(),
+        undivided: *undivided,
         rest: rest.clone().map(Box::new),
         untaped: *untaped,
     })
@@ -1016,11 +1020,25 @@ fn parse_lines(id: u64, bytes: &[u8]) -> (Record, Read, Lines<'_>) {
             Line::Segment(segment) => drop(lines.segments.insert(segment.id, line)),
         }
         match known {
-            Line::Head { source, names, own, moves, apart, file, model, ended, divided, rest, untaped, .. } => {
+            Line::Head {
+                source,
+                names,
+                own,
+                moves,
+                apart,
+                file,
+                model,
+                ended,
+                divided,
+                undivided,
+                rest,
+                untaped,
+                ..
+            } => {
                 (record.source, record.names, record.moves) = (source, names, moves);
                 (record.own, record.apart, record.file, record.model) = (own, apart, file, model);
                 (record.ended, record.divided, record.rest) = (ended, divided, rest.map(|rest| *rest));
-                record.untaped = untaped;
+                (record.untaped, record.undivided) = (untaped, undivided);
             }
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
                 Some(known) => *known = (*segment).into_owned(),

@@ -51,10 +51,10 @@ impl Record {
     /// 말을 마친 뒤 앱이 저절로 화자를 다시 나눠도 되는 기록인지 여부.
     ///
     /// 말하는 동안에는 짧은 구간마다 구하므로 한 사람이 둘로 나뉘기도 한다. 음성 파일의 기록은 처음부터 녹음 전체에서 구했다. 사용자가
-    /// 이름을 붙였거나 화자를 고쳤으면 건드리지 않는다.
+    /// 이름을 붙였거나 화자를 고쳤거나, 다시 나눈 것을 되돌렸으면 건드리지 않는다.
     pub fn divides_by_itself(&self) -> bool {
         let untouched = self.names.is_empty() && self.own.is_none() && self.moves.is_empty();
-        self.source == Source::App && self.file.is_none() && untouched && self.summary().speakers > 1
+        self.source == Source::App && self.file.is_none() && untouched && !self.undivided && self.summary().speakers > 1
     }
 
     /// 녹음에서 다시 구한 화자를 넣는다. 사람 수가 몇 명에서 몇 명이 되었는지 돌려주고, 바뀐 것이 없으면 `None`이다.
@@ -106,7 +106,7 @@ impl Record {
         }
         let people = |record: &Record| record.summary().speakers.max(1);
         let counts = (people(self), people(&record));
-        record.divided = Some(Box::new(old));
+        (record.divided, record.undivided) = (Some(Box::new(old)), false);
         *self = record;
         Some(counts)
     }
@@ -120,6 +120,7 @@ impl Record {
             }
         }
         (self.names, self.own, self.moves) = (old.names, old.own, old.moves);
+        self.undivided = true;
         self.place_all();
         true
     }
@@ -176,6 +177,7 @@ mod tests {
         assert!(!record(&[1, 1]).divides_by_itself());
         assert!(!Record { names: vec![(1, "지은".to_owned())], ..talk.clone() }.divides_by_itself());
         assert!(!Record { own: Some(1), ..talk.clone() }.divides_by_itself());
+        assert!(!Record { undivided: true, ..talk.clone() }.divides_by_itself());
         assert!(!Record { source: Source::Keyboard, ..talk.clone() }.divides_by_itself());
         assert!(!Record { file: Some(crate::import::Origin::default()), ..talk }.divides_by_itself());
     }
@@ -190,7 +192,7 @@ mod tests {
         assert_eq!(speakers(&record), [1, 2, 1, 2, 1, 2]);
         assert_eq!((&record.names, record.own), (&vec![(1, "지은".to_owned())], Some(2)));
         assert!(record.undo_divide());
-        assert_eq!(record, before);
+        assert_eq!(record, Record { undivided: true, ..before });
         assert!(!record.undo_divide());
     }
 
@@ -203,7 +205,7 @@ mod tests {
         assert_eq!(record.divide(found(&[1, 1, 1, 1, 1])), Some((2, 1)));
         assert_eq!(record.names, [(1, "지은".to_owned())]);
         record.undo_divide();
-        assert_eq!(record, before);
+        assert_eq!(record, Record { undivided: true, ..before });
     }
 
     #[test]

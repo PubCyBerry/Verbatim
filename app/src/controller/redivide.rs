@@ -345,6 +345,9 @@ mod tests {
         assert_eq!(texts(&load(controller)), texts(&before));
         controller.act(Command::UndoDivide(RECORD));
         assert_eq!(speakers(controller), [1, 2, 1, 2]);
+        // 되돌린 기록은 이어 말해도 그대로 둔다. 파일에서 다시 읽어도 안다.
+        controller.want_redivide(RECORD);
+        assert!(load(controller).undivided && !controller.suits_redivide(RECORD));
     }
 
     #[test]
