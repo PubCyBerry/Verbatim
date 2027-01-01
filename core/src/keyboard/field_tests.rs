@@ -15,7 +15,7 @@ use super::{
     spacing::{Around, LIST},
     swap::{Paper, Place, Put, Seen, Swap, pick_behind, reach_end, underline_behind, underline_last_line},
     tidying::{Answer, Ear, Step, Tidying},
-    undoing::Miss,
+    undoing::{Miss, Undo},
 };
 use crate::{
     fix,
@@ -2325,6 +2325,118 @@ fn listening_goes_on_when_a_long_field_loses_the_underlined_letters_on_a_turn() 
         }
     }
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 말하고 다듬거나 다른 언어로 다시 받아쓴 뒤 화면을 돌려도, 되돌리기를 누르면 그 전의 글이 된다. 말한 글을 지우지 않는다.
+#[test]
+fn what_was_changed_can_be_undone_after_a_turn() {
+    const SAID: &str = "룀나 룁나 룂나";
+    for before in ["", "앞말 "] {
+        for (restarts, forgets, turns) in
+            [(false, false, 1), (false, true, 1), (true, false, 1), (true, true, 1), (false, false, 2)]
+        {
+            for rehears in [true, false] {
+                let mut keyboard = Keyboard::new(App::Plain, FIELD, !rehears, (before, ""));
+                keyboard.restarts = restarts;
+                keyboard.next = 1;
+                let language = Some("ko".to_owned());
+                let text = format!("{SAID}.");
+                keyboard.hear(&Segment { id: 0, state: SegmentState::Done, text, language, ..Segment::default() });
+                keyboard.listening = false;
+                let mut undo = None;
+                if rehears {
+                    let typed = keyboard.typing().typed().to_owned();
+                    let swap = Swap {
+                        place: Place::Behind,
+                        to: typed.replace("룀나", "룀다"),
+                        from: typed,
+                        end: None,
+                        before: None,
+                    };
+                    let (way, swap) = Undo::of(swap, &keyboard.input.text()).expect("the text is there");
+                    let Swapped { end, text, .. } = keyboard.swap(&swap).expect("the field takes it");
+                    keyboard.typing().rewrite(&text, None);
+                    undo = Some(way.lands(text, end));
+                } else {
+                    keyboard.tidy();
+                    let (number, asked) = keyboard.question.clone().expect("the text is asked");
+                    keyboard.answer(number, Answer::Tidied(asked.replace("룀나", "룀다")));
+                    keyboard.wait(5000);
+                }
+                let why = format!("{before:?} {restarts} {forgets} {turns} {rehears}");
+                assert_eq!(keyboard.input.text(), format!("{before}룀다 룁나 룂나"), "{why}");
+                for _ in 0..turns {
+                    keyboard.close(forgets);
+                    assert!(keyboard.turn(), "{why}");
+                }
+                match undo {
+                    Some(undo) => {
+                        assert!(keyboard.session.can_undo(&undo), "{why}");
+                        keyboard.swap(&undo.swap()).expect("the field takes it back");
+                    }
+                    None => drop(keyboard.untidy().expect("it can be undone")),
+                }
+                assert_eq!(keyboard.input.text(), format!("{before}{SAID}"), "{why}");
+            }
+        }
+    }
+}
+
+/// 다시 받아쓴 글을 되돌릴 수 없게 됐으면 같은 버튼으로 말한 글을 지우지도 못한다.
+#[test]
+fn a_button_that_undid_does_not_erase_instead() {
+    let swap = |from: &str, to: &str| Swap {
+        place: Place::Behind,
+        from: from.to_owned(),
+        to: to.to_owned(),
+        end: None,
+        before: None,
+    };
+    let mut keyboard = Keyboard::new(App::Plain, FIELD, false, ("", ""));
+    let (undo, _) = Undo::of(swap("하나", "一つ"), "하나").unwrap();
+    // 말한 글이 없으면 지울 것도 없다.
+    assert!(!keyboard.session.can_undo(&undo));
+    keyboard.session.give_up_undo();
+    assert!(!keyboard.session.stale);
+    keyboard.typing().rewrite("一つ", None);
+    assert!(keyboard.session.can_undo(&undo));
+    keyboard.typing().rewrite("둘", None);
+    assert!(!keyboard.session.can_undo(&undo));
+    keyboard.session.give_up_undo();
+    assert!(keyboard.session.stale);
+}
+
+/// 다시 받아쓴 글을 앱이 스스로 바꿨으면 되돌리지도 지우지도 못한다. 이어 말해서 글이 늘었으면 말한 글을 전처럼 지울 수 있다.
+#[test]
+fn only_what_the_app_changed_turns_the_button_off() {
+    for app_changes in [true, false] {
+        let mut keyboard = Keyboard::new(App::Plain, FIELD, false, ("", ""));
+        keyboard.next = 1;
+        let hear = |keyboard: &mut Keyboard, id, text: &str| {
+            let (text, language) = (text.to_owned(), Some("ko".to_owned()));
+            keyboard.hear(&Segment { id, state: SegmentState::Done, text, language, ..Segment::default() });
+        };
+        hear(&mut keyboard, 0, "하나 봐요.");
+        let typed = keyboard.typing().typed().to_owned();
+        let swap = Swap { place: Place::Behind, from: typed, to: "一つ 봐요".to_owned(), end: None, before: None };
+        let (undo, swap) = Undo::of(swap, &keyboard.input.text()).unwrap();
+        let Swapped { end, text, .. } = keyboard.swap(&swap).unwrap();
+        keyboard.typing().rewrite(&text, None);
+        let undo = undo.lands(text, end);
+        assert!(undo.fits(&keyboard.input.text()) && keyboard.session.can_undo(&undo));
+        if app_changes {
+            assert!(!undo.fits("1つ 봐요") && keyboard.session.can_undo(&undo));
+        } else {
+            keyboard.next = 2;
+            hear(&mut keyboard, 1, "둘이에요.");
+            assert!(!undo.fits(&keyboard.input.text()) && !keyboard.session.can_undo(&undo));
+        }
+        // 앱의 `lose_reheard`와 같다.
+        if keyboard.session.can_undo(&undo) {
+            keyboard.session.give_up_undo();
+        }
+        assert_eq!(keyboard.session.stale, app_changes);
+    }
 }
 
 /// 글을 보낸 직후 앱이 답하지 않는 사이에 화면을 돌린다. 새 칸은 비어 있다.

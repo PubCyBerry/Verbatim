@@ -1624,7 +1624,7 @@ impl Keyboard {
             self.reheard.iter_mut().for_each(|last| last.sure = true);
             return Ok(());
         }
-        self.keep();
+        self.lose_reheard();
         if sure {
             return Ok(());
         }
@@ -2151,7 +2151,7 @@ impl Keyboard {
             Ok(swapped) => swapped,
             Err(miss) => {
                 if miss == Miss::Moved {
-                    self.keep();
+                    self.lose_reheard();
                 }
                 self.show_undo();
                 return self.miss(miss);
@@ -2225,6 +2225,14 @@ impl Keyboard {
             }
         }
         Ok(true)
+    }
+
+    /// 입력란의 글이 다시 받아쓴 글과 달라져 더는 되돌릴 수 없다. 이어 말해서 글이 늘었으면 그 글은 전처럼 지울 수 있다.
+    fn lose_reheard(&mut self) {
+        if self.reheard.as_ref().is_some_and(|last| self.session.can_undo(&last.undo)) {
+            self.session.give_up_undo();
+        }
+        self.keep();
     }
 
     /// 다시 받아쓴 글을 그대로 둔다. 더는 되돌릴 수 없다.
@@ -2943,11 +2951,12 @@ impl Keyboard {
         controller().save_instruction();
         self.look_for_copied(env);
         self.tell_of_images(ask);
-        // 글을 모두 뺐으면 다른 빈 칸과 구별할 수 없다.
-        let continues = (again || untouched) && stays;
-        if continues && reheard.as_ref().is_some_and(|last| !last.undo.now().is_empty()) {
-            self.reheard = reheard;
+        if let Some(last) = reheard {
+            self.reheard = self.session.can_undo(&last.undo).then_some(last);
             self.check_reheard(env)?;
+            if self.reheard.is_none() {
+                self.session.give_up_undo();
+            }
         }
         // 받아쓴 글이 커서 앞에 그대로 있으면 화면을 돌린 뒤에도 지우거나 되돌릴 수 있다.
         self.show_undo();
@@ -2976,7 +2985,12 @@ impl Keyboard {
         // 앱의 버튼으로 이미 보냈거나 다른 칸일 수 있으면 보내지 않는다. 말한 글이 커서 앞에 그대로 있어야 누른 칸인 것을 안다. 다른 칸에 엔터를
         // 넣으면 거기에 적어 둔 글을 보낸다.
         let seen = self.session.typing.as_ref().is_some_and(|typing| !typing.is_unseen());
-        if !continues || self.placing.is_some() || restless && !seen || self.session.typing.is_none() {
+        if !(again || untouched)
+            || !stays
+            || self.placing.is_some()
+            || restless && !seen
+            || self.session.typing.is_none()
+        {
             self.sending = None;
         }
         self.scene.set_sending(self.sending.is_some(), uptime());
