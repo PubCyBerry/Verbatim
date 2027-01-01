@@ -961,7 +961,8 @@ fn every_page_and_window_is_listed() {
         Case::Guided(Step::Microphone) => 9,
         Case::Guided(Step::Keyboard) => 10,
         Case::Guided(Step::Writer) => 11,
+        Case::Redividing => 12,
     };
     let listed: BTreeSet<_> = Case::ALL.iter().map(|(.., name)| case(name)).collect();
-    assert_eq!(listed, (0..12).collect());
+    assert_eq!(listed, (0..13).collect());
 }

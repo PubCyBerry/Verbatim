@@ -617,6 +617,56 @@ fn a_guessed_word_shows_what_was_heard_and_can_be_put_back() {
     assert_eq!(asked(&mut rig), [command]);
 }
 
+/// 화자를 저절로 나누는 동안에는 창이 열린 것을 앱에 알린다. 닫힌 것은 적은 이름보다 나중에 알린다.
+#[test]
+fn what_is_typed_while_speakers_are_divided_is_told_first() {
+    let state = State { redividing: Some(RECORD), ..state() };
+    let window = || Window::SpeakerName { record: RECORD, speaker: 1 };
+    let mut rig = Rig::new(window(), state, SHAPE, 1.0);
+    rig.screen.back(rig.now);
+    assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Busy(false))]);
+    rig.screen.go(Act::Show(window()), rig.now);
+    assert_eq!(rig.screen.take_orders(), [Order::Ask(Command::Busy(true))]);
+    rig.settle();
+    rig.tap("이름");
+    rig.settle();
+    rig.screen.typed("지수", rig.now);
+    rig.screen.submitted(rig.now);
+    rig.frame();
+    let asked = rig.screen.take_orders().into_iter().filter_map(|order| match order {
+        Order::Ask(command) => Some(command),
+        _ => None,
+    });
+    let named = Command::NameSpeaker { record: RECORD, speaker: 1, name: "지수".to_owned() };
+    assert_eq!(asked.collect::<Vec<_>>(), [named, Command::Busy(false)]);
+}
+
+/// 화자를 저절로 나누는 동안, 만지거나 스크롤하는 화면은 멈춘 뒤에야 바꿔도 된다고 알린다.
+#[test]
+fn a_touched_screen_is_busy_until_it_comes_to_rest() {
+    let mut rig = Rig::new(Window::SpeakerName { record: RECORD, speaker: 1 }, state(), SHAPE, 1.0);
+    rig.screen.back(rig.now);
+    rig.settle();
+    rig.screen.take_orders();
+    rig.screen.apply(Event::State(Box::new(State { redividing: Some(RECORD), ..state() })), rig.now);
+    let touch = |rig: &mut Rig, kind, y| {
+        rig.now += Time::from_millis(16);
+        rig.screen.touch(Touch { kind, pointer: 0, x: 180.0, y, at: rig.now });
+        rig.screen.take_orders().contains(&Order::Ask(Command::Busy(true)))
+    };
+    assert!(touch(&mut rig, TouchKind::Down, 600.0));
+    rig.frame();
+    for y in [560.0, 500.0, 420.0] {
+        touch(&mut rig, TouchKind::Move, y);
+        rig.frame();
+    }
+    touch(&mut rig, TouchKind::Up, 420.0);
+    let rested = Order::Ask(Command::Busy(false));
+    assert!(!rig.screen.take_orders().contains(&rested), "it is not known to be at rest before the next frame");
+    rig.settle();
+    assert!(rig.screen.take_orders().contains(&rested));
+}
+
 #[test]
 fn a_speaker_is_named_with_what_was_typed() {
     let mut rig = Rig::new(Window::SpeakerName { record: RECORD, speaker: 1 }, state(), SHAPE, 1.0);

@@ -298,8 +298,9 @@ pub fn battery() -> Battery {
     Battery::default()
 }
 
+/// PC는 늘 충전하는 것으로 본다.
 pub fn battery_status() -> BatteryStatus {
-    BatteryStatus::default()
+    BatteryStatus { plugged: true, ..BatteryStatus::default() }
 }
 
 pub fn thermal_status() -> i32 {

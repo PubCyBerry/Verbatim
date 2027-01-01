@@ -34,7 +34,7 @@ impl Drop for Turn {
             importer.taken.store(false, Ordering::SeqCst);
         });
         if self.looks {
-            self.controller.fill_sounds();
+            self.controller.look_for_work();
         }
     }
 }
@@ -47,6 +47,12 @@ impl Controller {
         }
         self.importer.stopped.store(false, Ordering::SeqCst);
         Some(Turn { controller: self, looks: true })
+    }
+
+    /// 앱이 저절로 할 일을 찾아 시작한다. 하던 일이 끝났거나, 할 수 있게 되었을 때마다 부른다.
+    pub(super) fn look_for_work(&'static self) {
+        self.fill_sounds();
+        self.divide_owed();
     }
 
     /// 뒤에서 하는 일이 있는지 여부. 자동 시험은 이것이 끝난 뒤에 다음 파일을 넣는다.

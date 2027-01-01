@@ -717,6 +717,36 @@ mod tests {
         assert!(segments[1].text.contains("콘서트"), "{segments:?}");
     }
 
+    /// 두 사람이 말하기를 마치면 앱이 저절로 녹음 전체에서 화자를 다시 나누고, 글은 그대로다.
+    #[test]
+    #[ignore = "needs model files"]
+    fn a_finished_talk_is_divided_again_by_itself() {
+        let changes = [Change::Model(catalog::ALIGNER), Change::Language(None), Change::Diarize(true)];
+        let (controller, _temp) = start(&[catalog::ALIGNER, catalog::DIARIZER], changes);
+        controller.set_visible(true);
+        let (korean, english) = (samples::pcm(Sample::Ko26), samples::pcm(Sample::En26));
+        assert!(controller.speak(Playback::new([&korean[..], &english, &korean].concat(), false), false));
+        wait(controller);
+        let text = |record: &verbatim_core::record::Record| {
+            record.segments.iter().map(|segment| segment.text.clone()).collect::<Vec<_>>()
+        };
+        let first = controller.saved_records().remove(0);
+        println!("waiting={:?} speakers={}", first.owed, first.summary().speakers);
+        assert!(first.summary().speakers > 1 && first.tape_ms > 60_000);
+        // 시작한 것을 보지 못하고 이미 끝났을 수 있으므로, 더 기다리지 않는 것만 본다.
+        let started = Instant::now();
+        let ended = loop {
+            let record = controller.saved_records().remove(0);
+            if record.owed.is_none() && controller.view.read(|s| s.redividing.is_none()) {
+                break record;
+            }
+            assert!(started.elapsed() < Duration::from_secs(120), "{:?}", record.owed);
+            thread::sleep(GLANCE);
+        };
+        println!("divided={} in {:?}", ended.divided.is_some(), started.elapsed());
+        assert_eq!((ended.summary().speakers, text(&ended)), (2, text(&first)));
+    }
+
     /// 녹음을 다시 받아쓰면 새 기록이 생기고, 앞의 기록과 녹음은 그대로다. 앞의 것을 지워도 녹음은 남는다.
     #[test]
     #[ignore = "needs model files"]

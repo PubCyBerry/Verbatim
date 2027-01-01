@@ -107,8 +107,8 @@ pub(super) struct Dictation {
     reading: bool,
 }
 
-/// 음성 파일을 다 받아쓴 뒤 화자를 한꺼번에 구하는 일. 말하는 글에는 구간마다 구한 화자를 그대로 쓴다. 끝난 뒤 다시 구하면 거의 맞은 화자가
-/// 틀리게 바뀌는 때도 많다.
+/// 음성 파일을 다 받아쓴 뒤 화자를 한꺼번에 구하는 일. 말하는 글은 구간마다 구하고, 말을 마친 뒤에
+/// `redivide.rs`가 고친다.
 #[derive(Default)]
 struct Looking {
     /// 알리고 아직 받지 못한 결과의 수.
@@ -480,12 +480,16 @@ impl Controller {
 
     /// 마이크가 꺼지고 마지막 구간까지 전사 대기열에 들어갔다.
     pub(super) fn end(&self) {
+        let diarize = self.view.read(|s| s.settings.diarize && s.settings.keep != Keep::Never);
         let mut sessions = self.sessions.lock().unwrap();
         let taped = self.stop_taping();
         for dictation in sessions.all_mut() {
             dictation.listening = false;
             // 말이 없었으면 바뀐 구간이 없다. 저장을 거쳐야 그 소리가 지워진다.
-            dictation.changed |= taped == Some(dictation.record.id);
+            if taped == Some(dictation.record.id) {
+                dictation.changed = true;
+                dictation.record.owed = diarize.then_some(0);
+            }
         }
         self.show_tape(&mut sessions);
         self.finish(sessions);
@@ -1632,6 +1636,43 @@ impl Controller {
         self.read_record(id).map_or_else(Vec::new, |(record, _)| record.segments)
     }
 
+    /// 화자를 다시 나누기를 기다리는 기록과 시작한 횟수. 새것이 앞이다.
+    pub(super) fn owing(&self) -> Vec<(u64, u8)> {
+        let open: Vec<(u64, Option<u8>)> =
+            self.sessions.lock().unwrap().all().map(|d| (d.record.id, d.record.owed)).collect();
+        let known: Vec<u64> = open.iter().map(|(id, _)| *id).collect();
+        let mut owing: Vec<_> = open.into_iter().filter_map(|(id, owed)| Some((id, owed?))).collect();
+        owing.extend(self.records.lock().unwrap().owing().filter(|(id, _)| !known.contains(id)));
+        owing.sort_by_key(|(id, _)| std::cmp::Reverse(*id));
+        owing
+    }
+
+    /// 기록 `id`가 기다리고 있으면 시작한 횟수를 `tries`로 바꾸거나, 더 기다리지 않는다(`None`).
+    pub(super) fn owe(&self, id: u64, tries: Option<u8>) {
+        let keep = self.view.settings().keep;
+        let mut sessions = self.sessions.lock().unwrap();
+        let written = match sessions.find_mut(id) {
+            Some(dictation) if dictation.record.owed.is_some() => {
+                dictation.record.owed = tries;
+                let saved = dictation.saved && keep != Keep::Never;
+                if saved { self.records.lock().unwrap().append_head(&dictation.record) } else { Ok(()) }
+            }
+            Some(_) => Ok(()),
+            None => {
+                let mut records = self.records.lock().unwrap();
+                if records.owing().any(|(known, _)| known == id) {
+                    records.edit(id, |record| record.owed = tries).map(drop)
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if let Err(e) = written {
+            // 적지 못하면 앱이 끝난 뒤에 한 번 더 할 뿐이다.
+            error!("Verbatim", "could not note the tries: {e}");
+        }
+    }
+
     /// 말하고 있거나, 말한 글에 할 일이 남았는지 여부.
     pub(super) fn is_dictating(&self) -> bool {
         self.sessions.lock().unwrap().all().any(|d| !d.reading && d.busy())
@@ -1801,7 +1842,7 @@ pub(super) mod tests {
     }
 
     /// 화면을 열고, 화면이 받는 알림을 모은다.
-    fn notices(controller: &Controller) -> Arc<Mutex<Vec<String>>> {
+    fn notices(controller: &'static Controller) -> Arc<Mutex<Vec<String>>> {
         let notices = Arc::new(Mutex::new(Vec::new()));
         let sink = notices.clone();
         controller.view.attach(Box::new(move |event| {
@@ -2004,7 +2045,7 @@ pub(super) mod tests {
     }
 
     /// 기록 화면을 열어 두고, 화면이 받는 기록을 모은다.
-    fn opened(controller: &Controller) -> Arc<Mutex<Vec<Record>>> {
+    fn opened(controller: &'static Controller) -> Arc<Mutex<Vec<Record>>> {
         let records = Arc::new(Mutex::new(Vec::new()));
         let sink = records.clone();
         controller.view.attach(Box::new(move |event| {

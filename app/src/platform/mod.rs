@@ -75,6 +75,8 @@ pub struct BatteryStatus {
     /// 충전기에 연결돼 있는지 여부. 연결돼 있으면 읽은 전류에 충전 전류가 섞인다.
     pub plugged: bool,
     pub milli_volts: i32,
+    /// 남은 배터리(%). 모르면 `None`.
+    pub percent: Option<u8>,
 }
 
 /// 앱 프로세스가 지금 물리 메모리에 올려 둔 크기(RSS). mmap으로 연 모델 가중치 중 읽힌 부분도 포함된다. 읽지 못하면 0.

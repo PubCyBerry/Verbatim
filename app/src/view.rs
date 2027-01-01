@@ -42,6 +42,8 @@ struct Data {
     keyboard: Option<Listener>,
     /// 화면이 보이는지 여부. 가려진 동안에는 보내지 않고, 다시 보이면 모두 보낸다.
     visible: bool,
+    /// 사용자가 화면을 만지고 있는지 여부. [`Command::Busy`](verbatim_core::ipc::Command::Busy)
+    busy: bool,
     /// 운영체제에 알린, 화면이 가려져도 이어 가는 일.
     work: Work,
 }
@@ -97,8 +99,9 @@ impl Data {
 impl View {
     pub fn new(state: State) -> Self {
         let (segments, typed, levels, lists, answers, notices, work) = Default::default();
-        let (screen, keyboard, visible) = (None, None, false);
-        let data = Data { state, segments, typed, levels, lists, answers, notices, screen, keyboard, visible, work };
+        let (screen, keyboard, visible, busy) = (None, None, false, false);
+        let data =
+            Data { state, segments, typed, levels, lists, answers, notices, screen, keyboard, visible, busy, work };
         Self { data: Mutex::new(data), changed: Condvar::new() }
     }
 
@@ -114,7 +117,7 @@ impl View {
     /// 새로 열린 화면에 지금까지의 상태를 모두 보내고, 앞으로 바뀌는 것도 보낸다.
     pub fn attach(&self, screen: Listener) {
         let mut data = self.lock();
-        data.screen = Some(screen);
+        (data.screen, data.busy) = (Some(screen), false);
         data.send_all();
         platform::keep_screen_on(data.state.needs_screen());
     }
@@ -125,6 +128,15 @@ impl View {
             data.visible = visible;
             data.send_all();
         }
+    }
+
+    pub fn set_busy(&self, busy: bool) {
+        self.lock().busy = busy;
+    }
+
+    /// 사용자가 화면을 만지고 있는지 여부. [`Command::Busy`](verbatim_core::ipc::Command::Busy)
+    pub fn is_busy(&self) -> bool {
+        self.lock().busy
     }
 
     /// 음성 키보드가 열려 있는 동안 바뀌는 것을 `listener`에 알린다. 닫혔으면 `None`을 넣는다.

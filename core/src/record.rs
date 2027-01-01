@@ -61,6 +61,12 @@ pub struct Record {
     /// 화자를 다시 나눴으면 나누기 전의 화자.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub divided: Option<Box<Divided>>,
+    /// 다시 나눈 화자를 사용자가 되돌렸는지 여부. 그 뒤에는 이어 말해도 앱이 저절로 나누지 않는다.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub undivided: bool,
+    /// 말을 마친 뒤 앱이 저절로 화자를 다시 나누려고 기다리면, 지금까지 시작한 횟수.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owed: Option<u8>,
     /// 끝난 뒤의 것을 잘라 냈고 아직 되돌릴 수 있으면, 잘라 낸 것.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rest: Option<Rest>,
@@ -369,6 +375,8 @@ mod tests {
             "turns":[{"speaker":2,"start_ms":0,"end_ms":800}],"labeling":false}]}"#;
         let expected = Record {
             divided: None,
+            undivided: false,
+            owed: None,
             id: 7,
             source: Source::Keyboard,
             names: vec![(2, "민지".to_owned())],

@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// 소리를 듣고 누가 말했는지 구하는 것. 시험에서는 모델 없이 순서만 본다.
-trait Ear {
+pub(super) trait Ear {
     fn listen(&mut self, sound: &[f32]) -> Result<(), String>;
     fn speakers(&mut self, spans: &[Span]) -> Found;
 }
@@ -42,7 +42,7 @@ impl Ear for Diarizer {
 
 /// 화자를 다 구하지 못한 까닭.
 #[derive(Debug, PartialEq, Eq)]
-enum Halt {
+pub(super) enum Halt {
     Stopped,
     Failed(&'static str),
 }
@@ -51,6 +51,8 @@ impl Controller {
     /// 기록 `id`의 화자를 녹음에서 다시 구한다. 음성 파일을 받아쓰는 것과 한 번에 하나만 한다.
     pub(super) fn divide_again(&'static self, id: u64) {
         let Some(turn) = self.take_turn() else { return self.view.notice(say::app::file_busy()) };
+        // 저절로 나누려고 기다리거나 나누고 있었으면 그만둔다.
+        self.owe(id, None);
         let source = {
             let records = self.records.lock().unwrap();
             records.tape(id).and_then(|path| Recorded::open(&path, records.tape_samples(id)).ok())
@@ -88,30 +90,10 @@ impl Controller {
         }
     }
 
-    /// 녹음을 처음부터 끝까지 듣는다. 말하는 동안에는 쉬었다가 이어 듣는다.
-    fn listen_through(&self, id: u64, mut source: impl SoundSource, ear: &mut dyn Ear) -> Result<Found, Halt> {
-        let (mut sound, mut heard, mut shown) = (Vec::new(), 0, Step::Writing);
-        loop {
-            loop {
-                if self.importer.stopped.load(Ordering::SeqCst) {
-                    return Err(Halt::Stopped);
-                }
-                let step = if self.may_divide() { Step::Writing } else { Step::Resting };
-                if std::mem::replace(&mut shown, step) != step {
-                    self.show_import(step);
-                }
-                if step == Step::Writing {
-                    break;
-                }
-                self.await_change(super::import::GLANCE);
-            }
-            sound.clear();
-            let step = source.read(&mut sound);
-            heard += sound.len();
-            ear.listen(&sound).map_err(|e| {
-                error!("Verbatim", "{e}");
-                Halt::Failed(say::app::divide_failed())
-            })?;
+    /// 녹음을 처음부터 끝까지 듣는다. 말하는 동안에는 쉬었다가 이어 듣고, 어디까지 들었는지 화면에 알린다.
+    fn listen_through(&self, id: u64, source: impl SoundSource, ear: &mut dyn Ear) -> Result<Found, Halt> {
+        let mut shown = Step::Writing;
+        self.listen_to_all(id, source, ear, &mut |heard| {
             let done_ms = samples_to_ms(heard);
             // 진행은 1%마다만 알린다.
             self.view.update(|s| {
@@ -122,6 +104,41 @@ impl Controller {
                     }
                 }
             });
+            loop {
+                if self.importer.stopped.load(Ordering::SeqCst) {
+                    return Err(Halt::Stopped);
+                }
+                let step = if self.may_divide() { Step::Writing } else { Step::Resting };
+                if std::mem::replace(&mut shown, step) != step {
+                    self.show_import(step);
+                }
+                if step == Step::Writing {
+                    return Ok(());
+                }
+                self.await_change(super::import::GLANCE);
+            }
+        })
+    }
+
+    /// 녹음을 처음부터 끝까지 듣고 기록 `id`의 구간마다 누가 말했는지 구한다. 소리를 읽기 전마다 지금까지 들은 샘플의 수로 `wait`를
+    /// 부른다. 쉬어야 하면 그 안에서 기다리고, 그만두려면 까닭을 돌려준다.
+    pub(super) fn listen_to_all(
+        &self,
+        id: u64,
+        mut source: impl SoundSource,
+        ear: &mut dyn Ear,
+        wait: &mut dyn FnMut(usize) -> Result<(), Halt>,
+    ) -> Result<Found, Halt> {
+        let (mut sound, mut heard) = (Vec::new(), 0);
+        loop {
+            wait(heard)?;
+            sound.clear();
+            let step = source.read(&mut sound);
+            heard += sound.len();
+            ear.listen(&sound).map_err(|e| {
+                error!("Verbatim", "{e}");
+                Halt::Failed(say::app::divide_failed())
+            })?;
             match step {
                 Read::More => {}
                 Read::Done(Ended::Whole) => break,
@@ -145,7 +162,7 @@ impl Controller {
     }
 
     /// 화자를 따로 기억하는 화자 구분 모델. 열려 있으면 가중치를 함께 쓰고, 화자 구분을 꺼 두었으면 새로 연다.
-    fn another_diarizer(&self) -> Result<Diarizer, &'static str> {
+    pub(super) fn another_diarizer(&self) -> Result<Diarizer, &'static str> {
         if platform::available_memory() < SPARE_MEMORY {
             return Err(say::app::divide_low_memory());
         }

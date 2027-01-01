@@ -149,18 +149,35 @@ impl Page for Dictation {
 }
 
 /// 대화의 맨 위에 적는 날짜. 줄의 높이와 위아래의 빈 곳을 더한 것을 돌려준다.
-fn day(text: &str, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
+///
+/// 앱이 저절로 하는 일(`doing`)이 있으면 날짜의 옆에 적는다. 줄을 더하지 않으므로 생기고 없어져도 읽던 글이 움직이지 않는다.
+fn day(text: &str, doing: Option<&str>, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
     // 위의 버튼과 아래의 첫 말풍선에서 똑같이 떨어져 있게 한다.
     let top = top + room.dp(S2);
     let (left, width) = room.column();
-    let (words, color) = (Words::single(text, CAPTION, room), (room.colors.surface, room.colors.ink_2));
-    let (wide, high) = (words.width() + room.dp(S4) * 2.0, words.height() + room.dp(S1) * 2.0);
-    let look = Look::paint(|painter| {
-        painter.fill(Rect::new(0.0, 0.0, wide, high), high / 2.0, color.0);
-        words.draw(painter, (0.0, (high - words.height()) / 2.0), wide, Side::Center, color.1);
-    });
-    let rect = Rect::new(left + (width - wide) / 2.0, top, wide, high);
-    items.push(Item::new(Id::one("day"), rect, look).node(Role::Text, text));
+    let (fill, ink, pad, gap) = (room.colors.surface, room.colors.ink_2, room.dp(S4), room.dp(S2));
+    let mut shown: Vec<_> = [("day", Some(text)), ("doing", doing)]
+        .into_iter()
+        .filter_map(|(name, text)| Some((name, text?, Words::single(text?, CAPTION, room))))
+        .collect();
+    let all = |shown: &[(&str, &str, Words)]| {
+        shown.iter().map(|(.., words)| words.width() + pad * 2.0 + gap).sum::<f32>() - gap
+    };
+    // 글자가 커서 나란히 들어가지 않으면 하는 일만 적는다.
+    if shown.len() > 1 && all(&shown) > width {
+        shown.remove(0);
+    }
+    let mut x = left + (width - all(&shown)) / 2.0;
+    let high = shown[0].2.height() + room.dp(S1) * 2.0;
+    for (name, text, words) in shown {
+        let rect = Rect::new(x, top, words.width() + pad * 2.0, high);
+        x += rect.w + gap;
+        let look = Look::paint(|painter| {
+            painter.fill(Rect::new(0.0, 0.0, rect.w, high), high / 2.0, fill);
+            words.draw(painter, (0.0, (high - words.height()) / 2.0), rect.w, Side::Center, ink);
+        });
+        items.push(Item { enter: Enter::Fade, ..Item::new(Id::one(name), rect, look).node(Role::Text, text) });
+    }
     // 첫 이름의 눌리는 곳이 날짜에 닿지 않게 한다.
     high + room.dp(S2) * 2.0
 }
@@ -230,7 +247,9 @@ impl Paper {
             sound::place(&sound, again, top, room, &mut row) + room.dp(BELOW_SOUND)
         });
         if self.reading.talks() && source.record > 0 {
-            self.reading.above += day(&data.whole_day(source.record), top + self.reading.above, room, &mut row);
+            let doing = (data.state.redividing == Some(source.record)).then(say::records::redividing);
+            let (text, top) = (data.whole_day(source.record), top + self.reading.above);
+            self.reading.above += day(&text, doing, top, room, &mut row);
         }
         let mut items = Vec::new();
         let (height, scrolled) = self.reading.lay(source, area, room, &mut items);

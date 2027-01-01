@@ -65,6 +65,9 @@ pub enum Command {
     TryBuzz(u8),
     /// 기록 하나의 내용을 요청한다. [`Event::Record`]로 답한다.
     OpenRecord(u64),
+    /// 기록의 화자를 저절로 다시 나누는 동안([`State::redividing`]) 사용자가 화면을 만지고 있는지 여부가 바뀌었다. 창이나 입력란을 열어 두었거나,
+    /// 손가락이 닿아 있거나, 스크롤하는 중이면 나눈 것을 넣지 않고 기다린다. 처음에는 `false`다.
+    Busy(bool),
     /// 기록과 함께 둔 소리를 듣는다. 듣는 것은 [`State::playing`]에 있다.
     Play(Play),
     /// 받아쓸 음성 파일을 고르는 시스템의 창을 연다. 진행은 [`State::importing`]에 있다.

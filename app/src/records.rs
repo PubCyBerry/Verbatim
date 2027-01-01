@@ -83,6 +83,10 @@ enum Line<'a> {
         ended: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         divided: Option<Box<Divided>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        undivided: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owed: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rest: Option<Box<Rest>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -97,6 +101,8 @@ struct Kept {
     /// 찾기에 쓰는 소문자 글.
     text: String,
     sound: Sound,
+    /// [`Record::owed`]와 같다.
+    owed: Option<u8>,
 }
 
 /// 기록에 글이 있는지, 없으면 녹음을 받아써 보았는지.
@@ -211,7 +217,7 @@ impl Kept {
         // 화면의 언어를 바꿔도 찾을 수 있게 모든 언어의 이름("화자 1 Speaker 1")을 적는다.
         let name = |speaker| Locale::ALL.map(|l| within(l, || speaker_name(&record.names, speaker))).join(" ");
         let text = prose::full_text(&record.segments, &Cast::of(&record.segments), name);
-        Self { summary: record.summary(), text: text.to_lowercase(), sound: Sound::Written }
+        Self { summary: record.summary(), text: text.to_lowercase(), sound: Sound::Written, owed: record.owed }
     }
 
     /// 글이 없고 길이가 `tape_ms`인 소리만 있는 기록.
@@ -223,7 +229,7 @@ impl Kept {
             ..record.summary()
         };
         let sound = if record.is_filled() { Sound::Tried } else { Sound::Waiting };
-        Self { summary, text: String::new(), sound }
+        Self { summary, text: String::new(), sound, owed: None }
     }
 }
 
@@ -540,6 +546,11 @@ impl Records {
     /// 소리만 있고 아직 받아써 보지 않은 기록. 새것부터 본다.
     pub fn waiting_sound(&self, except: impl Fn(u64) -> bool) -> Option<u64> {
         self.kept.iter().rev().find(|(id, kept)| kept.sound == Sound::Waiting && !except(**id)).map(|(id, _)| *id)
+    }
+
+    /// 화자를 다시 나누기를 기다리는 기록과 시작한 횟수.
+    pub fn owing(&self) -> impl Iterator<Item = (u64, u8)> {
+        self.kept.iter().filter_map(|(id, kept)| Some((*id, kept.owed?)))
     }
 
     /// 파일에 있는 기록을 목록에 넣는다. 지우지 못한 기록도 목록에 있어야 사용자가 다시 지울 수 있다.
@@ -863,7 +874,23 @@ pub fn set_name(names: &mut Vec<(i32, String)>, speaker: i32, name: &str) {
 }
 
 fn head(record: &Record) -> String {
-    let Record { id, source, names, own, moves, apart, file, model, ended, divided, rest, untaped, .. } = record;
+    let Record {
+        id,
+        source,
+        names,
+        own,
+        moves,
+        apart,
+        file,
+        model,
+        ended,
+        divided,
+        undivided,
+        owed,
+        rest,
+        untaped,
+        ..
+    } = record;
     line(&Line::Head {
         id: *id,
         source: *source,
@@ -875,6 +902,8 @@ fn head(record: &Record) -> String {
         model: *model,
         ended: *ended,
         divided: divided.clone(),
+        undivided: *undivided,
+        owed: *owed,
         rest: rest.clone().map(Box::new),
         untaped: *untaped,
     })
@@ -1027,11 +1056,26 @@ fn parse_lines(id: u64, bytes: &[u8]) -> (Record, Read, Lines<'_>) {
             Line::Segment(segment) => drop(lines.segments.insert(segment.id, line)),
         }
         match known {
-            Line::Head { source, names, own, moves, apart, file, model, ended, divided, rest, untaped, .. } => {
+            Line::Head {
+                source,
+                names,
+                own,
+                moves,
+                apart,
+                file,
+                model,
+                ended,
+                divided,
+                undivided,
+                owed,
+                rest,
+                untaped,
+                ..
+            } => {
                 (record.source, record.names, record.moves) = (source, names, moves);
                 (record.own, record.apart, record.file, record.model) = (own, apart, file, model);
                 (record.ended, record.divided, record.rest) = (ended, divided, rest.map(|rest| *rest));
-                record.untaped = untaped;
+                (record.untaped, record.undivided, record.owed) = (untaped, undivided, owed);
             }
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
                 Some(known) => *known = (*segment).into_owned(),
