@@ -93,8 +93,17 @@ struct Kept {
     summary: Summary,
     /// 찾기에 쓰는 소문자 글.
     text: String,
-    /// 글이 없고 소리만 있는지 여부.
-    wordless: bool,
+    sound: Sound,
+}
+
+/// 기록에 글이 있는지, 없으면 녹음을 받아써 보았는지.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sound {
+    Written,
+    /// 글이 없고 아직 받아써 보지 않았다.
+    Waiting,
+    /// 받아써 보았지만 글이 없거나, 받아쓰는 도중에 앱이 끝났다.
+    Tried,
 }
 
 pub struct Records {
@@ -197,7 +206,7 @@ impl Iterator for Reader {
 impl Kept {
     fn of(record: &Record) -> Self {
         let text = prose::full_text(&record.segments, &Cast::of(&record.segments), |s| speaker_name(&record.names, s));
-        Self { summary: record.summary(), text: text.to_lowercase(), wordless: false }
+        Self { summary: record.summary(), text: text.to_lowercase(), sound: Sound::Written }
     }
 
     /// 글이 없고 길이가 `tape_ms`인 소리만 있는 기록.
@@ -208,7 +217,8 @@ impl Kept {
             audio_ms: tape_ms,
             ..record.summary()
         };
-        Self { summary, text: String::new(), wordless: true }
+        let sound = if record.is_filled() { Sound::Tried } else { Sound::Waiting };
+        Self { summary, text: String::new(), sound }
     }
 }
 
@@ -458,7 +468,7 @@ impl Records {
     fn drop_sound(&mut self, id: u64) -> io::Result<()> {
         self.remove_sound(&self.sound(id))?;
         // 글도 소리도 없으면 목록에 둘 것이 없다.
-        self.kept.retain(|&known, kept| known != id || !kept.wordless);
+        self.kept.retain(|&known, kept| known != id || kept.sound == Sound::Written);
         if let Some(kept) = self.kept.get_mut(&id) {
             kept.summary.taped = false;
         }
@@ -474,7 +484,7 @@ impl Records {
     pub fn summaries(&self) -> Vec<Summary> {
         let summary = |kept: &Kept| {
             let mut summary = kept.summary.clone();
-            if kept.wordless {
+            if kept.sound != Sound::Written {
                 // 화면의 언어를 바꾼 뒤에도 그 언어로 보이게 보낼 때 적는다.
                 say::app::tape_only().clone_into(&mut summary.preview);
             }
@@ -501,6 +511,16 @@ impl Records {
     /// 이 번호를 이미 쓰는지 여부. 지웠지만 되돌릴 수 있는 기록과 소리만 남은 기록도 센다.
     pub fn has(&self, id: u64) -> bool {
         [self.path(id), self.trash(id), self.sound(id), self.sound_trash(id)].iter().any(|path| path.exists())
+    }
+
+    /// 글이 없고 소리만 있는 기록인지 여부.
+    pub fn is_sound_only(&self, id: u64) -> bool {
+        self.kept.get(&id).is_some_and(|kept| kept.sound != Sound::Written)
+    }
+
+    /// 소리만 있고 아직 받아써 보지 않은 기록. 새것부터 본다.
+    pub fn waiting_sound(&self, except: impl Fn(u64) -> bool) -> Option<u64> {
+        self.kept.iter().rev().find(|(id, kept)| kept.sound == Sound::Waiting && !except(**id)).map(|(id, _)| *id)
     }
 
     /// 파일에 있는 기록을 목록에 넣는다. 지우지 못한 기록도 목록에 있어야 사용자가 다시 지울 수 있다.

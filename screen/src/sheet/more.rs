@@ -56,7 +56,8 @@ impl Body for More {
         let mut stack = Stack::within(width);
         let mut lines = Vec::new();
         // 음성 키보드의 글은 입력란에 이미 넣은 글과 같아야 하므로 다시 정리하지 않는다.
-        if !self.listed && data.kind(self.record) == Source::App {
+        let written = !data.source(self.record).0.is_empty();
+        if !self.listed && written && data.kind(self.record) == Source::App {
             let note = if data.state.settings.rules() == Rules::NONE {
                 say::sheets::tidy_by_dictionary()
             } else {
@@ -65,19 +66,18 @@ impl Body for More {
             lines.push(("tidy", Icon::Tidy, terms::tidy_again(), note));
         }
         // 글을 보면서 할 일은 기록을 연 뒤에 한다.
-        if !self.listed {
+        if !self.listed && written {
             lines.push(("same", Icon::Search, terms::find_same(), say::sheets::find_same_note()));
         }
         if !self.listed && tidy::can_undo(data.source(self.record).0) {
             lines.push(("untidy", Icon::Undo, say::sheets::untidy(), say::sheets::untidy_note()));
         }
         if !self.listed && again::possible(self.record, data) {
-            lines.push((
-                "again",
-                Icon::Mic,
-                say::sheets::transcribe_recording(),
-                say::sheets::transcribe_recording_note(),
-            ));
+            let note = match written {
+                true => say::sheets::transcribe_recording_note(),
+                false => say::sheets::transcribe_recording_fills(),
+            };
+            lines.push(("again", Icon::Mic, say::sheets::transcribe_recording(), note));
         }
         if !self.listed && divides(self.record, data) {
             let note = say::sheets::divide_note();
@@ -197,7 +197,7 @@ fn divides(record: u64, data: &Data) -> bool {
     let known = segments.iter().any(|segment| !segment.heard().is_empty());
     let one = known && Cast::of(segments).is_empty();
     let tape_ms = data.tape_ms(record);
-    tape_ms > 0 && data.state.model(DIARIZER).file.installed && (!one || tape_ms > ALONE)
+    !segments.is_empty() && tape_ms > 0 && data.state.model(DIARIZER).file.installed && (!one || tape_ms > ALONE)
 }
 
 /// 다른 앱으로 보내는 글. 받아쓴 글이 없으면 비어 있다.

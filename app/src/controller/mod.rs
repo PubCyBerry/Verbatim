@@ -271,7 +271,10 @@ impl Controller {
         controller.pause_learning();
         controller.save_learned();
         controller.tidy_records();
-        let reading = spawn("verbatim-records", move || controller.read_records());
+        let reading = spawn("verbatim-records", move || {
+            controller.read_records();
+            controller.fill_sounds();
+        });
         if cfg!(test) {
             reading.join().expect("the records can be read");
         }

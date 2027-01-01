@@ -93,7 +93,6 @@ impl Runner {
     }
 
     /// 실행하거나 기다리는 시험이 없는지 여부.
-    #[cfg(test)]
     pub fn is_idle(&self) -> bool {
         let line = self.line.lock().unwrap();
         line.now == line.next

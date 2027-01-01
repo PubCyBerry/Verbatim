@@ -44,7 +44,8 @@ fn saved(name: Option<&str>, heard: Option<Heard>) -> Sound {
 }
 
 fn importing(name: &str, step: Step, speakers: bool) -> Sound {
-    let file = Importing { record: 1, name: name.to_owned(), step, done_ms: 34, total_ms: 100, dividing: false };
+    let name = name.to_owned();
+    let file = Importing { record: 1, name, step, done_ms: 34, total_ms: 100, ..Importing::default() };
     Sound::Importing { file, speakers }
 }
 

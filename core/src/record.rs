@@ -73,6 +73,11 @@ pub struct Record {
 }
 
 impl Record {
+    /// 글이 없던 기록을 그 녹음으로 채우고 있거나, 채우려고 한 적이 있는지 여부.
+    pub fn is_filled(&self) -> bool {
+        self.file.as_ref().is_some_and(|file| file.again == Some(self.id))
+    }
+
     /// 마지막으로 말을 마친 시각(epoch ms). 두는 기간은 이때부터 센다. 음성 파일을 받아쓴 기록이면 받아쓰기 시작한 때다. 녹음을 다시
     /// 받아쓴 기록이면 처음 말한 때이므로 앞의 기록과 함께 지워진다.
     pub fn spoken_at(&self) -> u64 {
@@ -136,7 +141,7 @@ impl Record {
             wall_ms: total(&self.segments, |s| s.wall_ms),
             speakers: cast.len(),
             file: self.file.as_ref().is_some_and(|file| file.again.is_none()),
-            again: self.file.as_ref().is_some_and(|file| file.again.is_some()),
+            again: self.file.as_ref().is_some_and(|file| file.again.is_some()) && !self.is_filled(),
             taped: self.tape_ms > 0,
         }
     }
@@ -425,10 +430,14 @@ mod tests {
     fn a_recording_transcribed_again_expires_with_the_first_record() {
         let segments = vec![Segment { started_at: 7 + 3_600_000, ..segment(0, SegmentState::Done, "네.") }];
         let first = Record { id: 7, segments, ..Record::default() };
-        let again = Record { file: Some(Origin { again: Some(7), ..Origin::default() }), ..first.clone() };
+        let file = Some(Origin { again: Some(7), ..Origin::default() });
+        let again = Record { id: 8, file: file.clone(), ..first.clone() };
         assert_eq!(again.spoken_at(), first.spoken_at());
         assert_eq!((again.summary().file, again.summary().again), (false, true));
         assert_eq!((first.summary().file, first.summary().again), (false, false));
+        // 자기 녹음으로 채운 기록은 처음 받아쓴 기록과 같게 보인다.
+        let filled = Record { file, ..first.clone() };
+        assert!(filled.is_filled() && !filled.summary().file && !filled.summary().again);
     }
 
     #[test]

@@ -13,6 +13,7 @@ use verbatim_core::{
     compare::{Compare, Comparison},
     fmt,
     haptic::Haptic,
+    import::Importing,
     ipc::{Command, Event},
     paint::{Face as Type, Icon, Rect, Style},
     play::{Play, Playing},
@@ -387,8 +388,9 @@ impl Page for Dock {
                 self.change_bar(|bar| bar.hear(*level, now))
             }
             Event::State(state) => {
-                // 화자만 다시 나누는 기록은 이미 열려 있다.
-                let importing = state.importing.as_ref().filter(|file| !file.dividing).map(|file| file.record);
+                // 화자만 다시 나누는 기록은 이미 열려 있고, 앱이 스스로 받아쓰는 기록은 열어 달라고 한 것이 아니다.
+                let opens = |file: &&Importing| !file.dividing && !file.by_itself;
+                let importing = state.importing.as_ref().filter(opens).map(|file| file.record);
                 let before = self.imported.replace(importing);
                 // 화면을 다시 만들었을 때 이미 받아쓰고 있던 파일은 열지 않는다.
                 if let Some(id) = importing.filter(|_| before == Some(None)) {

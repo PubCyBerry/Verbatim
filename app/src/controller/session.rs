@@ -238,6 +238,12 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    /// 앱이 끝나 받아쓰던 음성 파일을 잊은 것과 같게 한다.
+    #[cfg(test)]
+    pub fn lose_file(&mut self) {
+        self.file = None;
+    }
+
     #[cfg(test)]
     pub fn start_discarding(&mut self, source: Source) {
         self.latest(source).as_mut().expect("something was said").discarding = true;
@@ -699,8 +705,14 @@ impl Controller {
         let mut record = dictation.record.clone();
         record.segments.retain(|s| s.state == SegmentState::Done);
         let kept = keep != Keep::Never;
+        // 다 채운 기록은 처음부터 받아쓴 것과 같다. 앱에서 한 말이면 사용량에도 더한다.
+        let mut filled = record.is_filled() && record.file.as_ref().is_some_and(|file| file.done);
+        if filled {
+            record.file.iter_mut().for_each(|file| file.again = None);
+            filled = record.file.take_if(|file| file.name.is_empty()).is_some();
+        }
         let mut records = self.records.lock().unwrap();
-        let saved = records.save_file(&record, kept);
+        let saved = if filled && kept { records.save(&record) } else { records.save_file(&record, kept) };
         (record.tape_ms, dictation.record.tape_ms) = (records.tape_ms(record.id), records.tape_ms(record.id));
         drop(records);
         if let Err(e) = saved {
@@ -741,7 +753,8 @@ impl Controller {
         sessions.last_id
     }
 
-    /// 기록 `from`의 녹음을 다시 받아쓸 새 기록을 만들고 그 녹음을 함께 쓰게 한다. 만들지 못하면 까닭을 돌려준다.
+    /// 기록 `from`의 녹음을 다시 받아쓸 새 기록을 만들고 그 녹음을 함께 쓰게 한다. `from`에 글이 없으면 새로 만들지 않고 그 기록을 채운다.
+    /// 만들지 못하면 까닭을 돌려준다.
     ///
     /// 말한 때가 같게 보이고 목록에서 `from`의 바로 위에 오도록 그 바로 뒤의 빈 번호를 쓴다. 듣고 있는지 보는 것부터 녹음을 함께 쓰는 것까지
     /// `sessions`를 놓지 않는다. 그 사이에 `from`에 이어 말하면 그 소리를 적을 곳이 없어진다.
@@ -759,6 +772,26 @@ impl Controller {
         if length_ms == 0 {
             return Err(say::app::no_tape());
         }
+        let origin = |id| Origin { length_ms, keep: true, again: Some(id), ..Origin::default() };
+        if records.is_sound_only(from) {
+            let known = records.load(from).unwrap_or(Record { id: from, ..Record::default() });
+            // 음성 파일의 소리였으면 이름을 남겨, 다 채운 뒤에 그 파일의 기록으로 되돌린다.
+            let name = match &known.file {
+                Some(file) if file.again.is_none() && file.name.is_empty() => say::app::unnamed_file().to_owned(),
+                Some(file) => file.name.clone(),
+                None => String::new(),
+            };
+            let record = Record { file: Some(Origin { name, ..origin(from) }), ..known };
+            // 받아쓰는 도중에 앱이 또 끝나면 저절로는 다시 하지 않게, 시작하기 전에 적는다.
+            records.save_sound_only(&record).map_err(|_| say::app::fill_full())?;
+            drop(records);
+            // 두면 이어서 말할 때 채운 글을 덮는다.
+            if sessions.live.take_if(|live| live.record.id == from).is_some() {
+                self.show(&mut sessions, Source::App);
+            }
+            self.put_import(&mut sessions, record);
+            return Ok(from);
+        }
         let used = |id: u64| records.has(id) || sessions.all().any(|d| d.record.id == id);
         let id = (from + 1..).find(|id| !used(*id)).expect("there are more numbers than records");
         if let Err(e) = records.share_tape(from, id) {
@@ -768,8 +801,7 @@ impl Controller {
         }
         drop(records);
         sessions.last_id = sessions.last_id.max(id);
-        let file = Origin { length_ms, keep: true, again: Some(from), ..Origin::default() };
-        self.put_import(&mut sessions, id, file);
+        self.put_import(&mut sessions, Record { id, file: Some(origin(from)), ..Record::default() });
         Ok(id)
     }
 
@@ -779,12 +811,11 @@ impl Controller {
         if sessions.file.as_ref().is_some_and(Dictation::busy) {
             return false;
         }
-        self.put_import(&mut sessions, id, file);
+        self.put_import(&mut sessions, Record { id, file: Some(file), ..Record::default() });
         true
     }
 
-    fn put_import(&self, sessions: &mut Sessions, id: u64, file: Origin) {
-        let record = Record { id, file: Some(file), ..Record::default() };
+    fn put_import(&self, sessions: &mut Sessions, record: Record) {
         sessions.file = Some(Dictation {
             record: record.clone(),
             since: 0,
@@ -855,10 +886,16 @@ impl Controller {
             let spans = dictation.record.segments.iter().filter_map(|s| Some((s.id, s.at_ms?, s.audio_ms)));
             dictation.looking.asked = u32::from(finisher.is_some_and(|finisher| finisher.finish(spans.collect())));
         } else {
-            sessions.file = None;
-            // 소리만 남지 않게 한다.
-            let removed = self.records.lock().unwrap().save_file(&Record { id, ..Record::default() }, false);
-            removed.unwrap_or_else(|e| self.cannot_remove(&e));
+            let filling = sessions.file.take().filter(|file| file.record.is_filled());
+            if let Some(filling) = filling {
+                // 녹음은 그대로 둔다. 받아써 보았다는 것은 시작할 때 적었다.
+                let tape_ms = self.records.lock().unwrap().tape_ms(id);
+                self.view.answer(Event::Record(Box::new(Record { tape_ms, ..filling.record })));
+            } else {
+                // 소리만 남지 않게 한다.
+                let removed = self.records.lock().unwrap().save_file(&Record { id, ..Record::default() }, false);
+                removed.unwrap_or_else(|e| self.cannot_remove(&e));
+            }
         }
         let splitting = sessions.file.as_ref().is_some_and(|d| !d.looking.done());
         self.view.update(|s| match &mut s.importing {
@@ -923,6 +960,11 @@ impl Controller {
     pub(super) fn imported(&self, id: u64) -> Option<Record> {
         let sessions = self.sessions.lock().unwrap();
         sessions.file.as_ref().map(|d| &d.record).filter(|record| record.id == id).cloned()
+    }
+
+    /// 화면이나 음성 키보드에 보이거나 아직 할 일이 남은 받아쓰기의 기록.
+    pub(super) fn open_records(&self) -> Vec<u64> {
+        self.sessions.lock().unwrap().all().map(|dictation| dictation.record.id).collect()
     }
 
     /// 남은 일이 달라졌음을 알린다.
