@@ -135,10 +135,19 @@ words! {
     tiny_korean { ko: "TinyASR 한국어", en: "TinyASR Korean", ja: "TinyASR 韓国語", zh: "TinyASR 韩语" }
     /// TinyASR을 고를 때 알아야 할 것.
     tiny_note {
-        ko: "가장 작습니다. 한국어로만 말할 때 알맞습니다. 영어를 섞으면 많이 틀리고, 짧은 말에서는 글이 나오지 않을 때가 있습니다",
-        en: "The smallest model, best when you speak only Korean. It makes many mistakes when English is mixed in, and short phrases may produce no text",
-        ja: "最も小さいモデルです。韓国語だけで話すときに向いています。英語が混ざると誤りが多く、短い発話では文字が出ないことがあります",
-        zh: "最小的模型，适合只说韩语时使用。夹杂英语时错误较多，语句较短时可能不会输出文字",
+        ko: "아주 작습니다. 한국어로만 말할 때 알맞습니다. 영어를 섞으면 많이 틀리고, 짧은 말에서는 글이 나오지 않을 때가 있습니다",
+        en: "A very small model, best when you speak only Korean. It makes many mistakes when English is mixed in, and short phrases may produce no text",
+        ja: "とても小さいモデルです。韓国語だけで話すときに向いています。英語が混ざると誤りが多く、短い発話では文字が出ないことがあります",
+        zh: "非常小的模型，适合只说韩语时使用。夹杂英语时错误较多，语句较短时可能不会输出文字",
+    }
+    /// 영어만 받아쓰는 TinyASR의 이름.
+    tiny_english { ko: "TinyASR 영어", en: "TinyASR English", ja: "TinyASR 英語", zh: "TinyASR 英语" }
+    /// 영어만 받아쓰는 TinyASR을 고를 때 알아야 할 것.
+    tiny_english_note {
+        ko: "영어로만 말할 때 알맞습니다. 한국어는 받아쓰지 못합니다. 한국어 억양이 있으면 많이 틀리므로 Cohere Transcribe 2 Nano가 낫습니다",
+        en: "Best when you speak only English. It can't transcribe Korean. It makes many mistakes with a Korean accent, so Cohere Transcribe 2 Nano is a better choice for that",
+        ja: "英語だけで話すときに向いています。韓国語は文字起こしできません。韓国語なまりがあると誤りが多いため、その場合はCohere Transcribe 2 Nanoのほうが向いています",
+        zh: "适合只说英语时使用。无法转写韩语。带韩语口音时错误较多，这种情况更适合使用 Cohere Transcribe 2 Nano",
     }
     download_size(size: &str) {
         ko: format!("받기 {size}"),
