@@ -17,6 +17,7 @@ mod field_tests;
 #[cfg(test)]
 mod fit_tests;
 pub mod fixing;
+pub mod flick;
 pub mod hand;
 pub mod leaving;
 pub mod left_out;

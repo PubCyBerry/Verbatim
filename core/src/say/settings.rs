@@ -154,6 +154,19 @@ words! {
         ja: "スペースキーを長押し",
         zh: "长按空格键",
     }
+    /// 휴대폰을 옆으로 빠르게 돌려 음성 판의 고리를 그쪽 손으로 옮기는 스위치.
+    flick {
+        ko: "휴대폰을 휙 돌려 옮기기",
+        en: "Flick phone to move buttons",
+        ja: "端末をさっと回してボタンを移動",
+        zh: "快速转动手机来移动按钮",
+    }
+    flick_note {
+        ko: "옆으로 빠르게 돌렸다가 되돌리기",
+        en: "Turn it quickly to one side and back",
+        ja: "横にすばやく回して戻す",
+        zh: "向一侧快速转动再转回",
+    }
     hold_delay { ko: "길게 누르기 반응 시간", en: "Touch and hold delay", ja: "長押しの反応時間", zh: "长按响应时间" }
     keys { ko: "키보드의 키", en: "Keys", ja: "キーボードのキー", zh: "键盘按键" }
     hold_floor {

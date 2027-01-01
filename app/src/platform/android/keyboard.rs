@@ -41,6 +41,7 @@ use verbatim_core::{
         caution::Caution,
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
+        flick::{Flicks, upright},
         hand::Seat,
         leaving::Leaving,
         left_out::LeftOut,
@@ -76,7 +77,9 @@ use self::{
     view::View,
 };
 use super::{
-    APP, App, Permission, allowed, call_parent, describe, load_class, screenshots, service, system_service, to_text,
+    APP, App, Permission, allowed, call_parent, describe, load_class,
+    motion::{GYROSCOPE, Motion, Rate, watch_sensors},
+    screenshots, service, system_service, to_text,
 };
 use crate::{audio::Playback, controller, prefs};
 
@@ -111,6 +114,8 @@ struct Keyboard {
     buzzer: Option<Buzzer>,
     scene: Scene,
     shape: Shape,
+    /// 휴대폰을 옆으로 돌리는 것을 보고 있으면 그것. 자이로가 없는 기기에서는 안이 비어 있다.
+    flicks: Option<Option<Motion>>,
     /// 앱 내부 저장소.
     folder: PathBuf,
     /// 마지막에 음성 판을 썼는지 여부.
@@ -553,6 +558,24 @@ pub(super) fn try_post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResul
     sent.is_ok()
 }
 
+/// 휴대폰을 옆으로 빠르게 돌리면 음성 판의 고리를 그쪽으로 옮긴다. `rotation`은 화면이 돌아간 방향이다.
+fn watch_flicks(rotation: i32) -> Option<Motion> {
+    // 한 번 돌리는 데 0.1초 넘게 걸린다. 몇 개씩 모아 받아 CPU를 덜 깨운다.
+    const RATE: Rate = Rate { period: 10_000, batch: 50_000 };
+    let mut flicks = Flicks::default();
+    watch_sensors(&[GYROSCOPE], RATE, move |_, at, turning| {
+        if let Some(side) = flicks.feed(at / 1_000_000, upright(rotation, turning)) {
+            post(0, move |env| {
+                with_keyboard(env, |keyboard, env| {
+                    keyboard.scene.flick(side, uptime());
+                    keyboard.follow(env)
+                });
+                Ok(())
+            });
+        }
+    })
+}
+
 /// 열려 있는 키보드로 `run`을 실행한다. 도중에 panic이 나면 키보드를 버리고 새로 만든다.
 fn with_keyboard(env: &mut JNIEnv, run: impl FnOnce(&mut Keyboard, &mut JNIEnv) -> JniResult<()>) {
     let result = guard(|| {
@@ -636,6 +659,7 @@ impl Keyboard {
             buzzer,
             scene,
             shape,
+            flicks: None,
             voice: prefs::read(&folder.join(VOICE)).unwrap_or(true),
             seat,
             folder,
@@ -3195,6 +3219,16 @@ impl Keyboard {
 
     // 화면 --------------------------------------------------------------------
 
+    /// 자이로는 음성 판이 보이는 동안에만 읽는다.
+    fn watch_flicks(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let watches = !self.closed && self.scene.watches_flicks();
+        if watches == self.flicks.is_some() {
+            return Ok(());
+        }
+        self.flicks = if watches { Some(watch_flicks(self.view.rotation(env)?)) } else { None };
+        Ok(())
+    }
+
     /// 화면이 시킨 일을 하고, 바뀐 화면을 그리게 하고, 다음에 깨어날 시각을 정한다.
     fn follow(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         // 글을 넣는 동안 기다리지 않도록 그리기를 먼저 예약한다.
@@ -3208,6 +3242,7 @@ impl Keyboard {
             let Swiped { dx, dy, ms, switched, rolled } = swiped;
             info!("Verbatim", "space swiped: dx={dx:.0} dy={dy:.0} dp, {ms} ms, switched={switched} rolled={rolled}");
         }
+        self.watch_flicks(env)?;
         let orders = self.scene.take_orders();
         let typed = orders.iter().filter(|order| matches!(order, Order::Type(_))).count();
         // 한 번에 하는 일을 묶어야 앱이 중간의 모습을 그리지 않는다.
@@ -4540,7 +4575,7 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         controller().set_keyboard(None);
     }
     with_keyboard(env, |keyboard, env| {
-        (keyboard.closed, keyboard.armed) = (true, None);
+        (keyboard.closed, keyboard.armed, keyboard.flicks) = (true, None, None);
         let [near, far, space] = keyboard.scene.hand_measures();
         info!("Verbatim", "keyboard: hand near={near:?} far={far:?} space={space:?}");
         keyboard.forget_sending();
