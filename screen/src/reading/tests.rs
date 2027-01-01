@@ -1,5 +1,6 @@
 use verbatim_core::tokens::S10;
 use verbatim_core::{
+    import::Origin,
     ipc::Command,
     record::Record,
     refine::{Rules, refine},
@@ -168,6 +169,15 @@ fn a_record_with_only_its_sound_tells_how_long_the_sound_is() {
     rig.settle();
     let names = rig.names();
     assert!(names.iter().any(|name| name.ends_with(", 16초") && !name.contains("녹음")), "{names:?}");
+    // 받아쓰다가 끝났으면 어디까지 받아썼는지 적고, 글이 하나도 없으면 적지 않는다.
+    let mut told = |done_ms| {
+        let file = Some(Origin { again: Some(7), done_ms, ..Origin::default() });
+        let record = Record { id: 7, tape_ms: 16_000, file, ..Record::default() };
+        rig.screen.apply(Event::Record(Box::new(record)), ms(rig.now));
+        rig.settle();
+        rig.texts().iter().any(|(text, ..)| text.contains("까지 받아씀"))
+    };
+    assert_eq!((told(0), told(5_000)), (false, true));
 }
 
 #[test]

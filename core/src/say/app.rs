@@ -278,6 +278,13 @@ words! {
         ja: "モデルを開けず、ファイルを文字起こしできませんでした",
         zh: "无法打开模型，未能转写文件",
     }
+    /// 글이 없던 녹음을 받아쓰려는데 기록에 적을 자리가 없다.
+    fill_full {
+        ko: "저장 공간이 부족해 받아쓰지 못합니다",
+        en: "Not enough storage to transcribe",
+        ja: "ストレージの空き容量が足りず、文字起こしできません",
+        zh: "存储空间不足，无法转写",
+    }
     again_cut {
         ko: "메모리가 모자라 여기까지만 다시 받아썼습니다",
         en: "Not enough memory, so transcribing again stopped here",

@@ -100,9 +100,10 @@ impl Page for Record {
             record.id == self.id && record.segments.iter().all(|segment| segment.text.trim().is_empty())
         });
         if was && !working && silent {
-            // 글이 없으면 앱이 기록을 남기지 않는다.
             let notice = Act::Notice { text: say::records::nothing_heard().to_owned(), undo: None };
-            return (!self.told).then_some(notice).into_iter().chain([Act::Back]).collect();
+            // 글이 없으면 앱이 기록을 남기지 않는다. 글이 없던 녹음을 받아쓴 것이면 녹음은 남는다.
+            let gone = data.record.as_ref().is_none_or(|record| record.tape_ms == 0);
+            return (!self.told).then_some(notice).into_iter().chain(gone.then_some(Act::Back)).collect();
         }
         Vec::new()
     }

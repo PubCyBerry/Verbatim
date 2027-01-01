@@ -98,7 +98,7 @@ impl Controller {
             self.view.notice(say::app::file_busy());
             return None;
         }
-        let started = self.start_again(from, model);
+        let started = self.start_again(from, model, false);
         match &started {
             Ok(record) => info!("Verbatim", "transcribing a recording again as {record} with {}", model.id),
             Err(why) => {
@@ -109,7 +109,36 @@ impl Controller {
         started.ok()
     }
 
-    fn start_again(&'static self, from: u64, model: Model) -> Result<u64, &'static str> {
+    /// 앱이 끝나거나 모델을 열지 못해 받아쓰지 못한 녹음이 있으면 하나를 받아써 그 기록을 채운다. 끝나면 다음 것을 한다.
+    ///
+    /// 앱이 끝난 까닭이 그 녹음일 수 있으므로 한 기록에 한 번만 한다. 그 뒤에는 사용자가 누를 때 한다. 받아쓰는 화면에 보이는 기록은 거기에서 누를
+    /// 수 있으므로 하지 않는다.
+    pub(super) fn fill_sounds(&'static self) {
+        let model = self.view.read(|s| s.ready().is_some().then_some(s.settings.model));
+        let Some(model) = model.filter(|_| self.autotests.is_idle()) else { return };
+        if self.importer.taken.swap(true, Ordering::SeqCst) {
+            // 받아쓰고 있는 파일이 끝나면 다시 부른다.
+            return;
+        }
+        let waiting = {
+            let sessions = self.open_records();
+            let records = self.records.lock().unwrap();
+            Some(&records)
+                .filter(|records| !records.is_reading())
+                .and_then(|r| r.waiting_sound(|id| sessions.contains(&id)))
+        };
+        let started = waiting.map(|id| self.start_again(id, model, true));
+        match started {
+            Some(Ok(record)) => info!("Verbatim", "transcribing the sound left without words in {record}"),
+            Some(Err(why)) => {
+                error!("Verbatim", "could not fill a record: {why}");
+                self.importer.taken.store(false, Ordering::SeqCst);
+            }
+            None => self.importer.taken.store(false, Ordering::SeqCst),
+        }
+    }
+
+    fn start_again(&'static self, from: u64, model: Model, by_itself: bool) -> Result<u64, &'static str> {
         self.importer.stopped.store(false, Ordering::SeqCst);
         if !self.files.installed(model) {
             return Err(say::app::chosen_missing());
@@ -122,7 +151,7 @@ impl Controller {
         };
         match source {
             Ok(source) => {
-                self.transcribe_sound(record, String::new(), Some(model), Box::new(source));
+                self.transcribe_sound(record, String::new(), Some((model, by_itself)), Box::new(source));
                 Ok(record)
             }
             Err(e) => {

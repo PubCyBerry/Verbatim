@@ -1399,13 +1399,20 @@ fn deleting_from_more_leaves_the_record_and_can_be_undone() {
 }
 
 #[test]
-fn a_deleted_record_with_only_its_sound_can_be_put_back() {
-    let mut rig = recorded(Window::More(RECORD), state(), &[catalog::DEFAULT]);
-    let sound = Record { segments: Vec::new(), tape_ms: 16_000, ..record() };
-    rig.screen.apply(Event::Record(Box::new(sound)), rig.now);
+fn a_record_with_only_its_sound_offers_what_can_be_done_with_the_sound() {
+    let mut rig = recorded(Window::More(RECORD), state(), &[catalog::DEFAULT, catalog::DIARIZER]);
+    let sound = Record { segments: Vec::new(), tape_ms: 3_600_000, ..record() };
+    rig.screen.apply(Event::Record(Box::new(sound.clone())), rig.now);
     let listed = Summary { id: RECORD, preview: "받아쓴 글이 없는 녹음".to_owned(), ..Summary::default() };
     rig.screen.apply(Event::Records(vec![listed]), rig.now);
     rig.settle();
+    let names = rig.names();
+    let offers = |name: &str| names.iter().any(|known| known.starts_with(name));
+    assert!(offers("녹음으로 다시 받아쓰기") && offers("녹음 보내기") && offers("기록 지우기"), "{names:?}");
+    for name in ["화자 다시 나누기", "다시 정리하기", "같은 말 찾기", "글 보내기"] {
+        assert!(!offers(name), "{name}");
+    }
+    assert!(names.iter().any(|name| name.contains("이 기록에 채웁니다")), "{names:?}");
     rig.tap("기록 지우기");
     rig.settle();
     rig.tap("되돌리기");

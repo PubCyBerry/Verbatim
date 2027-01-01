@@ -17,6 +17,7 @@ pub struct Origin {
     /// 다 받아쓴 뒤에도 소리를 남길지 여부. 시작할 때의 [`Settings::tape`](crate::settings::Settings::tape)다.
     pub keep: bool,
     /// 음성 파일이 아니라 이 번호의 기록에 있는 녹음을 다시 받아쓴 것이면 그 번호. 그 기록은 지워졌을 수 있다.
+    /// 글이 없던 기록을 채우는 것이면 자기 번호다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub again: Option<u64>,
 }
@@ -36,6 +37,9 @@ pub struct Importing {
     /// 받아쓰지 않고, 이미 있는 기록의 화자만 녹음에서 다시 구하는지 여부.
     #[serde(default)]
     pub dividing: bool,
+    /// 받아쓰지 못한 녹음을 앱이 스스로 받아쓰는지 여부. 사용자가 시작한 것이 아니므로 기록을 열지 않는다.
+    #[serde(default)]
+    pub by_itself: bool,
 }
 
 /// 음성 파일로 지금 하는 일.

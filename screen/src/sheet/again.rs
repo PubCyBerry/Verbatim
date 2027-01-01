@@ -22,6 +22,11 @@ use crate::{
 /// 모델의 전사 시간을 잰 Galaxy S25의 칩. [`State::npu`]에 이 글이 있다.
 const MEASURED_ON: &str = "SoC 69";
 
+/// 받아쓴 글을 어디에 둘지 적는 글.
+fn place(record: u64, data: &Data) -> &'static str {
+    if data.source(record).0.is_empty() { say::sheets::again_fills() } else { say::sheets::again_kept() }
+}
+
 pub struct Again {
     record: u64,
     /// 고른 모델. 아직 고르지 않았으면 [`usual`]이다.
@@ -75,8 +80,8 @@ pub fn about(state: &State, model: Model, length_ms: u64) -> Option<String> {
 }
 
 /// 모델이 하나뿐일 때 적는 글.
-fn note(model: Model, length: u64, data: &Data) -> String {
-    let (long, after) = (fmt::duration(length), say::sheets::again_kept());
+fn note(record: u64, model: Model, length: u64, data: &Data) -> String {
+    let (long, after) = (fmt::duration(length), place(record, data));
     match about(&data.state, model, length) {
         Some(time) => say::sheets::again_note_timed(model.label(), &long, &time, after),
         None => say::sheets::again_note(model.label(), &long, after),
@@ -95,7 +100,7 @@ impl Body for Again {
         let (models, mut stack) = (models(&data.state), Stack::within(width));
         if let [model] = models[..] {
             stack.space(4.0, room);
-            stack.words(Id::one("note"), &note(model, length, data), LABEL, room.colors.ink_2, room);
+            stack.words(Id::one("note"), &note(self.record, model, length, data), LABEL, room.colors.ink_2, room);
             return (stack.items, stack.y);
         }
         for (i, &model) in models.iter().enumerate() {
@@ -121,7 +126,7 @@ impl Body for Again {
             stack.items.push(item);
         }
         stack.space(8.0, room);
-        stack.words(Id::one("kept"), say::sheets::again_kept(), CAPTION, room.colors.ink_2, room);
+        stack.words(Id::one("kept"), place(self.record, data), CAPTION, room.colors.ink_2, room);
         (stack.items, stack.y)
     }
 

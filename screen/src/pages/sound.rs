@@ -115,8 +115,9 @@ impl Ear {
             return Some(Sound::Importing { file: Importing { name, ..file.clone() }, speakers });
         }
         let name = origin.filter(|file| file.again.is_none()).map(|file| title(&file.name).to_owned());
-        let before = before(origin, data).is_some();
-        let until_ms = origin.filter(|file| !file.done).map(|file| file.done_ms);
+        let before = before(id, origin, data).is_some();
+        // 글이 하나도 없으면 어디까지 받아썼는지 적을 것이 없다.
+        let until_ms = origin.filter(|file| !file.done && file.done_ms > 0).map(|file| file.done_ms);
         if tape_ms == 0 {
             return name.map(|name| Sound::Read { name, until_ms });
         }
@@ -140,8 +141,8 @@ pub fn missing(record: &Record) -> Sound {
 }
 
 /// 이 녹음을 먼저 받아쓴 기록. 지웠으면 `None`.
-fn before(origin: Option<&Origin>, data: &Data) -> Option<u64> {
-    origin?.again.filter(|id| data.records.iter().any(|record| record.id == *id))
+fn before(itself: u64, origin: Option<&Origin>, data: &Data) -> Option<u64> {
+    origin?.again.filter(|id| *id != itself && data.records.iter().any(|record| record.id == *id))
 }
 
 /// 파일의 이름. 다른 앱이 이름을 알려 주지 않으면 비어 있다.
@@ -161,7 +162,7 @@ pub fn act(name: &str, record: u64, data: &Data) -> Option<Vec<Act>> {
         "again" => return Some(again::ask(record, data)),
         "before" => {
             let origin = data.record.as_ref().filter(|known| known.id == record)?.file.as_ref();
-            return before(origin, data).map(open_file);
+            return before(record, origin, data).map(open_file);
         }
         _ => return None,
     };

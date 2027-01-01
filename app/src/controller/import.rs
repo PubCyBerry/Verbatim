@@ -521,18 +521,22 @@ impl Controller {
         true
     }
 
-    /// 만들어 둔 기록 `record`에 소리를 받아쓴다. `chosen`은 녹음을 다시 받아쓸 모델이고, 그 녹음은 이미 기록에 있다.
+    /// 만들어 둔 기록 `record`에 소리를 받아쓴다. `chosen`은 녹음을 다시 받아쓸 모델과 앱이 스스로 하는지 여부이고, 그
+    /// 녹음은 이미 기록에 있다.
     pub(super) fn transcribe_sound(
         &'static self,
         record: u64,
         name: String,
-        chosen: Option<Model>,
+        chosen: Option<(Model, bool)>,
         source: Box<dyn SoundSource>,
     ) {
         let settings = self.view.settings();
         let length_ms = source.length_ms().unwrap_or(0);
         self.importer.last.store(record, Ordering::SeqCst);
-        let importing = Importing { record, name, step: Step::Writing, total_ms: length_ms, ..Importing::default() };
+        let by_itself = chosen.is_some_and(|(_, by_itself)| by_itself);
+        let chosen = chosen.map(|(model, _)| model);
+        let step = Step::Writing;
+        let importing = Importing { record, name, step, total_ms: length_ms, by_itself, ..Importing::default() };
         self.view.update(|s| s.importing = Some(importing));
         spawn("verbatim-file", move || {
             let started = Instant::now();
@@ -593,6 +597,7 @@ impl Controller {
             // 읽던 파일을 닫은 뒤에 사본을 지운다.
             drop((source, work));
             self.release_import();
+            self.fill_sounds();
         });
     }
 
@@ -965,5 +970,15 @@ mod tests {
         let listed: Vec<_> = records.summaries().iter().map(|s| (s.id, s.file, s.audio_ms, s.spoken_at)).collect();
         assert_eq!(listed, [(id, true, 1000, id)]);
         assert_eq!(records.load(id).unwrap().file.unwrap().name, "회의.m4a");
+        // 다시 열어 채우면 그 파일의 기록이 된다.
+        *controller.records.lock().unwrap() = records;
+        controller.sessions.lock().unwrap().lose_file();
+        assert_eq!(controller.share_again(id), Ok(id));
+        let segment = Segment { state: SegmentState::Done, text: "네.".to_owned(), ..Segment::default() };
+        assert!(controller.write_import(id, vec![segment], 1000, None));
+        assert!(controller.end_import(id, |file| file.done = true, None));
+        let saved = controller.saved_records().remove(0);
+        assert_eq!((saved.id, saved.summary().file, saved.summary().again), (id, true, false));
+        assert!(controller.records.lock().unwrap().usage.is_empty());
     }
 }

@@ -200,6 +200,7 @@ impl Controller {
                 });
                 self.save_weights(&asr);
                 self.sync_second();
+                self.fill_sounds();
             }
             Err(e) => {
                 error!("Verbatim", "engine load failed: {e}");

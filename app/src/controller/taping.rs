@@ -534,6 +534,78 @@ mod tests {
         assert_paired(dir.path());
     }
 
+    /// 글이 없는 녹음 하나를 남긴다.
+    fn leave(controller: &'static Controller, id: i32) -> u64 {
+        let record = listen(controller, Source::App, false, id);
+        hear(controller, 0.5);
+        controller.leave_unread("까닭".to_owned());
+        stop(controller);
+        record
+    }
+
+    #[test]
+    fn a_record_without_words_is_filled_from_its_own_sound() {
+        let (controller, dir) = controller();
+        let record = leave(controller, 0);
+        let waiting = |controller: &Controller| controller.records.lock().unwrap().waiting_sound(|_| false);
+        assert_eq!((waiting(controller), controller.open_records()), (Some(record), vec![record]));
+        let filled = || controller.share_again(record).unwrap();
+        // 들린 말이 없어도 녹음은 남고, 저절로는 다시 하지 않는다. 사용자는 다시 할 수 있다.
+        for _ in 0..2 {
+            assert_eq!(filled(), record);
+            assert!(controller.open_records() == [record], "going on would write over the words");
+            assert_eq!(waiting(controller), None);
+            assert!(!controller.end_import(record, |file| file.done = true, None));
+            assert_eq!(louds(controller, record), [0.5]);
+        }
+        assert_eq!(waiting_again(&dir), None);
+        // 받아쓰는 도중에 앱이 끝나면 그때까지의 글이 남는다.
+        filled();
+        let segment = |text: &str| Segment {
+            state: SegmentState::Done,
+            text: text.to_owned(),
+            audio_ms: 100,
+            at_ms: Some(0),
+            ..Segment::default()
+        };
+        assert!(controller.write_import(record, vec![segment("채운 글")], 100, Some(catalog::DEFAULT)));
+        let shown = |records: &Records| -> Vec<_> {
+            records.summaries().into_iter().map(|s| (s.id, s.preview, s.file, s.again)).collect()
+        };
+        let whole = [(record, "채운 글".to_owned(), false, false)];
+        assert_eq!(shown(&Records::open(&dir.path().join("files"))), whole);
+        // 다 채우면 처음부터 받아쓴 기록과 같다.
+        assert!(controller.end_import(record, |file| file.done = true, None));
+        assert_eq!(shown(&controller.records.lock().unwrap()), whole);
+        let saved = controller.records.lock().unwrap().load(record).unwrap();
+        assert_eq!((saved.file, saved.source, saved.tape_ms), (None, Source::App, 100));
+        assert_eq!(controller.records.lock().unwrap().usage.len(), 1);
+        // 그 뒤에는 다시 받아쓰면 새 기록이 된다.
+        let again = controller.share_again(record).unwrap();
+        assert_ne!(again, record);
+        assert!(!controller.end_import(again, |file| file.done = true, None));
+        assert_eq!((louds(controller, record), sound(controller, again)), (vec![0.5], None));
+        assert_paired(dir.path());
+    }
+
+    fn waiting_again(dir: &TempDir) -> Option<u64> {
+        Records::open(&dir.path().join("files")).waiting_sound(|_| false)
+    }
+
+    #[test]
+    fn a_record_deleted_while_it_is_filled_does_not_come_back() {
+        let (controller, dir) = controller();
+        let record = leave(controller, 0);
+        controller.share_again(record).unwrap();
+        controller.act(Command::DeleteRecord(record));
+        assert!(!controller.end_import(record, |file| file.done = true, None));
+        assert!(controller.saved_records().is_empty());
+        controller.act(Command::RestoreRecord);
+        assert_eq!(controller.saved_records().len(), 1);
+        assert_eq!(louds(controller, record), [0.5]);
+        assert_paired(dir.path());
+    }
+
     #[test]
     fn a_sound_without_words_is_not_kept() {
         let (controller, dir) = controller();
