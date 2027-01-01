@@ -96,7 +96,7 @@ impl Body for Again {
 
     fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
         let (chosen, length) = (self.chosen(&data.state), data.tape_ms(self.record));
-        let written = data.record.as_ref().filter(|record| record.id == self.record).and_then(|record| record.model);
+        let written = data.known(self.record).and_then(|record| record.model);
         let (models, mut stack) = (models(&data.state), Stack::within(width));
         if let [model] = models[..] {
             stack.space(4.0, room);

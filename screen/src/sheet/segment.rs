@@ -62,7 +62,7 @@ impl Body for Detail {
     fn title(&self, data: &Data) -> String {
         let Some(segment) = self.segment(data) else { return String::new() };
         // 음성 파일을 언제 말했는지는 알 수 없다.
-        let read = data.record.as_ref().is_some_and(|record| record.id == self.record && record.file.is_some());
+        let read = data.known(self.record).is_some_and(|record| record.file.is_some());
         match segment.at_ms.filter(|_| read) {
             Some(at) => fmt::clock(at),
             None => data.clock(segment.started_at),

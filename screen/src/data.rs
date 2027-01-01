@@ -86,6 +86,12 @@ impl Data {
         }
     }
 
+    /// 앱이 보낸 기록 `id`. 보고 있는 사이에 앱이 다른 기록을 고쳐 보내면 [`Self::record`]가 그것으로 바뀌므로, 앞에 받은 것에서도
+    /// 찾는다.
+    pub fn known(&self, id: u64) -> Option<&Record> {
+        self.record.iter().chain(&self.seen).find(|record| record.id == id)
+    }
+
     fn is_open(&self, id: u64) -> bool {
         self.record.as_ref().is_some_and(|record| record.id == id)
     }
@@ -103,7 +109,7 @@ impl Data {
         if let Some(session) = self.state.session.as_ref().filter(|session| session.record == id) {
             return (&self.segments, &session.names);
         }
-        let record = self.record.as_ref().filter(|record| record.id == id);
+        let record = self.known(id);
         record.map_or((&[], &[]), |record| (&record.segments, &record.names))
     }
 
@@ -111,7 +117,7 @@ impl Data {
     pub fn me(&self, id: u64) -> Option<i32> {
         match self.state.session.as_ref().filter(|session| session.record == id) {
             Some(session) => session.me,
-            None => self.record.as_ref().filter(|record| record.id == id)?.me(),
+            None => self.known(id)?.me(),
         }
     }
 
@@ -120,13 +126,13 @@ impl Data {
         if let Some(session) = self.state.session.as_ref().filter(|session| session.record == id) {
             return if self.state.dictating() || self.state.taping { 0 } else { session.tape_ms };
         }
-        self.record.as_ref().filter(|record| record.id == id).map_or(0, |record| record.tape_ms)
+        self.known(id).map_or(0, |record| record.tape_ms)
     }
 
     /// 기록 `id`에서 끝난 것으로 본 때와, 그 뒤에 있는 글이나 소리의 길이(ms). 자를 것이 없거나 아직 듣고 있으면 `None`.
     pub fn cut_at(&self, id: u64) -> Option<(u64, u64)> {
         let session = self.state.session.as_ref().filter(|session| session.record == id);
-        let record = self.record.as_ref().filter(|record| record.id == id);
+        let record = self.known(id);
         let ended = match session {
             Some(session) => session.ended.filter(|_| !self.state.dictating() && !self.state.transcribing()),
             None => record?.ended,
@@ -151,13 +157,13 @@ impl Data {
     /// 기록 `id`를 어디에서 받아썼는지.
     pub fn kind(&self, id: u64) -> Source {
         let session = self.state.session.as_ref().filter(|session| session.record == id).map(|session| session.source);
-        let record = self.record.as_ref().filter(|record| record.id == id).map(|record| record.source);
+        let record = self.known(id).map(|record| record.source);
         session.or(record).unwrap_or_default()
     }
 
     /// 기록 `id`를 다른 앱으로 보낼 때의 이름과 맨 위에 적는 줄. 음성 파일을 받아쓴 기록이면 파일의 이름이고, 아니면 말한 때다.
     pub fn heading(&self, id: u64) -> (String, String) {
-        let record = self.record.as_ref().filter(|record| record.id == id);
+        let record = self.known(id);
         let file = record.and_then(|record| record.file.as_ref());
         let spoken = self.source(id).0.iter().map(|segment| segment.audio_ms).sum();
         let length = [self.tape_ms(id), file.map_or(0, |file| file.done_ms), spoken].into_iter().find(|&ms| ms > 0);
@@ -229,7 +235,7 @@ impl Data {
             Event::Usage(usage) => self.usage.clone_from(usage),
             Event::Record(record) => self.open((**record).clone()),
             Event::Written { record, segments } => {
-                if let Some(open) = self.record.as_mut().filter(|open| open.id == *record) {
+                if let Some(open) = self.record.iter_mut().chain(&mut self.seen).find(|open| open.id == *record) {
                     for segment in segments {
                         match open.segments.iter_mut().find(|known| known.id == segment.id) {
                             Some(known) => known.clone_from(segment),
