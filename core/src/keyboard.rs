@@ -2025,6 +2025,8 @@ impl Typing {
         if let Some(mark) = mark {
             (swap.to, held) = (format!("{bare}{mark}"), None);
         }
+        // 뒤의 낱말과 띄운 것은 말투가 아니므로 그대로 둔다.
+        swap.to += &self.typed[self.typed.trim_end().len()..];
         (swap.to != swap.from).then_some((swap, held))
     }
 
@@ -2718,6 +2720,21 @@ mod tests {
         drops_stop: false,
         marks: Marks { stop: false, exclamation: false, ellipsis: false },
     };
+
+    /// 말투를 배우지 않았으면 글이 그대로이고, 배웠어도 뒤의 낱말과 띄운 것은 남는다.
+    #[test]
+    fn the_manner_keeps_the_space_before_the_next_word() {
+        let mut manner = Manner::default();
+        (0..30).for_each(|_| manner.count("다 왔오..."));
+        for (after, worn) in [("뒷말", "벌써 먹었오 "), (" 뒷말", "벌써 먹었오"), ("\n뒷말", "벌써 먹었오")]
+        {
+            let around = Around::new("앞말 ".to_owned(), after.to_owned());
+            let mut typing = Typing::new(around, Field { marks: Marks::ENDS, drops_stop: true, ..SENTENCE }, 0);
+            typing.update(&segment(0, Done, "벌써 먹었어."));
+            assert_eq!(typing.wear(&Manner::default()), None, "{after:?}");
+            assert_eq!(typing.wear(&manner).unwrap().0.to, worn, "{after:?}");
+        }
+    }
 
     #[test]
     fn finished_speech_is_written_in_the_manner_of_the_user_and_goes_back() {
