@@ -30,7 +30,7 @@ use verbatim_core::{
     phrases::{Phrase, without_edge_lines},
     prose,
     record::{Keep, Record, Source, Summary, Usage, outdated, speaker_name},
-    say,
+    say::{self, Locale, within},
     speaker::Cast,
     state::{Said, Segment, SegmentState},
     trim::Rest,
@@ -208,7 +208,9 @@ impl Iterator for Reader {
 
 impl Kept {
     fn of(record: &Record) -> Self {
-        let text = prose::full_text(&record.segments, &Cast::of(&record.segments), |s| speaker_name(&record.names, s));
+        // 화면의 언어를 바꿔도 찾을 수 있게 모든 언어의 이름("화자 1 Speaker 1")을 적는다.
+        let name = |speaker| Locale::ALL.map(|l| within(l, || speaker_name(&record.names, speaker))).join(" ");
+        let text = prose::full_text(&record.segments, &Cast::of(&record.segments), name);
         Self { summary: record.summary(), text: text.to_lowercase(), sound: Sound::Written }
     }
 
@@ -1065,7 +1067,7 @@ fn report(path: &Path, result: io::Result<()>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
-    use verbatim_core::{audio::decode_wav, shown::removed_words, state::SegmentState};
+    use verbatim_core::{audio::decode_wav, shown::removed_words, speaker::SpeakerTurn, state::SegmentState};
 
     use super::*;
     use crate::tape::Tape;
@@ -2105,6 +2107,21 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path().join("records")).unwrap().count(), 0);
         records.clear().unwrap();
         assert!(records.usage.is_empty() && Records::open(dir.path()).summaries().is_empty());
+    }
+
+    #[test]
+    fn speakers_are_found_by_their_names_in_every_language() {
+        let dir = tempdir().unwrap();
+        let mut records = Records::open(dir.path());
+        let mut spoken = record(1, &["네", "좋아요"]);
+        for (segment, speaker) in spoken.segments.iter_mut().zip(1..) {
+            segment.audio_ms = 5000;
+            segment.turns = vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 5000 }];
+        }
+        spoken.names = vec![(2, "Mina".to_owned())];
+        records.save(&spoken).unwrap();
+        let found = ["화자 1", "speaker 1", "mina", "speaker 2"].map(|query| records.search(query).len());
+        assert_eq!(found, [1, 1, 1, 0]);
     }
 
     #[test]

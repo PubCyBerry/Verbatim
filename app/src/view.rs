@@ -84,10 +84,10 @@ impl Data {
         }
     }
 
-    /// 하는 일이 달라졌으면 운영체제에 알린다.
-    fn follow_work(&mut self) {
+    /// 하는 일이 달라졌으면 운영체제에 알린다. 화면의 언어가 바뀌었으면(`reworded`) 하는 일이 같아도 알림의 글을 다시 적게 한다.
+    fn follow_work(&mut self, reworded: bool) {
         let work = Work::of(&self.state);
-        if work != self.work {
+        if reworded || work != self.work {
             self.work = work;
             platform::set_work(work);
         }
@@ -206,7 +206,8 @@ impl View {
                 data.levels.clear();
             }
             data.send(Event::State(Box::new(data.state.clone())));
-            data.follow_work();
+            let reworded = data.state.locale != before.locale;
+            data.follow_work(reworded);
             self.changed.notify_all();
         }
         result
