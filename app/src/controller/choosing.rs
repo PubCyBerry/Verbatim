@@ -232,10 +232,12 @@ impl Controller {
         });
     }
 
-    /// 음성 키보드에서 정리한 글을 말한 그대로 되돌렸다. 그 글에서 바꾼 낱말은 다시 바꾸지 않는다.
+    /// 음성 키보드에서 정리한 글을 말한 그대로 되돌렸다. 그 글에서 바꾼 낱말은 다시 바꾸지 않는다. `swaps`는 받아쓸 때 바꾼 낱말의, 들은 말과 바꾼
+    /// 말이다.
     #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
-    pub fn reject_chosen(&self) {
-        let chosen = std::mem::take(&mut *self.writer.doubted.chosen.lock().unwrap());
+    pub fn reject_chosen(&self, swaps: impl IntoIterator<Item = (String, String)>) {
+        let mut chosen = std::mem::take(&mut *self.writer.doubted.chosen.lock().unwrap());
+        chosen.extend(swaps);
         self.reject_words(&chosen);
     }
 

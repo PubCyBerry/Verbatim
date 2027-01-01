@@ -57,6 +57,7 @@ use self::{
 };
 use crate::state::{Engine, Segment, SegmentState, State, Unheard};
 use crate::{
+    fix,
     phrases::without_edge_lines,
     polish::{self, hangs},
     refine::{self, ListItem},
@@ -467,6 +468,8 @@ pub struct Typing {
     whole_from: Option<i32>,
     /// `typed`가 이번에 말한 글 전체이고 사용자가 손대거나 되돌리지 않았는지 여부. `fresh`와 달리 정리한 뒤에도 참이다.
     own: bool,
+    /// 앱이 바꾼 채로 받은 낱말. 구간의 번호, 바꾼 말, 들은 말이고 말한 차례대로 있다.
+    swapped: Vec<(i32, String, String)>,
     /// 마지막으로 확정한 구간의 언어.
     language: Option<String>,
     /// 말한 글을 정리한 글로 바꿨으면, 바꾸지 않았을 때의 끝. 이어서 말한 글을 여기에도 맞춰 모아야 되돌린 글에 목록의 표시가 남지 않는다.
@@ -1226,6 +1229,9 @@ impl Typing {
             // 전사가 끝난 글이다. 단어 타임스탬프와 화자가 붙을 때마다 다시 온다.
             return Vec::new();
         }
+        if !segment.pending() {
+            self.note_swaps(segment);
+        }
         let stage = match segment.pending() {
             true => Stage::Open,
             false if self.keeps_for_tidying(known, text) => Stage::Heard,
@@ -1394,6 +1400,9 @@ impl Typing {
             self.fresh = fresh;
         }
         self.typed.clear();
+        // 마지막 구간의 글은 이 뒤에 넣는다.
+        let last = self.last;
+        self.swapped.retain(|(id, ..)| last.is_none_or(|last| *id >= last));
         self.earlier.clear();
         (self.kept, self.maybe_sent) = (None, false);
         self.origin = Origin::of(&self.around);
@@ -1738,14 +1747,9 @@ impl Typing {
     ///
     /// 입력란의 글을 바꾼 뒤에는 `rewrite(&swap.to, self.left(&swap.to))`를 부른다.
     pub fn untidy(&self) -> Option<Swap> {
-        let changed = self.typed.plain() != &*self.typed && self.waiting.is_empty();
-        changed.then(|| Swap {
-            place: Place::Behind,
-            from: self.typed.to_string(),
-            to: self.typed.plain().to_owned(),
-            end: None,
-            before: None,
-        })
+        let to = self.as_heard();
+        let changed = to != *self.typed && self.waiting.is_empty();
+        changed.then(|| Swap { place: Place::Behind, from: self.typed.to_string(), to, end: None, before: None })
     }
 
     /// 글이 보이고 있는 마지막 구간.
@@ -1905,6 +1909,7 @@ impl Typing {
         self.around.before.truncate(rest);
         self.around.push(text);
         self.typed.set(text);
+        self.forget_swaps();
         self.earlier.clear();
         (self.held, self.kept, self.fresh, self.sealed) = (held, None, false, None);
         (self.own, self.whole_from) = (false, None);
@@ -1972,11 +1977,57 @@ impl Typing {
 
     /// 입력란의 글을 [`Self::untidy`]로 바꿨다. 넣지 않은 마침표도 그때의 것으로 돌아간다.
     pub fn revert(&mut self) {
-        let (plain, mut typed) = (self.typed.plain().to_owned(), self.typed.clone());
+        let (plain, mut typed) = (self.as_heard(), self.typed.clone());
+        let marked = self.put_back(typed.marked_plain());
         let held = self.kept.take().map_or_else(|| self.left(&plain), |kept| kept.held);
         self.rewrite(&plain, held);
-        typed.revert();
+        typed.revert(&plain, &marked);
         self.typed = typed;
+        self.forget_swaps();
+    }
+
+    /// 앱이 바꾸거나 다듬기 전에 들은 그대로의 글.
+    fn as_heard(&self) -> String {
+        self.put_back(self.typed.plain())
+    }
+
+    /// 다듬기 전의 글 `plain`에서 앱이 바꾼 낱말을 들은 말로 되돌린 글.
+    fn put_back(&self, plain: &str) -> String {
+        let (mut heard, mut rest) = (String::new(), plain);
+        for (_, now, said) in &self.swapped {
+            // 규칙이 그 낱말까지 뺐거나 바꿨으면 없을 수 있다.
+            if let Some(at) = rest.find(now.as_str()) {
+                heard += &rest[..at];
+                heard += said;
+                rest = &rest[at + now.len()..];
+            }
+        }
+        heard + rest
+    }
+
+    /// 되돌리면 들은 말로 돌아가는 낱말. 바꾼 말과 들은 말이다.
+    pub fn swaps(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.swapped.iter().map(|(_, now, said)| (now.as_str(), said.as_str()))
+    }
+
+    /// 전사가 끝난 구간에서 앱이 바꾼 낱말을 적는다.
+    fn note_swaps(&mut self, segment: &Segment) {
+        self.swapped.retain(|(id, ..)| *id != segment.id);
+        for guess in fix::guesses(segment) {
+            // 끝의 부호는 입력란에 넣지 않을 수 있다.
+            let bare = |word: &str| word.trim_end_matches(|c: char| !c.is_alphanumeric()).to_owned();
+            let (now, said) = (bare(&segment.text[guess.range]), bare(&guess.said));
+            if !now.is_empty() {
+                self.swapped.push((segment.id, now, said));
+            }
+        }
+        self.swapped.sort_by_key(|(id, ..)| *id);
+    }
+
+    /// 이미 넣은 구간에서 바꾼 낱말을 잊는다. 그 글을 더는 되돌리지 않는다.
+    fn forget_swaps(&mut self) {
+        let last = self.last;
+        self.swapped.retain(|(id, ..)| last.is_none_or(|last| *id > last));
     }
 
     /// 말해서 넣은 글에서 앞의 글과 띄운 것과, 그 앞에 넣은 앞 문장의 마침표의 길이.
@@ -2230,6 +2281,7 @@ impl Typing {
         self.origin = Origin::of(&self.around);
         (self.given, self.behind) = (self.around.before.encode_utf16().count(), false);
         self.typed.clear();
+        self.forget_swaps();
         self.earlier.clear();
         (self.held, self.kept, self.sealed, self.halted, self.maybe_sent) = (None, None, None, false, false);
     }
@@ -2259,6 +2311,7 @@ impl Typing {
         (self.given, self.behind) = (self.around.before.encode_utf16().count(), false);
         self.waiting.clear();
         self.typed.clear();
+        self.forget_swaps();
         self.composed.clear();
         self.earlier.clear();
         (self.loose, self.held, self.kept, self.sealed, self.halted) = (false, None, None, None, false);
@@ -2457,6 +2510,7 @@ impl Typing {
                     }
                 } else {
                     self.typed.clear();
+                    self.forget_swaps();
                     (self.sealed, self.kept) = (None, None);
                     self.origin = Origin::After(last);
                 }
@@ -2542,6 +2596,38 @@ mod tests {
         drops_stop: false,
         marks: Marks { stop: false, exclamation: false, ellipsis: false },
     };
+
+    #[test]
+    fn a_word_the_app_swapped_goes_back_with_the_undo() {
+        let swapped = |id: i32, said: &str, heard: &str, now: &str| {
+            let mut segment = Segment { id, state: Done, text: said.to_owned(), ..Segment::default() };
+            let at = said.split_whitespace().position(|word| word == heard).unwrap();
+            fix::swap(&mut segment, said, [(at..at + 1, now)], fix::By::Context);
+            segment
+        };
+        let mut typing = Typing::new("", SENTENCE, 0).tidy(true);
+        typing.update(&swapped(0, "음 커스터머 피드백을 봐요.", "커스터머", "customer"));
+        assert_eq!(typing.confirm().len(), 1);
+        typing.update(&swapped(1, "customer 말고 유저 얘기도 봐요.", "유저", "user"));
+        typing.confirm();
+        // 정리하지 않아도 되돌릴 수 있다. 사용자가 영어로 말한 것은 그대로 둔다.
+        let heard = "음 커스터머 피드백을 봐요. customer 말고 유저 얘기도 봐요.";
+        assert_eq!(typing.untidy().unwrap().to, heard);
+        // 정리한 뒤에도 들은 그대로 돌아간다. 정리는 바꾼 글에서 다시 한다.
+        assert!(typing.told().starts_with("음 customer"));
+        typing.retell("customer 피드백과 user 얘기를 봐요.", None);
+        assert_eq!(typing.untidy().unwrap().to, heard);
+        assert_eq!(typing.swaps().collect::<Vec<_>>(), [("customer", "커스터머"), ("user", "유저")]);
+        typing.revert();
+        assert_eq!((typing.typed(), typing.untidy()), (heard, None));
+        assert_eq!(typing.swaps().count(), 0);
+        // 앞의 글을 잊으면 그 낱말도 잊는다.
+        typing.follow("");
+        typing.update(&swapped(2, "커스터머 얘기예요.", "커스터머", "customer"));
+        typing.confirm();
+        typing.moved("");
+        assert_eq!((typing.untidy(), typing.swaps().count()), (None, 0));
+    }
 
     #[test]
     fn a_segment_is_composed_until_it_is_final() {

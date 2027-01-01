@@ -2292,7 +2292,8 @@ impl Keyboard {
         let Some(swap) = self.typing.as_ref().and_then(Typing::untidy).filter(|_| !self.stale) else { return Ok(()) };
         match self.swap(env, &swap)? {
             Ok(Swapped { sure, .. }) => {
-                controller().reject_chosen();
+                let swaps = self.typing.iter().flat_map(Typing::swaps);
+                controller().reject_chosen(swaps.map(|(now, said)| (said.to_owned(), now.to_owned())));
                 let listening = matches!(self.scene.face(), Face::Listening { .. });
                 if !sure && listening {
                     // 이어 말한 글을 넣기 전에 되돌아갔는지 읽어 본다. 되돌리라고 했으므로 그 답은 기다리지 않고 다시 정리하지도 않는다.
