@@ -40,29 +40,29 @@ use turn::{keeps_both, turns};
 pub use spans::{relink, trim};
 pub use start::finished;
 pub(super) use tok::item;
+pub use unsure::same_letters;
 use unsure::unsure;
-pub use unsure::{Unsure, same_letters};
 
 /// 입력란에 넣기로 한 글.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kept {
-    /// 조용히 넣을 글.
+    /// 바로 넣을 글.
     Sure(String),
-    /// 넣고 뺀 말을 알릴 글.
-    Told(Unsure),
+    /// 말한 것을 거둔 것인지 확신할 수 없어, 말이 끝나면 넣을 글.
+    Told(String),
 }
 
-/// 모델의 답 `answer`를 보고 `said` 대신 넣을 글을 정한다. `lines`는 줄을 나눌 수 있는 칸인지, `doubtful`은 확신할 수 없는 글도 넣고 알릴지 여부다.
+/// 모델의 답 `answer`를 보고 `said` 대신 넣을 글을 정한다. `lines`는 줄을 나눌 수 있는 칸인지 여부다.
 ///
 /// 어느 길로 정한 글이든 [`last::check`]와 [`lost::lost`]를 지나야 넣는다.
-pub fn weigh(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept, Fault> {
-    let kept = choose(said, answer, lines, doubtful)?;
-    let (Kept::Sure(text) | Kept::Told(Unsure { text, .. })) = &kept;
+pub fn weigh(said: &str, answer: &str, lines: bool) -> Result<Kept, Fault> {
+    let kept = choose(said, answer, lines)?;
+    let (Kept::Sure(text) | Kept::Told(text)) = &kept;
     lost::lost(said, text).map_or(Ok(()), |word| Err(Fault::Removed(word)))?;
     Ok(kept)
 }
 
-fn choose(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept, Fault> {
+fn choose(said: &str, answer: &str, lines: bool) -> Result<Kept, Fault> {
     // "전화를 아"를 "전화: "로 적으면 말하지 않은 머리글이 된다.
     if !answer.trim().contains('\n') && answer.contains(": ") && !said.contains(':') {
         let old = read(said);
@@ -70,29 +70,26 @@ fn choose(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept,
             return Err(Fault::Layout);
         }
     }
-    let found = decide(said, answer, lines, doubtful);
-    if doubtful
-        && let Some(told) = reslot::reslot(said, answer)
+    let found = decide(said, answer, lines);
+    if let Some(told) = reslot::reslot(said, answer)
         && last::is_joined(said, &read(said), &told.text, &told.dropped)
     {
         return match found {
-            Ok(Kept::Sure(text) | Kept::Told(Unsure { text, .. })) if same_letters(&text, &told.text) => {
-                Ok(Kept::Told(Unsure { text, ..told }))
-            }
-            _ => Ok(Kept::Told(told)),
+            Ok(Kept::Sure(text) | Kept::Told(text)) if same_letters(&text, &told.text) => Ok(Kept::Told(text)),
+            _ => Ok(Kept::Told(told.text)),
         };
     }
     // 꺼냈다가 그만둔 말도 말한 것이므로 되살려 놓고 다시 본다. 확인하면서 이미 되살렸으면 할 일이 없다.
     let base = match &found {
-        Ok(Kept::Sure(text) | Kept::Told(Unsure { text, .. })) => text.as_str(),
+        Ok(Kept::Sure(text) | Kept::Told(text)) => text.as_str(),
         Err(_) => answer,
     };
     let put_back = start::put_back(said, base);
     let carried = start::carry(said, put_back.as_deref().unwrap_or(base));
     let Some(text) = carried.or(put_back) else { return found };
-    let again = decide(said, &text, lines, doubtful)?;
+    let again = decide(said, &text, lines)?;
     // 받지 않을 답이었으면, 되살린 글이 말한 글에서 군말만 뺀 것일 때만 받는다. 답에 다른 잘못이 있었다.
-    if let (Err(fault), Kept::Sure(text) | Kept::Told(Unsure { text, .. })) = (found, &again)
+    if let (Err(fault), Kept::Sure(text) | Kept::Told(text)) = (found, &again)
         && !start::is_whole(said, text)
     {
         return Err(fault);
@@ -101,11 +98,8 @@ fn choose(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept,
 }
 
 /// 답을 그대로 보고 정한 글.
-fn decide(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept, Fault> {
+fn decide(said: &str, answer: &str, lines: bool) -> Result<Kept, Fault> {
     let first = first(said, answer, lines);
-    if !doubtful {
-        return first.and_then(|kept| if matches!(kept, Kept::Sure(_)) { Ok(kept) } else { Err(Fault::Mind) });
-    }
     // 걸린 줄을 말한 글로 되돌린 것보다, 넣고 알릴 수 있는 모델의 답이 낫다.
     let sure = if let Ok(Kept::Sure(text)) = &first { Some(text.as_str()) } else { None };
     let as_answered = sure.is_some_and(|text| same_letters(text, answer));
@@ -113,14 +107,14 @@ fn decide(said: &str, answer: &str, lines: bool, doubtful: bool) -> Result<Kept,
         && !sure.is_some_and(|text| spans::brings_back(text, answer))
         && let Some(told) = unsure(said, answer, lines)
     {
-        return Ok(Kept::Told(told));
+        return Ok(Kept::Told(told.text));
     }
     // 모델의 답과 다른 글을 넣으려 하면, 두 번 말한 것 가운데 뒤의 것을 남긴 답인지 본다.
     if !as_answered
         && !matches!(first, Ok(Kept::Told(_)))
         && let Some(told) = later::later(said, answer, lines)
     {
-        return Ok(Kept::Told(told));
+        return Ok(Kept::Told(told.text));
     }
     first
 }
@@ -139,7 +133,7 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
 fn first(said: &str, answer: &str, lines: bool) -> Result<Kept, Fault> {
     let text = settle(said, answer, lines)?;
     Ok(match last::check(said, &read(said), &text, None)? {
-        Some(dropped) => Kept::Told(Unsure { text, dropped }),
+        Some(_) => Kept::Told(text),
         None => Kept::Sure(text),
     })
 }
@@ -485,8 +479,9 @@ mod tests {
                 ("고침", Ok(text)) => rest.first() == Some(text),
                 ("받음", Ok(text)) => text == answer,
                 ("둠", Err(_)) => true,
-                ("알림", Err(_)) => weigh(said, answer, true, true)
-                    .is_ok_and(|kept| matches!(kept, Kept::Told(told) if told.text == *answer)),
+                ("알림", Err(_)) => {
+                    weigh(said, answer, true).is_ok_and(|kept| matches!(kept, Kept::Told(text) if text == *answer))
+                }
                 _ => false,
             };
             if !right {

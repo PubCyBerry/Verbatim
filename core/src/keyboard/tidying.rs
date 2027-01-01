@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     guard::guard,
-    polish::{self, Kept, Unsure},
+    polish::{self, Kept},
     refine,
 };
 
@@ -32,9 +32,6 @@ const LIMIT: u64 = 2500;
 
 /// 한 번에 다듬는 가장 긴 글(글자).
 const LONGEST: usize = 160;
-
-/// 말한 것을 거둔 것인지 확신할 수 없는 답도 넣을지 여부. `false`이면 확실한 답만 넣는다.
-const DOUBTFUL: bool = true;
 
 /// 할 일. 차례대로 한다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +76,7 @@ pub enum Answer {
     /// 다듬은 글. 믿을 수 있는지 확인했다.
     Tidied(String),
     /// 말한 것을 거둔 것인지 확신할 수 없는 글. 말이 끝나면 넣는다.
-    Unsure(Unsure),
+    Unsure(String),
     /// 고칠 것이 없다.
     Same,
     /// 믿을 수 없어 버렸다.
@@ -94,45 +91,45 @@ impl Answer {
     ///
     /// 확인하다 panic이 나면 답을 버린다. 말한 글이 그대로 남으므로 앱을 끝낼 일이 아니다.
     pub fn check(asked: &str, answer: &str, lines: bool) -> Self {
-        guard(|| Self::judge(asked, answer, lines, DOUBTFUL)).unwrap_or(Self::Refused)
+        guard(|| Self::judge(asked, answer, lines)).unwrap_or(Self::Refused)
     }
 
-    fn judge(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
+    fn judge(asked: &str, answer: &str, lines: bool) -> Self {
         // "2~3시간"을 "두세 시간"으로 적은 답은 말한 글의 표기로 넣는다.
         let answer = polish::respell(asked, answer.trim());
         let answer = polish::keep_open(asked, &polish::keep_short(asked, &answer));
         if polish::is_short_list(asked, &answer) || polish::is_led_by_task(&answer) {
-            return Self::spaced(asked, &polish::unlist(asked, &answer), lines, doubtful);
+            return Self::spaced(asked, &polish::unlist(asked, &answer), lines);
         }
         // 확인하면서 되살린 말 때문에 항목이 줄거나 한 항목에 두 문장이 섞일 수 있다.
-        match Self::spaced(asked, &answer, lines, doubtful) {
-            Self::Tidied(text) | Self::Unsure(Unsure { text, .. })
+        match Self::spaced(asked, &answer, lines) {
+            Self::Tidied(text) | Self::Unsure(text)
                 if polish::is_short_list(asked, &text) || polish::straddles(asked, &answer, &text) =>
             {
-                Self::spaced(asked, &polish::unlist(asked, &answer), lines, doubtful)
+                Self::spaced(asked, &polish::unlist(asked, &answer), lines)
             }
             found => found,
         }
     }
 
-    fn spaced(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
+    fn spaced(asked: &str, answer: &str, lines: bool) -> Self {
         // 띄어쓰기는 말한 글과 같게 되돌려 확인하고, 뜻이 달라지지 않는 것만 답대로 띄어 쓴다. "사와"와 "사 와"
         let (plain, cuts) = polish::unspace(asked, answer);
-        match Self::weigh(asked, &plain, lines, doubtful) {
+        match Self::weigh(asked, &plain, lines) {
             Self::Same if !cuts.is_empty() => Self::Tidied(polish::respace(&plain, &cuts)),
             Self::Tidied(text) => Self::Tidied(polish::respace(&text, &cuts)),
-            Self::Unsure(told) => Self::Unsure(Unsure { text: polish::respace(&told.text, &cuts), ..told }),
+            Self::Unsure(text) => Self::Unsure(polish::respace(&text, &cuts)),
             found => found,
         }
     }
 
-    fn weigh(asked: &str, answer: &str, lines: bool, doubtful: bool) -> Self {
+    fn weigh(asked: &str, answer: &str, lines: bool) -> Self {
         if answer == asked {
             return Self::Same;
         }
-        match polish::weigh(asked, answer, lines, doubtful) {
+        match polish::weigh(asked, answer, lines) {
             Ok(Kept::Sure(text)) => Self::Tidied(text),
-            Ok(Kept::Told(told)) => Self::Unsure(told),
+            Ok(Kept::Told(text)) => Self::Unsure(text),
             Err(_) => Self::Refused,
         }
     }
@@ -481,7 +478,7 @@ impl Tidying {
             return Vec::new();
         }
         let (answer, unsure) = match answer {
-            Answer::Unsure(Unsure { text, .. }) => (Answer::Tidied(text), true),
+            Answer::Unsure(text) => (Answer::Tidied(text), true),
             answer => (answer, false),
         };
         *match answer {
@@ -806,23 +803,11 @@ mod tests {
 
     #[test]
     fn a_word_brought_back_does_not_refuse_a_doubtful_answer() {
-        for (said, answer, text, dropped) in [
-            (
-                "우리 버스 타자 아 막히겠다 우리 지하철 타자",
-                "지하철 타자.",
-                "우리 지하철 타자.",
-                "우리 버스 타자 아 막히겠다",
-            ),
-            (
-                "우리 부산 가자 아 너무 멀다 우리 강릉 가자",
-                "강릉 가자.",
-                "우리 강릉 가자.",
-                "우리 부산 가자 아 너무 멀다",
-            ),
+        for (said, answer, text) in [
+            ("우리 버스 타자 아 막히겠다 우리 지하철 타자", "지하철 타자.", "우리 지하철 타자."),
+            ("우리 부산 가자 아 너무 멀다 우리 강릉 가자", "강릉 가자.", "우리 강릉 가자."),
         ] {
-            let told = Unsure { text: text.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(told));
-            assert_eq!(Answer::judge(said, answer, true, false), Answer::Refused);
+            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(text.to_owned()));
         }
     }
 
@@ -841,42 +826,38 @@ mod tests {
         ] {
             let put = Answer::check(said, answer, true);
             let spoken = matches!(&put, Answer::Tidied(text) if polish::same_letters(text, said));
-            // 뺀 때를 알리며 모델의 답을 그대로 넣는 것은 괜찮다.
-            let told = matches!(&put, Answer::Unsure(told) if told.text == answer && told.dropped.contains("이따"));
-            assert!(put == Answer::Refused || spoken || told, "{said} {put:?}");
+            // 모델의 답을 그대로 넣는 것은 괜찮다.
+            let whole = put == Answer::Unsure(answer.to_owned());
+            assert!(put == Answer::Refused || spoken || whole, "{said} {put:?}");
         }
     }
 
     /// "잠깐"은 앞의 말을 거둔 것인지 보탠 것인지 알 수 없다.
     #[test]
     fn a_pause_does_not_drop_a_request_quietly() {
-        for (said, answer, dropped) in [
-            ("거실 불 꺼 줘. 아 잠깐 안방 불 꺼 줘.", "안방 불 꺼 줘.", "거실 불 꺼 줘"),
-            ("엄마한테 꽃 보내 줘. 잠깐만 아빠한테 꽃 보내 줘.", "아빠한테 꽃 보내 줘.", "엄마한테 꽃 보내 줘"),
-            ("2층 불 꺼 줘. 잠깐만 3층 불 꺼 줘.", "3층 불 꺼 줘.", "2층 불 꺼 줘"),
-            ("형한테 전화해. 아 잠깐 누나한테 전화해.", "누나한테 전화해.", "형한테 전화해"),
+        for (said, answer) in [
+            ("거실 불 꺼 줘. 아 잠깐 안방 불 꺼 줘.", "안방 불 꺼 줘."),
+            ("엄마한테 꽃 보내 줘. 잠깐만 아빠한테 꽃 보내 줘.", "아빠한테 꽃 보내 줘."),
+            ("2층 불 꺼 줘. 잠깐만 3층 불 꺼 줘.", "3층 불 꺼 줘."),
+            ("형한테 전화해. 아 잠깐 누나한테 전화해.", "누나한테 전화해."),
         ] {
-            let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(told));
-            assert_eq!(Answer::judge(said, answer, true, false), Answer::Refused);
+            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(answer.to_owned()));
             let both = said.replace("잠깐만", "잠깐만 그리고").replace("잠깐 ", "잠깐 그리고 ");
             assert_eq!(Answer::check(&both, answer, true), Answer::Refused, "{both}");
         }
         // 때와 개수만 다시 말했어도, 부호가 없어도 알린다.
-        for (said, answer, dropped) in [
-            ("5시에 와 줘. 아 잠깐 6시에 와 줘.", "6시에 와 줘.", "5시에 와 줘"),
-            ("물 두 번 줘. 아 잠깐 세 번 줘.", "물 세 번 줘.", "두 번 줘"),
-            ("7시에 깨워 줘 잠깐 7시 30분에 깨워 줘", "7시 30분에 깨워 줘.", "7시에 깨워 줘"),
-            ("케이크는 딸기로 하고 잠깐만 초코로 해 줘.", "케이크는 초코로 해 줘.", "딸기로 하고"),
+        for (said, answer) in [
+            ("5시에 와 줘. 아 잠깐 6시에 와 줘.", "6시에 와 줘."),
+            ("물 두 번 줘. 아 잠깐 세 번 줘.", "물 세 번 줘."),
+            ("7시에 깨워 줘 잠깐 7시 30분에 깨워 줘", "7시 30분에 깨워 줘."),
+            ("케이크는 딸기로 하고 잠깐만 초코로 해 줘.", "케이크는 초코로 해 줘."),
             (
                 "회의는 수요일 2시에 하시죠 아 잠깐만요 수요일은 제가 외근이라 목요일 2시로 할게요",
                 "회의는 목요일 2시에 하시죠.",
-                "수요일 2시에 하시죠",
             ),
-            ("소품으로 우산 사 줘 아니 근데 소품으로 모자 사 줘", "소품으로 모자 사 줘.", "소품으로 우산 사 줘"),
+            ("소품으로 우산 사 줘 아니 근데 소품으로 모자 사 줘", "소품으로 모자 사 줘."),
         ] {
-            let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(told), "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(answer.to_owned()), "{said}");
         }
         // 둘 다 하라는 말이 뒤에 있다. 첫째와 둘째는 실제 모델의 답이다.
         for (said, answer) in [
@@ -945,18 +926,16 @@ mod tests {
         ] {
             assert_eq!(Answer::check(said, answer, true), Answer::Refused, "{said}");
         }
-        for (said, answer, dropped) in [
-            ("월요일에 갈게요. 월요일 말고 화요일이요.", "화요일에 갈게요.", "월요일에 갈게요. 월요일 말고"),
-            ("우유 사 와. 우유 말고 두유 사 와.", "우유 말고 두유 사 와.", "우유 사 와"),
-            ("3시에 보자. 3시 말고 4시에 보자.", "4시에 보자.", "3시에 보자. 3시 말고"),
-            ("빨간 거 하나, 빨간 거 말고 파란 거 하나.", "파란 거 하나.", "빨간 거 하나"),
-            ("강릉 가자. 강릉 말고 제주도 가자.", "제주도 가자.", "강릉 가자. 강릉 말고"),
-            ("커피 줘. 커피 말고 물이라도 줘.", "물이라도 줘.", "커피 줘. 커피 말고"),
-            ("가위 가져와 가위 말고 칼 가져와 그리고 테이프도", "칼 가져와. 그리고 테이프도.", "가위 가져와 가위 말고"),
+        for (said, answer) in [
+            ("월요일에 갈게요. 월요일 말고 화요일이요.", "화요일에 갈게요."),
+            ("우유 사 와. 우유 말고 두유 사 와.", "우유 말고 두유 사 와."),
+            ("3시에 보자. 3시 말고 4시에 보자.", "4시에 보자."),
+            ("빨간 거 하나, 빨간 거 말고 파란 거 하나.", "파란 거 하나."),
+            ("강릉 가자. 강릉 말고 제주도 가자.", "제주도 가자."),
+            ("커피 줘. 커피 말고 물이라도 줘.", "물이라도 줘."),
+            ("가위 가져와 가위 말고 칼 가져와 그리고 테이프도", "칼 가져와. 그리고 테이프도."),
         ] {
-            let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(told), "{said}");
-            assert_eq!(Answer::judge(said, answer, true, false), Answer::Refused, "{said}");
+            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(answer.to_owned()), "{said}");
         }
         // 거두는 말이 따로 있거나 둘 다 남았다.
         for (said, answer) in [
@@ -1075,7 +1054,7 @@ mod tests {
             ("버퍼 500ml 만들어 줘. 아니다 1L 만들어 줘.", "1L 만들어 줘.", Some("버퍼 1L 만들어 줘.")),
         ] {
             let found = match Answer::check(said, answer, true) {
-                Answer::Tidied(text) | Answer::Unsure(Unsure { text, .. }) => text,
+                Answer::Tidied(text) | Answer::Unsure(text) => text,
                 _ => said.to_owned(),
             };
             assert_eq!(found, put.unwrap_or(said), "{said}");
@@ -1089,16 +1068,11 @@ mod tests {
     /// 거둔 때는 뺐다고 알리므로 답을 버리지 않는다.
     #[test]
     fn a_time_taken_back_is_told() {
-        for (said, answer, dropped) in [
-            (
-                "우리 이따 만나자 아 나 오늘 야근이네 내일 만나자",
-                "우리 내일 만나자.",
-                "이따 만나자 아 나 오늘 야근이네",
-            ),
-            ("요즘 아니 작년부터 허리가 안 좋아요", "작년부터 허리가 안 좋아요.", "요즘"),
+        for (said, answer) in [
+            ("우리 이따 만나자 아 나 오늘 야근이네 내일 만나자", "우리 내일 만나자."),
+            ("요즘 아니 작년부터 허리가 안 좋아요", "작년부터 허리가 안 좋아요."),
         ] {
-            let told = Unsure { text: answer.to_owned(), dropped: dropped.to_owned() };
-            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(told));
+            assert_eq!(Answer::check(said, answer, true), Answer::Unsure(answer.to_owned()));
         }
     }
 
@@ -1173,24 +1147,19 @@ mod tests {
     }
 
     #[test]
-    fn a_doubtful_answer_can_be_refused() {
+    fn a_sure_answer_is_put_at_once() {
         assert!(matches!(Answer::check(TWICE, ONCE, true), Answer::Unsure(_)));
-        assert_eq!(Answer::judge(TWICE, ONCE, true, false), Answer::Refused);
-        // 확실한 답은 그대로 넣는다.
-        let sure = ("음 은행에 가 줘.", "은행에 가 줘.");
-        for doubtful in [true, false] {
-            assert_eq!(Answer::judge(sure.0, sure.1, true, doubtful), Answer::Tidied(sure.1.to_owned()));
-            // 빠진 말을 되살린 답은 말한 글로 되돌린 것이 아니므로 알리지 않는다.
-            let (said, answer) = ("여보 올 때 기저귀 3단계 아니 4단계로 사 와", "올 때 기저귀 4단계로 사 와.");
-            assert_eq!(Answer::judge(said, answer, true, doubtful), Answer::Tidied(format!("여보 {answer}")));
+        for (said, answer, text) in [
+            ("음 은행에 가 줘.", "은행에 가 줘.", "은행에 가 줘."),
+            // 빠진 말을 되살린 답은 말한 글로 되돌린 것이 아니다.
+            (
+                "여보 올 때 기저귀 3단계 아니 4단계로 사 와",
+                "올 때 기저귀 4단계로 사 와.",
+                "여보 올 때 기저귀 4단계로 사 와.",
+            ),
+        ] {
+            assert_eq!(Answer::check(said, answer, true), Answer::Tidied(text.to_owned()));
         }
-        // 버린 답은 말한 글을 바꾸지 않는다.
-        let mut desk = Desk::new(prose());
-        desk.say(0, TWICE, 1000);
-        let steps = desk.tidying.answered(&mut desk.typing, 1, Answer::judge(TWICE, ONCE, true, false), 1900);
-        desk.take(steps);
-        desk.follow(ON, 2400);
-        assert_eq!(desk.shown(), (TWICE, ""));
     }
 
     #[test]
@@ -1214,9 +1183,8 @@ mod tests {
             assert_eq!(Answer::check(said, answer, true), Answer::Tidied(answer.to_owned()), "{said}");
         }
         let said = "우유는 두 개 사와. 냉장고 보니까 하나 남았네. 하나만 사와.";
-        let Answer::Unsure(told) = Answer::check(said, "우유는 하나만 사 와.", true) else { panic!("{said}") };
-        assert_eq!(told.text, "우유는 하나만 사 와.");
-        assert_eq!(told.dropped, "두 개 사와. 냉장고 보니까 하나 남았네");
+        let answer = "우유는 하나만 사 와.";
+        assert_eq!(Answer::check(said, answer, true), Answer::Unsure(answer.to_owned()));
         // 띄어 쓴 것 말고 다른 것도 달라졌다.
         assert_eq!(Answer::check("우유 두 개 사와.", "우유 세 개 사 와.", true), Answer::Refused);
         // 다른 띄어쓰기는 뜻을 바꾸므로 말한 대로 둔다.
@@ -1252,12 +1220,9 @@ mod tests {
             assert_eq!(Answer::check(said, answer, true), Answer::Tidied(text.to_owned()));
         }
         assert_eq!(Answer::check("표 3장 예매해 줘", "표 네 장 예매해 줘.", true), Answer::Refused);
-        // 알림에는 말한 그대로 적는다.
         let said = "회의는 3시~5시로 잡아 줘 아 그때 손님 오시네 4시~6시로 잡아 줘";
-        let Answer::Unsure(told) = Answer::check(said, "회의는 4시~6시로 잡아 줘.", true) else {
-            panic!("{said}")
-        };
-        assert_eq!(told.dropped, "3시~5시로 잡아 줘 아 그때 손님 오시네");
+        let answer = "회의는 4시~6시로 잡아 줘.";
+        assert_eq!(Answer::check(said, answer, true), Answer::Unsure(answer.to_owned()));
     }
 
     #[test]

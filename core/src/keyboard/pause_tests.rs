@@ -3,7 +3,6 @@
 use std::fmt::Write as _;
 
 use super::*;
-use crate::polish;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
@@ -421,11 +420,7 @@ fn nothing_is_arranged_again_after_it_is_taken_back() {
 #[test]
 fn a_doubtful_answer_waits_for_the_end() {
     let said = ["은행에 가 줘.", "은행은 닫았겠다.", "우체국에 가 줘."];
-    let doubtful = || {
-        Answer::Unsure(polish::Unsure {
-            text: "우체국에 가 줘.".to_owned(), dropped: "은행에 가 줘".to_owned()
-        })
-    };
+    let doubtful = || Answer::Unsure("우체국에 가 줘.".to_owned());
     for goes_on in [false, true] {
         let mut talk = Talk::new("");
         for text in said {
@@ -673,10 +668,7 @@ fn a_doubtful_sentence_is_put_at_the_end_when_the_whole_is_refused() {
     let second = "음 은행에 가 줘. 은행은 닫았겠다. 우체국에 가 줘.";
     talk.say(second, 100);
     assert_eq!(talk.asked(), Some(second));
-    talk.answer(Answer::Unsure(polish::Unsure {
-        text: "우체국에 가 줘.".to_owned(),
-        dropped: "은행에 가 줘".to_owned(),
-    }));
+    talk.answer(Answer::Unsure("우체국에 가 줘.".to_owned()));
     talk.keyboard.wait(3000);
     assert_eq!(talk.asked(), Some(format!("오늘은 바빠. {second}").as_str()));
     talk.answer(Answer::Refused);
