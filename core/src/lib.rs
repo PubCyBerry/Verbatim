@@ -63,6 +63,7 @@ pub mod send;
 pub mod settings;
 pub mod shortcut;
 pub mod shown;
+pub mod sizes;
 pub mod sound;
 pub mod speaker;
 pub mod spellings;

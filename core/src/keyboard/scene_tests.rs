@@ -16,6 +16,7 @@ use crate::{
     keys::{Action, Code, Cursor, Editor, Gestures, Language, Layer, Memory, Shared, Side, Switch},
     mishear::Offer,
     say::{Locale, within},
+    sizes::{SIZES, Size},
     state::{Segment, SegmentState},
     writer::Failure,
 };
@@ -3490,36 +3491,14 @@ fn everything_on_the_ring_is_the_keyboards_to_press() {
     assert!(scene.nodes(1000).iter().any(|node| node.target == Target::Board));
 }
 
-/// 자판을 그리는 화면(dp). 접는 휴대폰의 덮개와 펼친 화면, 휴대폰, 태블릿과, 그것을 가로로 들거나 둘로 나눈 것이다.
-const BOARDS: [(&str, f32, f32); 20] = [
-    ("덮개 화면, 좁은 것", 280.0, 653.0),
-    ("덮개 화면", 344.0, 882.0),
-    ("덮개 화면, 가로", 882.0, 344.0),
-    ("휴대폰, 작은 것", 320.0, 640.0),
-    ("휴대폰", 360.0, 780.0),
-    ("휴대폰, 큰 것", 412.0, 915.0),
-    ("휴대폰, 가로", 780.0, 360.0),
-    ("휴대폰, 위아래로 나눔", 360.0, 380.0),
-    ("펼친 화면", 673.0, 841.0),
-    ("펼친 화면, 가로", 841.0, 673.0),
-    ("펼친 화면, 반으로 나눔", 336.0, 841.0),
-    ("8.8인치", 640.0, 1024.0),
-    ("8.8인치, 가로", 1024.0, 640.0),
-    ("8.8인치, 가로를 반으로 나눔", 512.0, 640.0),
-    ("11인치", 800.0, 1280.0),
-    ("11인치, 가로", 1280.0, 800.0),
-    ("12.4인치", 824.0, 1318.0),
-    ("12.4인치, 가로", 1318.0, 824.0),
-    ("12.4인치, 가로를 반으로 나눔", 653.0, 824.0),
-    ("가장 넓은 것", 1400.0, 876.0),
-];
-
 /// 어느 화면에서나 키가 화면 안에 있고, 겹치지 않고, 누를 수 있는 크기다. `--nocapture`로 돌리면 화면마다 가장 작은 키를 표로 보여 준다.
 #[test]
 fn every_board_fits_any_screen() {
     println!("| 화면 | 크기(dp) | 나눔 | 가장 좁은 글자 키 | 가장 좁은 키 | 가장 낮은 키 | 키보드의 높이 |");
     println!("|---|---|---|---|---|---|---|");
-    for ((name, width, screen), wanted) in BOARDS.into_iter().flat_map(|size| [(size, false), (size, true)]) {
+    for (Size { name, width, height: screen }, wanted) in
+        SIZES.into_iter().flat_map(|size| [(size, false), (size, true)])
+    {
         let shape = Shape { width, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen };
         let large = width.min(screen) >= 600.0;
         let (mut letter, mut narrow, mut low, mut tall) = (f32::MAX, f32::MAX, f32::MAX, 0.0_f32);
