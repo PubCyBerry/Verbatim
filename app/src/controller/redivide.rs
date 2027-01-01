@@ -69,7 +69,7 @@ impl Controller {
                 };
                 drop(running);
                 match self.another_diarizer() {
-                    Ok(mut ear) => self.divide_one_owed(id, &mut ear, &power),
+                    Ok(ear) => self.divide_one_owed(id, ear, &power),
                     // 다시 해도 같을 수 있다. 하고 있는 것으로 남겨 두어, 앱을 다시 켤 때까지 시작하지 않는다.
                     Err(_) => return,
                 }
@@ -114,7 +114,7 @@ impl Controller {
     }
 
     /// 기록 `id`의 화자를 다시 나눈다. 끝내지 못하면 기다리는 것으로 남는다.
-    fn divide_one_owed(&self, id: u64, ear: &mut dyn Ear, power: &dyn Fn() -> Power) {
+    fn divide_one_owed(&self, id: u64, mut ear: impl Ear, power: &dyn Fn() -> Power) {
         let source = {
             let records = self.records.lock().unwrap();
             records.tape(id).and_then(|path| Recorded::open(&path, records.tape_samples(id)).ok())
@@ -125,7 +125,7 @@ impl Controller {
         let (started, length_ms, mut check_at) = (Instant::now(), tape_ms(), 0);
         self.owe(id, Some(tries + 1));
         self.view.update(|s| s.redividing = Some(id));
-        let found = self.listen_to_all(id, source, ear, &mut |heard| {
+        let found = self.listen_to_all(id, source, &mut ear, &mut |heard| {
             loop {
                 if self.is_taken() {
                     // 모델을 더 여는 일이다. 들고 쉬면 메모리가 모자라므로 닫고, 나중에 처음부터 한다.
@@ -158,10 +158,12 @@ impl Controller {
                 return Ok(());
             }
         });
+        // 창이 닫히기를 오래 기다릴 수 있으므로 모델을 먼저 닫는다.
+        drop(ear);
         let ended = match &found {
             Ok(found) => {
-                let changed = self.put_found(id, found);
                 let wall_ms = millis(started);
+                let changed = self.put_found(id, found);
                 info!("Verbatim", "divided by itself: audio={length_ms}ms wall={wall_ms}ms changed={changed}");
                 true
             }
@@ -207,7 +209,7 @@ fn power() -> Power {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, fs, path::Path, thread};
+    use std::{cell::Cell, fs, path::Path, sync::Arc, thread};
 
     use tempfile::TempDir;
     use verbatim_core::{
@@ -247,6 +249,17 @@ mod tests {
         fn speakers(&mut self, spans: &[Span]) -> Found {
             let turn = |length: u64| SpeakerTurn { speaker: 1, start_ms: 0, end_ms: length as i64 };
             spans.iter().map(|&(id, _, length)| (id, vec![turn(length)])).collect()
+        }
+    }
+
+    /// 다 들은 뒤에 몇 번 들었는지 보려고 빌려준다.
+    impl<T: Ear> Ear for &mut T {
+        fn listen(&mut self, sound: &[f32]) -> Result<(), String> {
+            (**self).listen(sound)
+        }
+
+        fn speakers(&mut self, spans: &[Span]) -> Found {
+            (**self).speakers(spans)
         }
     }
 
@@ -334,11 +347,15 @@ mod tests {
         for named in [true, false] {
             let (controller, _dir) = waiting();
             controller.act(Command::Busy(true));
-            let dividing = thread::spawn(move || controller.divide_one_owed(RECORD, &mut same(|_| ()), &full));
+            let open = Arc::new(());
+            let model = open.clone();
+            let ear = same(move |_| assert_eq!(Arc::strong_count(&model), 2));
+            let dividing = thread::spawn(move || controller.divide_one_owed(RECORD, ear, &full));
             // 창을 연 채 앱을 가려도 기다린다.
             controller.set_visible(false);
             thread::sleep(Duration::from_millis(100));
             assert!(!dividing.is_finished() && speakers(controller) == [1, 2, 1, 2], "a window is open");
+            assert_eq!(Arc::strong_count(&open), 1, "the model is closed while it waits");
             if named {
                 let name = "지은".to_owned();
                 controller.act(Command::NameSpeaker { record: RECORD, speaker: 2, name });
