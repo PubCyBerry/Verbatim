@@ -137,13 +137,13 @@ pub fn run(trial: Option<Trial>) {
         let to = tell.clone();
         Watch::start(keys, way, move |seen| _ = to.send(Told::Seen(seen)))
     };
-    let (keys, watch) = match start(keys, way) {
+    let (keys, way, watch) = match start(keys, way) {
         // 고른 키를 다른 앱이 먼저 등록했다. 단축키가 없으면 앱을 쓸 수 없으므로 이번에는 처음 값으로 켠다.
         Err(_) if keys != usual_keys() => {
             taken = Some(keys);
-            (usual_keys(), start(usual_keys(), Way::Press))
+            (usual_keys(), Way::Press, start(usual_keys(), Way::Press))
         }
-        watch => (keys, watch),
+        watch => (keys, way, watch),
     };
     let watch = match watch {
         Ok(watch) => watch,
@@ -177,6 +177,7 @@ pub fn run(trial: Option<Trial>) {
             Ok(reader) => {
                 Desk {
                     watch,
+                    way,
                     reader,
                     tell: to,
                     started: Instant::now(),
@@ -504,6 +505,7 @@ struct Talk {
 
 struct Desk {
     watch: Watch,
+    way: Way,
     reader: Reader,
     tell: Sender<Told>,
     started: Instant,
@@ -597,8 +599,12 @@ impl Desk {
     fn see(&mut self, seen: Seen) {
         match seen {
             Seen::Act(Act::Start) => self.start(),
-            // 정리하는 동안에는 듣는 것이 끝났어도 끝내기로 온다.
-            Seen::Act(Act::Finish) if self.talk.as_ref().is_some_and(|talk| talk.closed.is_some()) => self.start(),
+            // 정리하는 동안에는 듣는 것이 끝났어도 끝내기로 온다. 누르고 있는 동안 듣는 방법에서는 뗀 것이므로 시작하지 않는다.
+            Seen::Act(Act::Finish)
+                if self.way == Way::Press && self.talk.as_ref().is_some_and(|talk| talk.closed.is_some()) =>
+            {
+                self.start()
+            }
             Seen::Act(Act::Finish) => self.close(),
             Seen::Act(Act::Discard) => self.discard(),
             Seen::Act(Act::Again) => {
