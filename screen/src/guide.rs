@@ -247,6 +247,11 @@ mod tests {
         rig.press(say::sheets::close());
         rig.tell(|s| s.learned = true);
         assert!(!rig.points());
+        // 음성 키보드에서 앱을 열어 미뤘으면 다음에는 같은 것을 짚는다.
+        rig.tell(|s| s.guide = false);
+        assert!(!rig.points());
+        rig.tell(|s| s.guide = true);
+        assert!(rig.points());
         rig.tell(|s| s.engine = ready());
         assert!(rig.points());
         assert_eq!(rig.press(say::home::guide_stop()), [Order::Ask(Command::StopGuide)]);

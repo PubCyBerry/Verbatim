@@ -1094,6 +1094,10 @@ impl Screen {
 
     /// 처음 쓰는 사람에게 다음에 누를 것을 짚어 준다. 홈만 보고 있을 때 나온다.
     fn show_guide(&mut self, now: Time) {
+        if !self.data.state.guide {
+            // 미뤘다가 다시 보여 줄 때는 같은 것부터 짚는다.
+            self.guide.1 = None;
+        }
         let Some(step) = Step::next(&self.data.state) else { return };
         let (place, last) = self.guide;
         if self.windows.iter().any(|(_, board)| board.place == place) {
