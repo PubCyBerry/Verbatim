@@ -28,6 +28,7 @@ use verbatim_core::{
     paint::{Color, Letters},
     record::Source,
     sample::Sample,
+    say,
     settings::Change,
     shortcut::{Act, Keys, Way},
     state::{Engine, State},
@@ -72,6 +73,8 @@ const QUIET: Duration = Duration::from_secs(60);
 const TWICE: Duration = Duration::from_millis(700);
 /// 알림을 보이는 시간.
 const NOTICE: Duration = Duration::from_secs(4);
+/// 정리한 글을 되돌리는 버튼을 보이는 시간. 바뀐 글을 한 번 읽어 볼 만큼이다.
+const UNDO: Duration = Duration::from_secs(5);
 /// 말이 끝나고 이만큼 지나면 그래픽 메모리를 내놓는다. 이어서 말하면 내놓지 않는다.
 const YIELD_AFTER: Duration = Duration::from_secs(10);
 /// 겹쳐 그린 글의 자리를 다시 보는 간격(ms).
@@ -190,6 +193,7 @@ pub fn run(trial: Option<Trial>) {
                     ghost: Ghost::open(),
                     fonts: family().and_then(|family| Fonts::new(family, 1.0)).ok(),
                     left: String::new(),
+                    undo: None,
                     until: None,
                     models: Models::default(),
                     // 앱을 켤 때 미리 올린 것도 말하지 않으면 내놓는다.
@@ -503,6 +507,16 @@ struct Talk {
     refused: bool,
 }
 
+/// 정리한 글을 정리하기 전의 글로 되돌리는 데 쓰는 것.
+struct Undo {
+    aim: Aim,
+    /// 칸에 적은 글을 안다.
+    typist: Typist,
+    line_break: Break,
+    /// 정리하기 전의 글.
+    said: String,
+}
+
 struct Desk {
     watch: Watch,
     way: Way,
@@ -522,7 +536,9 @@ struct Desk {
     fonts: Option<Fonts>,
     /// 칸에 적지 못해 작은 창에 남긴 글.
     left: String,
-    /// 작은 창의 알림을 치울 때.
+    /// 방금 정리한 글. 되돌리는 버튼이 보이는 동안만 있다.
+    undo: Option<Undo>,
+    /// 작은 창의 알림이나 되돌리는 버튼을 치울 때.
     until: Option<Instant>,
     models: Models,
     /// 그래픽 메모리를 내놓을 때.
@@ -559,6 +575,7 @@ impl Desk {
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if self.until.take_if(|until| *until <= Instant::now()).is_some() && self.talk.is_none() {
+                        self.undo = None;
                         self.pane.show(Show::Nothing);
                     }
                     if self.talk.is_none() && self.yields.take_if(|at| *at <= Instant::now()).is_some() {
@@ -651,6 +668,7 @@ impl Desk {
         self.watch.listen(true);
         self.until = None;
         self.left.clear();
+        self.undo = None;
         self.pane.show(Show::Listening(String::new()));
         tray::listen(true);
         self.taste.lock().unwrap().play(Tone::Start);
@@ -833,9 +851,10 @@ impl Desk {
             if !whole.trim().is_empty() {
                 *self.last.lock().unwrap() = whole.trim().to_owned();
             }
-            self.finish(&talk, &whole);
+            let typed = !talk.typist.is_stopped() && !talk.refused;
+            self.finish(talk, &whole);
             self.watch.listen(false);
-            info!("Verbatim", "dictated: typed={} late={late}", !talk.typist.is_stopped() && !talk.refused);
+            info!("Verbatim", "dictated: typed={typed} late={late}");
         } else {
             self.talk = Some(talk);
         }
@@ -919,10 +938,10 @@ impl Desk {
     }
 
     /// 다 적었으면 작은 창을 치우고, 적지 못한 글이 있으면 남긴다.
-    fn finish(&mut self, talk: &Talk, whole: &str) {
+    fn finish(&mut self, talk: Talk, whole: &str) {
         self.ghost.show(None);
         // 말한 글은 모두 적었는데, 정리한 글로 바꾸기 전에 사용자가 손댔다.
-        let arranged = !talk.typist.typed().is_empty() && talk.page.is_tidied();
+        let arranged = !talk.typist.typed().is_empty() && talk.page.untidied().is_some();
         let why = match (talk.refused, talk.typist.is_stopped()) {
             (true, _) => "이 앱에는 글을 적을 수 없습니다",
             (_, true) if arranged => "글이 바뀌어 정리한 글로 바꾸지 않았습니다",
@@ -931,11 +950,42 @@ impl Desk {
             _ => "",
         };
         let text = if talk.refused { whole.trim() } else { talk.typist.rest(whole).trim() };
+        if why.is_empty()
+            && let Some(said) = talk.page.untidied()
+        {
+            let Talk { aim, typist, line_break, .. } = talk;
+            self.undo = Some(Undo { aim, typist, line_break, said });
+            self.until = Some(Instant::now() + UNDO);
+            return self.pane.show(Show::Undo);
+        }
         if why.is_empty() || text.is_empty() {
             return self.pane.show(Show::Nothing);
         }
+        self.leave(why, text, !arranged);
+    }
+
+    /// 글을 작은 창에 남긴다. 다음에 말할 때까지 둔다.
+    fn leave(&mut self, why: &str, text: &str, puts: bool) {
+        (self.undo, self.until) = (None, None);
         text.clone_into(&mut self.left);
-        self.pane.show(Show::Left { why: why.into(), text: text.into() });
+        self.pane.show(Show::Left { why: why.into(), text: text.into(), puts });
+    }
+
+    /// 정리하기 전의 글로 되돌린다. 그사이 글을 쳤거나 창을 바꿨으면 칸은 그대로 두고, 그 글을 복사할 수 있게 남긴다.
+    fn undo(&mut self) {
+        let Some(Undo { aim, mut typist, line_break, said }) = self.undo.take() else { return };
+        self.until = None;
+        let done = aim.holds() && {
+            let before = self.reader.before(typist.typed());
+            let field = before.as_deref().map_or(typist::Field::Unreadable, typist::Field::Before);
+            let step = typist.settle(&said, field);
+            matches!(step, Step::Write { .. }) && self.reader.apply(&step, line_break, &aim).is_ok()
+        };
+        if !done {
+            return self.leave(say::desk::undo_missed(), said.trim(), false);
+        }
+        said.trim().clone_into(&mut self.last.lock().unwrap());
+        self.pane.show(Show::Nothing);
     }
 
     /// 잠깐 알린다.
@@ -949,6 +999,7 @@ impl Desk {
         match press {
             Press::Discard => return self.discard(),
             Press::Finish => return self.close(),
+            Press::Undo => return self.undo(),
             Press::Put | Press::Copy | Press::Close => {}
         }
         let left = mem::take(&mut self.left);

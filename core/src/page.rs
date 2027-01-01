@@ -137,9 +137,12 @@ impl Page {
         (&self.sheet.text[self.sheet.given..start], &self.sheet.text[start..])
     }
 
-    /// 언어 모델이 정리한 글인지 여부.
-    pub fn is_tidied(&self) -> bool {
-        self.typing.untidy().is_some()
+    /// 언어 모델이 정리하기 전의 글 전체. 정리한 것이 없으면 `None`이다.
+    pub fn untidied(&self) -> Option<String> {
+        let swap = self.typing.untidy()?;
+        let (settled, open) = self.text();
+        let whole = format!("{settled}{open}");
+        whole.strip_suffix(swap.from.as_str()).map(|kept| format!("{kept}{}", swap.to))
     }
 
     /// 말하고 있는 구간이 없어, 지금의 글을 모두 확정된 것으로 보아도 되는지 여부.
@@ -356,10 +359,12 @@ mod tests {
         });
         assert!(asked.get() > 0);
         assert_eq!(text, list);
+        assert_eq!(page.untidied().as_deref(), Some(said));
         // 확인하지 못한 답은 칸에 넣지 않는다.
         let mut page = Page::new("", field(), 0, true);
         page.hear(&segment(0, SegmentState::Done, said), 1000);
         assert_eq!(finish(&mut page, 1100, |_| Some("전혀 다른 글입니다.".into())), said);
+        assert_eq!(page.untidied(), None);
     }
 
     #[test]
