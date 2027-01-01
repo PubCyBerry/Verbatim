@@ -1152,7 +1152,10 @@ impl Typing {
         let known = &self.around.before;
         let whole = before.encode_utf16().count() < BEFORE;
         let (now, was) = (one_break(before), one_break(known));
-        let same = now == was || !whole && was.ends_with(&now);
+        // 아는 글도 읽는 길이만큼만 안다. 앱이 확정하지 않은 글을 옮기지 않으면 그만큼 앞의 글이 더 읽힌다. 아는 글이 짧으면 우연히 같을 수 있다.
+        let units = |text: &str| text.encode_utf16().count();
+        let cut = units(known) + units(&self.composed) >= BEFORE && units(known) >= BEFORE / 2;
+        let same = now == was || !whole && was.ends_with(&now) || cut && now.ends_with(&was);
         let kept = |text: &str| if text.is_empty() { same } else { is_after(before, text, self.origin) };
         let shown = format!("{}{}", &*self.typed, self.composed);
         if kept(&shown) {
