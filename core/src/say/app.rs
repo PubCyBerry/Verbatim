@@ -12,7 +12,7 @@ words! {
     }
     no_model {
         ko: "받은 모델이 없어 받아쓰지 못했습니다",
-        en: "Couldn't transcribe because no model is downloaded",
+        en: "Couldn't transcribe. Download a speech model first",
         ja: "ダウンロードしたモデルがないため、文字起こしできませんでした",
         zh: "没有已下载的模型，无法转写",
     }
@@ -32,7 +32,7 @@ words! {
     /// 앞에서 한 말이 모델을 기다리고 있어 새로 듣지 못한다.
     still_transcribing {
         ko: "앞에서 한 말을 받아쓰는 중입니다. 잠시 뒤에 눌러 주세요",
-        en: "Still transcribing what you said. Tap again in a moment",
+        en: "Still transcribing. Try again in a moment",
         ja: "先ほどの話を文字にしています。少し待ってから、もう一度押してください",
         zh: "正在转写之前说的话。请稍后重新点按",
     }
@@ -64,13 +64,13 @@ words! {
     // NPU
     npu_search_crashed {
         ko: "NPU를 찾던 중 앱이 종료되어 NPU를 쓰지 않습니다",
-        en: "The app closed while looking for the NPU, so the NPU won't be used",
+        en: "The app closed unexpectedly while looking for the NPU, so the NPU won't be used",
         ja: "NPUを探している間にアプリが終了したため、NPUを使いません",
         zh: "查找 NPU 时应用意外退出，因此不使用 NPU",
     }
     npu_run_crashed {
         ko: "NPU로 실행하던 중 앱이 종료되어 모델을 CPU로 엽니다",
-        en: "The app closed while using the NPU, so the model will load on the CPU",
+        en: "The app closed unexpectedly while using the NPU, so the model will use the CPU",
         ja: "NPUで実行している間にアプリが終了したため、モデルをCPUで開きます",
         zh: "使用 NPU 运行时应用意外退出，因此改用 CPU 打开模型",
     }
@@ -82,13 +82,13 @@ words! {
     }
     npu_wrong {
         ko: "NPU가 올바른 결과를 내지 못해 CPU로 열었습니다",
-        en: "The NPU gave wrong results, so the model loaded on the CPU",
+        en: "The NPU gave wrong results, so the model uses the CPU",
         ja: "NPUが正しい結果を出せなかったため、CPUで開きました",
         zh: "NPU 的结果不正确，已改用 CPU 打开",
     }
     npu_failed {
         ko: "NPU로 모델을 열지 못해 CPU로 열었습니다",
-        en: "The model didn't load on the NPU, so it loaded on the CPU",
+        en: "The NPU failed, so the model uses the CPU",
         ja: "NPUでモデルを開けなかったため、CPUで開きました",
         zh: "无法用 NPU 打开模型，已改用 CPU 打开",
     }
@@ -100,7 +100,7 @@ words! {
     }
     npu_given_up {
         ko: "세 번 열지 못해 NPU를 쓰지 않습니다. 모델 목록에서 다시 검증하세요",
-        en: "The NPU won't be used after three failed tries. Check it again in the model list",
+        en: "The NPU failed 3 times, so it won't be used. Check it again in the model list",
         ja: "3回開けなかったため、NPUを使いません。モデルの一覧でもう一度検証してください",
         zh: "三次未能打开，因此不再使用 NPU。可在模型列表中重新验证",
     }
@@ -143,7 +143,7 @@ words! {
     interrupted { ko: "중단됨", en: "Stopped", ja: "中断", zh: "已中断" }
     crashed {
         ko: "실행 중 앱이 종료됨",
-        en: "The app closed while running it",
+        en: "App closed unexpectedly",
         ja: "実行中にアプリが終了",
         zh: "运行时应用意外退出",
     }
@@ -225,13 +225,13 @@ words! {
     }
     copy_cut {
         ko: "파일을 끝까지 가져오지 못했습니다. 다시 골라 주세요",
-        en: "Couldn't get the whole file. Choose it again",
+        en: "Couldn't import the whole file. Choose it again",
         ja: "ファイルを最後まで取り込めませんでした。もう一度選んでください",
         zh: "未能完整获取文件。请重新选择",
     }
     copy_failed {
         ko: "파일을 가져오지 못했습니다",
-        en: "Couldn't get the file",
+        en: "Couldn't import the file",
         ja: "ファイルを取り込めませんでした",
         zh: "无法获取文件",
     }
@@ -287,7 +287,7 @@ words! {
     }
     again_cut {
         ko: "메모리가 모자라 여기까지만 다시 받아썼습니다",
-        en: "Not enough memory, so transcribing again stopped here",
+        en: "Ran out of memory. Only part of it was transcribed again",
         ja: "メモリが足りず、もう一度の文字起こしはここまでです",
         zh: "内存不足，重新转写到此为止",
     }
@@ -393,7 +393,7 @@ words! {
     }
     tape_full {
         ko: "저장 공간이 부족해 녹음은 더 저장하지 않습니다. 글은 계속 받아씁니다",
-        en: "Not enough storage to keep saving the recording. Dictation continues",
+        en: "Not enough storage. Audio is no longer being saved, but dictation continues",
         ja: "空き容量が足りず、録音の保存を終了しました。音声入力は続きます",
         zh: "存储空间不足，不再保存录音。听写会继续",
     }
@@ -406,7 +406,7 @@ words! {
     /// 음성 파일의 소리를 기록과 함께 저장하다가 멈췄다.
     sound_full {
         ko: "저장 공간이 부족해 소리는 더 저장하지 않습니다. 글은 계속 받아씁니다",
-        en: "Not enough storage to keep saving the audio. Transcription continues",
+        en: "Not enough storage. Audio is no longer being saved, but transcription continues",
         ja: "空き容量が足りず、音声の保存を終了しました。文字起こしは続きます",
         zh: "存储空间不足，不再保存声音。转写会继续",
     }
@@ -418,13 +418,13 @@ words! {
     }
     tape_shared {
         ko: "녹음을 함께 쓰는 기록이 있어 새 기록에 적습니다",
-        en: "Another transcript uses this recording, so this goes in a new transcript",
+        en: "This will be a new transcript, because another one uses the same recording",
         ja: "同じ録音を使う記録があるため、新しい記録に書きます",
         zh: "另有记录使用同一录音，因此写入新记录",
     }
     words_kept_in_tape {
         ko: "이 말의 소리는 다시 받아쓴 기록과 함께 쓰는 녹음에 남아 있습니다",
-        en: "The audio of these words stays in the recording, because another transcript uses it too",
+        en: "The recording still includes these words, because another transcript uses it",
         ja: "この話の音声は、もう一度文字起こしした記録と共有する録音に残っています",
         zh: "这段话的声音仍保留在与重新转写的记录共用的录音中",
     }
@@ -534,7 +534,7 @@ words! {
     }
     saves_on_return {
         ko: "앱으로 돌아오면 다시 저장합니다",
-        en: "It will save again when you come back to the app",
+        en: "The app will try again when you come back",
         ja: "アプリに戻ると、もう一度保存します",
         zh: "返回应用时会重新保存",
     }
@@ -630,7 +630,7 @@ words! {
     }
     microphone_taken {
         ko: "녹음할 수 없습니다. 다른 앱이 마이크를 사용 중일 수 있습니다",
-        en: "Couldn't record. Another app may be using the microphone",
+        en: "Microphone unavailable. Another app may be using it",
         ja: "録音を始められません。ほかのアプリがマイクを使用している可能性があります",
         zh: "无法开始录音。其他应用可能正在使用麦克风",
     }

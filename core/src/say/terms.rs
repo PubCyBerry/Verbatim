@@ -35,12 +35,12 @@ words! {
     korean_and_english_short { ko: "한영", en: "KO/EN", ja: "韓英", zh: "韩英" }
 
     // 글 정리
-    tidying { ko: "글 정리", en: "Text tidying", ja: "文章の整理", zh: "文字整理" }
+    tidying { ko: "글 정리", en: "Text cleanup", ja: "文章の整理", zh: "文字整理" }
     auto_format { ko: "자동 포맷", en: "Auto format", ja: "自動整形", zh: "自动调整格式" }
-    tidy_again { ko: "다시 정리하기", en: "Tidy again", ja: "もう一度整理", zh: "重新整理" }
-    tidied_text { ko: "다듬은 글", en: "Tidied text", ja: "整えた文章", zh: "整理后的文字" }
+    tidy_again { ko: "다시 정리하기", en: "Clean up again", ja: "もう一度整理", zh: "重新整理" }
+    tidied_text { ko: "다듬은 글", en: "Cleaned-up text", ja: "整えた文章", zh: "整理后的文字" }
     as_spoken { ko: "말한 그대로", en: "As spoken", ja: "話したまま", zh: "原话" }
-    drop_stop { ko: "문장 끝 부호 빼기", en: "Leave out end punctuation", ja: "文末の記号を省く", zh: "省略句末标点" }
+    drop_stop { ko: "문장 끝 부호 빼기", en: "Omit final punctuation", ja: "文末の記号を省く", zh: "省略句末标点" }
     fix_by_voice { ko: "말로 고치기", en: "Edit by voice", ja: "声で修正", zh: "语音修改" }
     find_same { ko: "같은 말 찾기", en: "Find spelling variants", ja: "表記ゆれを探す", zh: "查找不同写法" }
 
@@ -76,7 +76,7 @@ words! {
     erase_speed { ko: "지우기 속도", en: "Delete speed", ja: "削除の速さ", zh: "删除速度" }
     one_hand {
         ko: "한 손에 맞춰 버튼 옮기기",
-        en: "Move buttons for one hand",
+        en: "One-handed layout",
         ja: "片手に合わせてボタンを移動",
         zh: "按单手使用移动按钮",
     }

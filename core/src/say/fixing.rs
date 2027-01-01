@@ -12,20 +12,20 @@ words! {
     }
     all_changed_by_hand {
         ko: "정리한 뒤에 모두 직접 바꾸어 되돌릴 것이 없습니다",
-        en: "Nothing to undo. You've edited everything since it was tidied",
+        en: "Nothing to undo. You've edited everything since the cleanup",
         ja: "整理したあとにすべて手で直したため、元に戻すものがありません",
         zh: "整理后的内容都已手动修改，没有可撤销的内容",
     }
     tidying_undone {
         ko: "정리하기 전으로 되돌렸습니다",
-        en: "Tidying undone",
+        en: "Cleanup undone",
         ja: "整理する前に戻しました",
         zh: "已恢复到整理前",
     }
     /// `left`는 사용자가 직접 바꿔 되돌리지 않은 곳의 수다.
     tidying_undone_but(left: usize) {
         ko: format!("되돌렸습니다. 직접 바꾼 {left}곳은 그대로 두었습니다"),
-        en: format!("Tidying undone. Kept {} you edited", many(left, "place", "places")),
+        en: format!("Cleanup undone. Kept {} you edited", many(left, "place", "places")),
         ja: format!("元に戻しました。手で直した{left}か所はそのままです"),
         zh: format!("已撤销。手动修改的 {left} 处保持不变"),
     }
@@ -99,7 +99,7 @@ words! {
     }
     screen_turned {
         ko: "화면이 바뀌어 지시를 버렸습니다",
-        en: "The screen changed, so your instruction was dropped",
+        en: "The screen changed, so your instruction was canceled",
         ja: "画面が変わったため、指示を破棄しました",
         zh: "屏幕已变化，指令已放弃",
     }
@@ -165,31 +165,31 @@ words! {
     // 언어 모델의 답을 넣지 않은 까닭
     blank_answer {
         ko: "모델이 빈 글을 내서 그대로 두었습니다",
-        en: "The model wrote nothing, so your text was kept",
+        en: "The model wrote nothing, so your text wasn't changed",
         ja: "モデルの文章が空のため、そのままにしました",
         zh: "模型没有写出文字，因此保持不变",
     }
     long_answer {
         ko: "모델의 글이 지나치게 길어 그대로 두었습니다",
-        en: "The model wrote far too much, so your text was kept",
+        en: "The answer was too long, so your text wasn't changed",
         ja: "モデルの文章が長すぎるため、そのままにしました",
         zh: "模型写得过长，因此保持不变",
     }
     foreign_answer(word: &str) {
         ko: format!("다른 언어의 글자가 섞여 그대로 두었습니다: {word}"),
-        en: format!("Another language got mixed in, so your text was kept: {word}"),
+        en: format!("Languages got mixed, so your text wasn't changed: {word}"),
         ja: format!("別の言語の文字が混ざったため、そのままにしました: {word}"),
         zh: format!("混入了其他语言的文字，因此保持不变：{word}"),
     }
     tone_answer {
         ko: "모델이 말투를 바꿔서 그대로 두었습니다",
-        en: "The model changed the tone, so your text was kept",
+        en: "The model changed the tone, so your text wasn't changed",
         ja: "モデルが口調を変えたため、そのままにしました",
         zh: "模型改变了语气，因此保持不变",
     }
     chatty_answer {
         ko: "글이 아닌 말이 섞여 그대로 두었습니다",
-        en: "The model added comments, so your text was kept",
+        en: "The model added comments, so your text wasn't changed",
         ja: "文章以外の言葉が混ざったため、そのままにしました",
         zh: "混入了正文以外的内容，因此保持不变",
     }
@@ -340,7 +340,7 @@ words! {
     }
     value_new(what: &str, now: &str) {
         ko: format!("{} 새로 생겼을 수 있습니다: {now}", attach(what, "이")),
-        en: format!("The {what} may be new: {now}"),
+        en: format!("A new {what} may have been added: {now}"),
         ja: format!("{what}が新しく入った可能性があります: {now}"),
         zh: format!("可能新增了{what}：{now}"),
     }

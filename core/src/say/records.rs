@@ -87,7 +87,7 @@ words! {
     /// 받아쓰기를 멈추지 않고 화면만 닫는다.
     minimize { ko: "접기", en: "Minimize", ja: "たたむ", zh: "收起" }
     more { ko: "더 보기", en: "More options", ja: "その他", zh: "更多" }
-    show_tidied { ko: "다듬은 글 보기", en: "Show tidied text", ja: "整えた文章を表示", zh: "查看整理后的文字" }
+    show_tidied { ko: "다듬은 글 보기", en: "Show cleaned-up text", ja: "整えた文章を表示", zh: "查看整理后的文字" }
     show_as_spoken { ko: "말한 그대로 보기", en: "Show as spoken", ja: "話したまま表示", zh: "查看原话" }
     tidied_places(count: usize) {
         ko: format!("다듬음 {count}"),
@@ -107,7 +107,7 @@ words! {
     select_again { ko: "고칠 글을 다시 골라 주세요", en: "Select the text again", ja: "直す文章を選び直してください", zh: "请重新选择要修改的文字" }
     fix_in_tidied {
         ko: "다듬은 글로 돌아온 뒤에 고칠 수 있습니다",
-        en: "Switch back to the tidied text to fix it",
+        en: "Switch back to the cleaned-up text to fix it",
         ja: "整えた文章に戻すと直せます",
         zh: "返回整理后的文字后才能修改",
     }
@@ -179,7 +179,7 @@ words! {
     }
     word { ko: "단어", en: "Word", ja: "単語", zh: "词语" }
     word_example { ko: "예: Hexagon", en: "Example: Hexagon", ja: "例: Hexagon", zh: "例如：Hexagon" }
-    heard_as { ko: "다르게 적히는 말", en: "Often misspelled as", ja: "間違って書かれる言葉", zh: "常被误写为" }
+    heard_as { ko: "다르게 적히는 말", en: "Often misheard as", ja: "間違って書かれる言葉", zh: "常被误写为" }
     /// 쉼표로 나눠 적는다.
     heard_example {
         ko: "예: 헥사곤, 핵사곤",

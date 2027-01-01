@@ -48,7 +48,7 @@ words! {
     second_failed { ko: "모델을 열지 못했습니다", en: "Couldn't load the model", ja: "モデルを読み込めませんでした", zh: "无法加载模型" }
 
     // 언어 모델로 정리하기
-    tidy_title { ko: "언어 모델로 더 정리하기", en: "Tidy more with a language model", ja: "言語モデルでさらに整理", zh: "用语言模型进一步整理" }
+    tidy_title { ko: "언어 모델로 더 정리하기", en: "More cleanup with a language model", ja: "言語モデルでさらに整理", zh: "用语言模型进一步整理" }
     tidy_detail {
         ko: "음성 키보드로 말한 글에만 씁니다",
         en: "Only for text from the voice keyboard",
