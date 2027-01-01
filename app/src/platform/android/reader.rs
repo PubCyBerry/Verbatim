@@ -8,7 +8,7 @@ use jni::{
     errors::Result as JniResult,
     objects::{JObject, JValue},
 };
-pub use verbatim_core::reader::{BACKWARD, CLICK, Check, Entry, FORWARD, Focus, HOLD};
+pub use verbatim_core::reader::{BACKWARD, CLICK, Check, Entry, FORWARD, Focus, HOLD, RADIO};
 use verbatim_core::reader::{CLEAR_FOCUS, CONTENT_CHANGED, FOCUS, Told};
 
 use super::system_service;
@@ -45,13 +45,16 @@ fn tell_one(env: &mut JNIEnv, view: &JObject, context: &JObject, told: &Told) ->
         Told::Content => {
             return call(env, view, "sendAccessibilityEvent", "(I)V", &[JValue::Int(CONTENT_CHANGED)]);
         }
+        Told::State(entry) => (CONTENT_CHANGED, entry),
         Told::One(kind, entry) => (*kind, entry),
     };
     let event = env.call_static_method(EVENT, "obtain", format!("(I)L{EVENT};"), &[JValue::Int(kind)])?.l()?;
     call(env, &event, "setSource", "(Landroid/view/View;I)V", &[view.into(), JValue::Int(entry.id)])?;
     if kind == CONTENT_CHANGED {
-        // AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT | CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION
-        call(env, &event, "setContentChangeTypes", "(I)V", &[JValue::Int(2 | 4)])?;
+        // AccessibilityEvent.CONTENT_CHANGE_TYPE_STATE_DESCRIPTION,
+        // CONTENT_CHANGE_TYPE_TEXT | CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION
+        let what = if matches!(told, Told::State(_)) { 64 } else { 2 | 4 };
+        call(env, &event, "setContentChangeTypes", "(I)V", &[JValue::Int(what)])?;
     }
     describe(env, context, &event, entry)?;
     let parent = env.call_method(view, "getParent", "()Landroid/view/ViewParent;", &[])?.l()?;
@@ -113,7 +116,7 @@ pub fn node_info<'a>(
         call(env, &info, "setText", TEXT, &[(&text).into()])?;
         call(env, &info, "setContentDescription", TEXT, &[(&JObject::null()).into()])?;
     }
-    if let Some(value) = &entry.value {
+    if let Some(value) = entry.state() {
         let value = env.new_string(value)?;
         call(env, &info, "setStateDescription", TEXT, &[(&value).into()])?;
     }

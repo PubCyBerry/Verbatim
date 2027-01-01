@@ -842,12 +842,12 @@ fn shown_at(env: &mut JNIEnv, data: &JObject) -> JniResult<Time> {
 // 화면 낭독기 --------------------------------------------------------------
 
 fn entry(placed: &Placed) -> Entry {
-    let Placed { key, rect, node, clicks, holds } = placed;
+    let Placed { key, rect, node, clicks, holds, .. } = placed;
     let class = match node.role {
         Role::Text | Role::Heading => "android.widget.TextView",
         Role::Button | Role::Tab | Role::Link => "android.widget.Button",
         Role::Switch => "android.widget.Switch",
-        Role::Radio => "android.widget.RadioButton",
+        Role::Radio => reader::RADIO,
         Role::Field => "android.widget.EditText",
         Role::Slider => "android.widget.SeekBar",
         Role::Progress => "android.widget.ProgressBar",
@@ -891,7 +891,7 @@ impl Ui {
     /// 읽을 것을 다시 만든다. 꺼져 있는 동안 바뀐 것은 새로 생긴 것으로 알리지 않는다.
     fn catch_up(&mut self) {
         self.screen.set_heard(true, clock());
-        self.entries = self.screen.nodes().iter().map(entry).collect();
+        self.entries = self.screen.nodes().iter().filter(|placed| !placed.typing).map(entry).collect();
     }
 }
 
@@ -915,7 +915,7 @@ fn read(env: &mut JNIEnv) -> JniResult<()> {
         return Ok(());
     }
     let told = with_ui(|ui| {
-        let entries: Vec<_> = ui.screen.nodes().iter().map(entry).collect();
+        let entries: Vec<_> = ui.screen.nodes().iter().filter(|placed| !placed.typing).map(entry).collect();
         if ui.entries != entries {
             ui.focus.spoke(&ui.entries, &entries);
             ui.focus.changed(|| entries.clone());

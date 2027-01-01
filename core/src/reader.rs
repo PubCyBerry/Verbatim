@@ -22,6 +22,9 @@ pub const CONTENT_CHANGED: i32 = 0x800;
 pub const FOCUSED: i32 = 0x8000;
 const UNFOCUSED: i32 = 0x1_0000;
 
+/// 여럿 가운데 하나를 고르는 것의 클래스.
+pub const RADIO: &str = "android.widget.RadioButton";
+
 /// 항목 하나.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -80,6 +83,24 @@ impl Entry {
             more: None,
         }
     }
+
+    /// 이름 뒤에 읽는 지금 상태. 켜고 끄는 것은 상태를 글로도 적어야 화면 낭독기가 바뀐 것을 읽는다.
+    pub fn state(&self) -> Option<String> {
+        let on = match self.check {
+            Check::Checked(on) if self.class == RADIO => Some(if on { "선택됨" } else { "선택 안 됨" }),
+            Check::Checked(on) => Some(if on { "켜짐" } else { "꺼짐" }),
+            Check::Selected(_) | Check::None => None,
+        };
+        match (&self.value, on) {
+            (Some(value), Some(on)) => Some(format!("{value}, {on}")),
+            (value, on) => value.clone().or(on.map(str::to_owned)),
+        }
+    }
+
+    /// 눌러서 상태를 바꾸는 것인지 여부. 진행률이나 시간처럼 저절로 바뀌는 것은 그때마다 읽으면 다른 말을 끊는다.
+    fn is_set_by_hand(&self) -> bool {
+        self.range.is_some() || matches!(self.check, Check::Checked(_))
+    }
 }
 
 /// 화면 낭독기에 알릴 일.
@@ -87,6 +108,8 @@ impl Entry {
 pub enum Told {
     /// `AccessibilityEvent`의 종류와 그 일이 일어난 항목.
     One(i32, Entry),
+    /// 초점이 있는 것의 상태가 바뀌었다.
+    State(Entry),
     /// 읽을 것이 바뀌었다.
     Content,
 }
@@ -113,6 +136,11 @@ impl Focus {
                 let (x, y) = old.rect.center();
                 let beneath = || entries.iter().find(|entry| old.types && entry.types && entry.rect.contains(x, y));
                 self.focused = find(old.id).cloned();
+                if let Some(now) =
+                    self.focused.as_ref().filter(|now| now.is_set_by_hand() && now.state() != old.state())
+                {
+                    self.told.push(Told::State(now.clone()));
+                }
                 if self.focused.is_none()
                     && let Some(new) = beneath()
                 {
@@ -195,5 +223,63 @@ impl Focus {
     /// 알릴 일을 가져간다.
     pub fn take(&mut self) -> Vec<Told> {
         std::mem::take(&mut self.told)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn switch(on: bool) -> Entry {
+        let class = "android.widget.Switch";
+        Entry {
+            class,
+            check: Check::Checked(on),
+            ..Entry::button(1, Rect::new(0.0, 0.0, 50.0, 50.0), "진동".to_owned())
+        }
+    }
+
+    /// `old`에 초점을 두고 `new`로 바뀌었을 때 알리는 상태.
+    fn told(old: Entry, new: Entry) -> Vec<Option<String>> {
+        let mut focus = Focus::default();
+        focus.perform(std::slice::from_ref(&old), old.id, FOCUS, || false);
+        focus.take();
+        focus.changed(|| vec![new]);
+        let state = |told| if let Told::State(entry) = told { Some(entry.state()) } else { None };
+        focus.take().into_iter().filter_map(state).collect()
+    }
+
+    #[test]
+    fn the_new_state_of_what_was_pressed_is_told() {
+        assert_eq!(told(switch(false), switch(true)), [Some("켜짐".to_owned())]);
+        assert_eq!(told(switch(true), switch(true)), []);
+        let radio = |on| Entry { class: RADIO, ..switch(on) };
+        assert_eq!(told(radio(false), radio(true)), [Some("선택됨".to_owned())]);
+        let slider = |value: &str, at| Entry {
+            check: Check::None,
+            range: Some((0.0, 9.0, at)),
+            value: Some(value.to_owned()),
+            ..switch(false)
+        };
+        assert_eq!(told(slider("4", 4.0), slider("5", 5.0)), [Some("5".to_owned())]);
+    }
+
+    #[test]
+    fn what_changes_by_itself_is_not_told() {
+        let playing = |at: &str| Entry { check: Check::None, value: Some(at.to_owned()), ..switch(false) };
+        assert_eq!(told(playing("0:01"), playing("0:02")), []);
+    }
+
+    #[test]
+    fn only_a_key_hands_its_focus_to_what_took_its_place() {
+        let lands = |types: bool| {
+            let entry =
+                |id, types| Entry { types, ..Entry::button(id, Rect::new(0.0, 0.0, 9.0, 9.0), "가".to_owned()) };
+            let mut focus = Focus::default();
+            focus.perform(&[entry(1, types)], 1, FOCUS, || false);
+            focus.changed(|| vec![entry(2, true)]);
+            focus.focused().map(|entry| entry.id)
+        };
+        assert_eq!((lands(true), lands(false)), (Some(2), None));
     }
 }
