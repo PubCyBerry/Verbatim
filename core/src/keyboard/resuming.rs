@@ -62,14 +62,12 @@ impl Resuming {
         self.tries += 1;
         let goes_on = match standing {
             Standing::Same => line.underline_behind(&composed)?,
-            Standing::Lost => {
-                // 밑줄이 남아 있으면 그 글을 덮는다.
-                line.finish()?;
-                line.compose(&composed)?;
-                true
-            }
             Standing::Behind => match keys.behind(before) {
-                Some(old) if line.underline_behind(&old)? => {
+                Some(old) if old.is_empty() || line.underline_behind(&old)? => {
+                    if old.is_empty() {
+                        // 밑줄이 남아 있으면 그 글을 덮는다.
+                        line.finish()?;
+                    }
                     line.compose(&composed)?;
                     true
                 }

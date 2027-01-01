@@ -617,6 +617,21 @@ fn letters_lost_while_the_field_is_reopened_are_put_again() {
     }
 }
 
+/// 새 낱말의 첫 글자가 없어져도 다시 넣는다.
+#[test]
+fn the_first_letter_of_a_word_is_put_again() {
+    for (keys, word, cheonjiin) in
+        [("ㄷㅔ ㅂㅏㅂ ㅇㅏㄴ", "데 밥 안", false), ("ㄷㆍㅣㅣ ㅂㅣㆍㅂ ㅇㅣㆍㄴ", "데 밥 안", true)]
+    {
+        let firsts = keys.chars().enumerate().filter(|(_, key)| *key == ' ').map(|(at, _)| at + 1);
+        for (at, fails) in firsts.flat_map(|at| [(at, false), (at, true)]) {
+            let mut keyboard = typist(App::Plain, ("", "뒤"), cheonjiin);
+            let text = write_with_lost(&mut keyboard, keys, at..at + 1, fails);
+            assert_eq!(text, format!("{word}뒤"), "{keys} {at} fails={fails}");
+        }
+    }
+}
+
 /// 웹의 입력란은 다시 열 일을 미뤄 두었다가 묶은 일이 끝나면 다시 연다. 밑줄을 푸는 일을 묶어 보내면 바로 뒤에 보낸 첫소리가 옛 연결로 가서
 /// 없어진다.
 #[test]

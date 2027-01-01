@@ -20,10 +20,8 @@ const PENDING: usize = 32;
 pub enum Standing {
     /// 커서 바로 앞에 그대로 있다. 조합하던 글이 없으면 앞의 글이 그대로 있다.
     Same,
-    /// 그 앞의 글만 있다. 글이 바뀌자마자 입력란을 다시 여는 앱에서는, 글쇠 하나로 앞의 글자를 확정하고 새 글자를 조합하면 새 글자가 옛 입력란으로
-    /// 가서 없어진다.
-    Lost,
-    /// 마지막 글쇠가 바꾸기 전의 글이 있다. 글쇠를 누른 순간에 입력란이 다시 열려, 바꾼 글이 옛 입력란으로 가서 없어졌다.
+    /// 마지막으로 보낸 글보다 먼저 보낸 글이 있다. 아직 아무것도 보내지 않은 때의 글일 수도 있다. 글쇠를 누른 순간에 입력란이 다시 열려,
+    /// 바꾼 글이 옛 입력란으로 가서 없어졌다.
     Behind,
     /// 앱이 글을 바꿨거나 비웠거나, 다른 입력란이다.
     Changed,
@@ -34,7 +32,6 @@ pub enum Standing {
 pub struct Carried {
     composer: Composer,
     before: String,
-    parted: bool,
     joined: usize,
     shown: Text,
     earlier: Vec<Text>,
@@ -55,8 +52,6 @@ pub struct Sheet {
     joins: bool,
     /// `before`의 끝에서, 끝났지만 아직 확정하지 않아 밑줄이 있는 글의 UTF-8 길이.
     joined: usize,
-    /// 마지막 글쇠가 앞의 글자를 확정하고 새 글자를 조합했는지 여부. 입력란에는 둘로 나눠 보낸다.
-    parted: bool,
     /// 마지막으로 입력란에 보낸, 밑줄이 있는 글.
     shown: Text,
     /// 같은 자리에 그 전에 보낸 글. 먼저 보낸 것부터 있다. 입력란에 들어간 것을 알면 잊는다.
@@ -83,7 +78,6 @@ impl Sheet {
             composer: Composer::default(),
             joins: false,
             joined: 0,
-            parted: false,
             shown: Text::EMPTY,
             earlier: Vec::with_capacity(EARLIER),
             aside: None,
@@ -120,8 +114,6 @@ impl Sheet {
         let same = |rest: &str| is_same(rest, &self.before, cut);
         if before.strip_suffix(&*composed).is_some_and(same) {
             Standing::Same
-        } else if self.parted && !composed.is_empty() && !self.before.is_empty() && same(before) {
-            Standing::Lost
         } else if self.behind(before).is_some() {
             Standing::Behind
         } else {
@@ -133,7 +125,12 @@ impl Sheet {
     pub fn behind(&self, before: &str) -> Option<Text> {
         let known = &self.before[..self.before.len() - self.joined];
         let cut = units(before) + 1 >= BEFORE;
-        let there = |old: &&Text| before.strip_suffix(&***old).is_some_and(|rest| is_same(rest, known, cut));
+        // 이 글자를 하나도 보내지 않은 때로 보는 것은 글쇠 하나가 없어졌을 때뿐이다. 친 글자가 칸에 없으면 사용자가 커서를 옮긴 것과 가리기
+        // 어렵다. 빈 칸은 보내서 비운 것일 수 있다.
+        let there = |old: &&Text| {
+            (!old.is_empty() || self.earlier.len() == 1 && !known.is_empty())
+                && before.strip_suffix(&***old).is_some_and(|rest| is_same(rest, known, cut))
+        };
         self.earlier.iter().rev().filter(|_| !self.underlined().is_empty()).find(there).copied()
     }
 
@@ -157,7 +154,7 @@ impl Sheet {
         }
         let (composer, before) = (self.composer, self.before.clone());
         let (shown, earlier) = (self.shown, self.earlier.clone());
-        Some(Carried { composer, before, parted: self.parted, joined: self.joined, shown, earlier })
+        Some(Carried { composer, before, joined: self.joined, shown, earlier })
     }
 
     /// [`Self::carry`]로 떼어 낸 조합을 놓아 둔다. 입력란의 글을 확인한 뒤 [`Self::take_up`]으로 든다.
@@ -168,8 +165,8 @@ impl Sheet {
 
     /// 놓아 둔 조합이 있으면 다시 든다.
     pub fn take_up(&mut self) {
-        if let Some(Carried { composer, before, parted, joined, shown, earlier }) = self.aside.take() {
-            (self.composer, self.before, self.parted, self.joined) = (composer, before, parted, joined);
+        if let Some(Carried { composer, before, joined, shown, earlier }) = self.aside.take() {
+            (self.composer, self.before, self.joined) = (composer, before, joined);
             (self.shown, self.earlier) = (shown, earlier);
         }
     }
@@ -186,22 +183,15 @@ impl Sheet {
         let shown = units(&composed) as i32;
         self.seen = Cursor { composed: if shown > 0 { cursor.end } else { -1 }, ..cursor };
         let old = self.behind(before).filter(|_| standing == Standing::Behind);
-        let put = match (standing, old) {
-            (Standing::Lost, _) => {
-                self.read(before);
-                Some(shown)
-            }
-            (_, Some(old)) => {
-                let rest = before.strip_suffix(&*old).unwrap_or(before);
-                let joined = &self.before[self.before.len() - self.joined..];
-                let put = units(&self.underlined()) as i32 - units(&old) as i32;
-                self.read(&format!("{rest}{joined}"));
-                Some(put)
-            }
-            _ => {
-                self.read(before.strip_suffix(&*composed).unwrap_or(before));
-                None
-            }
+        let put = if let Some(old) = old {
+            let rest = before.strip_suffix(&*old).unwrap_or(before);
+            let joined = &self.before[self.before.len() - self.joined..];
+            let put = units(&self.underlined()) as i32 - units(&old) as i32;
+            self.read(&format!("{rest}{joined}"));
+            Some(put)
+        } else {
+            self.read(before.strip_suffix(&*composed).unwrap_or(before));
+            None
         };
         if let (Some(put), Some(at)) = (put, self.at) {
             // 다시 넣기 전의 자리를 늦게 알려 오기도 한다.
@@ -293,7 +283,6 @@ impl Sheet {
         let mut shown = units(&had) as i32;
         self.selected = false;
         let fits = self.joined + done.len() + self.composed().len() <= Text::MAX;
-        self.parted = false;
         if !done.is_empty() && self.joins && !self.raw && fits {
             self.push(&done);
             self.joined += done.len();
@@ -301,7 +290,7 @@ impl Sheet {
         } else if !done.is_empty() {
             let whole = self.joined_with(&done);
             self.push(&done);
-            (self.parted, self.joined) = (true, 0);
+            self.joined = 0;
             self.start_over();
             self.out.push(Action::Commit(whole));
             self.reach(units(&done) as i32 - shown);
@@ -317,12 +306,10 @@ impl Sheet {
             return;
         }
         let text = self.underlined();
-        if !self.shown.is_empty() {
-            if self.earlier.len() == EARLIER {
-                self.earlier.remove(0);
-            }
-            self.earlier.push(self.shown);
+        if self.earlier.len() == EARLIER {
+            self.earlier.remove(0);
         }
+        self.earlier.push(self.shown);
         self.shown = text;
         self.out.push(Action::Compose(text));
     }
@@ -394,7 +381,6 @@ impl Sheet {
     pub fn delete(&mut self) {
         let had = self.composed();
         if self.composer.pop() {
-            self.parted = false;
             self.compose();
             self.reach(units(&self.composed()) as i32 - units(&had) as i32);
         } else if self.joined > 0 {
