@@ -988,7 +988,7 @@ impl Keyboard {
 
     /// 바꿀 글이 거기에 없어 넣지 못했으면 `false`.
     fn write(&mut self, edits: Vec<Edit>) -> bool {
-        if !edits.is_empty() && self.composing.is_empty() && self.typing.composed().is_empty() {
+        if !edits.is_empty() {
             self.loosen();
         }
         let lost = done(self.pen.write(&mut self.input, &mut self.typing, edits)) == Written::Lost;
@@ -1044,6 +1044,9 @@ impl Keyboard {
             let before = self.input.near().filter(|_| self.input.chosen.is_none());
             let withheld = self.typing.withholds();
             let keys = self.keys.as_mut().filter(|_| !withheld);
+            if keys.is_none() {
+                self.resuming.let_go();
+            }
             let resumed = keys.map(|keys| done(self.resuming.resume(&mut self.input, keys, before.as_deref())));
             if resumed == Some(true) {
                 self.composing = self.keys.as_ref().map(|keys| keys.composed().to_string()).unwrap_or(composing);
@@ -3119,6 +3122,29 @@ impl Calls {
 
     fn text(&self) -> String {
         self.keyboard.input.text()
+    }
+}
+
+/// 다시 열린 칸에서 말하면 중간 결과를 확정할 때 그 글이 남지 않는다. 말하는 도중에 또 열려도 같다.
+#[test]
+fn speech_in_a_reopened_field_is_written_once() {
+    for app in [App::Plain, App::Restless, App::Messenger, App::Paragraphs] {
+        for (before, wanted) in [("", "비가 온다"), ("앞말.", "앞말. 비가 온다")] {
+            for (first, again) in [(true, false), (false, true), (true, true)] {
+                let mut calls = Calls::new(app, FIELD, false, (before, ""), ADDRESS);
+                if first {
+                    calls.keyboard.reopen();
+                }
+                calls.hear(0, SegmentState::Listening, "비가");
+                if again {
+                    calls.keyboard.reopen();
+                }
+                calls.hear(0, SegmentState::Queued, "비가 온다");
+                calls.hear(0, SegmentState::Done, "비가 온다.");
+                calls.end();
+                assert_eq!(calls.text(), wanted, "{app:?} first={first} again={again}");
+            }
+        }
     }
 }
 

@@ -23,12 +23,12 @@ impl Resuming {
         self.tries = 0;
     }
 
-    /// 입력란이 다시 열렸고 조합을 이어 가지 않는다.
+    /// 입력란이 다시 열렸고 조합을 이어 가지 않는다. 말한 글의 밑줄을 이어 갈 때는 부르지 않는다.
     pub fn let_go(&mut self) {
         self.unsure = true;
     }
 
-    /// 조합하는 글이 없을 때 글을 넣거나 지우려고 한다. `true`면 남아 있을 수 있는 밑줄을 먼저 풀어야 한다. 두면 넣는 글이 그 글을 덮는다. 같은
+    /// 글을 넣거나 지우려고 한다. `true`면 남아 있을 수 있는 밑줄을 먼저 풀어야 한다. 두면 넣는 글이 그 글을 덮는다. 같은
     /// 연결로 이어서 보내므로 푸는 것만 버려지지는 않는다.
     pub fn must_loosen(&mut self) -> bool {
         std::mem::take(&mut self.unsure)
