@@ -7,7 +7,7 @@ use crate::{
     Result,
     attention::{MAX_HEAD_WIDTH, Rope, attend, turn},
     decoder::{Head, grow, size},
-    generate::{Insert, Model, SCORED},
+    generate::{Model, SCORED},
     gguf::{Gguf, Table},
     kernels::{Matrix, Pool, Shared, Worker, vec},
     prefix::Saved,
@@ -227,9 +227,7 @@ impl Gemma4 {
 const PART: usize = 4096;
 
 impl Model for Gemma4 {
-    /// 글이 아닌 입력은 받지 않는다.
-    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], insert: Option<Insert>, from: usize) -> &[u32] {
-        assert!(insert.is_none(), "this model reads only text");
+    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], from: usize) -> &[u32] {
         assert!(self.state.len + tokens.len() <= self.config.max_tokens, "too many tokens");
         let mut best = std::mem::take(&mut self.buffers.best);
         best.clear();

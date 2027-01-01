@@ -280,7 +280,6 @@ impl Controller {
                 load_ms: 1,
                 threads,
                 supports_style: true,
-                words: state::WordSource::Model,
             });
         });
         gpu

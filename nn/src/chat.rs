@@ -476,7 +476,7 @@ impl Chat {
             if aborted() {
                 return false;
             }
-            self.model.advance(self.pools.of(part.len()), part, None, part.len());
+            self.model.advance(self.pools.of(part.len()), part, part.len());
             self.fed.extend(part);
         }
         true
@@ -505,7 +505,7 @@ impl Chat {
         let pick: Option<Pick> = if greedy { None } else { Some(&mut pick) };
         let limits = Limits { tokens: prompt.len() + limit, stop_repeats: false };
         let watch = Watch { aborted, ends, pick, heard: &mut hear };
-        let out = generate_with(&mut *self.model, &mut self.pools, last, None, draft, limits, watch);
+        let out = generate_with(&mut *self.model, &mut self.pools, last, draft, limits, watch);
         self.fed = [prompt, &out.tokens].concat();
         // 끝까지 쓴 글이 아니면 마지막 토큰은 아직 넣지 않았다. 그 뒤에 있는 것은 틀린 초안이다.
         let known = self.fed.len() - usize::from(out.stop != Stop::End);

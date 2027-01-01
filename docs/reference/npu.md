@@ -61,11 +61,8 @@ flowchart LR
 
 | 모델 | NPU용 encoder | 준비 방법 |
 |---|---|---|
-| Whisper large-v3-turbo | Qualcomm AI Hub Models가 배포하는 Snapdragon 8 Elite용 변환본(release v0.70.0)의 `encoder.bin`, 1.75 GB | 모델 목록의 NPU 줄에서 받기. zip 안의 `encoder.bin` 범위(1.60 GB)만 받아 압축을 풀고 SHA-256 검증 |
 | Cohere Transcribe 2 Nano | F16 GGUF를 `cargo npu convert`로 변환한 `encoder_0.bin`. 30초 그래프 하나면 755 MB, 5초, 10초, 20초, 30초를 함께 담으면 780 MB. 단어 경계 head는 `boundary.bin`, 5 MB(없으면 CPU가 계산) | 모델 목록의 NPU 줄에서 받기. [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders)에 올린 파일을 받아 SHA-256 검증. 30초 그래프 하나만 든 755 MB 파일이고, 네 길이를 담은 파일과 `boundary.bin`은 PC에서 변환해 복사 |
 | Cohere Transcribe 2 | 같은 도구로 세 구간으로 나눠 변환한 `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | Nano와 같은 곳에서 받기. 세 파일(4.11 GB)을 이어서 받고, 모두 있어야 NPU로 실행. Q8_0과 Q4_K_M이 함께 씀 |
-| Qwen3-ASR 1.7B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 660 MB. Q8_0과 Q4_K_M이 함께 씀 | Nano와 같은 곳에서 받기 |
-| Qwen3-ASR 0.6B | Q8_0 GGUF를 같은 도구로 변환한 `encoder_0.bin`, 390 MB | Nano와 같은 곳에서 받기 |
 
 앱에서 받으려면 모델 목록에서 모델을 누르고 "NPU 가속 파일" 줄의 "다운로드"를 누릅니다. 이 줄은 NPU가 있는 기기에만 나옵니다. 끊기면 받은 데까지 남겨 두고 이어 받습니다. 지금 고른 모델이면 다 받은 뒤 모델을 다시 열어 [NPU 결과 검증](#npu-결과-검증)을 합니다. 모델을 지우면 그 모델만 쓰던 NPU용 encoder도 함께 지웁니다. PC에서 변환한 파일을 넣는 방법은 [tools/npu/README.md](../../tools/npu/README.md#기기로-복사)에 있습니다.
 
@@ -80,15 +77,13 @@ Hugging Face에 올린 파일은 개인이 변환한 비공식 파일이고, 배
 | 항목 | 내용 |
 |---|---|
 | 대상 기기 | Snapdragon 8 Elite(Hexagon v79)와 Snapdragon 8 Gen 3(Hexagon v75). APK에 두 세대의 라이브러리를 넣었음. NPU용 encoder는 세대마다 따로 컴파일한 파일이고 다른 세대에서는 열리지 않음. 앱은 NPU가 알려 주는 세대에 맞는 폴더의 파일만 씀 |
-| Snapdragon 8 Gen 3 | Cohere Transcribe 2 Nano만 앱에서 받음(5초, 10초, 20초, 30초의 그래프를 담은 786 MB). Qwen3-ASR과 Cohere Transcribe 2는 앱에서 받을 수 없음. PC에서 변환해 `-v75`로 끝나는 폴더에 복사하면 씀. 방법은 [tools/npu/README.md](../../tools/npu/README.md#snapdragon-8-gen-3). 파일이 없는 모델과 Whisper는 CPU로 실행 |
+| Snapdragon 8 Gen 3 | Cohere Transcribe 2 Nano만 앱에서 받음(5초, 10초, 20초, 30초의 그래프를 담은 786 MB). Cohere Transcribe 2는 앱에서 받을 수 없음. PC에서 변환해 `-v75`로 끝나는 폴더에 복사하면 씀. 방법은 [tools/npu/README.md](../../tools/npu/README.md#snapdragon-8-gen-3). 파일이 없는 모델은 CPU로 실행 |
 | QNN runtime | Maven의 `com.qualcomm.qti:qnn-runtime` 2.53.0에서 `libQnnHtp.so`, `libQnnSystem.so`와, 세대마다 `libQnnHtpV79Stub.so`, `libQnnHtpV79Skel.so`, `libQnnHtpV75Stub.so`, `libQnnHtpV75Skel.so`를 APK에 포함(arm64-v8a, 푼 크기 53 MB) |
 | 실행 코드 | `engine/src/npu/`. QNN 라이브러리를 실행 중에 열어 context binary를 올리고, 입출력을 fp32와 fp16 사이에서 변환 |
-| Whisper 연결 | AI Hub의 encoder는 decoder cross attention의 K와 V를 출력. `nn/`의 decoder가 그 값을 그대로 받음 |
 | Cohere Transcribe 2 연결 | `nn/`의 `ExternalEncoder`를 구현해 encoder 출력과 단어 타임스탬프 head의 입력 두 개를 전달. CTC head는 CPU에서 계산하고, 단어 경계 head는 `boundary.bin`이 있으면 NPU에서 실행 |
 | 그래프의 구성 | 이름과 입출력의 번호, 자료형, 크기를 `engine/assets/npu-graphs.txt`에서 읽음. 파일은 크기와 일부 내용으로 구별. 표에 없는 파일을 열 때만 `libQnnSystem.so`로 읽음. 구성이 맞지 않으면 CPU로 실행 |
 | 그래프의 길이 | 걸리는 시간은 음성이 아니라 그래프의 길이가 정함. Cohere Transcribe 2는 파일에 길이가 다른 그래프가 여러 개 있으면 음성이 들어가는 가장 짧은 것을 실행. 그래프가 하나인 파일도 사용 가능 |
-| Qwen3-ASR 연결 | `nn/`의 `ExternalEncoder`를 구현해 encoder 출력을 전달. 처리 시간의 대부분을 차지하는 decoder(언어 모델)는 CPU에서 실행 |
-| 길이 제한 | Cohere Transcribe 2와 Qwen3-ASR의 그래프는 변환할 때 정한 길이(기본 30초)까지 받고, 더 긴 구간은 CPU encoder가 실행 |
+| 길이 제한 | 그래프는 변환할 때 정한 길이(기본 30초)까지 받고, 더 긴 구간은 CPU encoder가 실행 |
 | 메모리 한도 | NPU 쪽 프로세서(cDSP)가 32-bit라서 session 하나에 context를 3.75 GB까지 올림. Cohere Transcribe 2의 NPU용 encoder는 합계 4.1 GB라서 session 두 개가 필요하고, QNN이 두 번째 session을 열지 못하면 CPU로 실행. S25에서는 세 개가 모두 올라감 |
 | NPU가 없는 기기 | 모델 목록에 NPU 항목이 나오지 않고 모든 모델을 CPU로 실행 |
 
@@ -96,7 +91,6 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 
 | 확인한 것 | 결과 |
 |---|---|
-| Whisper: AI Hub의 `encoder.bin`을 앱의 실행 코드로 HTP 시뮬레이터에서 실행하고 그 출력으로 decoder 실행 (한국어 10초 샘플) | CPU encoder로 전사한 글과 같음 |
 | Cohere Transcribe 2 Nano: 변환한 ONNX(fp32)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 8.8e-5 |
 | Cohere Transcribe 2 Nano: 30초 context binary를 앱의 실행 코드로 HTP 시뮬레이터(fp16)에서 실행 | 글과 단어 타임스탬프 8개가 CPU와 같음. 11초 그래프로 잰 출력의 cosine 유사도 0.9996 이상 |
 | Cohere Transcribe 2 Nano: 두 구간으로 나눈 context binary를 같은 방법으로 실행 | 글과 단어 타임스탬프가 CPU와 같음 |
@@ -107,10 +101,6 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 | Cohere Transcribe 2: 그래프 중간값의 크기 | tensor 5,280개 모두 fp16 범위 안 |
 | Cohere Transcribe 2: context binary 세 개를 HTP 시뮬레이터에서 하나씩 실행해 이음 | 출력의 cosine 유사도 0.998 이상. 글이 CPU와 같고 단어 타임스탬프 7개 가운데 하나가 10 ms 다름 |
 | Cohere Transcribe 2: context binary 세 개를 한 번에 올리기 | 시뮬레이터는 session이 하나라 세 번째가 올라가지 않음 |
-| Qwen3-ASR 0.6B, 1.7B: 변환한 ONNX(fp32)의 출력과 transcribe.cpp encoder의 출력 | 가장 큰 상대 오차 3.1e-4, 5.8e-5. transcribe.cpp에 맞춰 convolution을 F16으로 계산하고, encoder 가중치를 F32로 푼 GGUF를 기준으로 삼은 값 |
-| Qwen3-ASR 0.6B, 1.7B: 그래프 중간값의 크기 | fp16 범위를 넘는 tensor 없음. 가장 큰 값은 mask 값(30,000)이 들어간 tensor |
-| Qwen3-ASR 0.6B, 1.7B: context binary를 앱의 실행 코드로 HTP 시뮬레이터(fp16)에서 실행 (한국어 10초, 26초 샘플) | 출력의 cosine 유사도 0.6B 0.99994 이상, 1.7B 0.99990 이상. 그 출력으로 decoder를 실행하면 두 모델 모두 글이 CPU와 같음 |
-| Qwen3-ASR 0.6B: GELU 입력을 자르지 않은 그래프를 같은 방법으로 실행 | 26초 샘플에서 cosine 유사도 0.9974. block 14의 GELU 입력이 58까지 커지고 HTP의 fp16 GELU가 그 값에서 틀린 결과를 냄. 그래서 입력을 -5와 5 사이로 자른 값에 GELU를 적용 |
 
 ### Galaxy S25의 NPU
 
@@ -120,10 +110,5 @@ PC에서는 Qualcomm AI Runtime SDK의 HTP 시뮬레이터로 앱의 실행 코�
 |---|---|---|
 | Cohere Transcribe 2 Nano | 720 MB, 0.4~0.9초 | 글과 단어 타임스탬프 8개가 CPU와 같음 |
 | Cohere Transcribe 2 | 1.3 GB 세 개, 하나에 1.6~2.7초 | 글과 단어 타임스탬프가 CPU와 같음(한국어 10초, 26초 샘플) |
-| Whisper large-v3-turbo | 1.67 GB, 1.5초 | 글이 CPU와 같음 |
-| Qwen3-ASR 0.6B | 372 MB, 0.2~0.4초 | 글이 CPU와 같음(한국어 10초, 26초 샘플) |
-| Qwen3-ASR 1.7B | 630 MB, 0.3~0.8초 | 글이 CPU와 같음(한국어 10초, 26초 샘플) |
-
-Qwen3-ASR의 CPU 경로는 Q8_0 가중치와 곱할 때 입력값도 8 bit로 양자화하고 NPU는 같은 가중치를 fp16으로 계산하므로, 두 encoder의 출력은 같은 값이 아닙니다. 다른 음성에서는 글이 달라질 수 있습니다.
 
 속도와 전력은 [속도와 전력](models.md#속도와-전력)에 있습니다.

@@ -10,34 +10,16 @@ use crate::{
     prefix::Saved,
 };
 
-/// 토큰 embedding 대신 넣는 값. 음성처럼 글이 아닌 입력을 언어 모델에 넣을 때 쓴다.
-#[derive(Clone, Copy)]
-pub struct Insert<'a> {
-    /// 함께 넣는 토큰에서 바꿀 자리의 시작.
-    pub at: usize,
-    /// `[자리][width]`
-    pub rows: &'a [f32],
-}
-
-impl<'a> Insert<'a> {
-    /// `index`번째 토큰 대신 넣을 값.
-    pub(crate) fn row(&self, index: usize, width: usize) -> Option<&'a [f32]> {
-        let at = index.checked_sub(self.at)?;
-        self.rows.get(at * width..(at + 1) * width)
-    }
-}
-
 /// 점수를 남겨 두는 자리의 수. 점수는 자리마다 어휘의 크기만큼 커서 모두 남기지 않는다.
 pub const SCORED: usize = 16;
 
 /// 토큰을 이어 넣으면 다음 토큰을 고르는 모델.
 #[allow(clippy::len_without_is_empty)]
 pub trait Model {
-    /// `tokens`를 이어서 넣고, `from`번째 토큰부터 토큰마다 그다음에 올 가능성이 가장 높은 토큰을 돌려준다. `insert`가 있으면
-    /// 그 자리의 토큰은 embedding 대신 `insert`의 값을 넣는다.
+    /// `tokens`를 이어서 넣고, `from`번째 토큰부터 토큰마다 그다음에 올 가능성이 가장 높은 토큰을 돌려준다.
     ///
     /// 여러 개를 한 번에 넣은 결과는 하나씩 넣은 결과와 비트까지 같다.
-    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], insert: Option<Insert>, from: usize) -> &[u32];
+    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], from: usize) -> &[u32];
 
     /// 상태에서 앞의 토큰 `len`개만 남기고, 남은 토큰 수를 돌려준다. [`rewind`](Self::rewind)보다 멀리 되돌리면 `len`보다 적게
     /// 남을 수 있다. 그때는 모자란 토큰을 다시 넣어야 한다.
@@ -180,21 +162,20 @@ pub struct Watch<'a> {
     pub heard: &'a mut dyn FnMut(u32),
 }
 
-/// 모델의 상태에 `prompt`를 이어 넣고 점수가 가장 높은 토큰으로 글을 만든다. `insert`는 `prompt`의 일부를 다른 입력으로 바꾼다.
+/// 모델의 상태에 `prompt`를 이어 넣고 점수가 가장 높은 토큰으로 글을 만든다.
 ///
 /// `aborted`는 모델을 실행할 때마다 확인한다.
 pub fn generate(
     model: &mut dyn Model,
     pools: &mut Pools,
     prompt: &[u32],
-    insert: Option<Insert>,
     draft: &mut dyn Draft,
     limits: Limits,
     aborted: &dyn Fn() -> bool,
 ) -> Generated {
     let ends = [model.end()];
     let watch = Watch { aborted, ends: &ends, pick: None, heard: &mut |_| {} };
-    generate_with(model, pools, prompt, insert, draft, limits, watch)
+    generate_with(model, pools, prompt, draft, limits, watch)
 }
 
 /// [`generate`]와 같고, 토큰을 뽑는 방법과 끝내는 토큰을 정한다. 뽑는 방법을 정했으면 `prompt`는 토큰 하나여야 한다.
@@ -202,7 +183,6 @@ pub fn generate_with(
     model: &mut dyn Model,
     pools: &mut Pools,
     prompt: &[u32],
-    mut insert: Option<Insert>,
     draft: &mut dyn Draft,
     limits: Limits,
     mut watch: Watch,
@@ -223,7 +203,7 @@ pub fn generate_with(
         let room = limit.saturating_sub(past + certain + 1).min(model.rewind());
         let room = if watch.pick.is_some() { room.min(SCORED - 1) } else { room };
         batch.extend(draft.next().iter().take(room));
-        let best = model.advance(pools.of(batch.len()), &batch, insert.take(), certain - 1).to_vec();
+        let best = model.advance(pools.of(batch.len()), &batch, certain - 1).to_vec();
         out.passes += 1;
 
         let mut accepted = 0;
@@ -403,7 +383,7 @@ pub fn leave_repeats(
         text.extend(Loop::once(&tokens[..at], &before));
         start = model.truncate(start + at);
         let limits = Limits { tokens: start + 1 + room, ..limits };
-        let more = generate(model, pools, &[next], None, &mut Previous::new(&[]), limits, aborted);
+        let more = generate(model, pools, &[next], &mut Previous::new(&[]), limits, aborted);
         generated.passes += more.passes;
         if more.stop == Stop::Aborted {
             generated.stop = Stop::Aborted;
@@ -441,7 +421,7 @@ fn way_out(
     model.truncate(start + at - 1);
     let mut best = (f32::INFINITY, at, tokens[at]);
     for part in tokens[at - 1..found.end - 1].chunks(SCORED) {
-        model.advance(pools.of(part.len()), part, None, 0);
+        model.advance(pools.of(part.len()), part, 0);
         *passes += 1;
         for index in 0..part.len() {
             let (logits, said) = (model.logits(index), tokens[at]);
@@ -524,7 +504,7 @@ pub(crate) mod tests {
     }
 
     impl Model for Stuck {
-        fn advance(&mut self, _: &mut Pool, tokens: &[u32], _: Option<Insert>, from: usize) -> &[u32] {
+        fn advance(&mut self, _: &mut Pool, tokens: &[u32], from: usize) -> &[u32] {
             self.logits.clear();
             for &token in tokens {
                 self.fed.push(token);
@@ -573,7 +553,7 @@ pub(crate) mod tests {
     fn leave(next: fn(&[u32]) -> (u32, u32, f32), aborted: &dyn Fn() -> bool) -> (Vec<u32>, Stop) {
         let mut model = Stuck::new(next);
         let (mut pools, limits) = (Pools::new(1), Limits { tokens: 100, stop_repeats: false });
-        let mut out = generate(&mut model, &mut pools, &[7], None, &mut Previous::new(&[]), limits, &|| false);
+        let mut out = generate(&mut model, &mut pools, &[7], &mut Previous::new(&[]), limits, &|| false);
         assert_eq!((out.stop, out.tokens.len()), (Stop::Limit, 99));
         leave_repeats(&mut model, &mut pools, 1, limits, &mut out, aborted);
         (out.tokens, out.stop)
@@ -602,7 +582,7 @@ pub(crate) mod tests {
             let mut model = Stuck { next, fed: source[..39].to_vec(), logits: Vec::new(), best: Vec::new() };
             let limits = Limits { tokens: 400, stop_repeats: false };
             let watch = Watch { aborted: &|| false, ends: &[0], pick: None, heard: &mut |_| {} };
-            generate_with(&mut model, &mut Pools::new(1), &source[39..], None, draft, limits, watch)
+            generate_with(&mut model, &mut Pools::new(1), &source[39..], draft, limits, watch)
         };
         let (plain, quoted) = (write(&mut Previous::new(&[])), write(&mut Quote::new(&source)));
         assert_eq!((plain.stop, plain.tokens.len(), plain.passes), (Stop::End, 160, 161));

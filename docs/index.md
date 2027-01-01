@@ -78,6 +78,8 @@ okf_version: "0.2"
 
 * [시킨 대로 고친 답의 뜻을 추측하지 않고 새로 생긴 것만 적음](decisions/0028-tell-only-added-values-after-rewrites.md) - 고치기 버튼으로 시켜 언어 모델이 고친 글은 글이 아닌 답만 막고, 원래 글에도 지시에도 없던 숫자, 때, 금액, 주소, 부정하는 말이 생겼을 때만 적게 한 결정과 그래서 적지 않게 된 것 (accepted)
 
+* [음성 모델에서 Whisper와 Qwen3-ASR을 빼고 정렬 모델을 없앰](decisions/0029-drop-whisper-and-qwen3-asr.md) - 기본 모델보다 정확하지도 빠르지도 않은 Whisper large-v3-turbo와 Qwen3-ASR을 목록과 추론 엔진에서 지우고, 받아 둔 파일을 앱이 지우게 한 결정과 잃는 것 (accepted)
+
 # docs/development
 
 * [자동 시험](development/autotest.md) - adb로 샘플 음성을 받아쓰게 하는 방법과 extra, 결과로 찍히는 줄, 기록 꺼내기, 성능 측정

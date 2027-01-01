@@ -108,7 +108,7 @@ fn texts_have_the_same_loss_as_the_original() {
         model.truncate(0);
         let (mut losses, mut best) = (Vec::new(), Vec::new());
         for part in tokens.chunks(16) {
-            best.extend_from_slice(model.advance(&mut pool, part, None, 0));
+            best.extend_from_slice(model.advance(&mut pool, part, 0));
             for index in 0..part.len() {
                 if let Some(&next) = tokens.get(losses.len() + 1) {
                     losses.push(loss(model.logits(index), next));
@@ -138,10 +138,10 @@ fn answers_have_the_same_tokens_as_the_original() {
     for case in reference()["chats"].as_array().unwrap() {
         let (prompt, expected, gaps) = (ids(&case["prompt"]), ids(&case["answer"]), floats(&case["gap"]));
         model.truncate(0);
-        let mut next = model.advance(&mut pool, &prompt, None, prompt.len() - 1)[0];
+        let mut next = model.advance(&mut pool, &prompt, prompt.len() - 1)[0];
         let mut answer = vec![next];
         while answer.len() < expected.len() && next != model.end() {
-            next = model.advance(&mut pool, &[next], None, 0)[0];
+            next = model.advance(&mut pool, &[next], 0)[0];
             answer.push(next);
         }
         println!("{}", tokenizer.decode(&answer));
@@ -161,24 +161,24 @@ fn every_way_to_reach_a_token_gives_the_same_bits() {
     let tokens: Vec<u32> = (0..300).map(|index| 1000 + index * 7919 % 90_000).collect();
     let (marked, start) = (250, 260);
 
-    let whole = model.advance(&mut pool, &tokens, None, 0).to_vec();
+    let whole = model.advance(&mut pool, &tokens, 0).to_vec();
     let last = model.logits(tokens.len() % 32 % 16 - 1).to_vec();
     assert_eq!(model.truncate(0), 0);
 
-    model.advance(&mut pool, &tokens[..marked], None, marked);
+    model.advance(&mut pool, &tokens[..marked], marked);
     model.mark();
-    model.advance(&mut pool, &tokens[marked..start], None, start - marked);
+    model.advance(&mut pool, &tokens[marked..start], start - marked);
     for at in start..tokens.len() {
         // 틀린 초안을 넣었다가 두 번에 나눠 되돌린다.
         let wrong = vec![5; model.rewind()];
-        model.advance(&mut pool, &wrong, None, wrong.len());
+        model.advance(&mut pool, &wrong, wrong.len());
         assert_eq!((model.truncate(at + 3), model.truncate(at)), (at + 3, at));
-        assert_eq!(model.advance(&mut pool, &tokens[at..=at], None, 0), [whole[at]], "token {at}");
+        assert_eq!(model.advance(&mut pool, &tokens[at..=at], 0), [whole[at]], "token {at}");
     }
     assert!(model.logits(0) == last);
 
     assert_eq!(model.truncate(marked + 1), marked);
-    model.advance(&mut pool, &tokens[marked..], None, tokens.len() - marked - 1);
+    model.advance(&mut pool, &tokens[marked..], tokens.len() - marked - 1);
     assert!(model.logits(0) == last);
 }
 
@@ -203,10 +203,10 @@ fn a_drafted_thought_is_the_same_as_one_written_token_by_token() {
     let (tokenizer, mut model) = open(&mut pool);
     for (prompt, answer) in drafted {
         model.truncate(0);
-        let mut tokens = vec![model.advance(&mut pool, &prompt, None, prompt.len() - 1)[0]];
+        let mut tokens = vec![model.advance(&mut pool, &prompt, prompt.len() - 1)[0]];
         while tokens.len() < answer.tokens.thinking {
             let last = tokens[tokens.len() - 1];
-            tokens.push(model.advance(&mut pool, &[last], None, 0)[0]);
+            tokens.push(model.advance(&mut pool, &[last], 0)[0]);
         }
         assert_eq!(tokenizer.decode(&tokens).trim(), answer.thought);
     }
@@ -223,7 +223,7 @@ fn rough_scores_choose_the_same_tokens() {
     let mut best = |keep: bool| {
         model.truncate(0);
         model.keep_logits(keep);
-        tokens.chunks(7).flat_map(|part| model.advance(&mut pool, part, None, 0).to_vec()).collect::<Vec<_>>()
+        tokens.chunks(7).flat_map(|part| model.advance(&mut pool, part, 0).to_vec()).collect::<Vec<_>>()
     };
     let expected = best(true);
     assert!(expected.len() > 200 && best(false) == expected);

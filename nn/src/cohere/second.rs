@@ -63,7 +63,7 @@ impl Session {
         let draft = self.tokenizer.encode(first);
         let mut draft = Previous::new(&draft);
         let (decoder, pools) = (&mut self.decoder, &mut self.pools);
-        let mut written = generate(decoder, pools, &prompts[1][shared..], None, &mut draft, limits, &aborted);
+        let mut written = generate(decoder, pools, &prompts[1][shared..], &mut draft, limits, &aborted);
         leave_repeats(decoder, pools, start + 1, limits, &mut written, &aborted);
         if written.stop != Stop::End {
             return Ok(None);
@@ -86,7 +86,7 @@ impl Session {
             if aborted() {
                 return None;
             }
-            self.decoder.advance(self.pools.of(fed.len()), fed, None, 0);
+            self.decoder.advance(self.pools.of(fed.len()), fed, 0);
             chances.extend(wanted.iter().enumerate().map(|(at, &token)| chance(self.decoder.logits(at), token)));
         }
         Some(chances)

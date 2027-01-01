@@ -5,10 +5,10 @@
 
 use std::{collections::HashMap, fs, path::Path};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::{cohere, gguf::Gguf, qwen};
+use crate::{cohere, gguf::Gguf};
 
 /// 가려진 frame의 attention 점수에서 빼는 값. fp16으로 표현할 수 있고 softmax에서 0이 되기에 충분히 크다.
 pub const HIDDEN_PENALTY: f32 = 30_000.0;
@@ -33,8 +33,6 @@ pub struct Output {
 pub enum Shape {
     #[serde(rename = "cohere_v2")]
     Cohere(cohere::Shape),
-    #[serde(rename = "qwen3_asr")]
-    Qwen(qwen::Shape),
 }
 
 impl Shape {
@@ -52,14 +50,12 @@ impl Shape {
     pub fn sizes(self) -> Vec<Self> {
         match self {
             Self::Cohere(shape) => shape.sizes().into_iter().map(Self::Cohere).collect(),
-            Self::Qwen(_) => vec![self],
         }
     }
 
     pub fn seconds(&self) -> usize {
         match self {
             Self::Cohere(shape) => shape.seconds,
-            Self::Qwen(shape) => shape.seconds,
         }
     }
 
@@ -67,7 +63,6 @@ impl Shape {
     pub fn graphs(&self) -> &[String] {
         match self {
             Self::Cohere(shape) => &shape.graphs,
-            Self::Qwen(shape) => &shape.graphs,
         }
     }
 
@@ -75,20 +70,18 @@ impl Shape {
     pub fn inputs(&self, mel: &[f32]) -> Result<(Inputs, usize)> {
         match self {
             Self::Cohere(shape) => shape.inputs(mel),
-            Self::Qwen(shape) => shape.inputs(mel),
         }
     }
 
     pub fn outputs(&self) -> Vec<Output> {
         match self {
             Self::Cohere(shape) => shape.outputs(),
-            Self::Qwen(shape) => shape.outputs(),
         }
     }
 }
 
 /// `dir`에 그래프마다 ONNX 파일과 가중치 파일을, 그 크기를 적은 encoder.json을 쓴다. `seconds`는 긴 것부터 있다.
-pub fn export(gguf: &Path, dir: &Path, seconds: &[usize], parts: usize, f16_conv: bool) -> Result<Shape> {
+pub fn export(gguf: &Path, dir: &Path, seconds: &[usize], parts: usize) -> Result<Shape> {
     let gguf = Gguf::open(gguf)?;
     let shape = match gguf.text("general.architecture")? {
         "cohere_v2" => {
@@ -103,13 +96,6 @@ pub fn export(gguf: &Path, dir: &Path, seconds: &[usize], parts: usize, f16_conv
                 longest.shorter.push(cohere::Shorter { seconds, lengths, graphs });
             }
             Shape::Cohere(longest)
-        }
-        "qwen3_asr" => {
-            ensure!(parts == 1, "the encoder of Qwen3-ASR cannot be split");
-            let &[seconds] = seconds else { bail!("the encoder of Qwen3-ASR takes one length") };
-            let encoder = qwen::Encoder::new(&gguf, seconds, f16_conv)?;
-            encoder.graph()?.save(dir)?;
-            Shape::Qwen(encoder.into_shape())
         }
         other => bail!("unsupported model: {other}"),
     };

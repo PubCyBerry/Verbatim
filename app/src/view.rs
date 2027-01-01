@@ -467,7 +467,7 @@ mod tests {
     fn only_changes_are_sent() {
         let view = visible_view();
         view.add_segment(Segment { id: 1, ..Segment::default() });
-        view.add_segment(Segment { id: 2, aligning: true, ..Segment::default() });
+        view.add_segment(Segment { id: 2, labeling: true, ..Segment::default() });
         let (listener, events) = screen();
         view.attach(listener);
         events.lock().unwrap().clear();
@@ -477,10 +477,10 @@ mod tests {
         assert!(events.lock().unwrap().is_empty());
 
         view.update(|s| s.pending_finals = 1);
-        view.edit_segments(|s| s.aligning = false);
+        view.edit_segments(|s| s.labeling = false);
         let events = events.lock().unwrap();
         assert!(matches!(&events[..], [Event::State(s), Event::Segment(changed)]
-            if s.pending_finals == 1 && changed.id == 2 && !changed.aligning));
+            if s.pending_finals == 1 && changed.id == 2 && !changed.labeling));
     }
 
     #[test]

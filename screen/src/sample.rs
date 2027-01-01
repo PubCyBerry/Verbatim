@@ -24,7 +24,7 @@ use verbatim_core::{
     settings::Settings,
     speaker::{SpeakerTurn, Word},
     spellings::{Spelling, Spellings},
-    state::{Engine, FileState, Ready, Segment, SegmentState, Session, State, Transfer, WordSource},
+    state::{Engine, FileState, Ready, Segment, SegmentState, Session, State, Transfer},
     tidy::{self, Tidied},
 };
 
@@ -274,7 +274,6 @@ impl App {
             load_ms: 1_200,
             threads: state.settings.threads,
             supports_style: true,
-            words: WordSource::Model,
         });
         let mut records = RECORDS.map(|(days, source, lines)| record(now - (days * DAY as f64) as u64, source, lines));
         tape(&mut records[0]);

@@ -326,7 +326,6 @@ impl Controller {
         let worker = AsrWorker::new(
             move |pcm, options| transcriber.lock().unwrap().transcribe(pcm, options),
             abort,
-            model.fixed_cost,
             move |event| {
                 if let AsrEvent::Final { id, result, .. } = event {
                     sink.lock().unwrap().push((id, result));

@@ -21,7 +21,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | extra | 값 |
 |---|---|
 | `--es autotest` | `ko-10s`, `ko-26s`, `en-26s`(PC에서만). `file:<이름>`이면 기기의 `Android/data/dev.verbatim.demo/files/autotest/`에 넣어 둔 음성 파일(m4a, mp3, wav, flac, ogg 등). PC에서는 16 kHz 16-bit WAV만 읽음. 푼 소리의 길이와 끝까지 풀었는지를 `AUTOTEST_SOUND` 줄에 남김 |
-| `--es model` | `2b-q8_0`, `2b-q4_k_m`, `nano-q8_0`, `qwen3-asr-1.7b-q8_0`, `qwen3-asr-1.7b-q4_k_m`, `qwen3-asr-0.6b-q8_0`, `whisper-large-v3-turbo-q8_0`, `tinyasr-ko`, `tinyasr-en` |
+| `--es model` | `2b-q8_0`, `2b-q4_k_m`, `nano-q8_0`, `tinyasr-ko`, `tinyasr-en` |
 | `--es language` | 언어 코드 또는 `auto` |
 | `--ei threads` | CPU 스레드 수. NPU로 실행하면 앱과 같은 한도(4개)를 적용함 |
 | `--ez clean`, `--ez partials` | 자동 포맷, 중간 결과 표시 |

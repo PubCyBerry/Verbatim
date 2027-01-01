@@ -26,9 +26,8 @@ use verbatim_nn::{
     cohere::{self, External, Style},
     generate::Stop,
     gguf::Gguf,
-    qwen, tiny,
+    tiny,
     transcript::{self, Chosen},
-    whisper,
 };
 
 use crate::{
@@ -57,8 +56,7 @@ pub type Left = dyn Fn(&str, &str) -> bool + Send;
 pub struct AsrOptions {
     /// 언어 코드. `None`이면 `candidates` 가운데서 정한다.
     pub language: Option<String>,
-    /// `language`가 `None`일 때의 후보. 첫째가 늘 쓰는 언어다. 언어마다의 점수를 내는 모델은 이 가운데서 고른다. 다른 모델은 글이
-    /// 후보가 쓰지 않는 문자로 나오면 첫째 언어로 다시 전사한다. 비어 있으면 모델이 정한 언어를 그대로 쓴다.
+    /// `language`가 `None`일 때의 후보. 첫째가 늘 쓰는 언어다. Cohere Transcribe 2는 이 가운데서 점수로 고른다. 비어 있으면 모델이 정한 언어를 그대로 쓴다.
     ///
     /// 언어를 정했어도 `retry`가 켜져 있으면, 글에 빠진 말을 이 가운데의 다른 언어로 다시 듣는다.
     pub candidates: Vec<String>,
@@ -66,14 +64,14 @@ pub struct AsrOptions {
     pub split: bool,
     /// true면 간투어와 반복을 제거한 clean 모드, false면 verbatim 모드. 모델이 지원하지 않으면 무시된다.
     pub clean: bool,
-    /// 단어 타임스탬프도 구할지 여부. 모델이 지원하지 않으면 무시된다.
+    /// 단어 타임스탬프도 구할지 여부.
     pub words: bool,
-    /// 음성에 나올 수 있는 단어. 앞에 있을수록 먼저 쓴다. 모델이 지원하지 않으면 무시된다.
+    /// 사전에 넣은 단어. 그 단어로도 들리는 자리를 찾는 데 쓴다.
     pub vocabulary: Vec<String>,
-    /// 사용자가 받아쓴 글을 고쳐서 배운 단어. `vocabulary`와 함께, 그 단어로도 들리는 자리를 찾는 데만 쓴다.
+    /// 사용자가 받아쓴 글을 고쳐서 배운 단어. `vocabulary`와 똑같이 쓴다.
     pub learned: Vec<String>,
-    /// 시간이 더 걸려도 다시 전사할지 여부. worker가 최종 결과에서만 켠다. Whisper는 말이 가득한 긴 음성에서 글이 거의 나오지 않으면
-    /// 나눠서 다시 전사하고, Cohere Transcribe 2는 글에 빠진 말만 다른 언어로 다시 듣는다.
+    /// 시간이 더 걸려도 다시 전사할지 여부. worker가 최종 결과에서만 켠다. 글에 빠진 말을 다른 언어로 다시 듣고, 사전의
+    /// 단어로도 들리는 자리를 찾는다.
     pub retry: bool,
     /// 바로 앞에 한 말. 오래된 것부터 있다. 들어가는 만큼만 함께 듣는다. 모델이 지원하지 않으면 무시된다.
     pub before: Vec<Arc<Spoken>>,
@@ -93,12 +91,12 @@ pub struct Transcript {
     /// 함께 들은 앞 구간의 길이. 함께 듣지 않았거나 그 결과를 쓰지 않았으면 0이다.
     pub before_ms: u64,
     pub wall_ms: u64,
-    /// `wall_ms` 가운데 최종 결과에서만 하는 일의 시간. 글이 너무 적어 나눠서 다시 전사하거나, 한글로 적힌 영어를 찾는 시간이다.
+    /// `wall_ms` 가운데 최종 결과에서만 하는 일의 시간.
     pub retry_ms: u64,
     pub mel_ms: f32,
     pub encode_ms: f32,
     pub decode_ms: f32,
-    /// 단어 타임스탬프. 요청하지 않았거나 모델이 지원하지 않으면 비어 있다.
+    /// 단어 타임스탬프. 요청하지 않았으면 비어 있다.
     pub words: Vec<Word>,
     /// 사전의 단어로도 들린 말. 글에는 적힌 그대로 있다. 잘 들린 것부터 있고, 한 자리에 여럿이거나 서로 겹칠 수 있다.
     pub offers: Vec<Offer>,
@@ -106,8 +104,6 @@ pub struct Transcript {
     pub language: Option<String>,
     /// 한글로 적힌 영어를 바꿀 낱말. `text`는 모델이 적은 글 그대로이고, 앱이 구간에 적을 때 바꾼다.
     pub swaps: Vec<Swap>,
-    /// 같은 구간의 다음 전사도 `language`로 해야 하는지 여부. 언어를 바꿔 다시 전사했을 때만 true다.
-    pub keep_language: bool,
     /// 말하는 언어가 바뀐 곳에서 나눠 전사했는지 여부. 그러면 글에 여러 언어가 섞여 있다.
     pub mixed: bool,
     /// 이 글을 받아쓴 음성 모델. 모델을 여는 쪽이 적는다.
@@ -137,7 +133,6 @@ impl Transcript {
         offers: Vec::new(),
         language: None,
         swaps: Vec::new(),
-        keep_language: false,
         mixed: false,
         model: None,
         languages: Vec::new(),
@@ -170,7 +165,6 @@ impl Transcript {
             swaps: Vec::new(),
             stop: self.stop,
             before_ms: 0,
-            keep_language: self.keep_language,
             model: self.model,
         }
     }
@@ -354,8 +348,6 @@ pub trait FirstRun: Send {
 /// 구조마다 다른 모델의 실행.
 enum Backend {
     Cohere(Box<cohere::Session>),
-    Qwen(Box<qwen::Session>),
-    Whisper(Box<whisper::Session>),
     Tiny(Box<tiny::Session>),
 }
 
@@ -375,15 +367,6 @@ impl Backend {
                     style,
                     words: options.words,
                 };
-                from_nn(session.transcribe(pcm, &options, &abort.0))
-            }
-            Self::Qwen(session) => {
-                let options = qwen::Options { language: options.language.as_deref(), vocabulary: &options.vocabulary };
-                from_nn(session.transcribe(pcm, &options, &abort.0))
-            }
-            Self::Whisper(session) => {
-                let language = options.language.as_deref();
-                let options = whisper::Options { language, vocabulary: &options.vocabulary, retry: options.retry };
                 from_nn(session.transcribe(pcm, &options, &abort.0))
             }
             Self::Tiny(session) => {
@@ -410,10 +393,6 @@ pub struct Asr {
     pub description: String,
     /// clean과 verbatim 모드를 고를 수 있는 모델인지 여부. Cohere Transcribe 2만 해당한다.
     pub supports_style: bool,
-    /// 단어 타임스탬프를 내는 모델인지 여부.
-    pub supports_words: bool,
-    /// 다른 모델이 쓴 글에 단어 타임스탬프를 붙일 수 있는 모델인지 여부. Cohere Transcribe 2 계열만 해당한다.
-    pub can_align: bool,
     pub first_run: Option<Box<dyn FirstRun>>,
     /// 사전의 단어로도 들리는지 묻지 않을 짝.
     pub left: Option<Box<Left>>,
@@ -439,46 +418,26 @@ impl Asr {
         let arch = arch.map_err(|e| format!("cannot read the model: {e}"))?;
         let failed = |e: verbatim_nn::Error| format!("model load failed: {e}");
         let mut lengths = Lengths::default();
-        let (backend, variant) = match arch.as_str() {
-            cohere::ARCHITECTURE => {
-                let external = if let Placement::Gpu(id) = placement {
-                    gpu::load(id, path, threads).map_err(|e| format!("GPU: {e}"))?
-                } else {
-                    let (encoder, own) = on_npu(placement, npu::cohere_encoder)?.unzip();
-                    lengths = own.unwrap_or_default();
-                    External { encoder, decoder: None }
-                };
-                let session = cohere::Session::open_on(path, threads, external, store).map_err(failed)?;
-                let variant = session.variant().to_owned();
-                (Backend::Cohere(Box::new(session)), variant)
-            }
-            _ if matches!(placement, Placement::Gpu(_)) => return Err(format!("{arch} does not run on a GPU")),
-            qwen::ARCHITECTURE => {
-                let encoder = on_npu(placement, npu::qwen_encoder)?;
-                let session = qwen::Session::open(path, threads, encoder, store).map_err(failed)?;
-                let variant = session.variant().to_owned();
-                (Backend::Qwen(Box::new(session)), variant)
-            }
-            whisper::ARCHITECTURE => {
-                let encoder = on_npu(placement, npu::whisper_encoder)?;
-                let session = whisper::Session::open(path, threads, encoder, store).map_err(failed)?;
-                let variant = session.variant().to_owned();
-                (Backend::Whisper(Box::new(session)), variant)
-            }
-            _ => return Err(format!("unsupported model: {arch}")),
+        if arch != cohere::ARCHITECTURE {
+            return Err(format!("unsupported model: {arch}"));
+        }
+        let external = if let Placement::Gpu(id) = placement {
+            gpu::load(id, path, threads).map_err(|e| format!("GPU: {e}"))?
+        } else {
+            let (encoder, own) = on_npu(placement, npu::cohere_encoder)?.unzip();
+            lengths = own.unwrap_or_default();
+            External { encoder, decoder: None }
         };
-        let is_cohere = matches!(backend, Backend::Cohere(_));
+        let session = cohere::Session::open_on(path, threads, external, store).map_err(failed)?;
         Ok(Self {
             abort: Abort::default(),
-            description: format!("{arch} / {variant}"),
-            supports_style: is_cohere,
-            supports_words: is_cohere,
-            can_align: is_cohere,
+            description: format!("{arch} / {}", session.variant()),
+            supports_style: true,
             first_run: None,
             left: None,
             lengths,
             opened_on_gpu: matches!(placement, Placement::Gpu(_)),
-            backend,
+            backend: Backend::Cohere(Box::new(session)),
         })
     }
 
@@ -492,8 +451,6 @@ impl Asr {
             abort: Abort::default(),
             description: format!("tinyasr / {}", session.language()),
             supports_style: false,
-            supports_words: true,
-            can_align: false,
             first_run: None,
             left: None,
             lengths: Lengths::default(),
@@ -516,8 +473,6 @@ impl Asr {
     fn has_external(&self) -> bool {
         match &self.backend {
             Backend::Cohere(session) => session.has_external(),
-            Backend::Qwen(session) => session.has_external(),
-            Backend::Whisper(session) => session.has_external(),
             Backend::Tiny(_) => false,
         }
     }
@@ -531,8 +486,6 @@ impl Asr {
     pub fn set_threads(&mut self, threads: usize) {
         match &mut self.backend {
             Backend::Cohere(session) => session.set_threads(threads),
-            Backend::Qwen(session) => session.set_threads(threads),
-            Backend::Whisper(session) => session.set_threads(threads),
             Backend::Tiny(session) => session.set_threads(threads),
         }
     }
@@ -561,8 +514,6 @@ impl Asr {
     pub fn unsaved(&self) -> Option<Unsaved> {
         match &self.backend {
             Backend::Cohere(session) => session.unsaved(),
-            Backend::Qwen(session) => session.unsaved(),
-            Backend::Whisper(session) => session.unsaved(),
             Backend::Tiny(_) => None,
         }
     }
@@ -571,8 +522,6 @@ impl Asr {
     pub fn reopen(&mut self) -> Result<()> {
         let reopened = match &mut self.backend {
             Backend::Cohere(session) => session.reopen(),
-            Backend::Qwen(session) => session.reopen(),
-            Backend::Whisper(session) => session.reopen(),
             Backend::Tiny(_) => Ok(()),
         };
         reopened.map_err(|e| e.to_string())
@@ -605,8 +554,6 @@ impl Asr {
     pub fn trim(&mut self) {
         match &mut self.backend {
             Backend::Cohere(session) => session.trim(),
-            Backend::Qwen(session) => session.trim(),
-            Backend::Whisper(session) => session.trim(),
             Backend::Tiny(session) => session.trim(),
         }
     }
@@ -756,7 +703,7 @@ impl Asr {
             pcm = &joined;
         }
         let said = (text.as_str(), pcm.len() - current.len());
-        let words = options.words && self.supports_words;
+        let words = options.words;
         // NPU가 실패해 CPU로 바뀐 뒤에는 드라이버 코드를 실행하지 않는다.
         let which = if self.may_split(options) {
             self.lengths.first_of_parts(pcm.len(), words)
@@ -770,24 +717,6 @@ impl Asr {
         }
         let started = Instant::now();
         let mut transcript = self.backend.run(pcm, options, said, &self.abort);
-        // 점수를 내지 않는 모델은 지원하는 모든 언어 가운데서 고르므로, 한국어로 말해도 일본어로 받아쓰는 일이 있다.
-        if transcript.language.is_none()
-            && transcript.usable()
-            && let Some(usual) = options.candidates.first()
-            && language::is_foreign(&transcript.text, &options.candidates)
-        {
-            info!("verbatim-native", "transcribing again in {usual}: the text is in another language");
-            let options = AsrOptions { language: Some(usual.clone()), ..options.clone() };
-            let again = self.backend.run(pcm, &options, said, &self.abort);
-            if again.usable() || again.aborted() {
-                let first = std::mem::replace(&mut transcript, again);
-                transcript.retry_ms += first.retry_ms;
-                transcript.mel_ms += first.mel_ms;
-                transcript.encode_ms += first.encode_ms;
-                transcript.decode_ms += first.decode_ms;
-                transcript.keep_language = true;
-            }
-        }
         if let Some((guard, which)) = guard {
             guard.exit(which);
             // 중단된 전사는 모델을 끝까지 실행하지 않았으므로 다음 전사에서 다시 기록한다.
@@ -805,16 +734,6 @@ impl Asr {
         transcript.before_ms = samples_to_ms(said.1);
         transcript.wall_ms = started.elapsed().as_millis() as u64;
         transcript
-    }
-
-    /// `text`를 음성에 맞춰 정렬해 단어 타임스탬프를 구한다. 전사는 하지 않고 encoder만 실행한다.
-    ///
-    /// 정렬하지 못하면 비어 있다. [`can_align`](Self::can_align)이 false이거나 음성이 encoder 한 번에 들어가지 않는
-    /// 경우다. `language`가 `None`이면 글자의 종류를 보고 언어를 정한다.
-    pub fn align(&mut self, pcm: &[f32], language: Option<&str>, transcript: &str) -> Vec<Word> {
-        let Backend::Cohere(session) = &mut self.backend else { return Vec::new() };
-        let words = session.align(pcm, language, transcript, &self.abort.0);
-        words.inspect_err(|e| error!("verbatim-native", "alignment failed: {e}")).map_or_else(|_| Vec::new(), to_words)
     }
 }
 

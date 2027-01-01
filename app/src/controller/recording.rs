@@ -750,7 +750,7 @@ impl Controller {
         );
         // 그 사이에 버리거나 지운 구간이면 결과를 쓰지 않는다.
         let Some(Owner { record, source, speakers, language }) = self.owner(id) else { return };
-        let (has_words, model) = (!result.words.is_empty(), result.model);
+        let model = result.model;
         let segment = self.write_segment(result, language, source);
         if source == Source::Keyboard {
             self.hear_tongue(&segment.text, segment.language.as_deref());
@@ -763,27 +763,20 @@ impl Controller {
         }
         let done = segment.state == SegmentState::Done;
         let settings = self.view.settings();
-        let (engine, labeler) = (self.engine.read().unwrap(), self.labeler.read().unwrap());
+        let labeler = self.labeler.read().unwrap();
         // 입력란에 적는 글에는 단어의 시각도 화자도 쓰지 않는다.
         let done_here = done && source != Source::Keyboard;
-        // 모델이 단어 타임스탬프를 내지 않았으면 정렬 모델에 맡긴다. 글은 지금 보여 주고 단어 시각은 나중에 채운다.
-        let wants_words = done_here && settings.word_timestamps && !has_words;
-        let aligner = engine.as_ref().and_then(|e| e.aligner.as_ref()).filter(|_| wants_words);
         // 글이 나온 구간만 화자 구분 모델에 넣는다. 전사는 구간 순서대로 끝나므로 넣는 순서도 말한 순서와 같다.
         let labeler = labeler.as_ref().filter(|_| done_here && settings.diarize);
         self.note_model(id, model.filter(|_| done));
-        let (said, language) = (segment.said().to_owned(), segment.language.clone());
         self.edit(id, |s| {
             s.write(segment);
-            (s.aligning, s.labeling) = (aligner.is_some(), labeler.is_some());
+            s.labeling = labeler.is_some();
         });
         let memory_bytes = platform::rss_bytes();
         self.view.update(|s| s.memory_bytes = memory_bytes);
         if let Some(labeler) = labeler {
-            labeler.submit(id, pcm.clone(), record, speakers);
-        }
-        if let Some(aligner) = aligner {
-            aligner.submit(id, pcm, language, said);
+            labeler.submit(id, pcm, record, speakers);
         }
     }
 
@@ -813,14 +806,6 @@ impl Controller {
         segment.set_refined(refined);
         self.take_chosen(&mut segment);
         segment
-    }
-
-    pub(super) fn on_words(&self, id: i32, words: Vec<Word>) {
-        info!("Verbatim", "aligned #{id} words={}", words.len());
-        self.edit(id, |s| {
-            s.set_words(words);
-            s.aligning = false;
-        });
     }
 
     pub(super) fn on_speakers(&self, speakers: Speakers) {

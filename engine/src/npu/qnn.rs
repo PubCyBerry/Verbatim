@@ -554,11 +554,6 @@ impl Drop for Context {
 }
 
 impl Graph {
-    /// 그래프가 하나인 파일을 연다.
-    pub fn load(path: &Path) -> Result<Self> {
-        Self::load_all(path)?.pop().ok_or_else(|| format!("no graph in {}", path.display()))
-    }
-
     /// 파일에 있는 그래프를 모두 연다. 가중치를 DSP에 넘기므로 큰 파일은 몇 초가 걸린다.
     pub fn load_all(path: &Path) -> Result<Vec<Self>> {
         let backend = BACKEND.get().ok_or("the NPU is not initialised")?.as_ref().map_err(Clone::clone)?;

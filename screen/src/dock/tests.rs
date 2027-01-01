@@ -4,7 +4,7 @@ use verbatim_core::{
     ipc::Level,
     record::Source,
     settings::Settings,
-    state::{Ready, Segment, SegmentState, State, Unheard, WordSource},
+    state::{Ready, Segment, SegmentState, State, Unheard},
 };
 
 use super::*;
@@ -103,13 +103,12 @@ impl Rig {
 
 fn ready() -> Engine {
     Engine::Ready(Ready {
-        model: catalog::ALIGNER,
+        model: catalog::DEFAULT,
         description: String::new(),
         device: Device::Cpu,
         load_ms: 0,
         threads: 4,
         supports_style: true,
-        words: WordSource::Off,
     })
 }
 
@@ -268,7 +267,7 @@ fn discarding_asks_only_when_something_was_said() {
 #[test]
 fn the_microphone_waits_for_a_model_only_when_there_is_none() {
     let mut rig = Rig::new(SHAPE);
-    rig.state.engine = Engine::Loading { model: catalog::ALIGNER, checking: false };
+    rig.state.engine = Engine::Loading { model: catalog::DEFAULT, checking: false };
     rig.tell(100);
     assert_eq!(rig.tap(rig.at("받아쓰기 시작"), 1000), START);
     rig.state.engine = Engine::NoModel;

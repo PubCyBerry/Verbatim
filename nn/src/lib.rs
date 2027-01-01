@@ -10,9 +10,7 @@
 //! - [`history`], [`transcript`]: 음성 인식 모델들이 함께 쓰는 앞선 전사의 기록과 결과
 //! - [`text`]: tokenizer와 Unicode 처리
 //! - [`cohere`]: Cohere Transcribe 2
-//! - [`qwen`]: Qwen3-ASR 계열의 음성 인식 모델
 //! - [`tiny`]: TinyASR의 음성 인식 모델
-//! - [`whisper`]: OpenAI Whisper
 //! - [`chat`]: 언어 모델에 묻고 답을 받는 방법
 //! - [`prefix`]: 읽어 둔 지시문의 상태를 저장하는 파일
 //! - [`qwen3`]: Qwen3 언어 모델
@@ -43,7 +41,6 @@ mod list_draft;
 mod pace;
 pub mod prefix;
 mod quote;
-pub mod qwen;
 pub mod qwen3;
 pub mod raon1;
 pub mod refine;
@@ -55,7 +52,6 @@ pub mod tiny;
 pub mod transcript;
 mod unpack;
 mod weigh;
-pub mod whisper;
 
 pub use bundle::{Large, Origin, Suspect, Unfit, check_large, evict, origin, unfinished};
 pub use store::{Unsaved, clean, clean_prefixes, is_saved};

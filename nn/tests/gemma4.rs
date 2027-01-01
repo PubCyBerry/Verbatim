@@ -36,28 +36,28 @@ fn every_way_to_reach_a_token_gives_the_same_bits() {
     let tokens: Vec<u32> = (0..700).map(|index| 1000 + index * 7919 % 200_000).collect();
     let (marked, start) = (540, 670);
 
-    let whole = model.advance(&mut pool, &tokens, None, 0).to_vec();
+    let whole = model.advance(&mut pool, &tokens, 0).to_vec();
     assert_eq!(model.truncate(0), 0);
     // 마지막 토큰만 고르면 나머지는 앞의 층만 계산한다.
-    assert_eq!(model.advance(&mut pool, &tokens, None, tokens.len() - 1), [whole[tokens.len() - 1]]);
+    assert_eq!(model.advance(&mut pool, &tokens, tokens.len() - 1), [whole[tokens.len() - 1]]);
     let last = model.logits(0).to_vec();
     assert!(last.iter().all(|score| score.abs() <= config.cap));
     assert_eq!(model.truncate(0), 0);
 
-    model.advance(&mut pool, &tokens[..marked], None, marked);
+    model.advance(&mut pool, &tokens[..marked], marked);
     model.mark();
-    model.advance(&mut pool, &tokens[marked..start], None, start - marked);
+    model.advance(&mut pool, &tokens[marked..start], start - marked);
     for at in start..tokens.len() {
         // 틀린 초안을 넣었다가 두 번에 나눠 되돌린다.
         let wrong = vec![5; model.rewind()];
-        model.advance(&mut pool, &wrong, None, wrong.len());
+        model.advance(&mut pool, &wrong, wrong.len());
         assert_eq!((model.truncate(at + 3), model.truncate(at)), (at + 3, at));
-        assert_eq!(model.advance(&mut pool, &tokens[at..=at], None, 0), [whole[at]], "token {at}");
+        assert_eq!(model.advance(&mut pool, &tokens[at..=at], 0), [whole[at]], "token {at}");
     }
     assert!(model.logits(0) == last);
 
     assert_eq!(model.truncate(marked + 1), marked);
-    model.advance(&mut pool, &tokens[marked..], None, tokens.len() - marked - 1);
+    model.advance(&mut pool, &tokens[marked..], tokens.len() - marked - 1);
     assert!(model.logits(0) == last);
 }
 
@@ -76,12 +76,12 @@ fn the_gpu_chooses_the_same_tokens() {
     // 창 512개와, 한 번에 네 개씩 읽는 한도 1024개를 넘긴다.
     let tokens: Vec<u32> = (0..1100).map(|index| 1000 + index * 7919 % 200_000).collect();
     let mut cpu = Gemma4::load(&gguf, &config, &mut pool).unwrap();
-    let expected = cpu.advance(&mut pool, &tokens, None, 0).to_vec();
+    let expected = cpu.advance(&mut pool, &tokens, 0).to_vec();
     let scores = cpu.logits(0).to_vec();
 
     let gpu = D3d12::new(&adapters().unwrap()[0]).unwrap();
     let mut model = OnGpu::load(gpu, &gguf, path(), &config, &mut pool).unwrap();
-    let whole = model.advance(&mut pool, &tokens, None, 0).to_vec();
+    let whole = model.advance(&mut pool, &tokens, 0).to_vec();
     let same = whole.iter().zip(&expected).filter(|(a, b)| a == b).count();
     let errors = model.logits(0).iter().zip(&scores).map(|(a, b)| (a - b).abs());
     println!("{same} of {} tokens are the same, largest error {:.3}", tokens.len(), errors.fold(0.0, f32::max));
@@ -91,13 +91,13 @@ fn the_gpu_chooses_the_same_tokens() {
     // 마지막만 고르거나, 하나씩 넣거나, 되돌려도 같다.
     model.truncate(0);
     let last = tokens.len() - 1;
-    assert_eq!(model.advance(&mut pool, &tokens, None, last), [whole[last]]);
+    assert_eq!(model.advance(&mut pool, &tokens, last), [whole[last]]);
     model.keep_logits(false);
     model.truncate(1000);
     for at in 1000..1060 {
-        model.advance(&mut pool, &[5; 40], None, 40);
+        model.advance(&mut pool, &[5; 40], 40);
         assert_eq!(model.truncate(at), at);
-        assert_eq!(model.advance(&mut pool, &tokens[at..=at], None, 0), [whole[at]], "token {at}");
+        assert_eq!(model.advance(&mut pool, &tokens[at..=at], 0), [whole[at]], "token {at}");
     }
     assert!(model.on_gpu() && model.failure().is_none());
 }
@@ -189,8 +189,8 @@ fn the_cpu_takes_over_when_the_gpu_fails() {
     let config = Config::load(&gguf, 2560).unwrap();
     let tokens: Vec<u32> = (0..160).map(|index| 1000 + index * 7919 % 200_000).collect();
     let mut cpu = Gemma4::load(&gguf, &config, &mut pool).unwrap();
-    cpu.advance(&mut pool, &tokens[..40], None, 40);
-    let expected = cpu.advance(&mut pool, &tokens[40..], None, 0).to_vec();
+    cpu.advance(&mut pool, &tokens[..40], 40);
+    let expected = cpu.advance(&mut pool, &tokens[40..], 0).to_vec();
     drop(cpu);
 
     let adapter = &adapters().unwrap()[0];
@@ -199,10 +199,10 @@ fn the_cpu_takes_over_when_the_gpu_fails() {
         let gpu = Breaks { gpu: D3d12::new(adapter).unwrap(), left };
         let mut model = OnGpu::load(gpu, &gguf, path(), &config, &mut pool).unwrap();
         assert!(model.on_gpu());
-        model.advance(&mut pool, &tokens[..40], None, 40);
+        model.advance(&mut pool, &tokens[..40], 40);
         assert_eq!(model.on_gpu(), left > 0);
         model.mark();
-        assert_eq!(model.advance(&mut pool, &tokens[40..], None, 0), expected, "after {left}");
+        assert_eq!(model.advance(&mut pool, &tokens[40..], 0), expected, "after {left}");
         assert!(!model.on_gpu() && model.failure().is_none());
         assert_eq!(model.len(), tokens.len());
         // CPU도 저장해 둔 자리로 돌아간다. 그 자리가 없으면 처음부터 다시 읽어야 한다.
@@ -211,7 +211,7 @@ fn the_cpu_takes_over_when_the_gpu_fails() {
 
     let gpu = Breaks { gpu: D3d12::new(adapter).unwrap(), left: 0 };
     let mut model = OnGpu::load(gpu, &gguf, "gone.gguf".into(), &config, &mut pool).unwrap();
-    assert_eq!(model.advance(&mut pool, &tokens, None, 159), [config.end]);
+    assert_eq!(model.advance(&mut pool, &tokens, 159), [config.end]);
     // 오류는 사라지지 않는다.
     assert!(model.failure().is_some() && model.failure().is_some());
 }

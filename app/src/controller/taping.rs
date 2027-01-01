@@ -565,7 +565,6 @@ mod tests {
                 load_ms: 0,
                 threads: 1,
                 supports_style: false,
-                words: state::WordSource::Off,
             };
             controller.view.update(|s| s.engine = state::Engine::Ready(ready));
             // 가져오던 파일을 멈추고 바로 다른 파일을 골랐다.

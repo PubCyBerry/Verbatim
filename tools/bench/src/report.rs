@@ -17,13 +17,10 @@ use crate::{
 };
 
 /// 모델의 id와 이름표에 쓰는 이름, transcribe.cpp의 `catalog/`에 실린 Q8_0 GGUF의 FLEURS 한국어 글자 오류율(%).
-const MODELS: [(&str, &str, Option<f64>); 6] = [
+const MODELS: [(&str, &str, Option<f64>); 3] = [
     ("nano-q8_0", "Nano", Some(4.77)),
     ("2b-q8_0", "Cohere Transcribe 2 Q8_0", Some(4.05)),
     ("2b-q4_k_m", "Cohere Transcribe 2 Q4_K_M", None),
-    ("whisper-large-v3-turbo-q8_0", "Whisper", Some(5.24)),
-    ("qwen3-asr-0.6b-q8_0", "Qwen3-ASR 0.6B", Some(5.82)),
-    ("qwen3-asr-1.7b-q8_0", "Qwen3-ASR 1.7B", Some(4.60)),
 ];
 
 /// 조합 하나의 측정값. 여러 번 쟀으면 속도와 전력은 측정별 값의 평균이다.

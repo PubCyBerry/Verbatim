@@ -60,7 +60,7 @@ fn chance_of(
         if aborted() {
             return None;
         }
-        model.advance(pools.of(fed.len()), fed, None, 0);
+        model.advance(pools.of(fed.len()), fed, 0);
         sum += tokens.iter().enumerate().map(|(index, &token)| chance(model.logits(index), token)).sum::<f32>();
     }
     Some(sum)
@@ -90,7 +90,7 @@ mod tests {
             [20, 10, 30, 40] => (50, 1, 9.0),
             _ => (0, 1, 9.0),
         });
-        model.advance(&mut Pool::new(1), &[&[7], &WRITTEN[..]].concat(), None, 0);
+        model.advance(&mut Pool::new(1), &[&[7], &WRITTEN[..]].concat(), 0);
         weigh(&mut model, &mut Pools::new(1), (1, 7), &WRITTEN, asked, aborted)
     }
 

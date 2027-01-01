@@ -31,8 +31,6 @@ flowchart LR
 
 앱에서 받아쓰기가 2분 넘게 이어지면 중간 결과를 드물게 뽑아 전력을 아낍니다. 4초 넘게 이어서 말한 구간에서만, 4초 이상의 간격으로, 전사하는 시간이 듣는 시간의 12% 이하가 되게 뽑습니다. 말이 멈춰 곧 확정될 구간에서는 뽑지 않습니다. 이어서 말하기를 누르면 다시 처음부터 셉니다. 언어가 "자동(한국어와 영어)"이면 중간 결과에서 고른 언어를 확정할 때 쓰기도 하므로 줄이지 않습니다. 확정한 글은 중간 결과를 얼마나 뽑았는지와 상관없이 같고, 음성 키보드에서는 줄이지 않습니다.
 
-Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시간이 음성 길이와 무관하므로, 전사 한 번이 1.5초를 넘는 장치에서는 짧은 구간의 중간 결과가 모두 건너뛰어집니다. 첫 전사를 실행하기 전에는 NPU 결과 검증에서 잰 시간을 쓰고, CPU로 실행할 때는 잰 시간이 없으므로 첫 구간의 중간 결과를 건너뜁니다.
-
 | 단계 | 구현 | 기본값 |
 |---|---|---|
 | 입력 | `AudioRecord`, `VOICE_RECOGNITION` | 16 kHz mono float, 512 샘플(32 ms) 단위. 앱과 음성 키보드가 모두 보이지 않으면 네 단위(128 ms)를 한 번에 읽음 |
@@ -41,7 +39,7 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 | 긴 발화 | `core/src/vad.rs` | 15초부터 필요한 침묵 길이를 점차 줄여 29초에는 150 ms. 그런 쉼 바로 뒤에 한 250 ms 미만 발화는 버리지 않고 같은 구간에 넣음. 29초가 되면 3초 전부터 1초 전까지 가운데 음성 확률이 가장 낮은 자리에서 강제 분할 |
 | 전사 | `nn/` | Cohere Transcribe 2 Nano Q8_0, encoder는 NPU 우선, CPU 6스레드(8코어 기기, encoder를 NPU가 맡으면 4스레드), 한국어 |
 | 자동 정리 | `core/src/refine/`. clean 모드가 있는 모델은 전사할 때 함께 사용 | 켜짐 |
-| 단어 타임스탬프 | CTC 정렬(`nn/src/cohere/align.rs`). 직접 내지 않는 모델은 정렬 모델(`engine/src/followup.rs`) | 켜짐. 확정된 구간에서만 구함 |
+| 단어 타임스탬프 | CTC 정렬(`nn/src/cohere/align.rs`). TinyASR은 토큰이 나온 시각 | 켜짐. 확정된 구간에서만 구함 |
 | 화자 구분 | Nemotron 3 Diarization GGUF(`engine/src/followup.rs`) | 켜짐. 확정된 구간마다 실행 |
 | 화면의 문단 | `core/src/prose.rs` | 3초 이상 쉬거나 화자가 바뀌면 새 문단 |
 | 모델 준비 | `app/src/files.rs` | 이어 받기, SHA-256 검증, 모델을 열 때 메모리에 없는 부분을 미리 읽어 첫 전사 지연 방지. `nn/`으로 실행하는 모델은 다시 놓은 가중치를 모델 옆의 `<모델 파일>.packed/`에 저장하고 다음부터 그 파일로 엶([기록](../decisions/0010-keep-packed-weights-in-files.md)). 통신은 시스템의 HTTP 구현(`HttpURLConnection`) 사용 |
@@ -136,24 +134,6 @@ Whisper는 음성을 30초 길이로 채워 encoder에 넣어서 걸리는 시�
 Cohere Transcribe 2와 Cohere Transcribe 2 Nano는 단어마다 발화가 시작한 시각과 끝난 시각을 직접 냅니다(10 ms 단위, 모델에 포함된 CTC head로 정렬). 확정된 글을 누르면 그 구간의 단어별 시각이 나옵니다. 시각은 구간의 시작을 0으로 센 초입니다.
 
 TinyASR도 직접 냅니다(40 ms 단위). 단어가 끝난 시각은 모델이 내지 않아 어림한 값입니다.
-
-Qwen3-ASR과 Whisper large-v3-turbo로는 단어 타임스탬프를 구하지 않습니다. 이 모델을 쓸 때는 Cohere Transcribe 2 Nano를 정렬 모델로 함께 열어, 전사 모델이 쓴 글을 같은 음성에 맞춰 정렬합니다.
-
-```mermaid
-flowchart LR
-    pcm["확정된 구간의 음성"] --> asr["전사 모델<br/>Qwen3-ASR, Whisper"]
-    pcm --> align["정렬 모델<br/>Cohere Transcribe 2 Nano<br/>encoder와 CTC head"]
-    asr -- "글" --> shown["화면과 기록"]
-    asr -- "글" --> align
-    align -- "단어별 시각" --> shown
-```
-
-| 항목 | 내용 |
-|---|---|
-| 정렬 방법 | 정렬 모델의 encoder로 음성을 읽고, decoder는 실행하지 않은 채 주어진 글을 CTC head의 출력에 맞춤. `nn/src/cohere/align.rs` |
-| 실행 위치 | 전사와 다른 스레드, CPU. 글은 정렬을 기다리지 않고 먼저 표시됨 |
-| 정렬 모델 파일 | 기기에 없으면 모델의 목록 위에 받기 버튼 표시(528 MB) |
-| 정확도 | 한국어 26초 샘플에서 Whisper와 Qwen3-ASR 1.7B의 글을 정렬한 시각은, 같은 단어에 대해 Cohere Transcribe 2 Q8_0이 직접 낸 시각과 최대 80 ms, 평균 8 ms 차이 |
 
 중간 결과에서는 단어 타임스탬프를 구하지 않습니다.
 

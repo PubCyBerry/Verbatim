@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(
             request.changes,
             [
-                Change::Model(catalog::ALIGNER),
+                Change::Model(catalog::DEFAULT),
                 Change::Language(None),
                 Change::Threads(6),
                 Change::Clean(false),

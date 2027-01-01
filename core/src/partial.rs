@@ -97,8 +97,6 @@ const JOINED_MOST_MS: u64 = 28_000;
 /// [`BUDGET_MS`]와 음성 길이의 절반을 모두 넘으면 뽑지 않는다.
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
-    /// 음성 길이와 무관하게 오래 걸리는 모델인지 여부. 한 번 재기 전에는 뽑지 않는다.
-    pub fixed_cost: bool,
     pub cost: Cost,
     /// 구간의 음성에 더해 함께 듣는 앞 구간의 길이.
     pub before_ms: u64,
@@ -114,7 +112,7 @@ impl Pace {
         }
         match self.cost.predict(self.before_ms + audio_ms) {
             _ if self.unlimited => true,
-            None => !self.fixed_cost,
+            None => true,
             Some(wall_ms) => wall_ms <= BUDGET_MS.max(audio_ms / 2) && wall_ms * 100 <= since_ms * BUSY_PERCENT,
         }
     }
@@ -139,8 +137,8 @@ mod tests {
         cost
     }
 
-    fn pace(fixed_cost: bool, measured: &[(u64, u64)]) -> Pace {
-        Pace { fixed_cost, cost: cost(measured), before_ms: 0, unlimited: false }
+    fn pace(measured: &[(u64, u64)]) -> Pace {
+        Pace { cost: cost(measured), before_ms: 0, unlimited: false }
     }
 
     #[test]
@@ -163,17 +161,16 @@ mod tests {
 
     #[test]
     fn a_segment_needs_some_new_audio() {
-        let unknown = pace(false, &[]);
+        let unknown = pace(&[]);
         assert!(!unknown.due(700, 700));
         assert!(!unknown.due(5000, 500));
         assert!(unknown.due(800, 800));
-        assert!(!pace(true, &[]).due(1000, 1000));
     }
 
     #[test]
     fn longer_segments_are_transcribed_less_often() {
         // Galaxy S25, Cohere Transcribe 2 Nano, NPU
-        let fast = pace(false, &[(5400, 260), (21_500, 560)]);
+        let fast = pace(&[(5400, 260), (21_500, 560)]);
         assert!(fast.due(5000, 600));
         assert!(!fast.due(20_000, 1000));
         assert!(fast.due(20_000, 1300));
@@ -182,8 +179,8 @@ mod tests {
     #[test]
     fn a_long_dictation_spends_little_on_them() {
         // Galaxy S25, NPU: Cohere Transcribe 2 Nano와 2.15B
-        let nano = pace(false, &[(2_000, 150), (15_000, 160)]);
-        let large = pace(false, &[(2_400, 1_150), (25_000, 1_200)]);
+        let nano = pace(&[(2_000, 150), (15_000, 160)]);
+        let large = pace(&[(2_400, 1_150), (25_000, 1_200)]);
         // 짧은 구간에서는 뽑지 않고, 큰 모델은 간격을 더 늘린다.
         assert!(!nano.due_when_long(3_900, 60_000) && nano.due_when_long(4_000, 4_000));
         assert!(!nano.due_when_long(20_000, 3_900));
@@ -203,24 +200,14 @@ mod tests {
         assert_eq!(cost(&[(2_300, 50), (15_000, 410)]).joined_ms(), Some(JOINED_MOST_MS));
         assert_eq!(cost(&[(2_400, 4_000), (5_400, 4_000)]).joined_ms(), Some(0));
         // 중간 결과를 뽑을 때도 함께 듣는 길이까지 센다.
-        let pace = Pace { fixed_cost: false, cost: slow, before_ms: 0, unlimited: false };
+        let pace = Pace { cost: slow, before_ms: 0, unlimited: false };
         assert!(pace.due(2_000, 1_200) && !Pace { before_ms: 5_000, ..pace }.due(2_000, 1_200));
     }
 
     #[test]
     fn a_slow_model_skips_them() {
-        let slow = pace(false, &[(3300, 7300)]);
+        let slow = pace(&[(3300, 7300)]);
         assert!(!slow.due(2000, 2000));
         assert!(Pace { unlimited: true, ..slow }.due(2000, 600));
-    }
-
-    #[test]
-    fn a_fixed_cost_model_skips_short_audio_and_keeps_long_audio() {
-        // Whisper large-v3-turbo, CPU: 음성 길이와 무관하게 약 4초
-        let slow = pace(true, &[(2400, 4000), (5400, 4000)]);
-        assert!(!slow.due(3000, 3000));
-        assert!(slow.due(12_000, 12_000));
-        // 같은 모델이 NPU에서는 0.5초에 끝나 짧은 음성에도 중간 결과를 낸다.
-        assert!(pace(true, &[(5400, 500), (6400, 500)]).due(1300, 1300));
     }
 }

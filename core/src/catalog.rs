@@ -45,12 +45,7 @@ impl NpuSpec {
 
     /// 모두 받을 때 서버가 보내는 크기.
     pub fn transfer_bytes(&self) -> u64 {
-        self.download.iter().map(NpuFile::transfer_bytes).sum()
-    }
-
-    /// 받은 것과 별도로, 압축을 푸는 동안 더 드는 공간.
-    pub fn unpacked_bytes(&self) -> u64 {
-        self.download.iter().filter(|file| file.zip.is_some()).map(|file| file.size_bytes).sum()
+        self.download.iter().map(|file| file.size_bytes).sum()
     }
 }
 
@@ -59,25 +54,9 @@ impl NpuSpec {
 pub struct NpuFile {
     pub name: &'static str,
     pub url: &'static str,
-    /// 기기에 두는 파일의 크기와 SHA-256. 압축돼 있으면 푼 것의 값이다.
+    /// 파일의 크기와 SHA-256.
     pub size_bytes: u64,
     pub sha256: &'static str,
-    /// `url`이 zip이면 그 안에서 이 파일이 있는 곳.
-    pub zip: Option<ZipEntry>,
-}
-
-impl NpuFile {
-    pub fn transfer_bytes(&self) -> u64 {
-        self.zip.as_ref().map_or(self.size_bytes, |zip| zip.compressed_bytes)
-    }
-}
-
-/// zip 안에 deflate로 압축돼 들어 있는 파일의 범위. zip 전체가 아니라 이 범위만 받는다.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ZipEntry {
-    /// 압축된 데이터가 시작하는 위치.
-    pub offset: u64,
-    pub compressed_bytes: u64,
 }
 
 /// 언어 모델에만 있는 것.
@@ -149,8 +128,6 @@ pub struct ModelSpec {
     pub seconds_per_minute: Option<Seconds>,
     /// 원본 모델의 저장소.
     card: &'static str,
-    /// 단어마다 발화 시각을 직접 내는 모델인지 여부. 아닌 모델은 [`ALIGNER`]로 단어 시각을 구한다.
-    pub word_timestamps: bool,
     /// 언어마다의 점수를 내는 모델인지 여부. 이런 모델은 후보 가운데서 점수로 고른다.
     pub language_scores: bool,
     /// 음성 파일의 구간을 묶어 전사할 때, 말하는 언어가 바뀐 곳에서 나눠 받아쓸지 여부. 1초마다 3초의 음성을 더 계산하므로 빠른 모델에서만
@@ -159,9 +136,6 @@ pub struct ModelSpec {
     /// 한국어 글에 한글로 적힌 영어를, 같은 음성을 영어로 한 번 더 받아써 바꿀지 여부. Cohere Transcribe 2 Nano도 할 수 있지만, 처음 보는
     /// 문장에서 바로잡은 것이 없어 켜지 않는다.
     pub hangul_english: bool,
-    /// 음성 길이와 무관하게 전사 한 번에 같은 시간을 쓰는 모델인지 여부.
-    /// Whisper는 음성을 30초 길이로 채워 encoder에 넣으므로 2초짜리 음성도 30초짜리와 같은 시간이 걸린다.
-    pub fixed_cost: bool,
     /// encoder를 NPU에서 실행하는 파일. NPU의 세대마다 하나씩이고, 실행할 수 없는 모델이면 비어 있다.
     pub npus: &'static [NpuSpec],
     /// 언어 모델이면 그 정보.
@@ -321,21 +295,18 @@ static COHERE_NPU: [NpuSpec; 2] = [
                 url: converted!("cohere-transcribe-2.0-npu/encoder_1.bin"),
                 size_bytes: 1_363_886_080,
                 sha256: "2e7b57acb78a0d0fab72b05a404a65ee6105ea8bcc2d9de396072d0fcaf79020",
-                zip: None,
             },
             NpuFile {
                 name: "encoder_2.bin",
                 url: converted!("cohere-transcribe-2.0-npu/encoder_2.bin"),
                 size_bytes: 1_366_753_280,
                 sha256: "6fb21645d31d6e58b1886e15714b7cebb433232ad23749b6bd11d27e8a0d4c3e",
-                zip: None,
             },
             NpuFile {
                 name: "encoder_0.bin",
                 url: converted!("cohere-transcribe-2.0-npu/encoder_0.bin"),
                 size_bytes: 1_375_731_712,
                 sha256: "1575eb8205e9b31aeae02ef4087ec803ba0d87b3b6c048570ba25820d355b633",
-                zip: None,
             },
         ],
         max_threads: Some(4),
@@ -358,7 +329,6 @@ static COHERE_NANO_NPU: [NpuSpec; 2] = [
             url: converted!("cohere-transcribe-2.0-nano-npu/encoder_0.bin"),
             size_bytes: 755_040_256,
             sha256: "514e1b54abce1520269d51f59e70a430563d2bbd4ad4d46ccf1aaacf9e86fcf7",
-            zip: None,
         }],
         max_threads: Some(4),
     },
@@ -371,72 +341,10 @@ static COHERE_NANO_NPU: [NpuSpec; 2] = [
             url: converted_v75!("cohere-transcribe-2.0-nano-npu/encoder_0.bin"),
             size_bytes: 786_190_336,
             sha256: "27b42eb5c8971182791b55fe4bc278ad399bb0c6d5730b3dd063c5a6b13cf9c8",
-            zip: None,
         }],
         max_threads: Some(4),
     },
 ];
-static QWEN3_ASR_1_7B_NPU: [NpuSpec; 2] = [
-    NpuSpec {
-        hexagon: HEXAGON_V79,
-        dir_name: "qwen3-asr-1.7b-npu",
-        file_name: "encoder_0.bin",
-        download: &[NpuFile {
-            name: "encoder_0.bin",
-            url: converted!("qwen3-asr-1.7b-npu/encoder_0.bin"),
-            size_bytes: 660_172_800,
-            sha256: "7221325749dfb2196285d2d0338229c05b91e72d8e346f8a67703e3d7b82b551",
-            zip: None,
-        }],
-        max_threads: None,
-    },
-    NpuSpec {
-        hexagon: HEXAGON_V75,
-        dir_name: "qwen3-asr-1.7b-npu-v75",
-        file_name: "encoder_0.bin",
-        download: &[],
-        max_threads: None,
-    },
-];
-static QWEN3_ASR_0_6B_NPU: [NpuSpec; 2] = [
-    NpuSpec {
-        hexagon: HEXAGON_V79,
-        dir_name: "qwen3-asr-0.6b-npu",
-        file_name: "encoder_0.bin",
-        download: &[NpuFile {
-            name: "encoder_0.bin",
-            url: converted!("qwen3-asr-0.6b-npu/encoder_0.bin"),
-            size_bytes: 389_611_520,
-            sha256: "b9c1896a76105fdd9abaf594419e169beb87466f6528cc3bc4c640f51c7b2013",
-            zip: None,
-        }],
-        max_threads: None,
-    },
-    NpuSpec {
-        hexagon: HEXAGON_V75,
-        dir_name: "qwen3-asr-0.6b-npu-v75",
-        file_name: "encoder_0.bin",
-        download: &[],
-        max_threads: None,
-    },
-];
-
-/// Qualcomm AI Hub Models가 배포하는 Whisper large-v3-turbo의 Snapdragon 8 Elite용 변환본(release v0.70.0).
-/// zip에는 encoder.bin과 decoder.bin이 있고 앱은 encoder.bin만 쓴다.
-static WHISPER_NPU: [NpuSpec; 1] = [NpuSpec {
-    hexagon: HEXAGON_V79,
-    dir_name: "whisper-large-v3-turbo-npu",
-    file_name: "encoder.bin",
-    download: &[NpuFile {
-        name: "encoder.bin",
-        url: "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/whisper_large_v3_turbo/\
-                  releases/v0.70.0/whisper_large_v3_turbo-qnn_context_binary-float-qualcomm_snapdragon_8_elite_for_galaxy.zip",
-        size_bytes: 1_752_711_168,
-        sha256: "c6df518e16d605d8b53fa43616f7e0901bbc8b0a551d36d211039cdca914134f",
-        zip: Some(ZipEntry { offset: 245, compressed_bytes: 1_603_810_851 }),
-    }],
-    max_threads: Some(4),
-}];
 
 static COHERE_Q8_0: ModelSpec = ModelSpec {
     id: "2b-q8_0",
@@ -454,11 +362,9 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
     error_rate: 2.28,
     seconds_per_minute: Some(Seconds { cpu: 3.6, npu: 3.5 }),
     card: "CohereLabs/cohere-transcribe-2.0",
-    word_timestamps: true,
     language_scores: true,
     language_split: false,
     hangul_english: true,
-    fixed_cost: false,
     npus: &COHERE_NPU,
     writer: None,
     note: None,
@@ -480,11 +386,9 @@ static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     error_rate: 2.28,
     seconds_per_minute: None,
     card: "CohereLabs/cohere-transcribe-2.0",
-    word_timestamps: true,
     language_scores: true,
     language_split: false,
     hangul_english: true,
-    fixed_cost: false,
     npus: &COHERE_NPU,
     writer: None,
     note: None,
@@ -506,117 +410,10 @@ static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     error_rate: 2.67,
     seconds_per_minute: Some(Seconds { cpu: 1.0, npu: 0.7 }),
     card: "CohereLabs/cohere-transcribe-2.0-nano",
-    word_timestamps: true,
     language_scores: true,
     language_split: true,
     hangul_english: false,
-    fixed_cost: false,
     npus: &COHERE_NANO_NPU,
-    writer: None,
-    note: None,
-};
-
-static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
-    id: "qwen3-asr-1.7b-q8_0",
-    name: "Qwen3-ASR 1.7B",
-    label: None,
-    params: 2_038_078_608,
-    quant: "Q8_0",
-    repo: "handy-computer/Qwen3-ASR-1.7B-gguf",
-    revision: "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f",
-    file_name: "Qwen3-ASR-1.7B-Q8_0.gguf",
-    remote_name: None,
-    size_bytes: 2_185_030_624,
-    sha256: "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
-    memory_bytes: 2819 * MIB,
-    error_rate: 2.67,
-    seconds_per_minute: Some(Seconds { cpu: 10.5, npu: 10.3 }),
-    card: "Qwen/Qwen3-ASR-1.7B",
-    word_timestamps: false,
-    language_scores: false,
-    language_split: false,
-    hangul_english: false,
-    fixed_cost: false,
-    npus: &QWEN3_ASR_1_7B_NPU,
-    writer: None,
-    note: None,
-};
-
-static QWEN3_ASR_1_7B_Q4_K_M: ModelSpec = ModelSpec {
-    id: "qwen3-asr-1.7b-q4_k_m",
-    name: "Qwen3-ASR 1.7B",
-    label: None,
-    params: 2_038_078_608,
-    quant: "Q4_K_M",
-    repo: "handy-computer/Qwen3-ASR-1.7B-gguf",
-    revision: "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f",
-    file_name: "Qwen3-ASR-1.7B-Q4_K_M.gguf",
-    remote_name: None,
-    size_bytes: 1_319_830_496,
-    sha256: "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e",
-    memory_bytes: 2027 * MIB,
-    error_rate: 2.67,
-    seconds_per_minute: None,
-    card: "Qwen/Qwen3-ASR-1.7B",
-    word_timestamps: false,
-    language_scores: false,
-    language_split: false,
-    hangul_english: false,
-    fixed_cost: false,
-    npus: &QWEN3_ASR_1_7B_NPU,
-    writer: None,
-    note: None,
-};
-
-static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
-    id: "qwen3-asr-0.6b-q8_0",
-    name: "Qwen3-ASR 0.6B",
-    label: None,
-    params: 782_452_240,
-    quant: "Q8_0",
-    repo: "handy-computer/Qwen3-ASR-0.6B-gguf",
-    revision: "7e7c69a577fa2725dfedbe34b5e999336e30a19b",
-    file_name: "Qwen3-ASR-0.6B-Q8_0.gguf",
-    remote_name: None,
-    size_bytes: 850_423_456,
-    sha256: "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
-    memory_bytes: 1543 * MIB,
-    error_rate: 3.28,
-    seconds_per_minute: Some(Seconds { cpu: 4.4, npu: 4.2 }),
-    card: "Qwen/Qwen3-ASR-0.6B",
-    word_timestamps: false,
-    language_scores: false,
-    language_split: false,
-    hangul_english: false,
-    fixed_cost: false,
-    npus: &QWEN3_ASR_0_6B_NPU,
-    writer: None,
-    note: None,
-};
-
-static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
-    id: "whisper-large-v3-turbo-q8_0",
-    name: "Whisper large-v3-turbo",
-    label: None,
-    params: 808_904_208,
-    quant: "Q8_0",
-    repo: "handy-computer/whisper-large-v3-turbo-gguf",
-    revision: "18ada752005f5fddef499256f9a458d0b37a203a",
-    file_name: "whisper-large-v3-turbo-Q8_0.gguf",
-    remote_name: None,
-    size_bytes: 886_381_728,
-    sha256: "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220",
-    memory_bytes: 1151 * MIB,
-    // 모델 카드에 없어 whisper-large-v3의 값을 쓴다.
-    error_rate: 2.69,
-    seconds_per_minute: Some(Seconds { cpu: 12.1, npu: 2.0 }),
-    card: "openai/whisper-large-v3-turbo",
-    word_timestamps: false,
-    language_scores: false,
-    language_split: false,
-    hangul_english: false,
-    fixed_cost: true,
-    npus: &WHISPER_NPU,
     writer: None,
     note: None,
 };
@@ -638,11 +435,9 @@ static TINYASR_KO: ModelSpec = ModelSpec {
     error_rate: 0.0,
     seconds_per_minute: None,
     card: "TelegramMessenger/TinyASR",
-    word_timestamps: true,
     language_scores: false,
     language_split: false,
     hangul_english: false,
-    fixed_cost: false,
     npus: &[],
     writer: None,
     note: Some(say::home::tiny_note),
@@ -665,11 +460,9 @@ static TINYASR_EN: ModelSpec = ModelSpec {
     error_rate: 0.0,
     seconds_per_minute: None,
     card: "TelegramMessenger/TinyASR",
-    word_timestamps: true,
     language_scores: false,
     language_split: false,
     hangul_english: false,
-    fixed_cost: false,
     npus: &[],
     writer: None,
     note: Some(say::home::tiny_english_note),
@@ -691,11 +484,9 @@ static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     error_rate: 0.0,
     seconds_per_minute: None,
     card: "nvidia/Nemotron-3-Diarization",
-    word_timestamps: false,
     language_scores: false,
     language_split: false,
     hangul_english: false,
-    fixed_cost: false,
     npus: &[],
     writer: None,
     note: None,
@@ -717,11 +508,9 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
     error_rate: 0.0,
     seconds_per_minute: None,
     card: "google/gemma-4-E2B-it",
-    word_timestamps: false,
     language_scores: false,
     language_split: false,
     hangul_english: false,
-    fixed_cost: false,
     npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Gemma4,
@@ -753,11 +542,9 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
     error_rate: 0.0,
     seconds_per_minute: None,
     card: "LiquidAI/LFM3-1.7B",
-    word_timestamps: false,
     language_scores: false,
     language_split: false,
     hangul_english: false,
-    fixed_cost: false,
     npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Lfm3,
@@ -789,11 +576,9 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
     error_rate: 0.0,
     seconds_per_minute: None,
     card: "Qwen/Qwen3-1.7B",
-    word_timestamps: false,
     language_scores: false,
     language_split: false,
     hangul_english: false,
-    fixed_cost: false,
     npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Qwen3,
@@ -825,11 +610,9 @@ static RAON1_NANO: ModelSpec = ModelSpec {
     error_rate: 0.0,
     seconds_per_minute: None,
     card: "KRAFTON/Raon-1-nano",
-    word_timestamps: false,
     language_scores: false,
     language_split: false,
     hangul_english: false,
-    fixed_cost: false,
     npus: &[],
     writer: Some(&WriterSpec {
         kind: Writer::Raon1,
@@ -846,24 +629,11 @@ static RAON1_NANO: ModelSpec = ModelSpec {
 };
 
 /// 전사 모델.
-pub static ALL: [Model; 9] = [
-    Model(&COHERE_NANO_Q8_0),
-    Model(&COHERE_Q8_0),
-    Model(&COHERE_Q4_K_M),
-    Model(&QWEN3_ASR_1_7B_Q8_0),
-    Model(&QWEN3_ASR_1_7B_Q4_K_M),
-    Model(&QWEN3_ASR_0_6B_Q8_0),
-    Model(&WHISPER_LARGE_V3_TURBO_Q8_0),
-    Model(&TINYASR_KO),
-    Model(&TINYASR_EN),
-];
+pub static ALL: [Model; 5] =
+    [Model(&COHERE_NANO_Q8_0), Model(&COHERE_Q8_0), Model(&COHERE_Q4_K_M), Model(&TINYASR_KO), Model(&TINYASR_EN)];
 
-/// 처음 쓰는 모델. Galaxy S25에서 가장 빠르고 에너지를 가장 적게 쓰며, 정렬 모델로도 쓰는 가장 작은 모델이다.
+/// 처음 쓰는 모델. Galaxy S25에서 가장 빠르고 에너지를 가장 적게 쓴다.
 pub const DEFAULT: Model = Model(&COHERE_NANO_Q8_0);
-
-/// 단어 타임스탬프를 직접 내지 못하는 모델의 전사 결과를 음성에 맞춰 정렬하는 모델.
-/// Cohere Transcribe 2 계열 가운데 가장 작은 것을 쓴다.
-pub const ALIGNER: Model = Model(&COHERE_NANO_Q8_0);
 
 /// 화자 구분 모델. 전사 모델이 아니므로 [`ALL`]에는 넣지 않는다.
 /// NVIDIA Nemotron 3 Diarization(OpenMDW License 1.1)의 변환본이다.
@@ -962,9 +732,9 @@ mod tests {
 
     #[test]
     fn a_model_is_serialized_as_its_id() {
-        let json = serde_json::to_string(&ALIGNER).unwrap();
+        let json = serde_json::to_string(&DEFAULT).unwrap();
         assert_eq!(json, "\"nano-q8_0\"");
-        assert_eq!(serde_json::from_str::<Model>(&json).unwrap(), ALIGNER);
+        assert_eq!(serde_json::from_str::<Model>(&json).unwrap(), DEFAULT);
         assert!(serde_json::from_str::<Model>("\"nope\"").is_err());
     }
 
@@ -1044,7 +814,6 @@ mod tests {
     fn models_that_differ_only_in_quantization_share_the_npu_encoder() {
         let npu = |id| Model::by_id(id).unwrap().npus;
         assert_eq!(npu("2b-q8_0"), npu("2b-q4_k_m"));
-        assert_eq!(npu("qwen3-asr-1.7b-q8_0"), npu("qwen3-asr-1.7b-q4_k_m"));
         assert_ne!(npu("2b-q8_0"), npu("nano-q8_0"));
     }
 

@@ -6,7 +6,7 @@ use super::config::{Config, DECODER};
 use crate::{
     Result,
     decoder::Decoder,
-    generate::{Insert, Model, SCORED},
+    generate::{Model, SCORED},
     gguf::Gguf,
     kernels::Pool,
     prefix::Saved,
@@ -127,18 +127,17 @@ impl Decoding {
         }
         if let Some(cpu) = &mut self.cpu {
             cpu.start(pool, &mut encoded);
-            cpu.advance(pool, &tokens, None, tokens.len());
+            cpu.advance(pool, &tokens, tokens.len());
         }
     }
 }
 
 impl Model for Decoding {
-    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], insert: Option<Insert>, from: usize) -> &[u32] {
+    fn advance(&mut self, pool: &mut Pool, tokens: &[u32], from: usize) -> &[u32] {
         self.best.clear();
         let mut done = 0;
         // 점수는 한 번에 `SCORED`개까지만 남으므로 나눠 넣는다.
         while let Some(external) = self.external.as_mut().filter(|_| done < tokens.len()) {
-            assert!(insert.is_none(), "the decoder only reads tokens");
             let part = &tokens[done..tokens.len().min(done + SCORED)];
             let from = from.saturating_sub(done).min(part.len());
             let found = self.best.len();
@@ -156,7 +155,7 @@ impl Model for Decoding {
         }
         match &mut self.cpu {
             Some(cpu) => {
-                let found = cpu.advance(pool, rest, insert, from);
+                let found = cpu.advance(pool, rest, from);
                 if done == 0 {
                     return found;
                 }
@@ -270,7 +269,7 @@ mod tests {
             let started = decoding.start(&mut pool, &mut encoded);
             assert_eq!(started.is_ok(), starts == 1);
             if starts == 1 {
-                assert_eq!(decoding.advance(&mut pool, &[1, 2], None, 1), [config.decoder.end]);
+                assert_eq!(decoding.advance(&mut pool, &[1, 2], 1), [config.decoder.end]);
                 assert!(decoding.check().is_err());
             }
             assert_eq!(decoding.failures, ["external decoder: the device is lost"]);
@@ -278,7 +277,7 @@ mod tests {
             assert!(decoding.start(&mut pool, &mut encoded).is_err());
             decoding.config = config.clone();
             decoding.start(&mut pool, &mut encoded).unwrap();
-            assert_eq!(decoding.advance(&mut pool, &[1, 2], None, 0).len(), 2);
+            assert_eq!(decoding.advance(&mut pool, &[1, 2], 0).len(), 2);
             decoding.check().unwrap();
         }
     }

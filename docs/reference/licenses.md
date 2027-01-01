@@ -11,8 +11,6 @@ description: 모델, 라이브러리, 샘플 음성, 낱말 목록, 아이콘의
 | 구성 요소 | 라이선스 | 출처 |
 |---|---|---|
 | Cohere Transcribe 2 가중치 | Apache-2.0 | CohereLabs/cohere-transcribe-2.0, cohere-transcribe-2.0-nano, GGUF 변환 handy-computer |
-| Qwen3-ASR 가중치 | Apache-2.0 | Qwen/Qwen3-ASR-1.7B, Qwen3-ASR-0.6B, GGUF 변환 handy-computer |
-| Whisper large-v3-turbo 가중치 | MIT | openai/whisper-large-v3-turbo, GGUF 변환 handy-computer |
 | TinyASR의 코드와 가중치 | Apache-2.0 | 코드 dkaraush/tinyasr(`nn/src/tiny/`에 옮김), 가중치 TelegramMessenger/TinyASR. 가중치는 APK에 넣지 않고 앱에서 받음 |
 | Gemma 4 E2B 가중치 | Apache-2.0 | GGUF google/gemma-4-E2B-it-qat-q4_0-gguf. APK에 넣지 않고 앱에서 받음 |
 | Raon-1 nano 가중치 | Apache-2.0 | KRAFTON/Raon-1-nano, GGUF KRAFTON/Raon-1-nano-gguf. APK에 넣지 않고 앱에서 받음 |
@@ -24,8 +22,7 @@ description: 모델, 라이브러리, 샘플 음성, 낱말 목록, 아이콘의
 | 샘플 음성 | CC BY 4.0 | Google FLEURS test split (모델 저장소의 예제 클립) |
 | QNN runtime 라이브러리 (APK에 포함) | Qualcomm AI Runtime의 license (비공개 소프트웨어, 재배포 조건은 AAR의 `LICENSE.pdf`) | Maven `com.qualcomm.qti:qnn-runtime` 2.53.0 |
 | QNN header (빌드에 사용, 저장소에 없음) | 위와 같음 | Qualcomm AI Runtime SDK 2.53.0.261127 |
-| Whisper large-v3-turbo의 NPU용 encoder | 원본 가중치 MIT, 변환본은 Qualcomm AI Hub Models의 배포 조건 | Qualcomm AI Hub Models `whisper_large_v3_turbo` release v0.70.0 |
 | 자판의 한국어 낱말 목록 (APK에 포함) | 공공누리 제1유형(출처 표시) | 국립국어원 ["현대 국어 사용 빈도 조사"](https://korean.go.kr/front/etcData/etcDataView.do?etc_seq=60)(2002)의 낱말과 빈도를 고르고, 직접 적은 낱말을 더함 |
 | 자판의 영어 낱말 목록 (APK에 포함) | Apache-2.0. Copyright 2008 The Android Open Source Project | AOSP LatinIME의 [`en_US_wordlist.combined.gz`](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/refs/heads/main/dictionaries/)에서 고르고, 직접 적은 낱말을 더함. 자판이 이어 누를 글쇠를 짐작하는 처음 값(`core/src/keys/first.bin`)도 이 빈도로 셈. 전문은 `core/src/keys/lexicon/LICENSE-APACHE`와 APK의 `assets/licenses/Apache-2.0.txt`에 있고, 앱의 "모델" 화면 아래에서 열림 |
-| Cohere Transcribe 2 Nano와 Qwen3-ASR의 NPU용 encoder | 원본 가중치 Apache-2.0. Qualcomm AI Runtime SDK로 변환했고 [배포 조건](../decisions/0016-publish-converted-npu-encoders.md)이 있음 | [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders). APK에 넣지 않고 앱에서 받음 |
+| Cohere Transcribe 2와 Cohere Transcribe 2 Nano의 NPU용 encoder | 원본 가중치 Apache-2.0. Qualcomm AI Runtime SDK로 변환했고 [배포 조건](../decisions/0016-publish-converted-npu-encoders.md)이 있음 | [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders). APK에 넣지 않고 앱에서 받음 |
 | 앱 아이콘과 알림 아이콘 | Apache-2.0 | Material Icons |

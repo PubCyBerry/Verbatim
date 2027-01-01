@@ -134,8 +134,6 @@ struct Shared {
     before: Mutex<Before>,
     /// 앞 구간까지 합쳐 함께 듣는 샘플 수. 0이면 구간마다 따로 듣는다.
     joined: AtomicUsize,
-    /// 모델이 음성 길이와 무관하게 같은 시간을 쓰는지 여부.
-    fixed_cost: bool,
     skip_slow_partials: AtomicBool,
 }
 
@@ -161,10 +159,9 @@ impl AsrWorker {
     pub fn new(
         transcribe: impl FnMut(&[f32], &AsrOptions) -> Transcript + Send + 'static,
         abort: Abort,
-        fixed_cost: bool,
         listener: impl Fn(AsrEvent) + Send + Sync + 'static,
     ) -> Self {
-        Self::rewriting(transcribe, |said, _, _, _| said, abort, fixed_cost, listener)
+        Self::rewriting(transcribe, |said, _, _, _| said, abort, listener)
     }
 
     /// final의 글을 얻은 뒤 `rewrite`로 다시 받아쓰는 worker.
@@ -177,7 +174,6 @@ impl AsrWorker {
         + Send
         + 'static,
         abort: Abort,
-        fixed_cost: bool,
         listener: impl Fn(AsrEvent) + Send + Sync + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -187,27 +183,16 @@ impl AsrWorker {
             listener: Box::new(listener),
             before: Mutex::default(),
             joined: AtomicUsize::new(before::USUAL),
-            fixed_cost,
             skip_slow_partials: AtomicBool::new(true),
         });
         let worker = shared.clone();
         let thread = thread::Builder::new()
             .name("verbatim-asr".to_owned())
             .spawn(move || {
-                // 언어를 자동으로 정하다가 바꾼 구간과 그 언어. 중간 결과마다 두 번씩 전사하거나 글의 언어가 오가지 않게 한다.
-                // 점수로 고른 언어는 말이 길어질수록 정확하므로 여기에 두지 않고 전사할 때마다 다시 고른다.
-                // 짧은 음성에서 바꾼 것은 틀릴 수 있어, 음성이 그때의 두 배가 되면 다시 정한다.
-                let mut settled: Option<(i32, usize, String)> = None;
                 // 충분히 긴 음성에서 고른 언어와 그 구간. 말이 이어지는데 짧은 음성만 보고 다른 언어로 받아쓰지 않게 한다.
                 let mut heard: Option<(i32, String)> = None;
                 while let Some(mut job) = worker.next() {
                     let auto = job.options.language.is_none();
-                    let holds = |(id, samples, _): &&(i32, usize, String)| {
-                        *id == job.id && (*samples >= LONG || job.pcm.len() < 2 * samples)
-                    };
-                    if auto && let Some((.., language)) = settled.as_ref().filter(holds) {
-                        job.options.language = Some(language.clone());
-                    }
                     let long = job.pcm.len() >= LONG;
                     let known = heard.as_ref().filter(|(id, _)| *id == job.id || Some(*id) == job.link.follows);
                     let inherited = auto && !long && job.options.language.is_none() && known.is_some();
@@ -220,12 +205,6 @@ impl AsrWorker {
                         job.options.before = worker.before.lock().unwrap().of(job.link.near).to_vec();
                     }
                     let mut result = transcribe(&job.pcm, &job.options);
-                    if auto
-                        && result.keep_language
-                        && let Some(language) = &result.language
-                    {
-                        settled = Some((job.id, job.pcm.len(), language.clone()));
-                    }
                     if auto
                         && (long || inherited)
                         && result.usable()
@@ -325,7 +304,7 @@ impl AsrWorker {
         let joined = before::last_length(before.of(near), samples, room);
         let before_ms = samples_to_ms(joined);
         drop(before);
-        Pace { fixed_cost: self.shared.fixed_cost, cost: self.shared.lock().cost, before_ms, unlimited }
+        Pace { cost: self.shared.lock().cost, before_ms, unlimited }
     }
 
     /// false로 두면 처리 시간을 따지지 않는다. 자동 시험에서 규칙이 없을 때의 지연 시간을 잰다.
@@ -336,16 +315,6 @@ impl AsrWorker {
     /// 앞 구간까지 합쳐 함께 듣는 샘플 수를 바꾼다. 0이면 구간마다 따로 듣는다. 자동 시험에서 길이마다 견준다.
     pub fn set_joined(&self, samples: usize) {
         self.shared.joined.store(samples, Ordering::Relaxed);
-    }
-
-    /// 아직 전사를 실행하지 않았을 때 [`pace`](Self::pace)가 쓸 측정값을 넣는다.
-    ///
-    /// 걸리는 시간이 고정된 모델은 측정값이 없으면 첫 구간의 중간 결과를 모두 건너뛰므로, 이미 잰 시간이 있으면 넘긴다.
-    pub fn seed(&self, audio_ms: u64, wall_ms: u64) {
-        let cost = &mut self.shared.lock().cost;
-        if cost.is_unknown() {
-            cost.learn(audio_ms, wall_ms);
-        }
     }
 
     /// 실행한 중간 결과의 수.
@@ -533,7 +502,7 @@ mod tests {
     }
 
     impl Fixture {
-        fn new(fixed_cost: bool) -> Self {
+        fn new() -> Self {
             let (start, started) = mpsc::channel();
             let (finish, finished) = mpsc::channel();
             let (event, events) = mpsc::channel();
@@ -546,7 +515,7 @@ mod tests {
                 let text = if options.words { "words" } else { "text" };
                 Transcript::fake(text, pcm.len() as u64, 10, signal.is_set())
             };
-            let worker = AsrWorker::new(transcribe, abort, fixed_cost, move |e| event.send(e).unwrap());
+            let worker = AsrWorker::new(transcribe, abort, move |e| event.send(e).unwrap());
             Self { worker, started, finish, events }
         }
 
@@ -578,7 +547,7 @@ mod tests {
 
     #[test]
     fn finals_run_in_order_and_the_result_arrives_before_the_count_drops() {
-        let f = Fixture::new(false);
+        let f = Fixture::new();
         f.worker.submit_final(1, None, pcm(100), AsrOptions { words: true, ..Default::default() });
         assert_eq!(f.event(), "pending 1");
         assert_eq!(f.wait_started(), 100);
@@ -595,7 +564,7 @@ mod tests {
 
     #[test]
     fn a_partial_is_taken_only_while_idle_and_has_no_words() {
-        let f = Fixture::new(false);
+        let f = Fixture::new();
         assert!(f.worker.is_idle());
         assert!(f.worker.offer_partial(1, None, pcm(10), AsrOptions { words: true, ..Default::default() }));
         assert!(!f.worker.is_idle());
@@ -611,7 +580,7 @@ mod tests {
 
     #[test]
     fn a_final_stops_the_running_partial_without_being_stopped_itself() {
-        let f = Fixture::new(false);
+        let f = Fixture::new();
         assert!(f.worker.offer_partial(1, None, pcm(10), AsrOptions::default()));
         assert_eq!(f.wait_started(), 10);
         f.worker.submit_final(1, None, pcm(30), AsrOptions::default());
@@ -627,7 +596,7 @@ mod tests {
     fn only_a_final_may_be_transcribed_again() {
         let (event, events) = mpsc::channel();
         let transcribe = |_: &[f32], options: &AsrOptions| Transcript::fake(&options.retry.to_string(), 1, 1, false);
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
+        let worker = AsrWorker::new(transcribe, Abort::default(), move |e| event.send(e).unwrap());
         let next = || loop {
             match events.recv_timeout(PATIENCE).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
@@ -649,7 +618,7 @@ mod tests {
                 said.retry_ms = retry_ms;
                 said
             };
-            let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
+            let worker = AsrWorker::new(transcribe, Abort::default(), move |e| event.send(e).unwrap());
             worker.submit_final(1, None, pcm(20_000), AsrOptions::default());
             while !matches!(events.recv_timeout(PATIENCE), Ok(AsrEvent::Pending(0, _))) {}
             format!("{:?}", worker.pace(None, 0))
@@ -681,7 +650,7 @@ mod tests {
             }
             said
         };
-        let worker = AsrWorker::rewriting(transcribe, rewrite, abort, false, move |e| {
+        let worker = AsrWorker::rewriting(transcribe, rewrite, abort, move |e| {
             let told = match e {
                 AsrEvent::Partial { id, result } => format!("partial {id} {}", result.text),
                 AsrEvent::First { id, result } => format!("first {id} {}", result.text),
@@ -750,7 +719,7 @@ mod tests {
             }
             said
         };
-        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
+        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), move |e| {
             let told = match e {
                 AsrEvent::Partial { .. } => return,
                 AsrEvent::First { id, .. } => format!("first {id}"),
@@ -815,7 +784,7 @@ mod tests {
             said.words = vec![verbatim_core::speaker::Word { text: before.join(" "), start_ms: 0, end_ms: 1 }];
             said
         };
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| {
+        let worker = AsrWorker::new(transcribe, Abort::default(), move |e| {
             if let AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } = e {
                 event.send(result.words.first().map_or("-".to_owned(), |word| word.text.clone())).unwrap();
             }
@@ -875,7 +844,7 @@ mod tests {
             let ms = samples_to_ms(pcm.len());
             Transcript::fake("말.", ms, ms / 4, false)
         };
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, |_| {});
+        let worker = AsrWorker::new(transcribe, Abort::default(), |_| {});
         let next = || events.recv_timeout(PATIENCE).expect("it is transcribed");
         // 재기 전에는 정한 만큼 듣는다.
         worker.submit_final(0, None, pcm(length), AsrOptions::default());
@@ -900,44 +869,6 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_keeps_the_language_it_was_changed_to() {
-        let (event, events) = mpsc::channel();
-        // 언어를 정하지 않으면 한국어로 다시 전사한 엔진.
-        let transcribe = |pcm: &[f32], options: &AsrOptions| {
-            let asked = options.language.as_deref().unwrap_or("auto");
-            let mut result = Transcript::fake(asked, pcm.len() as u64, 1, false);
-            result.language = Some(options.language.clone().unwrap_or("ko".to_owned()));
-            result.keep_language = options.language.is_none();
-            result
-        };
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
-        let next = || loop {
-            match events.recv_timeout(PATIENCE).expect("an event arrives") {
-                AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
-                AsrEvent::First { .. } | AsrEvent::Pending(..) => {}
-            }
-        };
-        let english = AsrOptions { language: Some("en".to_owned()), ..AsrOptions::default() };
-        assert!(worker.offer_partial(1, None, pcm(10), AsrOptions::default()));
-        assert_eq!(next(), "auto");
-        for (id, len, options, asked) in [
-            (1, 19, AsrOptions::default(), "ko"),
-            // 짧은 음성에서 바꾼 언어는 음성이 두 배가 되면 다시 정한다.
-            (1, 20, AsrOptions::default(), "auto"),
-            (1, 39, AsrOptions::default(), "ko"),
-            (1, LONG, AsrOptions::default(), "auto"),
-            (1, 9 * LONG, AsrOptions::default(), "ko"),
-            (2, 20, english.clone(), "en"),
-            (2, 20, AsrOptions::default(), "auto"),
-            (2, 20, english, "en"),
-            (3, 20, AsrOptions::default(), "auto"),
-        ] {
-            worker.submit_final(id, None, pcm(len), options);
-            assert_eq!(next(), asked, "{id} {len}");
-        }
-    }
-
-    #[test]
     fn a_language_heard_in_a_short_sound_is_heard_again() {
         let (event, events) = mpsc::channel();
         // 짧은 소리는 영어로, 길어지면 한국어로 고르는 엔진.
@@ -948,7 +879,7 @@ mod tests {
             result.language = Some(language.to_owned());
             result
         };
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
+        let worker = AsrWorker::new(transcribe, Abort::default(), move |e| event.send(e).unwrap());
         let next = || loop {
             match events.recv_timeout(PATIENCE).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
@@ -972,7 +903,7 @@ mod tests {
             result.language = Some(language.to_owned());
             result
         };
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| event.send(e).unwrap());
+        let worker = AsrWorker::new(transcribe, Abort::default(), move |e| event.send(e).unwrap());
         let next = || loop {
             match events.recv_timeout(PATIENCE).expect("an event arrives") {
                 AsrEvent::Partial { result, .. } | AsrEvent::Final { result, .. } => return result.text,
@@ -1001,7 +932,7 @@ mod tests {
 
     #[test]
     fn cancelling_discards_the_running_and_waiting_jobs() {
-        let f = Fixture::new(false);
+        let f = Fixture::new();
         f.worker.submit_final(1, None, pcm(10), AsrOptions::default());
         f.worker.submit_final(2, None, pcm(20), AsrOptions::default());
         assert_eq!(f.wait_started(), 10);
@@ -1018,7 +949,7 @@ mod tests {
 
     #[test]
     fn cancelling_some_segments_leaves_the_others() {
-        let f = Fixture::new(false);
+        let f = Fixture::new();
         for id in 1..=3 {
             f.worker.submit_final(id, None, pcm(id as usize * 10), AsrOptions::default());
         }
@@ -1045,27 +976,13 @@ mod tests {
 
     #[test]
     fn closing_stops_the_running_job_and_waits_for_it() {
-        let Fixture { worker, started, events, finish: _finish } = Fixture::new(false);
+        let Fixture { worker, started, events, finish: _finish } = Fixture::new();
         worker.submit_final(1, None, pcm(10), AsrOptions::default());
         started.recv().unwrap();
         drop(worker);
         // 스레드가 끝났으므로 보내는 쪽이 모두 사라졌다. 남은 이벤트에 결과는 없다.
         assert!(started.recv().is_err());
         assert!(events.iter().all(|e| matches!(e, AsrEvent::Pending(..))));
-    }
-
-    #[test]
-    fn a_fixed_cost_model_needs_a_measurement_before_partials() {
-        let f = Fixture::new(true);
-        assert!(!f.worker.pace(None, 5_000).due(5_000, 5_000));
-        f.worker.set_skip_slow_partials(false);
-        assert!(f.worker.pace(None, 5_000).due(5_000, 5_000));
-        f.worker.set_skip_slow_partials(true);
-        f.worker.seed(5_400, 900);
-        assert!(f.worker.pace(None, 5_000).due(5_000, 5_000));
-        // 이미 잰 값이 있으면 바꾸지 않는다.
-        f.worker.seed(5_400, 90_000);
-        assert!(f.worker.pace(None, 5_000).due(5_000, 5_000));
     }
 
     #[test]
@@ -1079,7 +996,7 @@ mod tests {
         let rewrite = |said: Transcript, _: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
             if begin(&said) { again(said) } else { said }
         };
-        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), false, move |e| {
+        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), move |e| {
             if let AsrEvent::Final { id, result, .. } = e {
                 event.send(format!("final {id} {}", result.text)).unwrap();
             }
@@ -1108,11 +1025,10 @@ mod tests {
             let language = options.language.as_deref().unwrap_or(heard);
             let mut result = Transcript::fake(language, pcm.len() as u64, 1, false);
             result.language = Some(language.to_owned());
-            result.keep_language = options.language.is_none() && heard == "en";
             result
         };
         let (event, events) = mpsc::channel();
-        let worker = AsrWorker::new(transcribe, Abort::default(), false, move |e| {
+        let worker = AsrWorker::new(transcribe, Abort::default(), move |e| {
             if let AsrEvent::Final { result, .. } = e {
                 event.send(result.text).unwrap();
             }

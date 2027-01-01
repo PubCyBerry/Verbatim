@@ -45,15 +45,3 @@ fn compare(id: &str) {
 fn cohere_transcribe_2() {
     compare("nano-q8_0");
 }
-
-#[test]
-#[ignore = "needs the QAIRT SDK and model files"]
-fn qwen3_asr() {
-    compare("qwen3-asr-0.6b-q8_0");
-}
-
-#[test]
-#[ignore = "needs the QAIRT SDK and model files"]
-fn whisper() {
-    compare("whisper-large-v3-turbo-q8_0");
-}

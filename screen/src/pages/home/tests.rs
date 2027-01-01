@@ -4,7 +4,7 @@ use verbatim_core::{
     paint::Colors,
     record::{Summary, Usage},
     settings::Settings,
-    state::{Ready, Transfer, Wait, WordSource},
+    state::{Ready, Transfer, Wait},
 };
 
 use super::*;
@@ -39,7 +39,6 @@ fn engine() -> Engine {
         load_ms: 1_200,
         threads: 1,
         supports_style: true,
-        words: WordSource::Model,
     })
 }
 

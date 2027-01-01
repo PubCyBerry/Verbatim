@@ -11,20 +11,20 @@ use std::{
 
 use verbatim_core::{
     catalog::{self, Model, NpuSpec},
-    check::{CLIPS, DeviceCheck},
+    check::DeviceCheck,
     device::Device,
     fmt,
     lessons::Past,
     say,
     settings::{Change, Settings},
-    state::{self, Ready, Segment, WordSource},
+    state::{self, Ready},
 };
 use verbatim_engine::{
     asr::{Abort, Asr, AsrOptions, FirstRun, Placement, Transcript, Unsaved},
     check,
     diarizer::Diarizer,
     error,
-    followup::{SpeakerLabeler, WordAligner},
+    followup::SpeakerLabeler,
     info, npu,
     vad::Vad,
     worker::AsrWorker,
@@ -58,12 +58,9 @@ pub fn open_later(wait: Duration) {
 pub struct Engine {
     pub model: Model,
     pub worker: AsrWorker,
-    /// 전사 모델이 단어 타임스탬프를 내지 못할 때 대신 구하는 정렬 모델.
-    pub aligner: Option<WordAligner>,
     /// 전사 스레드와 성능 측정이 쓴다.
     pub asr: Arc<Mutex<Asr>>,
     pub vad: Mutex<Vad>,
-    pub supports_words: bool,
 }
 
 /// 그래프를 처음 실행하는 동안 드라이버 코드를 실행하고 있음을 적어 둔다.
@@ -298,8 +295,7 @@ impl Controller {
         let engine = engine.as_ref()?;
         let (model, other) = self.import_model(engine, chosen)?;
         let options = &self.with_corrected(options, false);
-        let first = &*engine.asr;
-        let mut asr = other.as_deref().unwrap_or(first).lock().unwrap();
+        let mut asr = other.as_deref().unwrap_or(&*engine.asr).lock().unwrap();
         let own = asr.abort();
         asr.obey(abort);
         let mut result = asr.transcribe(pcm, options);
@@ -308,10 +304,6 @@ impl Controller {
         }
         asr.obey(&own);
         result.model = Some(model);
-        if other.is_some() && result.usable() && !result.text.trim().is_empty() && result.words.is_empty() {
-            // 낱말의 시각을 내지 못하는 모델의 글이면 전사 모델이 맞춘다. 그것도 못하면 정렬 모델이 나중에 채운다.
-            result.words = first.lock().unwrap().align(pcm, result.language.as_deref(), &result.text);
-        }
         if other.is_none() {
             self.follow_device(&mut *asr);
         }
@@ -322,32 +314,8 @@ impl Controller {
     pub(super) fn can_pack_import(&self, chosen: Option<Model>, options: &AsrOptions) -> bool {
         let engine = self.engine.read().unwrap();
         let Some(engine) = engine.as_ref() else { return false };
-        let first = &engine.asr;
-        match self.import_model(engine, chosen) {
-            Some((_, Some(other))) => {
-                let other = other.lock().unwrap();
-                let times = other.supports_words || first.lock().unwrap().can_align;
-                times && other.can_pack(options)
-            }
-            Some((_, None)) => {
-                let first = first.lock().unwrap();
-                first.supports_words && first.can_pack(options)
-            }
-            None => false,
-        }
-    }
-
-    /// 정렬 모델이 열려 있으면 낱말의 시각을 구하게 하고 true. 결과는 [`on_words`](Self::on_words)로 받는다.
-    pub(super) fn align_import(&self, segment: &Segment, pcm: &[f32]) -> bool {
-        let engine = self.engine.read().unwrap();
-        let Some(aligner) = engine.as_ref().and_then(|engine| engine.aligner.as_ref()) else { return false };
-        aligner.submit(segment.id, pcm.to_vec(), segment.language.clone(), segment.said().to_owned());
-        true
-    }
-
-    /// 정렬 모델이 있는지 여부.
-    pub(super) fn has_aligner(&self) -> bool {
-        self.engine.read().unwrap().as_ref().is_some_and(|engine| engine.aligner.is_some())
+        let Some((_, other)) = self.import_model(engine, chosen) else { return false };
+        other.as_deref().unwrap_or(&*engine.asr).lock().unwrap().can_pack(options)
     }
 
     /// 열려 있는 모델이 더는 NPU를 쓰지 않는다. 이제 쓸 CPU 스레드 수를 돌려준다. 처음부터 CPU로 열었으면 `None`.
@@ -528,21 +496,14 @@ impl Controller {
         passed
     }
 
-    /// 연 모델에 VAD, 전사 스레드, 정렬 모델을 붙인다.
+    /// 연 모델에 VAD와 전사 스레드를 붙인다.
     fn equip(&'static self, asr: Asr, load_ms: u64, settings: &Settings) -> Result<(Engine, Ready), String> {
         let model = settings.model;
         let vad = Mutex::new(Vad::new());
-        let aligner = self.open_aligner(settings, asr.supports_words);
         let device = match (asr.on_npu(), asr.on_gpu()) {
             (true, _) => Device::Npu,
             (_, true) => Device::Gpu,
             _ => Device::Cpu,
-        };
-        let words = match &aligner {
-            _ if !settings.word_timestamps => WordSource::Off,
-            _ if asr.supports_words => WordSource::Model,
-            Some(_) => WordSource::Aligner,
-            None => WordSource::AlignerMissing,
         };
         let ready = Ready {
             model,
@@ -551,9 +512,8 @@ impl Controller {
             load_ms,
             threads: threads_on(device, settings, self.view.read(|s| s.hexagon)),
             supports_style: asr.supports_style,
-            words,
         };
-        let (abort, supports_words) = (asr.abort(), asr.supports_words);
+        let abort = asr.abort();
         let asr = Arc::new(Mutex::new(asr));
         let (transcriber, signal) = (asr.clone(), abort.clone());
         let first = asr.clone();
@@ -565,39 +525,9 @@ impl Controller {
             },
             move |said, pcm, options, begin| self.rewrite_segment(&first, &signal, said, pcm, options, begin),
             abort,
-            model.fixed_cost,
             move |event| self.on_asr(event),
         );
-        // 걸리는 시간이 고정된 모델은 NPU를 확인할 때 잰 시간으로 첫 구간의 중간 결과 여부를 정한다.
-        if model.fixed_cost
-            && device == Device::Npu
-            && let Some(check) = self.prefs.check(model)
-        {
-            // 음성 두 개를 전사한 시간의 합이므로 하나에 걸린 시간으로 나눈다.
-            let clips = CLIPS.len() as u64;
-            worker.seed(check.audio_ms / clips, check.wall_ms / clips);
-        }
-        Ok((Engine { model, worker, aligner, asr, vad, supports_words }, ready))
-    }
-
-    /// 전사 모델이 단어 타임스탬프를 내지 못하면 정렬 모델을 연다. 정렬은 전사 뒤에 따로 실행하므로 CPU에 올린다.
-    /// 필요하지 않거나 정렬 모델 파일이 기기에 없으면 `None`.
-    fn open_aligner(&'static self, settings: &Settings, supports_words: bool) -> Option<WordAligner> {
-        if !settings.word_timestamps || supports_words || !self.files.installed(catalog::ALIGNER) {
-            return None;
-        }
-        // 정렬은 다음 구간의 전사와 겹쳐 실행될 수 있으므로 스레드를 절반만 쓴다.
-        let threads = (settings.threads / 2).max(1);
-        self.open_asr(catalog::ALIGNER, threads, Placement::Cpu)
-            .inspect(|asr| {
-                // 정렬 모델은 다음에 열 때부터 파일을 쓴다.
-                if let Some(unsaved) = asr.unsaved() {
-                    self.save(unsaved, || {});
-                }
-            })
-            .map(|asr| WordAligner::new(asr, |id| self.owner(id).is_some(), |id, words| self.on_words(id, words)))
-            .inspect_err(|e| error!("Verbatim", "could not open the aligner: {e}"))
-            .ok()
+        Ok((Engine { model, worker, asr, vad }, ready))
     }
 
     /// 전사 모델을 닫는다. `recording`은 하는 받아쓰기가 없음을 확인하고 잡은 lock이다. 녹음을 시작하는 쪽도 이 lock을 잡으므로,
@@ -749,8 +679,8 @@ mod tests {
         let other = catalog::ALL.into_iter().find(|&other| other != model).unwrap();
         [model, other].into_iter().for_each(|model| controller.save_check(model, DeviceCheck::default()));
         let ready = |device, threads| {
-            let (description, words) = (String::new(), WordSource::Model);
-            Ready { model, description, device, load_ms: 1, threads, supports_style: true, words }
+            let description = String::new();
+            Ready { model, description, device, load_ms: 1, threads, supports_style: true }
         };
         let threads = controller.view.update(|s| {
             s.settings.threads = 6;

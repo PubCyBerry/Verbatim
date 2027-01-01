@@ -60,9 +60,6 @@ pub(super) const GLANCE: Duration = Duration::from_millis(200);
 /// 화자를 구하는 스레드가 이만큼(초쯤)보다 많이 밀리면 기다린다. 1초에 64 KB다.
 const UNHEARD: usize = 60;
 
-/// 낱말의 시각을 구하지 못한 구간이 이보다 많이 밀리면 기다린다. 밀린 만큼 음성이 메모리에 쌓인다.
-const BEHIND: usize = 8;
-
 /// 쉰 길이(샘플)가 이보다 길지 않으면 앞 구간을 함께 듣는다. 마이크로 말할 때와 같은 값이다.
 const NEAR: u64 = 3 * SAMPLE_RATE as u64;
 
@@ -127,7 +124,7 @@ trait Desk {
     fn transcribe(&mut self, pcm: &[f32], language: Option<&str>, before: &[Arc<Spoken>]) -> Option<Transcript>;
 
     /// 전사한 구간을 남긴다. `start`와 `end`는 파일에서의 샘플 자리다. 기록이 없어졌으면 false.
-    fn write(&mut self, result: Transcript, pcm: Vec<f32>, start: u64, end: u64) -> bool;
+    fn write(&mut self, result: Transcript, start: u64, end: u64) -> bool;
 }
 
 /// 파일을 읽는 일이 끝난 까닭.
@@ -224,8 +221,8 @@ impl Reader<'_> {
         };
         self.past = past;
         for (piece, result) in pack.into_pieces().into_iter().zip(results) {
-            let Piece { start, end, pcm, .. } = piece;
-            if !self.desk.write(result, pcm, start, end) {
+            let Piece { start, end, .. } = piece;
+            if !self.desk.write(result, start, end) {
                 return Err(Halted(end));
             }
         }
@@ -444,8 +441,7 @@ impl Desk for Work {
             let ready = !short
                 && controller.may_work()
                 && controller.engine.read().unwrap().is_some()
-                && self.listener.as_ref().is_none_or(|listener| listener.waiting() < UNHEARD)
-                && controller.aligning_imports(self.record) < BEHIND;
+                && self.listener.as_ref().is_none_or(|listener| listener.waiting() < UNHEARD);
             let free = if ready {
                 controller.may_import(self.record, || importer.abort.set(false))
             } else {
@@ -481,25 +477,16 @@ impl Desk for Work {
         (!result.aborted()).then_some(result)
     }
 
-    fn write(&mut self, result: Transcript, pcm: Vec<f32>, start: u64, end: u64) -> bool {
+    fn write(&mut self, result: Transcript, start: u64, end: u64) -> bool {
         let (controller, done_ms) = (self.controller, samples_to_ms(end as usize));
         if result.failure().is_some() && !std::mem::replace(&mut self.told, true) {
             controller.view.notice(say::app::part_failed());
         }
         let model = result.model;
         let id = controller.importer.next.fetch_add(1, Ordering::Relaxed);
-        let mut segment = controller.imported_segment(id, self.record, result, samples_to_ms(start as usize));
+        let segment = controller.imported_segment(id, self.record, result, samples_to_ms(start as usize));
         controller.view.update(|s| s.importing.iter_mut().for_each(|file| file.done_ms = done_ms));
-        let aligns = segment.as_ref().is_some_and(|segment| segment.words.is_empty()) && controller.has_aligner();
-        segment.iter_mut().for_each(|segment| segment.aligning = aligns);
-        let written = controller.write_import(self.record, segment.iter().cloned().collect(), done_ms, model);
-        // 결과를 받을 구간이 기록에 있어야 하므로 남긴 뒤에 맡긴다.
-        if let Some(segment) = segment.filter(|_| written && aligns)
-            && !controller.align_import(&segment, &pcm)
-        {
-            controller.edit(id, |segment| segment.aligning = false);
-        }
-        written
+        controller.write_import(self.record, segment.into_iter().collect(), done_ms, model)
     }
 }
 
@@ -759,8 +746,7 @@ mod tests {
             Some(said)
         }
 
-        fn write(&mut self, result: Transcript, pcm: Vec<f32>, start: u64, end: u64) -> bool {
-            assert_eq!(pcm.len() as u64, end - start);
+        fn write(&mut self, result: Transcript, start: u64, end: u64) -> bool {
             self.written.push((start, end));
             self.texts.push(result.text);
             true

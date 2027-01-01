@@ -10,7 +10,7 @@
 use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 use verbatim_core::{
-    catalog::{self, ALIGNER, ALL, DIARIZER, Model},
+    catalog::{self, ALL, DEFAULT, DIARIZER, Model},
     check::{CLIPS, LENGTH_CLIPS, mismatch},
     pack::{Packer, Piece},
     sample::Sample,
@@ -48,7 +48,6 @@ fn every_model_transcribes_the_reference_clips() {
             continue;
         }
         let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
-        assert_eq!(asr.supports_words, model.word_timestamps, "{}", model.id);
         let check = check::run(&mut asr);
         println!("{} [{}] rtfx={:.1} {:?}", model.id, asr.description, check.rtfx(), check.failure);
         assert!(check.passed(), "{}: {:?}", model.id, check.failure);
@@ -70,29 +69,6 @@ fn the_clips_of_every_length_match_their_references() {
         println!("{text}");
         assert_eq!(mismatch(index, &text, clip.reference), None);
     }
-}
-
-#[test]
-#[ignore = "needs model files"]
-fn the_aligner_times_a_text_written_by_another_model() {
-    let path = required(ALIGNER);
-    let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
-    assert!(asr.can_align);
-    let pcm = samples::clip(&CLIPS[0]);
-    let options = AsrOptions { language: Some("ko".to_owned()), clean: true, words: true, ..AsrOptions::default() };
-    let transcript = asr.transcribe(&pcm, &options);
-    // 전사하면서 구한 시각을 기준으로 삼아, 같은 글을 정렬한 시각과 비교한다.
-    let aligned = asr.align(&pcm, Some("ko"), &transcript.text);
-    println!("{aligned:?}");
-    assert_eq!(aligned.len(), transcript.text.split_whitespace().count());
-    assert_eq!(aligned.len(), transcript.words.len());
-    for (word, own) in aligned.iter().zip(&transcript.words) {
-        assert!((word.start_ms - own.start_ms).abs() <= 200, "{word:?} {own:?}");
-    }
-    // 띄어쓰기가 없는 글은 언어를 알려 주지 않아도 나뉜다.
-    let japanese = "今夜の結果を見ました。はい、そうです。";
-    let [told, untold] = [Some("ja"), None].map(|language| asr.align(&pcm, language, japanese).len());
-    assert!(told > 5 && untold == told, "{told} {untold}");
 }
 
 #[test]
@@ -155,7 +131,7 @@ fn another_diarizer_remembers_its_own_speakers() {
 #[test]
 #[ignore = "needs model files"]
 fn the_language_is_chosen_from_the_candidates() {
-    let path = required(ALIGNER);
+    let path = required(DEFAULT);
     let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
     let pcm = samples::clip(&CLIPS[0]);
     let mut run = |language: Option<&str>, candidates: &[&str]| {
@@ -201,26 +177,6 @@ fn segments_of_a_pack_keep_their_own_languages() {
     assert_eq!(runs, 1);
     assert!(parts.iter().map(|part| part.language.as_deref().unwrap()).eq(["ko", "en", "ko"]));
     assert!(parts.iter().all(|part| !part.text.is_empty()));
-}
-
-/// 사전에 넣은 단어를 Qwen3-ASR이 사전의 표기대로 적고, 사전을 비우면 앞의 단어가 남지 않는다.
-#[test]
-#[ignore = "needs model files"]
-fn a_word_of_the_dictionary_is_written_as_it_is_there() {
-    let path = required(Model::by_id("qwen3-asr-0.6b-q8_0").unwrap());
-    let mut asr = Asr::open(&path, THREADS, Placement::Cpu).unwrap();
-    let pcm = samples::pcm(Sample::Ko10);
-    let mut run = |words: &[&str]| {
-        let vocabulary = words.iter().map(|&word| word.to_owned()).collect();
-        let options = AsrOptions { language: Some("ko".to_owned()), vocabulary, ..AsrOptions::default() };
-        let text = asr.transcribe(&pcm, &options).text;
-        println!("{words:?} {text}");
-        text
-    };
-    let plain = run(&[]);
-    assert!(plain.contains("에어로스미스"));
-    assert_eq!(run(&["에어로 스미스"]), plain.replace("에어로스미스", "에어로 스미스"));
-    assert_eq!(run(&[]), plain);
 }
 
 /// 앞에 한 말을 함께 들어도 지금 구간의 글과 단어의 시각만 돌려준다. 앞의 끝을 다시 적거나 뒤의 첫 낱말을 빠뜨리지 않는다.

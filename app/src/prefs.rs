@@ -664,7 +664,7 @@ mod tests {
         let xml = r#"<map><string name="model">nano-q8_0</string><int name="threads" value="5" /></map>"#;
         fs::write(root.path().join("shared_prefs/settings.xml"), xml).unwrap();
         let prefs = Prefs::open(&files, Path::new("a"), "1.0.0");
-        assert_eq!((prefs.settings().model, prefs.settings().threads), (catalog::ALIGNER, 0));
+        assert_eq!((prefs.settings().model, prefs.settings().threads), (catalog::DEFAULT, 0));
         prefs.save_settings(&Settings::default()).unwrap();
         assert_eq!(prefs.settings(), Settings::default());
     }

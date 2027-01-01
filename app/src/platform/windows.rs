@@ -102,6 +102,7 @@ pub fn dirs() -> Dirs {
     for folder in [&files, &models] {
         fs::create_dir_all(folder).expect("the folder of this user is writable");
     }
+    crate::files::delete_retired(&models);
     Dirs { files, external: root.clone(), models, native_libs: root }
 }
 

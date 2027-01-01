@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn settings_survive_a_round_trip_and_missing_or_unknown_fields() {
         let mut settings = Settings { language: None, ..Settings::default() };
-        settings.apply(Change::Model(catalog::ALIGNER));
+        settings.apply(Change::Model(catalog::DEFAULT));
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
 
@@ -421,7 +421,7 @@ mod tests {
             "shortcut":"f9","hold":true}"#;
         let expected = Settings {
             version: 0,
-            model: catalog::ALIGNER,
+            model: catalog::DEFAULT,
             language: Some("en".to_owned()),
             clean: false,
             refine: Rules::ALL,
@@ -574,15 +574,7 @@ mod tests {
     <boolean name="diarize" value="false" />
     <int name="min_silence_ms" value="900" />
 </map>"#;
-        assert_eq!(
-            Settings::from_shared_prefs(xml),
-            Settings {
-                model: Model::by_id("qwen3-asr-1.7b-q8_0").unwrap(),
-                language: None,
-                clean: false,
-                ..Settings::default()
-            },
-        );
+        assert_eq!(Settings::from_shared_prefs(xml), Settings { language: None, clean: false, ..Settings::default() },);
         assert_eq!(Settings::from_shared_prefs("<map />"), Settings::default());
     }
 

@@ -36,13 +36,11 @@ cargo xtask apk           # target/apk/verbatim-<버전>-release.apk
 | `cargo test --release -p verbatim-engine -p verbatim-app -- --ignored --test-threads 1` | `models/`의 모델 파일로 전사하는 시험 |
 | `cargo test --release -p verbatim-nn --test reference -- --ignored --test-threads 1` | `nn/`으로 계산한 Cohere Transcribe 2의 중간값과 글을 `models/nn-ref/`의 기준값과 비교하는 시험. 기준값은 transcribe.cpp의 결과이고, 없으면 실패함. 새로 만들려면 transcribe.cpp를 지우기 전의 커밋이 필요함 |
 | `bash scripts/shaders.sh --check` | `nn/src/gpu/shaders/`의 HLSL을 다시 컴파일해 저장소의 DXIL과 같은지 보는 검사. `--check`를 빼면 DXIL을 새로 만듦. Windows의 Git Bash와 스크립트에 적힌 버전의 Windows SDK 필요 |
-| `cargo test --release -p verbatim-nn --test qwen -- --ignored --test-threads 1` | Qwen3-ASR로 같은 비교를 하는 시험 |
 | `cargo test --release -p verbatim-nn --test bundle -- --ignored --test-threads 1` | 언어 모델 네 개를 받은 GGUF로 열 때와 바꾼 파일로 열 때의 답이 같은지 확인하는 시험. 모델 파일이 `models/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test chat -- --ignored --test-threads 1` | 언어 모델의 대화 형식이 공식 형식과 같은 토큰이 되는지, 초안이나 도중에 멈춘 것이 답을 바꾸지 않는지, 고르는 토큰이 transformers와 같은지 확인하는 시험. 저장해 둔 지시문의 상태로 시작해도 답이 같은지도 봄. `models/`에 언어 모델 네 개의 GGUF가, `models/nn-ref/`에 기준값이 있어야 함 |
 | `cargo test --release -p verbatim-nn --test lfm3 -- --ignored --test-threads 1` | LFM3에 토큰을 넣는 순서나 앞의 질문이 결과를 바꾸지 않는지 확인하는 시험. 모델 파일이 `models/lfm3/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test gemma4 -- --ignored --test-threads 1` | Gemma 4 E2B로 같은 것을 확인하고, 대화를 토큰으로 바꾼 결과를 원본과 비교하는 시험. 모델 파일이 `models/gemma-4-E2B-gguf/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test raon1 -- --ignored --test-threads 1` | Raon-1 nano의 답과, 대화를 토큰으로 바꾼 결과를 제작사의 구현과 비교하는 시험. 모델 파일이 `models/raon-1-nano-gguf/`에, 기준값이 `models/npu-raon1-ref/`에 있어야 함 |
-| `cargo test --release -p verbatim-nn --test whisper -- --ignored --test-threads 1` | Whisper로 `reference`와 같은 비교를 하는 시험. 기준값은 `models/nn-ref/whisper/`에 있음 |
 | `cargo test --release -p verbatim-nn --test tiny -- --ignored` | TinyASR의 음성 특징, encoder의 출력, 토큰을 원래 구현의 것과 비교하는 시험. 기준값과 압축을 푼 모델 파일이 `models/tiny-ref/`에 있어야 함 |
 | `cargo test --release -p verbatim-nn --test diar -- --ignored` | 화자 구분을 `models/nn-ref/diar/`의 기준값과 비교하는 시험. 기준값은 다시 만들 수 없음 |
 

@@ -306,7 +306,7 @@ impl Session {
     /// decoder가 읽고 있는 음성에서 후보마다의 점수.
     pub(super) fn scores_of(&mut self, prompt: &[u32], candidates: &[(&str, u32)]) -> Vec<f32> {
         let before = &prompt[..prompt.len() - 1];
-        self.decoder.advance(self.pools.of(before.len()), before, None, before.len() - 1);
+        self.decoder.advance(self.pools.of(before.len()), before, before.len() - 1);
         let logits = self.decoder.logits(0);
         candidates.iter().map(|(_, token)| logits[*token as usize]).collect()
     }
@@ -463,7 +463,7 @@ impl Session {
             let output = most_output(fresh);
             let limits = Limits { tokens: prompt.len().max(rest.len()) + output, stop_repeats: false };
             let start = self.decoder.len() + rest.len();
-            let mut generated = generate(&mut self.decoder, &mut self.pools, &rest, None, &mut draft, limits, &aborted);
+            let mut generated = generate(&mut self.decoder, &mut self.pools, &rest, &mut draft, limits, &aborted);
             leave_repeats(&mut self.decoder, &mut self.pools, start, limits, &mut generated, &aborted);
             self.settle_decoder()?;
             self.history.keep(index, &generated);
@@ -540,22 +540,6 @@ impl Session {
             places.into_iter().zip(found).for_each(|(index, gap)| gaps[index] = Some(gap));
         }
         gaps
-    }
-
-    /// `text`를 음성에 맞춰 정렬해 단어 타임스탬프를 구한다. 전사는 하지 않는다.
-    ///
-    /// 정렬하지 못하거나 음성이 encoder 한 번에 들어가지 않으면 비어 있다.
-    pub fn align(&mut self, pcm: &[f32], language: Option<&str>, text: &str, stop: &AtomicBool) -> Result<Vec<Word>> {
-        let text = unicode::strip(text);
-        if text.is_empty() || chunk::split(pcm).len() > 1 {
-            return Ok(Vec::new());
-        }
-        self.continue_from(pcm);
-        let mut times = Times::default();
-        if !self.encode(pcm, 0..pcm.len(), true, &mut times, stop)? {
-            return Ok(Vec::new());
-        }
-        Ok(self.place(text, language, true, &mut times)?.into_iter().map(|word| shift(word, 0)).collect())
     }
 
     /// 앞에서 전사한 음성과 이어지지 않으면 남겨 둔 mel과 초안을 버린다.

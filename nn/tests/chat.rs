@@ -107,12 +107,12 @@ fn the_models_pick_the_same_tokens_as_transformers() {
             let (prompt, made) = (ids(&case["prompt_ids"]), ids(&case["made_ids"]));
             let last = prompt.len() - 1;
             model.truncate(0);
-            model.advance(&mut pool, &prompt[..last], None, last);
+            model.advance(&mut pool, &prompt[..last], last);
             // 토큰을 넣고 고르는 것이 다음 자리의 답이다.
             let fed = [&prompt[last..], &made[..made.len() - 1]].concat();
             let tops = case["top2"].as_array().unwrap();
             for (part, tops) in fed.chunks(16).zip(tops.chunks(16)) {
-                let picked = model.advance(&mut pool, part, None, 0).to_vec();
+                let picked = model.advance(&mut pool, part, 0).to_vec();
                 for (index, (own, top)) in picked.into_iter().zip(tops).enumerate() {
                     let [first, second] = [0, 1].map(|rank| top[rank][0].as_u64().unwrap() as usize);
                     let logits = model.logits(index);

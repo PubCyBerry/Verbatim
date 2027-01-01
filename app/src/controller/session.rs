@@ -138,7 +138,7 @@ impl Dictation {
         self.listening
             || self.discarding
             || self.reading
-            || self.record.segments.iter().any(|s| s.pending() || s.aligning || s.labeling)
+            || self.record.segments.iter().any(|s| s.pending() || s.labeling)
     }
 
     /// 저장하기 전에 할 일이 남았는지 여부.
@@ -163,7 +163,7 @@ impl Dictation {
     fn restorable(mut self) -> Option<Self> {
         self.record.segments.retain(|s| s.state == SegmentState::Done);
         for segment in &mut self.record.segments {
-            (segment.aligning, segment.labeling) = (false, false);
+            segment.labeling = false;
         }
         // 파일이 없는 글만 이것으로 되돌린다. 소리는 이미 지웠다.
         self.lose_tape();
@@ -950,13 +950,6 @@ impl Controller {
             begin();
         }
         Some(free)
-    }
-
-    /// 음성 파일에서 낱말의 시각을 기다리는 구간의 수.
-    pub(super) fn aligning_imports(&self, id: u64) -> usize {
-        let sessions = self.sessions.lock().unwrap();
-        let file = sessions.file.as_ref().filter(|file| file.record.id == id);
-        file.map_or(0, |file| file.record.segments.iter().filter(|segment| segment.aligning).count())
     }
 
     /// 다 받아쓴 음성 파일의 화자를 나누고 있는지 여부.
