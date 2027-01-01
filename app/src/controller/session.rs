@@ -3294,6 +3294,30 @@ pub(super) mod tests {
         assert_eq!(controller.options(controller.view.settings(), true).vocabulary, ["로아"]);
     }
 
+    #[test]
+    fn a_name_changed_back_by_hand_is_not_put_again_by_its_sound() {
+        for (word, said, now) in [
+            ("이펭 축제", "어제 입행 축제가 열렸어요.", "어제 이펭 축제가 열렸어요."),
+            ("에어로스미스", "저는 애어로스미스를 들어요.", "저는 에어로스미스를 들어요."),
+        ] {
+            let (controller, _dir) = controller();
+            let entry = Entry { word: word.to_owned(), heard: Vec::new() };
+            controller.act(Command::SaveWord { word: None, entry });
+            let put = || controller.correct(said.to_owned(), Vec::new()).0;
+            assert_eq!(put(), now, "{word}: it is written by its sound");
+            controller.learn_fixes(&lessons::changes(now, said), None);
+            assert_eq!(put(), said, "{word}: it was changed back");
+            // 다음에 붙여 적혔어도 같다.
+            let joined = said.replace("입행 축제", "입행축제");
+            assert_eq!(controller.correct(joined.clone(), Vec::new()).0, joined, "{word}: it was written together");
+            // 사용자가 직접 적은 표기는 시킨 대로 고친다.
+            let form = if word.contains(' ') { "입행 축제" } else { "애어로스미스" };
+            let entry = Entry { word: word.to_owned(), heard: vec![form.to_owned()] };
+            controller.act(Command::SaveWord { word: Some(word.to_owned()), entry });
+            assert_eq!(put(), now, "{word}: the user told it");
+        }
+    }
+
     /// 처음 모델이 구간의 글을 얻었고, 다른 모델로 다시 받아쓰기 시작했다.
     fn hear_first(controller: &Controller, id: i32, text: &str) {
         controller.edit(id, |s| s.state = SegmentState::Queued);

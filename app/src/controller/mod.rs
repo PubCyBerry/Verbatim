@@ -827,7 +827,9 @@ impl Controller {
                 // 사전의 단어나 배운 말로 적힌 것을 고쳤다. 앱이 그 단어로 바꿨던 것일 수 있다.
                 let listed = known.iter().map(|entry| &entry.word);
                 let learned = lessons.list().iter().map(|lesson| &lesson.right);
-                if listed.chain(learned).any(|word| *word == change.wrong) {
+                let holds =
+                    |word: &String| *word == change.wrong || word.split_whitespace().any(|one| one == change.wrong);
+                if listed.chain(learned).any(holds) {
                     rejected |= lessons.reject(&change.right, &change.wrong, &self.learned.key);
                 }
                 noted += usize::from(lessons.note(change, &known, &self.learned.key));
