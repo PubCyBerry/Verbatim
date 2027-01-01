@@ -1,14 +1,16 @@
-//! 여러 명이 말한 기록에서 뜻이 있는 말로도 쓰는 군말을 뺀다. "그", "이제", "뭐", "좀", "그러니까", "아"
+//! 여러 명이 말한 기록에서 뜻이 있는 말로도 쓰는 군말을 뺀다. "그", "뭐", "좀", "그러니까", "아"
 //!
 //! 혼자 받아쓸 때는 드물고 말한 대로 적는 편이 나으므로 여기까지 빼지 않는다. 기록에서는 말맛보다 읽기 쉬운 것이 먼저이므로 사람, 물건, 수,
-//! 시각, 부정, 물음의 뜻이 바뀌지 않으면 뺀다. "그 사람"의 "그", "왜 이제 말해"의 "이제", "좀 줄었습니다"의 "좀"은 남긴다.
+//! 시각, 부정, 물음의 뜻이 바뀌지 않으면 뺀다. "그 사람"의 "그", "좀 줄었습니다"의 "좀"은 남긴다.
+//!
+//! "이제"는 빼지 않는다. 군말인지 달라졌다는 뜻인지는 둘레의 말이나 쉰 시간으로 가릴 수 없다. "가게가 이제 9시에 열어요"
 
 use super::{
     doc::{Doc, Token},
     filler::remove,
     fragment::is_noun,
     value::{is_sino, small_number},
-    words::{CONNECTIVES, attaches, is_hangul, may_end_clause, split_josa},
+    words::{CONNECTIVES, is_hangul, may_end_clause, split_josa},
 };
 use crate::keys::lexicon;
 
@@ -30,26 +32,12 @@ const ADVERBS: [&str; 41] = [
     "하여튼", "어쨌든", "예를", "보통은", "원래", "요즘",
 ];
 
-/// "그"와 짝을 이루는 말. 자리, 때, 방향, 사람을 나타내는 말이 여기에 든다. "그 전에 승인을 받아야 합니다"의 "그"를 빼면 뜻이 달라지므로
-/// 사이에 쉬었어도 남긴다.
-#[rustfmt::skip]
-const BOUND: [&str; 60] = [
-    "전", "뒤", "후", "다음", "때", "때문", "정도", "이후", "이전", "이상", "이하", "외", "안", "밖",
-    "앞", "위", "아래", "옆", "중", "가운데", "사이", "동안", "당시", "무렵", "순간", "시간", "시절", "시기",
-    "시점", "기간", "날", "다음날", "해", "달", "주", "자리", "쪽", "편", "방향", "대신", "반대", "대로",
-    "만큼", "덕분", "결과", "이유", "경우", "점", "부분", "말", "말씀", "사람", "사람들", "분", "분들", "와중", "탓", "즉시", "대가", "방법",
-];
-
-/// 말을 찾느라 쉰 것으로 보는 시간.
-const PAUSE_MS: i64 = 250;
-
 /// 이 말 앞의 말은 군말이다.
 const CHATTER: [&str; 8] = ["그", "어", "음", "아", "뭐", "이제", "그러니까", "그니까"];
 
-/// `before`는 구간마다 바로 앞에서 누구든 한 말이다.
-pub fn run(doc: &mut Doc, before: &[String]) {
+pub fn run(doc: &mut Doc) {
     doc.sweep(|doc, at| {
-        if is_chatter(doc, at, before) {
+        if is_chatter(doc, at) {
             remove(doc, at, at + 1);
             return at;
         }
@@ -57,7 +45,7 @@ pub fn run(doc: &mut Doc, before: &[String]) {
     });
 }
 
-fn is_chatter(doc: &Doc, at: usize, before: &[String]) -> bool {
+fn is_chatter(doc: &Doc, at: usize) -> bool {
     let token = &doc.tokens[at];
     if token.quoted || token.ends() || !token.head.is_empty() {
         return false;
@@ -67,18 +55,9 @@ fn is_chatter(doc: &Doc, at: usize, before: &[String]) -> bool {
     let Some(next) = rest.first().filter(|next| !next.quoted) else { return false };
     let previous = at.checked_sub(1).map(|i| &doc.tokens[i]).filter(|t| !t.ends());
     match token.key.as_str() {
-        "그" => {
-            // 가리키는 "그"는 뒤의 명사와 떨어지지 않는다.
-            let apart = token.silence_ms >= PAUSE_MS && !is_bound(&next.key);
-            let named = (apart || is_unknown_name(next))
-                && !rest.iter().skip(1).take(8).any(|t| decides(&t.key))
-                && !is_known_here(doc, at, next, before)
-                && !is_contrasted(rest);
-            !compares(previous) && (named || is_talk(next) || cannot_be_pointed(rest))
-        }
+        "그" => !compares(previous) && (is_talk(next) || cannot_be_pointed(rest)),
         // "택배는 회사로 아 나 내일 쉬는구나"의 "아"는 생각을 바꾼 표시다. 잇는 말의 뒤에서만 군말로 본다.
         "아" => previous.is_some_and(|t| t.among(&CONNECTIVES)) && next.among(&SELF),
-        "이제" => is_empty_now(doc, at, rest),
         "뭐" => is_example(doc, at, rest),
         "좀" => is_empty_bit(doc, at, rest),
         // "형편이 그러니까"는 형편이 그렇다는 말이고, "제가 그러니까 애들이 따라 하죠"는 제가 그렇게 하니까라는 말이다.
@@ -97,32 +76,6 @@ fn is_chatter(doc: &Doc, at: usize, before: &[String]) -> bool {
 /// "나와 그"의 "그"는 사람이다.
 fn compares(previous: Option<&Token>) -> bool {
     previous.is_some_and(|t| matches!(split_josa(&t.key).1, "와" | "과" | "랑" | "이랑"))
-}
-
-/// "그"와 짝을 이루는 말에 조사나 "이다"가 붙은 것인지 여부. "그 정도면", "그 때문이에요"
-fn is_bound(key: &str) -> bool {
-    // "그 방법밖에"
-    key.ends_with("밖에")
-        || BOUND.iter().any(|word| key.strip_prefix(word).is_some_and(|rest| attaches(word, rest, false)))
-}
-
-/// 이 문장, 바로 앞의 두 문장, 바로 앞에서 다른 사람이 한 말에서 이미 나온 명사인지 여부. 그러면 "그"는 그것을 가리킨다.
-fn is_known_here(doc: &Doc, at: usize, next: &Token, before: &[String]) -> bool {
-    let start = (0..3).fold(at + 1, |start, _| doc.sentence_start(start.saturating_sub(1)));
-    let noun = split_josa(&next.key).0;
-    let heard = before.get(doc.tokens[at].piece()).map_or("", String::as_str);
-    let mut heard = heard.split_whitespace().map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()));
-    doc.tokens[start..at].iter().any(|t| split_josa(&t.key).0 == noun)
-        || heard.any(|word| split_josa(word).0.to_lowercase() == noun)
-}
-
-/// 다른 것과 견준 말인지 여부. "그 팀이 아니라 저 팀이요", "그 색 말고요", "그 API는 폐기하고 새 API를 써요"
-fn is_contrasted(rest: &[Token]) -> bool {
-    let noun = |token: &Token| split_josa(&token.key).0.to_owned();
-    if rest[1..].iter().any(|t| noun(t) == noun(&rest[0])) {
-        return true;
-    }
-    rest.iter().skip(1).take(2).any(|t| ["아니", "아닌", "말고"].iter().any(|start| t.key.starts_with(start)))
 }
 
 fn is_talk(token: &Token) -> bool {
@@ -190,51 +143,6 @@ fn is_unknown_name(token: &Token) -> bool {
         && !lexicon::contains(key)
         && small_number(stem).is_none()
         && !POINTED.iter().any(|start| key.starts_with(start))
-}
-
-/// 부정하거나 그만두라는 말인지 여부.
-fn denies(key: &str) -> bool {
-    ["안", "못", "그만"].contains(&key)
-        || ["않", "없", "못", "그만", "말고", "마세", "아니", "아닙", "아닌"].iter().any(|start| key.starts_with(start))
-}
-
-/// 무엇을 두고 한 말인지가 중요한 말인지 여부. "그 약은 드시면 안 돼요", "그 의견에 반대합니다"
-fn decides(key: &str) -> bool {
-    #[rustfmt::skip]
-    const STARTS: [&str; 11] = ["말", "마", "계약", "찬성", "반대", "동의", "승인", "거절", "합의", "취소", "금지"];
-    denies(key) || STARTS.iter().any(|start| key.starts_with(start))
-}
-
-/// "이제"가 군말인지 여부. 회의에서 하는 "이제"는 거의 뜻이 없으므로 뜻이 있는 것만 남긴다.
-fn is_empty_now(doc: &Doc, at: usize, rest: &[Token]) -> bool {
-    const ASKED: [&str; 5] = ["왜", "언제", "뭘", "누가", "어디"];
-    const BEFORE: [&str; 9] =
-        ["전에는", "전엔", "예전에는", "예전엔", "옛날에는", "옛날엔", "처음에는", "처음엔", "원래는"];
-    let before = &doc.tokens[doc.sentence_start(at)..at];
-    let asked = before.last().is_some_and(|t| t.among(&ASKED));
-    // "전에는 어려웠는데 이제 쉬워요"는 두 때를 견준 말이다.
-    let compared = before.iter().any(|t| t.among(&BEFORE));
-    // "이제 와서", "이제 막"
-    let bound = rest[0].among(&["와서", "와", "막", "곧", "갓", "겨우"]);
-    // "이제 약을 안 먹어요"는 전에는 먹었다는 말이다.
-    let stopped = rest.iter().take(6).any(|t| t.is("더") || denies(&t.key));
-    // "이제 시작합시다"는 지금부터 하자는 말이다.
-    let urged = rest.iter().take(8).any(|t| urges(&t.key));
-    // "이제 제가 맡을게요"는 지금부터 맡겠다는 말이다.
-    let subject = rest[0].among(&["제가", "내가", "저희가", "우리가"]);
-    let promised = subject && rest.iter().take(8).any(|t| t.key.ends_with("게요") || t.key.ends_with("게"));
-    // 말을 꺼내며 한 "이제"는 "지금부터"나 "드디어"일 수 있다. 쉬었으면 할 말을 찾은 것이다.
-    let opens = doc.tokens[at].opens_piece() && doc.tokens[at].silence_ms < PAUSE_MS;
-    !asked && !compared && !bound && !stopped && !urged && !promised && !opens
-}
-
-/// 함께 하자거나 해 달라는 말인지 여부.
-fn urges(key: &str) -> bool {
-    #[rustfmt::skip]
-    const ENDS: [&str; 19] = [
-        "바랍니다", "시다", "시죠", "하죠", "가죠", "보죠", "세요", "십시오", "줘", "줘요", "해라", "까요", "할까", "갈까", "볼까", "자", "겠어요", "겠습니까", "래요",
-    ];
-    !is_noun(key) && ENDS.iter().any(|end| key.ends_with(end))
 }
 
 /// "좀"이 부탁이나 정도를 나타내지 않는 군말인지 여부. "좀 자료를 모아서", "좀 이렇게"
@@ -306,14 +214,11 @@ fn is_example(doc: &Doc, at: usize, rest: &[Token]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        refine::{Piece, Rules, refine, refine_talk},
-        speaker::Word,
-    };
+    use crate::refine::{Around, Piece, Rules, refine, refine_record};
 
     fn talk(text: &str) -> String {
         let pieces = [Piece { text, words: &[], language: Some("ko") }];
-        refine_talk(&pieces, &[], Rules::ALL).remove(0).text
+        refine_record(&pieces, Around { talk: true, ..Around::default() }, Rules::ALL).remove(0).text
     }
 
     #[test]
@@ -322,13 +227,7 @@ mod tests {
             ("그 우리가 어제 정한 걸로 하죠.", "우리가 어제 정한 걸로 하죠."),
             ("화면이 그 이렇게 넘어가야 돼요.", "화면이 이렇게 넘어가야 돼요."),
             ("근데 그 갑자기 연락이 왔어요.", "근데 갑자기 연락이 왔어요."),
-            ("제가 그 이제 그 자료를 봤는데요.", "제가 그 자료를 봤는데요."),
-            ("표를 이제 만들어서 드릴게요.", "표를 만들어서 드릴게요."),
-            ("이제 저희가 이제 발표를 이제 시작하겠습니다.", "이제 저희가 발표를 시작하겠습니다."),
-            ("작업은 이제 다 끝났습니다.", "작업은 다 끝났습니다."),
-            ("공사가 이제 끝났어요.", "공사가 끝났어요."),
-            ("그 API를 새로 만들었어요.", "API를 새로 만들었어요."),
-            ("그 모델명이 바뀌었어요.", "모델명이 바뀌었어요."),
+            ("제가 그 이제 그 자료를 봤는데요.", "제가 이제 그 자료를 봤는데요."),
             ("좀 자료를 모아서 정리했어요.", "자료를 모아서 정리했어요."),
             ("뭐 자료도 있고 시간도 있어요.", "자료도 있고 시간도 있어요."),
             ("비용은 뭐 삼십만 원 들어요.", "비용은 30만 원 들어요."),
@@ -347,6 +246,10 @@ mod tests {
     #[test]
     fn a_word_that_may_mean_something_is_kept() {
         for said in [
+            "가게가 이제 9시에 열어요.",
+            "작업은 이제 다 끝났습니다.",
+            "그 API를 새로 만들었어요.",
+            "그 가격으로 할게요.",
             "그 사람이 말했어요.",
             "그 부분은 다음에 봐요.",
             "그 다음 주제로 넘어갈게요.",
@@ -409,53 +312,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_after_it_means_it_points_at_nothing() {
-        let spoken = |said: &str, gap: i64| {
-            let mut at = 0;
-            let words = said.split(' ').map(|text| {
-                let word = Word { text: text.to_owned(), start_ms: at, end_ms: at + 200 };
-                at += 200 + if text == "그" { gap } else { 50 };
-                word
-            });
-            let words: Vec<Word> = words.collect();
-            refine_talk(&[Piece { text: said, words: &words, language: Some("ko") }], &[], Rules::ALL).remove(0).text
-        };
-        assert_eq!(spoken("그 회사가 연락했어요.", 100), "그 회사가 연락했어요.");
-        assert_eq!(spoken("그 회사가 연락했어요.", 300), "회사가 연락했어요.");
-        for said in [
-            "그 전에 먼저 승인을 받아야 합니다.",
-            "그 뒤에 다시 얘기해요.",
-            "그 정도면 충분해요.",
-            "그 때문에 늦었어요.",
-            "그 사람이 말했어요.",
-            "그 말이 맞아요.",
-            "그 사람들은 갔어요.",
-            "그 안에 다 있어요.",
-            "그 와중에 전화가 왔어요.",
-            "그 가격에는 못 팔아요.",
-            "그 날짜에는 안 돼요.",
-            "그 약은 드시면 안 돼요.",
-            "그 데이터는 지우면 안 돼요.",
-            "그 조건이면 계약하겠습니다.",
-            "그 의견에 반대합니다.",
-            "그 계약서에 서명하지 마세요.",
-            "그 탓에 늦었어요.",
-            "그 방법밖에 없어요.",
-            "그 밖에 필요한 건 없어요.",
-            "그 당시에는 몰랐어요.",
-            "그 반대로 하면 돼요.",
-            "그 시간에는 자리에 없어요.",
-            "그 팀이 아니라 저 팀이요.",
-            "어제 회사에서 연락이 왔어요. 그 회사가 다시 연락한대요.",
-        ] {
-            assert_eq!(spoken(said, 700), said);
-        }
-    }
-
-    #[test]
     fn dictation_by_one_person_keeps_them() {
-        for said in
-            ["그 우리가 어제 정한 걸로 하죠.", "표를 이제 만들어서 드릴게요.", "거기에 뭐 이런 식으로 적으면 됩니다."]
+        for said in ["그 우리가 어제 정한 걸로 하죠.", "거기에 뭐 이런 식으로 적으면 됩니다."]
         {
             assert_eq!(refine(said, &[], None, Rules::ALL).text, said);
         }

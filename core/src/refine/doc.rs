@@ -2,8 +2,6 @@
 
 use std::{borrow::Cow, ops::Range};
 
-use crate::speaker::locate;
-
 use super::{
     Piece, Refined,
     edit::{Edit, Kind, follow},
@@ -34,8 +32,6 @@ pub struct Token<'a> {
     pub lead: Break,
     /// 뒤에서 말이 끊겼는지 여부. 부호가 있거나 간투어를 뺀 자리다.
     pub paused: bool,
-    /// 다음 말까지 소리가 없던 시간(ms). [`Doc::hear`]로 채우고, 모르면 0이다.
-    pub silence_ms: i64,
     /// 따옴표 안에 있는지 여부. 남의 말이나 낱말 자체를 가리키므로 빼지 않는다.
     pub quoted: bool,
     /// 뒤의 마침표가 줄임말의 것인지 여부.
@@ -61,7 +57,6 @@ impl<'a> Token<'a> {
             tail: tail.into(),
             key,
             lead: Break::None,
-            silence_ms: 0,
             quoted: false,
             shortened,
             paused: tail.contains(is_pause) && !(tail == "." && shortened),
@@ -196,25 +191,6 @@ impl<'a> Doc<'a> {
             clock.shortened |= goes_on && clock.tail == "." && matches!(clock.key.as_str(), "a.m" | "p.m");
         }
         Self { tokens, gone: Vec::new() }
-    }
-
-    /// 낱말의 시각을 보고 말마다 뒤의 쉼을 적는다. 시각이 없거나 글과 맞지 않는 구간은 그대로 둔다.
-    pub fn hear(&mut self, pieces: &[Piece]) {
-        let mut tokens = &mut self.tokens[..];
-        for (piece, source) in pieces.iter().enumerate() {
-            let (here, rest) = tokens.split_at_mut(tokens.partition_point(|t| t.piece == piece));
-            tokens = rest;
-            let Some(starts) = locate(source.text, source.words) else { continue };
-            for token in here {
-                // 이 말 뒤에서 시작하는 첫 낱말.
-                let next = starts.partition_point(|&start| start < token.end);
-                if let (Some(last), Some(word)) = (next.checked_sub(1), source.words.get(next))
-                    && starts[last] >= token.start
-                {
-                    token.silence_ms = word.start_ms - source.words[last].end_ms;
-                }
-            }
-        }
     }
 
     /// 표가 있는 언어의 글인지 여부. 언어를 모르면 한글이나 영어에만 있는 낱말로 판단한다.

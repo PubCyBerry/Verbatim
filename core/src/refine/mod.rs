@@ -114,8 +114,8 @@ pub fn refine_all(pieces: &[Piece], rules: Rules) -> Vec<Refined> {
 /// 구간들의 둘레에서 안 것.
 #[derive(Clone, Copy, Default)]
 pub struct Around<'a> {
-    /// 여러 명이 말한 기록이면, 구간마다 바로 앞에서 누구든 한 말.
-    pub before: Option<&'a [String]>,
+    /// 여러 명이 말한 기록인지 여부. "그 우리가"의 "그"처럼 뜻이 있는 말로도 쓰는 군말까지 뺀다.
+    pub talk: bool,
     /// 구간마다 말한 시간(ms). 비어 있으면 구간의 끝에 찍힌 마침표를 그대로 둔다.
     pub spans: &'a [Range<u64>],
     /// 구간마다 바로 앞에서 다른 사람이 물었는지 여부.
@@ -129,21 +129,13 @@ pub fn refine_record(pieces: &[Piece], around: Around, rules: Rules) -> Vec<Refi
     refine_runs(pieces, rules, around)
 }
 
-/// 여러 명이 말한 기록에서 한 사람이 이어 말한 구간들을 다듬는다. "그 우리가"의 "그"처럼 뜻이 있는 말로도 쓰는 군말까지 뺀다.
-///
-/// `before`는 구간마다 바로 앞에서 누구든 한 말이다. 상대의 말을 받아 "그 견적서"라고 할 수 있다.
-pub fn refine_talk(pieces: &[Piece], before: &[String], rules: Rules) -> Vec<Refined> {
-    refine_runs(pieces, rules, Around { before: Some(before), ..Around::default() })
-}
-
 fn refine_runs(pieces: &[Piece], rules: Rules, around: Around) -> Vec<Refined> {
     let speaks = |piece: &Piece| Doc::speaks(piece.text, piece.language);
     let mut at = 0;
     let runs = pieces.chunk_by(|a, b| speaks(a) == speaks(b));
     runs.flat_map(|run| {
-        let before = around.before.map(|before| &before[at.min(before.len())..]);
         let here = Around {
-            before,
+            talk: around.talk,
             spans: &around.spans[at.min(around.spans.len())..],
             asked: &around.asked[at.min(around.asked.len())..],
             next: around.next.filter(|_| at + run.len() == pieces.len()),
@@ -170,9 +162,8 @@ fn refine_run(pieces: &[Piece], rules: Rules, around: Around) -> Vec<Refined> {
         // "I mean"처럼 고친 말 앞에도 쓰는 간투어는 고친 말을 찾은 뒤에 뺀다.
         if rules.fillers {
             filler::phrases(&mut doc);
-            if let Some(before) = around.before {
-                doc.hear(pieces);
-                chatter::run(&mut doc, before);
+            if around.talk {
+                chatter::run(&mut doc);
             }
         }
         if rules.repeats {
