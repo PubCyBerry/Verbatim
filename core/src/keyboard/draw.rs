@@ -180,15 +180,15 @@ impl Scene {
         }
         // 판이 바뀌면 새 판의 버튼이 뒤따라 나타난다.
         let room = if self.voices() { room * part(self.turn.at(now), 0.3, 1.0) } else { room };
+        // 같은 자리에 있던 버리기가 사라진 뒤에 나타난다.
+        let room = room * (1.0 - self.fades.borrow().going(Part::Discard, now));
         if self.opens_voice() {
             if !self.voices() {
                 // 음성 판에서 누른 자국이 새 자리에 남지 않게 한다.
                 self.draw_touch(canvas, self.first(), Target::Board, now);
             }
             // 옆으로 납작한 그림이라 다른 버튼보다 조금 크게 그려야 같은 크기로 보인다.
-            // 같은 자리에 있던 버리기가 사라진 뒤에 나타난다.
-            let free = 1.0 - self.fades.borrow().going(Part::Discard, now);
-            let ink = self.theme.ink_2.fade(room * free);
+            let ink = self.theme.ink_2.fade(room);
             self.show(canvas, (Part::Voice, self.strip_name()), None, now, &mut |canvas| {
                 canvas.icon(Icon::Voice, self.first().center(), self.dp(27.0), ink);
             });
@@ -1146,7 +1146,7 @@ impl Scene {
             self.draw_busy(canvas, (x, y), busy);
             if self.thinks() && !self.voice() && busy > 0.5 {
                 // 자판에서는 듣는 동안의 버리기와 같은 자리에서 멈춘다.
-                let stop = self.first();
+                let [stop, _] = self.end_zones();
                 self.draw_touch(canvas, stop, Target::Cease, now);
                 self.show(canvas, (Part::Discard, self.strip_name()), None, now, &mut |canvas| {
                     canvas.icon(Icon::Close, stop.center(), self.dp(ICON_M), theme.ink_2.fade(self.arrived()));
@@ -1242,7 +1242,8 @@ impl Scene {
             self.draw_touch(canvas, rect, target, now);
             let part = if icon == Icon::Check { Part::Done } else { Part::Discard };
             self.show(canvas, (part, name), None, now, &mut |canvas| {
-                canvas.icon(icon, rect.center(), self.dp(ICON_M), ink);
+                let at = if target == Target::Done { self.done_mark() } else { rect };
+                canvas.icon(icon, at.center(), self.dp(ICON_M), ink);
             });
         }
         let room = Rect { x: bar.x + self.dp(S4), w: bar.w - self.dp(S8), ..bar };
@@ -1257,11 +1258,11 @@ impl Scene {
         }
         if let Some((words, latest)) = words {
             // 막대가 늘어나는 동안에도 줄이 다시 나뉘지 않게 다 움직인 자리로 셈한다.
-            let home = self.between(|side| self.wave_of(side));
+            let home = self.wave_of(self.strip_side());
             let settled = Rect { x: home.x + self.dp(S4), w: home.w - self.dp(S8), ..home };
             let long = canvas.width(words, self.label()) > settled.w;
-            let key = if latest { "지시" } else { words };
-            return self.show(canvas, (Part::Words, key), None, now, &mut |canvas| {
+            let key = format!("{} {}", if latest { "지시" } else { words }, self.strip_name());
+            return self.show(canvas, (Part::Words, &key), None, now, &mut |canvas| {
                 canvas.clipped(room, &mut |canvas| match latest {
                     // 지시는 방금 들은 끝부분이 중요하다.
                     true if long => canvas.text(words, (settled.x + settled.w, y), Align::End, self.label(), ink),

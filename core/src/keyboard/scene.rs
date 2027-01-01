@@ -1360,9 +1360,14 @@ impl Scene {
         Rect { x, w, ..strip }
     }
 
-    /// 손 쪽 끝에 늘 있는 버튼의 폭. 마이크, 음성 키보드, 이모지의 차례다.
+    /// 손 쪽 끝에 늘 있는 버튼의 폭. 음성 키보드, 마이크, 이모지의 차례다.
     fn kept_width(&self) -> f32 {
-        self.mic_width() + self.seats()
+        self.board_width() + self.mic_width() + if self.emojis_shown() { self.dp(SEAT) } else { 0.0 }
+    }
+
+    /// 손 쪽 맨 끝에 두는 음성 키보드 버튼의 폭. 음성 판이 없는 입력란에는 없다.
+    fn board_width(&self) -> f32 {
+        if self.opens_voice() { self.dp(SEAT) } else { 0.0 }
     }
 
     /// 손이 정해졌을 때의 마이크 버튼의 폭. 판에 마이크 키가 있으면 없다. 이모지 판에서는 그 앞의 판에 있던 만큼 비워 두어, 이모지 판을 연 자리를
@@ -1387,7 +1392,7 @@ impl Scene {
     /// 손이 정해졌을 때 위의 줄에서 버튼이 모두 쓰는 폭. 나머지에 제안, 복사한 글, 알림이 들어간다.
     fn taken_width(&self) -> f32 {
         match self.strip_row() {
-            Row::Fixing => self.mic_width(),
+            Row::Fixing => self.board_width() + self.mic_width(),
             _ => self.kept_width() + self.passing_width().iter().sum::<f32>(),
         }
     }
@@ -1522,7 +1527,7 @@ impl Scene {
 
     pub(super) fn mic_home_of(&self, side: Option<Side>) -> Rect {
         if let Some(side) = side {
-            return self.seat_from(side, 0.0, self.mic_long());
+            return self.seat_from(side, self.board_width(), self.mic_long());
         }
         // 접는 휴대폰의 덮개처럼 좁은 화면에서는 왼쪽의 버튼에 닿지 않는 폭까지만 넓힌다.
         let strip = self.strip();
@@ -1533,7 +1538,7 @@ impl Scene {
     /// 듣는 동안의 파형의 자리. 버리기와 완료를 뺀 나머지를 모두 쓴다. 줄의 끝까지 쓰는 쪽은 아래 키의 끝에 맞춘다.
     pub(super) fn wave_of(&self, side: Option<Side>) -> Rect {
         let (strip, seat, edge) = (self.strip(), self.dp(SEAT), self.dp(2.5));
-        let taken = self.mic_width() + seat;
+        let taken = self.board_width() + self.mic_width() + seat;
         let (from, to) = match side {
             Some(Side::Left) => (taken, edge),
             Some(Side::Right) => (edge, taken),
@@ -1669,12 +1674,19 @@ impl Scene {
     /// 버리기와 완료를 누를 수 있는 자리. 음성 판에서는 시작한 자리를 다시 누르면 완료다.
     pub(super) fn end_zones(&self) -> [Rect; 2] {
         if self.docked() {
-            // 완료는 시작한 마이크 버튼의 자리에 있다.
-            let done = if self.strip_side().is_some() { self.mic_home() } else { self.slot() };
-            return [self.first(), done];
+            let Some(side) = self.strip_side() else { return [self.first(), self.slot()] };
+            // 완료는 시작한 마이크 버튼에서 줄의 끝까지다. 버리기는 잘못 누르지 않게 그 안쪽에 둔다.
+            let done = self.board_width() + self.mic_width();
+            return [self.seat_from(side, done, self.dp(SEAT)), self.seat_from(side, 0.0, done)];
         }
         let fan = self.fan();
         [fan.spot(LAST), fan.disc()]
+    }
+
+    /// 자판에서 완료의 그림을 두는 자리. 손이 정해졌으면 시작한 마이크 버튼의 가운데다.
+    pub(super) fn done_mark(&self) -> Rect {
+        let centered = self.strip_side().is_some() && self.mic_above();
+        if centered { self.mic_home() } else { self.end_zones()[1] }
     }
 
     /// 위의 줄의 왼쪽 끝에 자판과 음성 판을 서로 바꾸는 버튼을 둘지 여부. 음성 판이 없는 입력란에는 앱을 여는 버튼을 둔다.
@@ -1698,7 +1710,7 @@ impl Scene {
             return Rect { x: twin.x + twin.w, w, ..strip };
         }
         match self.strip_side() {
-            Some(side) => self.seat_from(side, self.mic_width(), w),
+            Some(side) => self.seat_from(side, 0.0, w),
             None => Rect { w, ..strip },
         }
     }
@@ -1739,7 +1751,7 @@ impl Scene {
     pub(super) fn emojis_button(&self) -> Rect {
         let first = self.first();
         match self.strip_side() {
-            Some(side) => self.seat_from(side, self.mic_width() + first.w, first.w),
+            Some(side) => self.seat_from(side, self.board_width() + self.mic_width(), first.w),
             None => Rect { x: first.x + first.w, ..first },
         }
     }
