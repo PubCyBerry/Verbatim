@@ -340,6 +340,13 @@ impl Controller {
         }
     }
 
+    /// 지울 `model`이 [`RESCUER`]이면, 지금 그것으로 다시 받아쓰는 구간이 끝나고 닫힐 때까지 기다린다.
+    pub(super) fn finish_rescue(&self, model: Model) {
+        if model == RESCUER {
+            drop(self.second.opening.lock().unwrap());
+        }
+    }
+
     /// 말소리에서 글이 나오지 않은 `said`를 [`RESCUER`]로 다시 받아쓰고 바로 닫는다. 받아 두지 않았거나 메모리가 모자라면 그대로 둔다.
     fn rescue(
         &'static self,
