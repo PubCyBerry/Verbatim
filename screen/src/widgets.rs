@@ -162,12 +162,14 @@ pub struct Button {
     act: Act,
     kind: Kind,
     small: bool,
+    /// 글의 양옆에 비우는 폭(dp).
+    pad: f32,
     enabled: bool,
 }
 
 impl Button {
     pub fn new(id: Id, text: impl Into<String>, act: Act) -> Self {
-        Self { id, text: text.into(), act, kind: Kind::Normal, small: false, enabled: true }
+        Self { id, text: text.into(), act, kind: Kind::Normal, small: false, pad: S5, enabled: true }
     }
 
     pub fn kind(self, kind: Kind) -> Self {
@@ -176,7 +178,7 @@ impl Button {
 
     /// 줄 안에 두는 작은 버튼. 보이는 높이는 36 dp이고 눌리는 높이는 44 dp다.
     pub fn small(self) -> Self {
-        Self { small: true, ..self }
+        Self { small: true, pad: S4, ..self }
     }
 
     pub fn enabled(self, enabled: bool) -> Self {
@@ -189,14 +191,14 @@ impl Button {
 
     /// 글에 맞춘 폭과 보이는 높이. 글자가 커지면 높이도 늘어난다.
     pub fn size(&self, room: &mut Room) -> (f32, f32) {
-        let (height, pad, spare) = if self.small { (36.0, 16.0, 8.0) } else { (48.0, 20.0, 16.0) };
+        let (height, spare) = if self.small { (36.0, 8.0) } else { (48.0, 16.0) };
         let (line, metrics) = (room.line(&self.text, self.face()), room.metrics(self.face()));
-        ((line.width + room.dp(pad) * 2.0).ceil(), room.dp(height).max(metrics.line + room.dp(spare)))
+        ((line.width + room.dp(self.pad) * 2.0).ceil(), room.dp(height).max(metrics.line + room.dp(spare)))
     }
 
     /// 폭이 `width`일 때의 글. 글자를 키워 한 줄에 들어가지 않으면 줄을 나눈다.
     fn words(&self, width: f32, room: &mut Room) -> Words {
-        let pad = room.dp(if self.small { S4 } else { S5 });
+        let pad = room.dp(self.pad);
         Words::new(&self.text, self.face(), width - pad * 2.0, room)
     }
 
@@ -249,6 +251,38 @@ pub fn pair(leave: Button, main: Button, width: f32, room: &mut Room) -> (Vec<It
     let below = if beside { 0.0 } else { large + gap };
     let items = vec![leave.place((0.0, below), Some(wide), room), main.place((left, 0.0), Some(wide), room)];
     (items, (below + small).max(large))
+}
+
+/// 여럿 가운데 하나를 고르는 작은 버튼들과 그 높이. 폭에 다 들어가지 않으면 다음 줄로 넘긴다. 고르면 `Act::Own(kind, 차례)`를 한다.
+pub fn pills(
+    kind: &'static str,
+    names: &[&str],
+    chosen: usize,
+    at: (f32, f32),
+    width: f32,
+    room: &mut Room,
+) -> (Vec<Item>, f32) {
+    let (gap, mut x, mut y, mut line) = (room.dp(S2), 0.0, 0.0, 0.0);
+    let mut items = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let on = i == chosen;
+        let button = Button::new(Id(kind, i as u64), *name, Act::Own(kind, i as u64)).small();
+        // 사전의 넷이 폭 360의 휴대폰에서 한 줄에 들어간다.
+        let button = Button { pad: S3, ..button }.kind(if on { Kind::Primary } else { Kind::Normal });
+        let (wide, tall) = button.size(room);
+        // 글이 짧아도 누를 수 있는 폭은 남긴다.
+        let size = (wide.max(room.dp(REACH)), tall);
+        if x > 0.0 && x + size.0 > width {
+            (x, y) = (0.0, y + line + gap);
+        }
+        let mut item = button.place((at.0 + x, at.1 + y), Some(size.0), room);
+        item.node.iter_mut().for_each(|node| (node.role, node.on) = (Role::Radio, Some(on)));
+        // 골라 둔 것을 다시 누르면 아무 일도 하지 않는다.
+        item.act = item.act.filter(|_| !on);
+        items.push(item);
+        (x, line) = (x + size.0 + gap, size.1);
+    }
+    (items, y + line)
 }
 
 /// 아이콘만 있는 버튼. `filled`면 바탕을 칠한다. `name`은 화면 낭독기가 읽는다.

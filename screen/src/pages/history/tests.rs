@@ -523,8 +523,8 @@ fn the_cursor_waits_until_the_search_is_spread_under_it() {
     let orders = rig.screen.take_orders();
     let field = orders.iter().find_map(|order| if let Order::Edit(field) = order { field.clone() } else { None });
     let field = field.expect("the keyboard opens at once");
-    assert_eq!(field.waits, SPREADS);
-    rig.now = start + SPREADS.as_millis() as u64;
+    assert_eq!(field.waits, crate::pages::finder::SPREADS);
+    rig.now = start + crate::pages::finder::SPREADS.as_millis() as u64;
     rig.screen.frame(ms(rig.now), &mut rig.stage);
     let surface = rig.screen.colors().surface;
     let left = rig.stage.placed().into_iter().flat_map(|(pose, marks)| marks.into_iter().map(move |mark| (pose, mark)));

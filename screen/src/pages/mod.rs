@@ -5,10 +5,10 @@ pub mod autofill;
 mod compare;
 mod dictation;
 pub mod dictionary;
+mod finder;
 mod gestures;
 pub mod history;
 pub(crate) mod home;
-mod lessons;
 mod models;
 pub mod phrases;
 mod record;
@@ -26,7 +26,7 @@ pub fn open(name: PageName, data: &Data) -> Box<dyn Page> {
     match name {
         PageName::Home => Box::<home::Home>::default(),
         PageName::History => Box::<history::History>::default(),
-        PageName::Dictionary => Box::new(dictionary::Dictionary),
+        PageName::Dictionary => Box::<dictionary::Dictionary>::default(),
         PageName::Settings => Box::<settings::Settings>::default(),
         PageName::Models => Box::new(models::Models::speech()),
         PageName::Writers => Box::new(models::Models::writers()),

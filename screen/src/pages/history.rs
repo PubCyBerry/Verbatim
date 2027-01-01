@@ -3,26 +3,26 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
-    time::Duration,
 };
-use verbatim_core::tokens::{HAIR, ICON_L, REACH, S1, S2, S3, S4, S8};
+use verbatim_core::tokens::{HAIR, S1, S2, S3, S4, S8};
 
 use verbatim_core::{
     fmt,
     haptic::Haptic,
     ipc::{Command, Event},
-    paint::{Color, Face, Icon, Letters, Metrics, Painter, Rect, Style},
+    paint::{Color, Face, Letters, Metrics, Painter, Rect, Style},
     record::{Source, Summary},
     say::{self, terms},
     wrap::wrap,
 };
 
+use super::finder::Finder;
 use crate::{
     data::Data,
-    item::{Act, Enter, Field, Id, Item, Keys, Look, Order, Press, Role},
+    item::{Act, Enter, Id, Item, Look, Order, Press, Role},
     page::{Page, PageName, Plan, Room, Window},
     stage::Time,
-    widgets::{BODY, Side, Stack, Words, icon_button, text},
+    widgets::{BODY, Side, Stack, Words, text},
 };
 
 const CAPTION: Face = Face { even_digits: true, ..Face::new(Style::Caption) };
@@ -41,9 +41,6 @@ const OUT: f32 = S3;
 
 /// 미리 보기의 가장 많은 줄 수.
 const MOST: usize = 2;
-
-/// 찾기를 누르고 바탕이 글을 적는 자리까지 펼쳐지는 시간.
-const SPREADS: Duration = Duration::from_millis(170);
 
 /// 목록의 한 줄.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,14 +67,7 @@ struct List {
 pub struct History {
     list: List,
     stale: bool,
-    search: Search,
-}
-
-/// 찾기.
-#[derive(Default)]
-struct Search {
-    open: bool,
-    query: String,
+    finder: Finder,
     /// 찾은 기록의 번호. 찾는 말이 없으면 `None`.
     found: Option<Vec<u64>>,
 }
@@ -85,12 +75,12 @@ struct Search {
 impl Page for History {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let mut stack = Stack::new(room);
-        self.head(&mut stack, room);
+        self.finder.head(terms::records(), say::records::search_records(), None, &mut stack, room);
         if std::mem::take(&mut self.stale) || self.list.changed(stack.width, room) {
-            self.list.lay(data, self.search.found.as_deref(), stack.width, room);
+            self.list.lay(data, self.found.as_deref(), stack.width, room);
         }
         if self.list.lines.is_empty() {
-            let text = if self.search.found.is_some() {
+            let text = if self.found.is_some() {
                 say::records::none_found()
             } else if data.state.reading_records {
                 say::records::reading()
@@ -109,8 +99,8 @@ impl Page for History {
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
         match name {
             "search" => {
-                self.stale = self.search.found.is_some();
-                self.search = Search { open: !self.search.open, ..Search::default() };
+                self.stale = self.found.take().is_some();
+                self.finder.toggle();
                 Vec::new()
             }
             "record" => open_record(number, data),
@@ -120,7 +110,8 @@ impl Page for History {
     }
 
     fn back(&mut self) -> bool {
-        let open = std::mem::take(&mut self.search).open;
+        let open = std::mem::take(&mut self.finder).open;
+        self.found = None;
         self.stale |= open;
         open
     }
@@ -135,8 +126,8 @@ impl Page for History {
         match event {
             Event::Records(_) => self.stale = true,
             // 지운 말로 찾은 것이 뒤늦게 올 수 있다.
-            Event::Found(found) if !self.search.query.trim().is_empty() => {
-                (self.search.found, self.stale) = (Some(found.clone()), true);
+            Event::Found(found) if !self.finder.query.trim().is_empty() => {
+                (self.found, self.stale) = (Some(found.clone()), true);
             }
             _ => {}
         }
@@ -144,9 +135,9 @@ impl Page for History {
     }
 
     fn typed(&mut self, _: Id, text: &str, _: &Data) -> Vec<Act> {
-        text.clone_into(&mut self.search.query);
+        text.clone_into(&mut self.finder.query);
         if text.trim().is_empty() {
-            self.stale |= self.search.found.take().is_some();
+            self.stale |= self.found.take().is_some();
             return Vec::new();
         }
         self.ask()
@@ -156,65 +147,9 @@ impl Page for History {
 impl History {
     /// 찾는 말이 있으면 찾아 달라고 한다.
     fn ask(&self) -> Vec<Act> {
-        let query = &self.search.query;
-        let asks = self.search.open && !query.trim().is_empty();
+        let query = &self.finder.query;
+        let asks = self.finder.open && !query.trim().is_empty();
         asks.then(|| Act::Do(Order::Ask(Command::Search(query.clone())))).into_iter().collect()
-    }
-
-    /// 제목과 찾기 버튼. 버튼을 누르면 입력란이 제목 위로 펼쳐진다.
-    fn head(&mut self, stack: &mut Stack, room: &mut Room) {
-        let search = &self.search;
-        let (left, width, top) = (stack.left, stack.width, stack.y);
-        let button = room.dp(REACH);
-        stack.title(terms::records(), room);
-        let height = stack.y - top;
-        if search.open {
-            // 입력란이 제목을 덮는다.
-            stack.items.pop();
-        } else if let Some(title) = stack.items.last_mut() {
-            title.enter = Enter::Fade;
-        }
-        let (wide, start) = (width - room.dp(REACH + S2), room.dp(S4 + ICON_L + S2));
-        if search.open {
-            let rect = Rect::new(left + start, top, wide - start - room.dp(S4), height);
-            let mut field = Item::new(Id::one("query"), rect, Look::none());
-            field.enter = Enter::Fade;
-            field.field = Some(Field {
-                rect,
-                text: search.query.clone(),
-                name: say::records::search_records().to_owned(),
-                face: BODY,
-                keys: Keys::Search,
-                private: false,
-                above: 0.0,
-                opens: true,
-                waits: if room.reduced { Duration::ZERO } else { SPREADS },
-            });
-            stack.items.push(field.node(Role::Field, say::records::search_records()));
-        }
-        let (icon, name) = if search.open {
-            (Icon::Close, say::records::close_search())
-        } else {
-            (Icon::Search, say::records::search())
-        };
-        let at = (left + width - button, top + ((height - button) / 2.0).round());
-        stack.items.push(icon_button(Id::one("search"), icon, name, at, true, Act::Own("search", 0), room));
-        if search.open {
-            // 오른쪽의 버튼에서 왼쪽으로 펼쳐진다. 버튼의 뒤에 적어야 접히는 동안에도 제목을 가린다.
-            let rect = Rect::new(left, top, wide, height);
-            let (pad, icon, ink, faint) = (room.dp(S4), room.dp(ICON_L), room.colors.ink, room.colors.ink_3);
-            let hint = search.query.is_empty().then(|| Words::single(say::records::search_records(), BODY, room));
-            let look = Look::paint(|painter| {
-                painter.icon(Icon::Search, (pad + icon / 2.0, height / 2.0), icon, 0.0, ink);
-                if let Some(hint) = &hint {
-                    hint.draw(painter, (start, (height - hint.height()) / 2.0), hint.width(), Side::Start, faint);
-                }
-            });
-            let mut capsule = Item::new(Id::one("capsule"), rect, look);
-            capsule.back = Some((height / 2.0, room.colors.surface));
-            capsule.enter = Enter::Spread(Rect::new(wide - height, 0.0, height, height));
-            stack.items.push(capsule);
-        }
     }
 }
 

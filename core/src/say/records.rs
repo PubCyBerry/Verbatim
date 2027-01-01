@@ -62,9 +62,11 @@ words! {
     }
 
     // 기록의 목록
-    none_found { ko: "검색 결과가 없습니다", en: "No results", ja: "一致する記録がありません", zh: "没有找到记录" }
+    none_found { ko: "검색 결과가 없습니다", en: "No results", ja: "検索結果がありません", zh: "没有搜索结果" }
     reading { ko: "기록을 불러오는 중입니다", en: "Loading transcripts", ja: "記録を読み込んでいます", zh: "正在读取记录" }
     none_yet { ko: "기록이 없습니다", en: "No transcripts", ja: "まだ記録がありません", zh: "还没有记录" }
+    search_words { ko: "사전 검색", en: "Search dictionary", ja: "辞書を検索", zh: "搜索词典" }
+    all_words { ko: "전체", en: "All", ja: "すべて", zh: "全部" }
     search_records { ko: "기록 검색", en: "Search transcripts", ja: "記録を検索", zh: "搜索记录" }
     search { ko: "검색", en: "Search", ja: "検索", zh: "搜索" }
     close_search { ko: "검색 닫기", en: "Close search", ja: "検索を閉じる", zh: "关闭搜索" }
@@ -208,6 +210,7 @@ words! {
     // 내가 쓰는 말
     /// 고친 낱말과 메신저의 말투를 함께 배운다.
     learn_fixes { ko: "자동 학습", en: "Auto-learn", ja: "自動学習", zh: "自动学习" }
+    learning_is_off { ko: "자동 학습이 꺼져 있습니다", en: "Auto-learn is off", ja: "自動学習はオフです", zh: "自动学习已关闭" }
     learn_fixes_note {
         ko: "자주 쓰는 단어와 말투를 학습해 받아쓰기에 적용합니다",
         en: "Learns the words and tone you often use and applies them to dictation",
