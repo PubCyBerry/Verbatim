@@ -520,6 +520,13 @@ fn words_lent_by_the_records_are_suggested_but_not_saved() {
     assert_eq!(user.known("판", "")[..], ["판교역", "판교역에"]);
     assert!(user.known("hong", "").is_empty() && user.known("kub", "").is_empty() && user.known("exa", "").is_empty());
     assert!(!user.json().contains("판교역") && user.words().is_empty());
+    // 띄어 적은 번호와 말로 읽은 이메일은 조각도 빌리지 않는다.
+    let private = ["인증번호는 사팔 이구 일삼", "홍 길동 골뱅이 지메일 닷컴"];
+    user.counts.lend(&key(), Lent::of(&private));
+    for part in ["사팔", "이구", "일삼", "길동", "지메일"] {
+        assert!(user.known(part, "").is_empty(), "{part}");
+    }
+    user.counts.lend(&key(), Lent::of(&["판교역에 가자"]));
     // 길게 눌러 지운 것은 다시 빌려도 제안하지 않는다. 글자로 적어 두지 않는다.
     user.counts.forget(&key(), "판교역");
     user.counts = user.reopen();

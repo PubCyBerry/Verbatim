@@ -185,6 +185,8 @@ impl Habits {
     pub fn clear(&self, since: u64) {
         let mut inner = self.lock();
         inner.counts.clear(since);
+        // 다른 스레드가 지우기 전의 기록에서 낱말을 꺼내고 있으면, 늦게 끝나도 빌리지 않게 한다.
+        inner.turn += 1;
         (inner.changed, inner.frozen) = (true, false);
     }
 
