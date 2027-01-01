@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     catalog,
-    keys::{Code, Cursor, Editor, Gestures, Grip, Shared},
+    keys::{Code, Cursor, Editor, Shared, Side},
     latin,
     rewrite::{Change, Refusal},
     say::{Locale, app, fixing, keyboard, terms, within},
@@ -257,8 +257,9 @@ fn every_word_fits_in_both_languages() {
     for locale in [Locale::Korean, Locale::English] {
         within(locale, || {
             for (name, shape, split) in shapes {
-                for (grip, emojis) in
-                    [Grip::Off, Grip::Left, Grip::Right].into_iter().flat_map(|grip| [(grip, true), (grip, false)])
+                for (side, emojis) in [None, Some(Side::Left), Some(Side::Right)]
+                    .into_iter()
+                    .flat_map(|side| [(side, true), (side, false)])
                 {
                     for (voice, (state, act)) in [false, true].into_iter().flat_map(|voice| {
                         states()
@@ -272,7 +273,7 @@ fn every_word_fits_in_both_languages() {
                         scene.set_emojis(emojis);
                         scene.set_speech(catalog::language_label(None));
                         scene.open(Editor::from_editor(1, 4), "", START, Enter::Send, voice);
-                        scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+                        scene.move_to(side);
                         act(&mut scene);
                         // 버튼을 모으는 움직임은 처음 그릴 때 시작한다. 다 움직일 때까지 프레임마다 그린다.
                         let mut page = Page { room: (0.0, shape.width), puts: Vec::new() };
@@ -286,7 +287,7 @@ fn every_word_fits_in_both_languages() {
                         let cut: Vec<_> = scene.suggested.iter().map(|word| format!("잘림 {:?}", &**word)).collect();
                         for fault in faults(&page.puts).into_iter().filter(|fault| !cut.contains(fault)) {
                             let at = found.entry(format!("{board} {state}: {fault}")).or_default();
-                            at.insert(format!("{locale:?} {name} {grip:?} 이모지={emojis}"));
+                            at.insert(format!("{locale:?} {name} {side:?} 이모지={emojis}"));
                         }
                     }
                 }
@@ -331,13 +332,13 @@ fn arranging_is_always_shown_above_the_letters() {
             let words = [keyboard::arranging(), keyboard::rehearing()];
             for (name, shape) in shapes {
                 for font in [1.0, 1.3] {
-                    for grip in [Grip::Off, Grip::Left, Grip::Right] {
+                    for side in [None, Some(Side::Left), Some(Side::Right)] {
                         for (emojis, again) in [(true, false), (true, true), (false, false), (false, true)] {
                             let mut scene = Scene::new(Shared::default());
                             scene.resize(Shape { font, ..shape });
                             scene.set_emojis(emojis);
                             scene.open(Editor::from_editor(1, 4), "", START, Enter::Send, false);
-                            scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+                            scene.move_to(side);
                             if again {
                                 scene.show_rehearing(0)
                             } else {
@@ -355,7 +356,7 @@ fn arranging_is_always_shown_above_the_letters() {
                                 .filter(|put| words.contains(&put.what.as_str()) || put.what == "그림 Tidy")
                                 .map(|put| put.what.clone())
                                 .collect();
-                            let at = format!("{locale:?} {name} {font} {grip:?} 이모지={emojis}");
+                            let at = format!("{locale:?} {name} {font} {side:?} 이모지={emojis}");
                             assert_eq!(shown.len(), 1, "{at}: {shown:?}");
                             assert!(faults(&page.puts).is_empty(), "{at}: {:?}", faults(&page.puts));
                             seen.entry(shown[0].clone()).or_default().insert(at);

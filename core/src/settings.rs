@@ -11,7 +11,7 @@ use crate::{
     appearance::Appearance,
     catalog::{self, Model},
     ending::Ending,
-    keys::{Gestures, Grip, Hangul},
+    keys::{Gestures, Hangul},
     record::Keep,
     refine::Rules,
     say::Locale,
@@ -252,10 +252,6 @@ impl Settings {
         if self.version < 2 {
             self.number_row = Self::default().number_row;
         }
-        // 음성 판의 고리를 끌면 그쪽을 고른 것으로 저장하던 앱이 있어, 저장된 값으로는 사용자가 설정에서 골랐는지 알 수 없다.
-        if self.version < 3 {
-            self.gestures.grip = Grip::default();
-        }
         // 확정할 모델을 직접 고르던 앱에서 고른 것이 있으면 켜 둔 것이다.
         if self.version < 4 {
             self.settles = self.second.is_some();
@@ -380,7 +376,7 @@ fn shared_pref<'a>(xml: &'a str, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::{Grip, Pace, Switch};
+    use crate::keys::{Pace, Switch};
 
     #[test]
     fn two_cores_are_left_free_by_default() {
@@ -561,8 +557,6 @@ mod tests {
             hold_ms: 250,
             erase: Pace::Slow,
             switch: Switch::Swipe,
-            flick: true,
-            grip: Grip::Left,
             height: 180,
             space: false,
             buzz: 0,
@@ -580,6 +574,10 @@ mod tests {
         }
         let newer = json.replace("swipe", "shake");
         assert_eq!(serde_json::from_str::<Settings>(&newer).unwrap().gestures.switch, Switch::Both);
+        // 한 손에 맞춰 버튼을 옮기는 설정이 있던 앱에서 올라와도 나머지는 그대로다.
+        let older = json.replace("\"slide\"", "\"grip\":\"left\",\"flick\":true,\"slide\"");
+        assert!(older.contains("flick"));
+        assert_eq!(serde_json::from_str::<Settings>(&older).unwrap(), settings);
         // 이 설정이 없던 앱에서 올라오면 기본값이다.
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().gestures, Gestures::default());
     }
@@ -592,16 +590,6 @@ mod tests {
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
         let unknown = json.replace("cheonjiin", "naratgul");
         assert_eq!(serde_json::from_str::<Settings>(&unknown).unwrap(), Settings::default());
-    }
-
-    #[test]
-    fn a_side_saved_by_dragging_the_ring_goes_back_to_auto_once() {
-        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upgrade();
-        let old = read(r#"{"version":2,"gestures":{"grip":"right","height":120,"buzz":5}}"#);
-        assert_eq!(old.gestures, Gestures { height: 120, buzz: 5, ..Gestures::default() });
-        let gestures = Gestures { grip: Grip::Left, ..Gestures::default() };
-        let chosen = Settings { gestures, ..Settings::default() };
-        assert_eq!(read(&serde_json::to_string(&chosen).unwrap()), chosen);
     }
 
     #[test]

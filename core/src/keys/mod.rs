@@ -26,7 +26,7 @@ pub(crate) mod words;
 pub use action::{Action, Text};
 pub use cheonjiin::group;
 pub use editor::{Caps, Editor, Kind};
-pub use gesture::{Gestures, Grip, Pace, Switch};
+pub use gesture::{Gestures, Pace, Switch};
 #[cfg(test)]
 pub(crate) use hangul::strokes;
 pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, Side, Split, shifted};

@@ -43,8 +43,6 @@ use verbatim_core::{
         caution::Caution,
         completion::Completion,
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
-        flick::{Flicks, upright},
-        hand::Seat,
         hinting::Hinting,
         leaving::Leaving,
         left_out::LeftOut,
@@ -62,7 +60,7 @@ use verbatim_core::{
         trail::{self, Sent, Trail},
         watching::Watching,
     },
-    keys::{Action, Carried, Cursor, Editor, Gestures, Hangul, Standing, Swiped},
+    keys::{Action, Carried, Cursor, Editor, Gestures, Hangul, Side, Standing, Swiped},
     lessons::Change as WordChange,
     manner,
     phrases::{self, Phrase},
@@ -81,9 +79,7 @@ use self::{
     view::View,
 };
 use super::{
-    APP, App, Permission, allowed, call_parent, describe, load_class,
-    motion::{GYROSCOPE, Motion, Rate, watch_sensors},
-    screenshots, service, system_service, to_text,
+    APP, App, Permission, allowed, call_parent, describe, load_class, screenshots, service, system_service, to_text,
 };
 use crate::{audio::Playback, controller, prefs};
 
@@ -93,8 +89,8 @@ const CLASS: &str = "dev.verbatim.demo.VoiceKeyboard";
 
 /// 마지막에 음성 판을 썼는지 여부를 적는 파일. 앱 내부 저장소에 둔다.
 const VOICE: &str = "keyboard-voice.json";
-/// 마지막으로 알아낸 손과 버튼을 끌어다 둔 자리.
-const SEAT: &str = "keyboard-seat.json";
+/// 사용자가 버튼을 둔 쪽을 적는 파일.
+const SIDE: &str = "keyboard-side.json";
 
 /// 말이 끝나거나 다시 받아쓴 뒤, 언어를 바꿔 다시 받아쓸 수 있는 시간(ms). 그 뒤에는 소리를 지운다.
 const ECHO: u64 = 60_000;
@@ -115,14 +111,12 @@ struct Keyboard {
     buzzer: Option<Buzzer>,
     scene: Scene,
     shape: Shape,
-    /// 휴대폰을 옆으로 돌리는 것을 보고 있으면 그때의 화면의 방향과 센서. 자이로가 없는 기기에서는 센서가 `None`이다.
-    flicks: Option<(i32, Option<Motion>)>,
     /// 앱 내부 저장소.
     folder: PathBuf,
     /// 마지막에 음성 판을 썼는지 여부.
     voice: bool,
     /// 저장해 둔 버튼의 자리.
-    seat: Seat,
+    side: Option<Side>,
     /// 지금 적는 입력란.
     field: Field,
     site: Site,
@@ -523,27 +517,6 @@ pub(super) fn try_post(delay_ms: u64, task: impl FnOnce(&mut JNIEnv) -> JniResul
     sent.is_ok()
 }
 
-/// 휴대폰을 빠르게 돌렸다가 되돌리면 버튼을 반대쪽으로 옮긴다. `rotation`은 화면이 돌아간 방향이다.
-fn watch_flicks(rotation: i32) -> Option<Motion> {
-    // 한 번 돌리는 데 0.1초 넘게 걸린다. 몇 개씩 모아 받아 CPU를 덜 깨운다.
-    const RATE: Rate = Rate { period: 10_000, batch: 50_000 };
-    let mut flicks = Flicks::default();
-    watch_sensors(&[GYROSCOPE], RATE, move |_, at, turning| {
-        if let Some(hand) = flicks.feed(at / 1_000_000, upright(rotation, turning)) {
-            post(0, move |env| {
-                with_keyboard(env, |keyboard, env| {
-                    // 그사이에 화면을 돌려 들었으면 어느 쪽인지 알 수 없다.
-                    if keyboard.view.rotation(env)? == Some(rotation) {
-                        keyboard.scene.flick(hand, uptime());
-                    }
-                    keyboard.follow(env)
-                });
-                Ok(())
-            });
-        }
-    })
-}
-
 /// 열려 있는 키보드로 `run`을 실행한다. 도중에 panic이 나면 키보드를 버리고 새로 만든다.
 fn with_keyboard(env: &mut JNIEnv, run: impl FnOnce(&mut Keyboard, &mut JNIEnv) -> JniResult<()>) {
     let result = guard(|| {
@@ -768,8 +741,9 @@ impl Keyboard {
         // 상태는 입력란이 열린 뒤에 온다. 그때 줄의 수가 바뀌면 앱의 화면이 움직인다.
         let settings = controller().view.settings();
         arrange(&mut scene, &settings);
-        let seat = prefs::read(&folder.join(SEAT)).unwrap_or_default();
-        scene.recall_seat(seat);
+        // 치는 손을 짐작하던 앱이 적은 것은 읽지 못하므로 처음의 배치에서 시작한다.
+        let side = prefs::read(&folder.join(SIDE)).unwrap_or_default();
+        scene.recall_side(side);
         view::match_bar(env, service, dark)?;
         let buzzer = match Buzzer::new(env, service, controller().view.settings().gestures.buzz) {
             Ok(buzzer) => Some(buzzer),
@@ -786,9 +760,8 @@ impl Keyboard {
             buzzer,
             scene,
             shape,
-            flicks: None,
             voice: prefs::read(&folder.join(VOICE)).unwrap_or(true),
-            seat,
+            side,
             folder,
             field: Field::default(),
             site: Site::default(),
@@ -2914,24 +2887,6 @@ impl Keyboard {
 
     // 화면 --------------------------------------------------------------------
 
-    /// 자이로는 휴대폰을 돌려 버튼을 옮길 수 있는 동안에만 읽는다. 화면의 방향을 아직 모르면 다음에 다시 보고, 거꾸로 돌려 들었으면 새 방향으로 다시 읽는다.
-    fn watch_flicks(&mut self, env: &mut JNIEnv) -> JniResult<()> {
-        let watches = !self.closed && self.scene.watches_flicks();
-        let rotation = if watches { self.view.rotation(env)? } else { None };
-        if rotation != self.flicks.as_ref().map(|(rotation, _)| *rotation) {
-            self.stop_flicks();
-            self.flicks = rotation.map(|rotation| (rotation, watch_flicks(rotation)));
-        }
-        Ok(())
-    }
-
-    /// 센서를 끄고 스레드가 끝나기를 기다리는 일은 다른 스레드에서 한다. 판을 바꾸는 순간이라 메인 스레드가 기다리면 화면이 멈칫한다.
-    fn stop_flicks(&mut self) {
-        if let Some((_, Some(motion))) = self.flicks.take() {
-            thread::spawn(move || drop(motion));
-        }
-    }
-
     /// 화면이 시킨 일을 하고, 바뀐 화면을 그리게 하고, 다음에 깨어날 시각을 정한다.
     fn follow(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         // 글을 넣는 동안 기다리지 않도록 그리기를 먼저 예약한다.
@@ -2944,10 +2899,6 @@ impl Keyboard {
         if let Some(swiped) = self.scene.keys().take_swiped().filter(|_| !self.field.secret) {
             let Swiped { dx, dy, ms, switched, rolled } = swiped;
             info!("Verbatim", "space swiped: dx={dx:.0} dy={dy:.0} dp, {ms} ms, switched={switched} rolled={rolled}");
-        }
-        if let Err(e) = self.watch_flicks(env) {
-            // 글자를 넣는 일은 이어 간다.
-            error!("Verbatim", "keyboard: flick: {}", describe(env, e));
         }
         let orders = self.scene.take_orders();
         let typed = orders.iter().filter(|order| matches!(order, Order::Type(_))).count();
@@ -3084,9 +3035,9 @@ impl Keyboard {
                 controller().change([Change::Language(code.map(str::to_owned))]);
                 if changed { self.want_again(env) } else { Ok(()) }
             }
-            Order::Place(grip, height) => {
+            Order::Place(height) => {
                 let gestures = controller().view.settings().gestures;
-                controller().change([Change::Gestures(Gestures { grip, height, ..gestures })]);
+                controller().change([Change::Gestures(Gestures { height, ..gestures })]);
                 Ok(())
             }
             Order::Tap(tap) => self.buzz(env, Feel::Tap(tap)),
@@ -3515,10 +3466,10 @@ impl Keyboard {
 
     /// 마지막에 쓴 판과 버튼의 자리, 자판이 배운 것을 저장한다.
     fn save(&mut self) {
-        let seat = self.scene.seat();
-        if seat != self.seat {
-            self.seat = seat;
-            if let Err(e) = prefs::write(&self.folder.join(SEAT), &seat) {
+        let side = self.scene.toward();
+        if side != self.side {
+            self.side = side;
+            if let Err(e) = prefs::write(&self.folder.join(SIDE), &side) {
                 error!("Verbatim", "keyboard: {e}");
             }
         }
@@ -4289,8 +4240,6 @@ fn close(env: &mut JNIEnv, closing: Closing) {
     }
     with_keyboard(env, |keyboard, env| {
         (keyboard.closed, keyboard.armed) = (true, None);
-        keyboard.stop_flicks();
-        info!("Verbatim", "keyboard: hand {:?} score={:.2}", keyboard.scene.seat().hand(), keyboard.scene.hand_score());
         keyboard.forget_sending();
         if turning {
             keyboard.carry();

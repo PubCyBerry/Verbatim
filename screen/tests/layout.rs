@@ -950,18 +950,17 @@ fn every_page_and_window_is_listed() {
         Window::More(_) | Window::Listed(_) => 23,
         Window::Again(_) => 24,
         Window::Same { .. } => 25,
-        Window::Grip => 26,
         Window::Ending => 27,
         Window::Locale => 31,
         Window::Ended => 28,
         Window::Trim(_) => 29,
         Window::CostsData(_) => 30,
-        Window::Appearance => 32,
+        Window::Appearance => 26,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
     assert_eq!(listed, (0..12).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
-    assert_eq!(listed, (0..33).collect());
+    assert_eq!(listed, (0..32).collect());
     let case = |case: &Case| match case {
         Case::Usual => 0,
         Case::Crowded => 1,

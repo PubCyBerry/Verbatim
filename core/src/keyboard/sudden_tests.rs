@@ -17,7 +17,7 @@ use super::{
 use crate::{
     catalog::LANGUAGES,
     clip::Preview,
-    keys::{Code, Cursor, Editor, Gestures, Grip, Layer, Memory},
+    keys::{Code, Cursor, Editor, Layer, Memory, Side},
     rewrite::Part,
     say::{Locale, fixing, keyboard, locale, within},
     state::Unheard,
@@ -279,9 +279,9 @@ fn card(note: Option<&str>) -> Card {
 
 /// 앱이 화면에 알리는 것과 사용자가 누르는 것. 낱말을 치는 것은 뺐다. 치는 동안의 제안과 누른 키는 기다리지 않고 바뀌어야 한다.
 const EVENTS: [Event; 55] = [
-    ("왼쪽을 고름", |scene, now| lean(scene, Grip::Left, now)),
-    ("오른쪽을 고름", |scene, now| lean(scene, Grip::Right, now)),
-    ("가운데를 고름", |scene, now| lean(scene, Grip::Off, now)),
+    ("왼쪽을 고름", |scene, _| lean(scene, Some(Side::Left))),
+    ("오른쪽을 고름", |scene, _| lean(scene, Some(Side::Right))),
+    ("가운데를 고름", |scene, _| lean(scene, None)),
     ("알림", |scene, now| scene.notify(fixing::no_text().to_owned(), now)),
     ("긴 알림", |scene, now| scene.notify(fixing::needs_writer().to_owned(), now)),
     ("누르는 알림", |scene, now| scene.ask(keyboard::tap_to_open(keyboard::needs_model()), now)),
@@ -358,9 +358,9 @@ fn in_both_languages(play: fn()) {
     }
 }
 
-/// 버튼을 모을 쪽을 바꾼다. 손을 알아내 옮길 때와 같은 길로 움직인다.
-fn lean(scene: &mut Scene, grip: Grip, now: u64) {
-    scene.set_gestures(Gestures { grip, ..Gestures::default() }, now);
+/// 버튼을 모을 쪽을 바꾼다. 두드려 옮길 때와 같은 길로 움직인다.
+fn lean(scene: &mut Scene, side: Option<Side>) {
+    scene.move_to(side);
 }
 
 fn press_key(scene: &mut Scene, now: u64) {
@@ -381,15 +381,18 @@ fn lean_and_change() {
     let ready: Act = |scene, now| scene.set_face(Face::Ready, now);
     let mut found = Vec::new();
     for (voice, floats) in [(false, true), (true, true), (true, false)] {
-        for (from, to) in
-            [(Grip::Off, Grip::Left), (Grip::Off, Grip::Right), (Grip::Left, Grip::Right), (Grip::Right, Grip::Left)]
-        {
+        for (from, to) in [
+            (None, Some(Side::Left)),
+            (None, Some(Side::Right)),
+            (Some(Side::Left), Some(Side::Right)),
+            (Some(Side::Right), Some(Side::Left)),
+        ] {
             for (name, act) in [("그대로", (|_, _| ()) as Act), ("판을 바꿈", board), ("듣기", listen)] {
                 for wait in [2, 5, 9, 14] {
                     let mut phone = Phone::new(voice, floats, false);
-                    lean(&mut phone.scene, from, phone.now);
+                    lean(&mut phone.scene, from);
                     (0..60).for_each(|_| drop(phone.frame()));
-                    lean(&mut phone.scene, to, phone.now);
+                    lean(&mut phone.scene, to);
                     let mut seen = phone.watch(wait);
                     act(&mut phone.scene, phone.now);
                     seen.extend(phone.watch(60));
@@ -404,10 +407,10 @@ fn lean_and_change() {
             }
         }
     }
-    for grip in [Grip::Off, Grip::Left, Grip::Right] {
+    for side in [None, Some(Side::Left), Some(Side::Right)] {
         for wide in [false, true] {
             let mut phone = Phone::new(false, true, wide);
-            lean(&mut phone.scene, grip, phone.now);
+            lean(&mut phone.scene, side);
             (0..60).for_each(|_| drop(phone.frame()));
             press_key(&mut phone.scene, phone.now);
             (0..60).for_each(|_| drop(phone.frame()));
@@ -416,7 +419,7 @@ fn lean_and_change() {
             ready(&mut phone.scene, phone.now);
             seen.extend(phone.watch(60));
             found.extend(
-                seen.into_iter().map(|(what, how)| format!("치다가 듣기 {grip:?} wide={wide}: {what} [{how}]")),
+                seen.into_iter().map(|(what, how)| format!("치다가 듣기 {side:?} wide={wide}: {what} [{how}]")),
             );
         }
     }
@@ -656,7 +659,6 @@ fn words_on_top_of_each_other_are_found_unless_they_are_covered() {
 fn the_buttons_work_right_after_the_ring_is_dropped() {
     for across in [-15.0, 15.0] {
         let mut phone = Phone::new(true, true, false);
-        phone.scene.set_gestures(Gestures { grip: Grip::Auto, ..Gestures::default() }, phone.now);
         (0..80).for_each(|_| drop(phone.frame()));
         let (x, y) = phone.scene.end_zones()[1].center();
         phone.scene.down(0, x, y, phone.now);
@@ -683,20 +685,22 @@ fn the_buttons_slide_to_the_other_side() {
         let icons = phone.last.iter().filter(|mark| mark.rect.y < strip);
         icons.filter(|mark| format!("{:?}", mark.what).contains(icon)).map(|mark| mark.rect.center().0).collect()
     };
-    for (from, to) in [(Grip::Left, Grip::Right), (Grip::Right, Grip::Left), (Grip::Off, Grip::Right)] {
+    for (from, to) in
+        [(Some(Side::Left), Some(Side::Right)), (Some(Side::Right), Some(Side::Left)), (None, Some(Side::Right))]
+    {
         for (typed, turns) in [(false, false), (true, false), (true, true)] {
             let mut phone = Phone::new(false, true, false);
-            lean(&mut phone.scene, from, phone.now);
+            lean(&mut phone.scene, from);
             if typed {
                 let key = phone.scene.keys().board().keys().iter().position(|key| key.code == Code::Char('ㅎ'));
                 click(&mut phone.scene, Target::Key(key.unwrap()), phone.now);
             }
             (0..80).for_each(|_| drop(phone.frame()));
             let mut last = ["Voice", "Mic", "Smile"].map(|icon| centers(&phone, icon)[0]);
-            lean(&mut phone.scene, to, phone.now);
+            lean(&mut phone.scene, to);
             for frame in 0..60 {
                 if turns && frame == 6 {
-                    lean(&mut phone.scene, from, phone.now);
+                    lean(&mut phone.scene, from);
                 }
                 drop(phone.frame());
                 for (icon, last) in ["Voice", "Mic", "Smile"].into_iter().zip(&mut last) {
@@ -720,9 +724,9 @@ fn the_buttons_slide_to_the_other_side() {
 fn the_buttons_do_not_slide_when_motion_is_off() {
     let mut phone = Phone::new(false, true, false);
     phone.scene.set_still(true);
-    lean(&mut phone.scene, Grip::Left, phone.now);
+    lean(&mut phone.scene, Some(Side::Left));
     (0..3).for_each(|_| drop(phone.frame()));
-    lean(&mut phone.scene, Grip::Right, phone.now);
+    lean(&mut phone.scene, Some(Side::Right));
     drop(phone.frame());
     let mic = phone.last.iter().find(|mark| format!("{:?}", mark.what).contains("Icon(Mic")).unwrap().rect.center().0;
     let nodes = phone.scene.nodes(phone.now);

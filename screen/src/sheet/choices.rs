@@ -8,7 +8,7 @@ use verbatim_core::{
     ending::Ending,
     haptic::Haptic,
     ipc::Command,
-    keys::{Gestures, Grip, Hangul, Pace, Switch},
+    keys::{Gestures, Hangul, Pace, Switch},
     record::Keep,
     say::{self, Locale, OFFERED, terms},
     settings::{Change, Settings},
@@ -137,15 +137,6 @@ pub fn switch() -> Choices<Switch> {
         Switch::ALL.map(|switch| (switch, switch.label())),
         |state| state.settings.gestures.switch,
         |settings, switch| Change::Gestures(Gestures { switch, ..settings.gestures }),
-    )
-}
-
-pub fn grip() -> Choices<Grip> {
-    Choices::new(
-        terms::one_hand(),
-        Grip::ALL.map(|grip| (grip, grip.label())),
-        |state| state.settings.gestures.grip,
-        |settings, grip| Change::Gestures(Gestures { grip, ..settings.gestures }),
     )
 }
 

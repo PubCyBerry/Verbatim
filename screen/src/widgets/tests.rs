@@ -191,7 +191,7 @@ fn a_slider_is_applied_once_when_the_finger_leaves() {
 
 #[test]
 fn a_slider_takes_a_tap_but_not_a_scroll_over_it() {
-    let mut rig = Rig::new(PageName::Gestures, full(), SHAPE, 1.0);
+    let mut rig = Rig::new(PageName::Gestures, full(), Shape { height: 480.0, ..SHAPE }, 1.0);
     let Placed { rect: Rect { x, w, .. }, .. } = *rig.named(HOLD);
     let y = rig.named(HOLD).rect.center().1;
     let value = |rig: &Rig| rig.named(HOLD).node.value.clone();

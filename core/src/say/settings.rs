@@ -95,19 +95,6 @@ words! {
         ja: "スペースキーを長押し",
         zh: "长按空格键",
     }
-    /// 휴대폰을 빠르게 돌렸다가 되돌려 버튼을 반대쪽으로 옮기는 스위치.
-    flick {
-        ko: "휴대폰을 휙 돌려 버튼 옮기기",
-        en: "Flick phone to move buttons",
-        ja: "端末をさっと回してボタンを移動",
-        zh: "快速转动手机来移动按钮",
-    }
-    flick_note {
-        ko: "손목을 돌렸다가 되돌리면 반대쪽으로 이동",
-        en: "Turn your wrist and back to switch sides",
-        ja: "手首を回して戻すと反対側へ移動",
-        zh: "转动手腕再转回，移到另一侧",
-    }
     hold_delay { ko: "길게 누르기 반응 시간", en: "Touch and hold delay", ja: "長押しの反応時間", zh: "长按响应时间" }
     keys { ko: "키보드의 키", en: "Keys", ja: "キーボードのキー", zh: "键盘按键" }
     hold_floor {
@@ -115,6 +102,12 @@ words! {
         en: "The space bar and language key always need at least 0.3\u{a0}s",
         ja: "スペースキーと韓/英キーは0.3秒より短くなりません",
         zh: "空格键和韩/英键不会短于0.3秒",
+    }
+    move_buttons {
+        ko: "버튼을 반대쪽으로 옮기려면 키보드 위쪽 줄의 빈 곳을 두 번 두드립니다",
+        en: "To move the buttons to the other side, double-tap an empty spot in the row above the keys",
+        ja: "ボタンを反対側に移すには、キーボードの上の列の空いている所を2回タップします",
+        zh: "要将按钮移到另一侧，请双击键盘上方一行的空白处",
     }
     vibration { ko: "진동", en: "Vibration", ja: "振動", zh: "振动" }
     switch_both {
@@ -130,10 +123,6 @@ words! {
         ja: "韓/英キーを長押しして別のキーボードを選ぶことはできません",
         zh: "将无法长按韩/英键选择其他键盘",
     }
-    grip_auto { ko: "자동", en: "Auto", ja: "自動", zh: "自动" }
-    grip_left { ko: "왼쪽", en: "Left", ja: "左", zh: "左侧" }
-    grip_right { ko: "오른쪽", en: "Right", ja: "右", zh: "右侧" }
-    grip_center { ko: "가운데", en: "Center", ja: "中央", zh: "居中" }
     slow { ko: "느리게", en: "Slow", ja: "遅い", zh: "慢" }
     normal { ko: "보통", en: "Normal", ja: "標準", zh: "正常" }
     fast { ko: "빠르게", en: "Fast", ja: "速い", zh: "快" }
