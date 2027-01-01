@@ -410,6 +410,14 @@ impl Keys {
         self.sheet.take_over(carried);
     }
 
+    /// 키보드가 닫힌 지 오래됐다. 띄어쓰기와 낱말의 제안에 쓰려고 기억한 입력란의 글을 버린다. 배운 낱말은 그대로다.
+    pub fn forget_text(&mut self) {
+        self.sheet.forget();
+        self.suggestions.clear();
+        self.typed.clear();
+        self.kept = None;
+    }
+
     /// 다른 입력란이 열렸다. 놓아 둔 조합을 버린다.
     pub fn leave_aside(&mut self) {
         self.sheet.leave_aside();

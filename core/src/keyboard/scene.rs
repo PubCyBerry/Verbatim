@@ -3492,6 +3492,12 @@ impl Scene {
         self.with_keys(now, |keys| keys.cancel(now));
     }
 
+    /// 키보드가 닫힌 지 오래됐다. 자판이 기억하는 입력란의 글과 제안하던 낱말을 버린다.
+    pub fn forget_text(&mut self) {
+        self.keys.forget_text();
+        self.suggested.clear();
+    }
+
     /// 시스템이 이 손가락만 취소했다. 손바닥이 닿은 것으로 본 것이다.
     pub fn cancel_finger(&mut self, id: i32, now: u64) {
         let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else { return };
