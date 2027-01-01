@@ -27,12 +27,8 @@ words! {
 
     // 언어 모델로 정리하기
     tidy_title { ko: "언어 모델로 자동 정리", en: "Auto cleanup with a language model", ja: "言語モデルでさらに整理", zh: "用语言模型进一步整理" }
-    tidy_detail {
-        ko: "음성 키보드로 말한 글에만 씁니다",
-        en: "Only for text from the voice keyboard",
-        ja: "音声キーボードで話した文章にだけ使います",
-        zh: "仅用于语音键盘输入的文字",
-    }
+    /// 언어 모델의 목록 위에 적는, 쓰는 곳.
+    writers_use { ko: "자동 정리에 사용합니다", en: "Used for auto cleanup", ja: "自動整形に使います", zh: "用于自动调整格式" }
 
     // 언어 모델이 답하지 못한 까닭
     writer_missing {

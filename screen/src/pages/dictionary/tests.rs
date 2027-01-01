@@ -1,4 +1,4 @@
-use verbatim_core::{ipc::Event, lessons::Lesson};
+use verbatim_core::{ipc::Event, lessons::Lesson, settings::Settings, state::State};
 
 use super::*;
 use crate::{
@@ -39,9 +39,18 @@ fn words_are_listed_with_what_they_were_heard_as() {
     let (screen, _) = shown(vec![entry("Hexagon", &["헥사곤", "핵사곤"]), entry("받아쓰기", &[])]);
     // 그 뒤는 아래의 막대다.
     let nodes: Vec<_> =
-        screen.nodes()[..4].iter().map(|placed| (placed.node.name.as_str(), placed.node.value.as_deref())).collect();
-    assert_eq!(nodes, [("사전", None), ("단어 추가", None), ("Hexagon", Some("헥사곤, 핵사곤")), ("받아쓰기", None)]);
-    let heights: Vec<_> = screen.nodes()[2..4].iter().map(|placed| placed.rect.h).collect();
+        screen.nodes()[..5].iter().map(|placed| (placed.node.name.as_str(), placed.node.value.as_deref())).collect();
+    assert_eq!(
+        nodes,
+        [
+            ("사전", None),
+            ("추가한 단어", None),
+            ("단어 추가", None),
+            ("Hexagon", Some("헥사곤, 핵사곤")),
+            ("받아쓰기", None)
+        ]
+    );
+    let heights: Vec<_> = screen.nodes()[3..5].iter().map(|placed| placed.rect.h).collect();
     // 줄의 아래에 긋는 선은 줄의 높이에 더한다.
     assert_eq!(heights, [32.0 + 24.0 + 20.0 + 1.0, 32.0 + 24.0]);
 }
@@ -55,7 +64,7 @@ fn an_empty_dictionary_says_what_it_is_for() {
 #[test]
 fn a_long_dictionary_makes_only_the_rows_near_the_screen() {
     let (screen, _) = shown((0..2_000).map(|i| entry(&format!("단어 {i}"), &[])).collect());
-    // 단어 말고 맨 아래에 있는 묶음의 제목과 버튼, 안내, 배운 말의 제목과 스위치다.
+    // 단어 말고 묶음의 제목과 버튼, 안내가 더 있다.
     assert!(screen.nodes().len() < 36);
 }
 
@@ -112,12 +121,27 @@ fn a_learned_word_is_forgotten_at_once_and_can_be_brought_back() {
     let lesson = Lesson::new("가운누리", "가온누리");
     let mut data = data(Vec::new());
     data.apply(&Event::Lessons(vec![lesson.clone()]));
-    let mut page = Dictionary::default();
+    let mut page = Dictionary;
     let acts = page.act("forget", 0, &data, Time::ZERO);
     let forget = Command::ForgetLesson { wrong: lesson.wrong.clone(), right: lesson.right.clone() };
     assert_eq!(acts[0], Act::Do(Order::Ask(forget)));
     assert!(matches!(&acts[1], Act::Notice { undo: Some(Command::RestoreLesson(back)), .. } if *back == lesson));
     assert_eq!(page.act("forget", 1, &data, Time::ZERO), []);
-    let acts = page.act("row", 1, &data, Time::ZERO);
-    assert!(format!("{acts:?}").contains("Lessons(false)"), "{acts:?}");
+}
+
+/// 배운 것이 없으면 묶음도 없다. 자동 학습을 꺼도 이미 배운 것은 보고 지울 수 있다.
+#[test]
+fn learned_words_are_listed_apart_from_the_added_ones() {
+    let (mut screen, mut stage) = shown(vec![entry("Hexagon", &[])]);
+    let names = |screen: &Screen| screen.nodes().iter().map(|placed| placed.node.name.clone()).collect::<Vec<_>>();
+    assert!(!names(&screen).contains(&"자동 학습된 단어".to_owned()));
+    let mut state = State::new(Settings::default());
+    state.settings.lessons = false;
+    screen.apply(Event::State(Box::new(state)), Time::ZERO);
+    screen.apply(Event::Lessons(vec![Lesson::new("가운누리", "가온누리")]), Time::ZERO);
+    screen.frame(Time::ZERO, &mut stage);
+    let names = names(&screen);
+    let at = |name: &str| names.iter().position(|other| other == name).unwrap_or_else(|| panic!("{name}: {names:?}"));
+    let order = ["추가한 단어", "Hexagon", "자동 학습된 단어", "가온누리", "가온누리 삭제", "단축어"].map(at);
+    assert!(order.is_sorted(), "{names:?}");
 }

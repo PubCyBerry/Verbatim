@@ -201,14 +201,6 @@ pub enum Keep {
     Never,
 }
 
-/// "녹음 저장" 아래에 적는 글. `keep`은 지금의 두는 기간이다.
-pub fn describe_tape(keep: Keep) -> &'static str {
-    match keep {
-        Keep::Never => common::tape_not_kept(),
-        _ => common::tape_kept(),
-    }
-}
-
 impl Keep {
     pub const ALL: [Self; 5] = [Self::Forever, Self::Month, Self::Week, Self::Day, Self::Never];
 

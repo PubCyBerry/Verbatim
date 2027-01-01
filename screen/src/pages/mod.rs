@@ -1,5 +1,6 @@
 //! 페이지마다 파일 하나.
 
+pub mod about;
 pub mod autofill;
 mod compare;
 mod dictation;
@@ -25,9 +26,11 @@ pub fn open(name: PageName, data: &Data) -> Box<dyn Page> {
     match name {
         PageName::Home => Box::<home::Home>::default(),
         PageName::History => Box::<history::History>::default(),
-        PageName::Dictionary => Box::new(dictionary::Dictionary::default()),
+        PageName::Dictionary => Box::new(dictionary::Dictionary),
         PageName::Settings => Box::<settings::Settings>::default(),
-        PageName::Models => Box::<models::Models>::default(),
+        PageName::Models => Box::new(models::Models::speech()),
+        PageName::Writers => Box::new(models::Models::writers()),
+        PageName::About => Box::<about::About>::default(),
         PageName::Compare => Box::<compare::Compare>::default(),
         PageName::Autofill => Box::<autofill::Autofill>::default(),
         PageName::Gestures => Box::<gestures::Gestures>::default(),

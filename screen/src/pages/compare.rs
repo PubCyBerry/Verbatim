@@ -73,7 +73,7 @@ impl Compare {
         let count_words = count.as_ref().map(|count| Words::single(count, CAPTION, room));
         let mark = if marked { glyph + gap } else { 0.0 };
         let beside = mark + count_words.as_ref().map_or(0.0, |words| words.width() + gap);
-        let name = Words::new(&model.title(), LABEL, width - beside, room);
+        let name = Words::new(model.label(), LABEL, width - beside, room);
         let (said, below) = match stage {
             None => (None, None),
             Some(Stage::Waiting) => (None, Some(say::home::waiting().to_owned())),
@@ -115,7 +115,7 @@ impl Compare {
             }
         });
         let rect = Rect::new(stack.left, stack.y, width + out * 2.0, height);
-        let parts = [Some(model.title()), count, said.map(str::to_owned), below];
+        let parts = [Some(model.label().to_owned()), count, said.map(str::to_owned), below];
         let read = parts.into_iter().flatten().collect::<Vec<_>>().join(", ");
         let mut item = Item::new(Id("compared", number), rect, look);
         let answered = comparison.is_some_and(|comparison| text_of(comparison, model).is_some());

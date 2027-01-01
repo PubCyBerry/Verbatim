@@ -365,13 +365,13 @@ fn writer_rows(state: &State, readying: bool) -> Vec<Row<Choice>> {
 
 /// 받아 둔 모델이면 고르는 줄, 아니면 받거나 멈추는 줄.
 fn model_row(state: &State, model: Model, chosen: Model) -> Row<Choice> {
-    let (file, name) = (state.model(model).file, model.title());
+    let (file, name) = (state.model(model).file, model.label());
     match file.transfer {
         Some(transfer) => Row::new(
             &format!("{name}\t{}", say::desk::click_to_stop(&transfer.percent().to_string())),
             Choice::Stop(model),
         ),
-        None if file.installed => Row { checked: model == chosen, ..Row::new(&name, Choice::Model(model)) },
+        None if file.installed => Row { checked: model == chosen, ..Row::new(name, Choice::Model(model)) },
         None => Row::new(
             &format!("{name}\t{}", say::desk::click_to_download(&fmt::bytes(model.size_bytes))),
             Choice::Get(model),
@@ -1189,7 +1189,7 @@ mod tests {
         let state = State::new(Settings::default());
         let rows = model_rows(&state);
         assert!(rows.len() >= 2 && rows.iter().all(|row| !row.checked && matches!(row.choice, Choice::Get(_))));
-        assert!(rows.iter().any(|row| row.text.starts_with(&catalog::DEFAULT.title())));
+        assert!(rows.iter().any(|row| row.text.starts_with(catalog::DEFAULT.label())));
         let [writer] = &writer_rows(&state, true)[..] else { panic!("more than one language model is offered") };
         assert!(!writer.checked && matches!(writer.choice, Choice::Get(model) if model == catalog::DEFAULT_WRITER));
     }

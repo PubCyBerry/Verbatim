@@ -32,9 +32,6 @@ type Surface = surface::Surface<Act>;
 /// 손가락이 이보다 많이 움직이면 누른 것으로 보지 않는다(dp).
 const SLOP: f32 = 8.0;
 
-/// 찾아간 항목의 위에 남기는 폭(dp). 항목이 속한 묶음의 제목이 함께 보인다.
-const ABOVE: f32 = 72.0;
-
 /// 적는 칸이 보이도록 스크롤할 때 칸의 너머에 비워 두는 높이(dp).
 const REVEALED: f32 = 12.0;
 
@@ -187,8 +184,6 @@ struct Board {
     clip: Option<Rect>,
     wake: Option<Time>,
     name: String,
-    /// 다음에 배치할 때 이 항목이 보이는 곳까지 스크롤한다.
-    seek: Option<Id>,
 }
 
 impl Board {
@@ -204,7 +199,6 @@ impl Board {
             clip: None,
             wake: None,
             name: String::new(),
-            seek: None,
         }
     }
 
@@ -1288,11 +1282,6 @@ impl Screen {
             board.height = all;
             board.scroll.follow(scrolled);
             board.scroll.set_last(all - height);
-            if let Some(id) = board.seek.take()
-                && let Some(item) = items.iter().find(|item| item.id == id)
-            {
-                board.scroll.jump(item.rect.y - insets[0] - ABOVE * density);
-            }
             // 끝에서 잘려 덜 움직였을 수 있다.
             board.laid_at = board.scroll.at(now);
             // 내용이 많이 짧아졌으면 보이는 곳이 배치한 곳에서 멀어, 그 가까이의 항목이 없다.
@@ -1532,10 +1521,6 @@ impl Screen {
                     self.run(vec![Act::Do(Order::Ask(Command::OpenRecord(id)))], place, now);
                 }
                 Act::Open(name) => self.open(name, None, now),
-                Act::OpenAt(name, id) => {
-                    self.open(name, None, now);
-                    self.pages.last_mut().expect(HOME).board.seek = Some(id);
-                }
                 Act::Unfold { page, row } => self.open(page, Some(row), now),
                 Act::Focus(id) => {
                     (self.editing, self.field) = (Some((place, id)), None);

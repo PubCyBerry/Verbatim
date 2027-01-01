@@ -13,7 +13,7 @@ use crate::{
     item::{Act, Drag, Id, Order},
     page::{Page, Plan, Room, Window},
     stage::Time,
-    widgets::{CAPTION, Living, Row, Slid, Slider, Stack, flip},
+    widgets::{Living, Row, Slid, Slider, Stack, flip},
 };
 
 const SLIDE: u64 = 1;
@@ -54,13 +54,6 @@ impl Page for Gestures {
             Row::new(ERASE, terms::erase_speed()).detail(gestures.erase.label()).opens(Act::Show(Window::Pace)),
         ];
         stack.group(say::settings::keys(), rows, living, room);
-        stack.space(16.0, room);
-        let note = say::settings::hold_floor();
-        stack.words(Id::one("note"), note, CAPTION, room.colors.ink_3, room);
-        if let Some(note) = gestures.switch.note() {
-            stack.space(4.0, room);
-            stack.words(Id::one("switch-note"), note, CAPTION, room.colors.ink_3, room);
-        }
 
         let buzz = Slider {
             value: gestures.buzz.into(),

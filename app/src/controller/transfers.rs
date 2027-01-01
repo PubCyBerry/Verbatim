@@ -381,7 +381,7 @@ impl Controller {
 
     fn tell_received(&self, item: Item) {
         let text = match item {
-            Item::Model(model) => common::received(&model.title()),
+            Item::Model(model) => common::received(model.label()),
             Item::Npu(_) => common::received(terms::npu_encoder()),
         };
         if !self.view.visible() {

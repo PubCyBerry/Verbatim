@@ -47,11 +47,6 @@ impl Switch {
         self != Self::Swipe
     }
 
-    /// 고른 방법에서 쓸 수 없게 되는 것.
-    pub fn note(self) -> Option<&'static str> {
-        (!self.has_key()).then_some(say::settings::switch_swipe_note())
-    }
-
     /// 띄어쓰기를 옆으로 밀면 언어가 바뀌는지 여부.
     pub fn swipes(self) -> bool {
         self != Self::Key

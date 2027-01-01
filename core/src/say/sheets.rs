@@ -32,15 +32,14 @@ words! {
         zh: "将删除所有转写的文字、录音、使用量和建议的词语。此操作无法撤销。",
     }
     forget_text {
-        ko: "입력하면서 학습한 추천 단어와 사전의 학습한 표현이 모두 삭제되며 복구할 수 없습니다.",
-        en: "Suggested words learned as you type and the learned phrases in the dictionary will be deleted. This can't be undone.",
-        ja: "入力した文章から学習し、候補に出す単語と、辞書の自分の言葉づかいをすべて削除します。元に戻せません。",
-        zh: "将删除从您输入的文字中学习并用于建议的词语，以及词典中的我的用语。此操作无法撤销。",
+        ko: "입력하면서 학습한 추천 단어와 사전의 자동 학습된 단어가 모두 삭제되며 복구할 수 없습니다.",
+        en: "Suggested words learned as you type and the learned words in the dictionary will be deleted. This can't be undone.",
+        ja: "入力した文章から学習し、候補に出す単語と、辞書の自動で学習した単語をすべて削除します。元に戻せません。",
+        zh: "将删除从您输入的文字中学习并用于建议的词语，以及词典中自动学习的词语。此操作无法撤销。",
     }
     allow { ko: "허용", en: "Allow", ja: "許可", zh: "允许" }
-    /// "Q4_K_M"은 통째로 읽는 소리를 모르므로 조사는 마지막 조각에 맞춘다.
     delete_model_title(model: &str) {
-        ko: format!("{model}{} 삭제할까요?", josa(model.rsplit([' ', '_']).next().unwrap_or(model), "을")),
+        ko: format!("{model} 모델을 삭제할까요?"),
         en: format!("Delete {model}?"),
         ja: format!("{model}を削除しますか？"),
         zh: format!("要删除 {model} 吗？"),
@@ -60,18 +59,6 @@ words! {
         ja: "現在の辞書で直します。自動整形はオフです",
         zh: "使用当前词典修改。自动调整格式已关闭",
     }
-    tidy_by_both {
-        ko: "현재 사전과 자동 정리를 적용합니다",
-        en: "Applies your dictionary and auto cleanup",
-        ja: "現在の辞書と自動整形で整理します",
-        zh: "使用当前词典和自动调整格式整理",
-    }
-    find_same_note {
-        ko: "표기가 다른 이름과 용어를 찾습니다",
-        en: "Finds names and terms spelled in different ways",
-        ja: "いろいろな書き方をされた名前や用語を探します",
-        zh: "查找写法不一致的名称和术语",
-    }
     untidy { ko: "정리 전으로 되돌리기", en: "Undo cleanup", ja: "整理する前に戻す", zh: "恢复到整理前" }
     untidy_note {
         ko: "이후에 직접 수정한 내용은 유지됩니다",
@@ -84,12 +71,6 @@ words! {
         en: "Transcribe the recording again",
         ja: "録音からもう一度文字起こし",
         zh: "用录音重新转写",
-    }
-    transcribe_recording_note {
-        ko: "녹음을 다시 받아써 새 기록을 만듭니다",
-        en: "Transcribes the recording into a new transcript",
-        ja: "最初からやり直して新しい記録を作ります",
-        zh: "从头转写并生成新记录",
     }
     divide_note {
         ko: "녹음 전체를 다시 분석합니다. 비슷한 목소리는 한 사람으로 표시될 수 있습니다",
@@ -303,7 +284,6 @@ words! {
     merge_into_one { ko: "같은 사람으로 합치기", en: "Merge into one speaker", ja: "1人にまとめる", zh: "合并为一个人" }
     only_name { ko: "이름만 변경", en: "Change name only", ja: "名前だけ付ける", zh: "仅使用这个名字" }
     mark_as_me { ko: "나로 표시", en: "This is me", ja: "自分として表示", zh: "标记为我" }
-    mark_as_me_note { ko: "내 말을 오른쪽에 표시합니다", en: "Shows your words on the right", ja: "自分の言葉を右側に置きます", zh: "我的话显示在右侧" }
     merge { ko: "다른 화자와 합치기", en: "Merge with another speaker", ja: "ほかの話者とまとめる", zh: "与其他说话人合并" }
     only_part { ko: "이 부분만", en: "Only this part", ja: "この部分だけ", zh: "仅这部分" }
     only_paragraph { ko: "이 문단만", en: "Only this paragraph", ja: "この段落だけ", zh: "仅这一段" }

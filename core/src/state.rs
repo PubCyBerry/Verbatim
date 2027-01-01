@@ -739,7 +739,12 @@ impl State {
 
     /// 자동 포맷을 켜 두어도 언어 모델로는 정리하지 못하는 까닭. 껐으면 `None`이다.
     pub fn tidy_need(&self) -> Option<TidyNeed> {
-        if !self.settings.clean || self.writer_model().is_some() {
+        self.writer_need().filter(|_| self.settings.clean)
+    }
+
+    /// 언어 모델을 쓰려면 해야 하는 일이나 하고 있는 일. 쓸 수 있으면 `None`이다.
+    pub fn writer_need(&self) -> Option<TidyNeed> {
+        if self.writer_model().is_some() {
             return None;
         }
         let transfers = || catalog::WRITERS.iter().filter_map(|&model| self.model(model).file.transfer);
@@ -779,7 +784,7 @@ impl State {
         let own = fmt::bytes(self.stored_bytes(model));
         let Some((npu, bytes)) = self.npu_left_by(model) else {
             let again = fmt::bytes(model.size_bytes);
-            let kept = self.npu_shared_by(model).map(|other| models::encoder_stays(&other.title()));
+            let kept = self.npu_shared_by(model).map(|other| models::encoder_stays(other.label()));
             return say::join(
                 &[Some(models::delete_file(&own, &again)), kept].into_iter().flatten().collect::<Vec<_>>(),
             );
@@ -854,7 +859,7 @@ impl State {
                 && other.fits_npu()
         };
         let others = self.models.iter().filter(|_| self.npu.is_some()).filter(shares);
-        let others: Vec<_> = others.map(|other| other.model.title()).collect();
+        let others: Vec<_> = others.map(|other| other.model.label()).collect();
         let mut sentences = vec![models::delete_encoder(&fmt::bytes(bytes)), again];
         if !others.is_empty() {
             sentences.push(models::also_on_cpu(&others.join(", ")));
@@ -993,7 +998,7 @@ mod tests {
         }
         // 다른 모델도 쓰면 남긴다.
         assert_eq!(state.npu_left_by(model), None);
-        let kept = format!("NPU 가속 파일은 {}에서도 사용하므로 유지됩니다.", other.title());
+        let kept = format!("NPU 가속 파일은 {}에서도 사용하므로 유지됩니다.", other.label());
         assert!(state.delete_note(model).ends_with(&kept), "{}", state.delete_note(model));
         state.model_mut(other).file.installed = false;
         assert_eq!(state.npu_left_by(model), state.npu_of(model).map(|npu| (npu, 4_106_371_072)));
@@ -1046,7 +1051,7 @@ mod tests {
             let npu = entry.npu.as_mut().unwrap();
             (npu.file.installed, npu.stored_bytes) = (true, 500_000_000);
         }
-        let also = format!("다음 모델도 CPU로 실행됩니다: {}.", other.title());
+        let also = format!("다음 모델도 CPU로 실행됩니다: {}.", other.label());
         assert_eq!(state.npu_file_note(model).unwrap(), "NPU로 실행합니다. 500 MB");
         assert!(state.delete_npu_note(model).ends_with(&also), "{}", state.delete_npu_note(model));
         // 다른 모델이 기기에 없거나 이미 CPU로 실행하면 적지 않는다.

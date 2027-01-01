@@ -1,39 +1,26 @@
 //! 사전의 아래에 두는 자주 쓰는 글. 부르는 말만 말하면 음성 키보드가 글을 넣는다.
 
-use verbatim_core::tokens::REACH;
 use verbatim_core::{
     ipc::Command,
-    paint::{Face, Icon, Style},
     phrases::{Phrase, Problem, check},
     say::{self, terms},
 };
 
-use super::dictionary::{input, note, removed, row, saves};
+use super::dictionary::{input, note, removed, row, saves, section};
 use crate::{
     data::Data,
-    item::{Act, Id, Item, Keys, Order, Role},
+    item::{Act, Id, Item, Keys, Order},
     page::{Room, Window},
-    widgets::{CAPTION, LABEL, OUT, Stack, icon_button, shortened, text},
+    widgets::{CAPTION, LABEL, OUT, Stack, shortened},
 };
 
 /// 묶음의 제목과 줄을 놓는다.
 pub fn lay(data: &Data, stack: &mut Stack, room: &mut Room) {
-    let (face, button) = (Face::new(Style::Head), room.dp(REACH));
-    stack.space(32.0, room);
-    let height = button.max(room.metrics(face).line);
-    let at = (stack.left, stack.y + ((height - room.metrics(face).line) / 2.0).round());
-    let color = room.colors.ink;
-    stack
-        .items
-        .push(text(Id::one("phrases"), terms::phrases(), at, face, color, room).node(Role::Heading, terms::phrases()));
-    let at = (stack.left + stack.width - button, stack.y + ((height - button) / 2.0).round());
-    let add = Act::Show(Window::Phrase(None));
-    stack.items.push(icon_button(Id::one("add-phrase"), Icon::Plus, say::records::add_phrase(), at, true, add, room));
-    stack.y += height;
+    let add = (say::records::add_phrase(), Act::Show(Window::Phrase(None)));
+    section("phrases", terms::phrases(), Some(add), stack, room);
     if data.phrases.is_empty() {
         return note(Id::one("no-phrases"), say::records::no_phrases(), stack, room);
     }
-    stack.space(8.0, room);
     let last = data.phrases.len() - 1;
     for (i, Phrase { call, text }) in data.phrases.iter().enumerate() {
         // 여러 줄이어도 한 줄로 이어 앞부분만 보여 준다.
@@ -157,7 +144,7 @@ mod tests {
         screen.apply(Event::Phrases(vec![phrase("인사", &long), phrase("계좌", "1")]), Time::ZERO);
         screen.go(Act::Open(PageName::Dictionary), Time::ZERO);
         assert_eq!(screen.frame(Time::ZERO, &mut stage), Next::Rest);
-        let nodes: Vec<_> = screen.nodes()[5..9].iter().map(|placed| &placed.node).collect();
+        let nodes: Vec<_> = screen.nodes()[4..8].iter().map(|placed| &placed.node).collect();
         let names: Vec<_> = nodes.iter().map(|node| node.name.as_str()).collect();
         assert_eq!(names, ["단축어", "단축어 추가", "인사", "계좌"]);
         let shown = nodes[2].value.as_deref().unwrap();
