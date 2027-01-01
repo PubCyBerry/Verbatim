@@ -348,14 +348,20 @@ extern "system" fn on_draw(mut env: JNIEnv, _: JObject, canvas: JObject) {
 }
 
 #[unsafe(export_name = "Java_dev_verbatim_demo_KeyboardView_onMeasure")]
-extern "system" fn on_measure(mut env: JNIEnv, this: JObject, width: jint, _: jint) {
+extern "system" fn on_measure(mut env: JNIEnv, this: JObject, width: jint, tall: jint) {
     // MeasureSpec의 크기 부분.
     const SIZE: i32 = 0x3fff_ffff;
-    let width = width & SIZE;
+    let (width, tall) = (width & SIZE, tall & SIZE);
     let mut height = 0;
     with_keyboard(&mut env, |keyboard, _| {
         keyboard.shape.width = width as f32;
-        keyboard.scene.resize(keyboard.shape);
+        let mut shape = keyboard.shape;
+        // Android 13에서는 시스템이 창의 아래쪽을 내비게이션 막대의 자리로 떼어, 쓸 수 있는 높이가 창보다 작다. 넘치면 맨 아랫줄이 막대에 가린다.
+        // 창을 필요한 만큼만 두면 이 높이는 앞에서 정한 높이이므로 보지 않는다.
+        if tall > 0 && !keyboard.scene.is_snug() {
+            shape.top = shape.top.max(shape.screen - tall as f32);
+        }
+        keyboard.scene.resize(shape);
         keyboard.scene.lay();
         height = (keyboard.scene.height() + keyboard.scene.headroom()) as i32;
         Ok(())
