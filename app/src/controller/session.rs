@@ -1953,9 +1953,10 @@ pub(super) mod tests {
 
     use tempfile::{TempDir, tempdir};
     use verbatim_core::{
+        habits::TalkPermit,
         import::Importing,
         ipc::Command,
-        keys::Own,
+        keys::{Editor, Own},
         lessons,
         moves::Reach,
         refine::{Edit, Kind, Rules, refine as refine_text},
@@ -3518,12 +3519,30 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn an_ending_fixed_by_hand_in_a_messenger_is_counted_and_saved() {
+        let (controller, dir) = controller();
+        let talk = TalkPermit::of(&Editor { talks: true, ..Editor::from_editor(1, 0) });
+        let fix = |talk| controller.learn_fixes(&lessons::changes("오늘 수고했어.", "오늘 수고했오."), talk);
+        let knows = || !controller.learned.memory.habits.manner().is_empty();
+        fix(None);
+        controller.change([Change::Lessons(false)]);
+        fix(talk);
+        controller.change([Change::Lessons(true)]);
+        assert!(!knows());
+        fix(talk);
+        let file = fs::read_to_string(dir.path().join("files/habits.json")).unwrap();
+        assert!(knows() && file.contains("manner") && !file.contains("수고"), "{file}");
+        controller.act(Command::ForgetWords);
+        assert!(!knows());
+    }
+
+    #[test]
     fn a_word_fixed_twice_by_hand_is_written_right_and_can_be_forgotten() {
         let (controller, dir) = controller();
         let file = || fs::read_to_string(dir.path().join("files/lessons.json")).unwrap_or_default();
         let fix = |next: &str| {
             let said = format!("오늘 가운누리 {next}");
-            controller.learn_fixes(&lessons::changes(&said, &said.replace("가운", "가온")));
+            controller.learn_fixes(&lessons::changes(&said, &said.replace("가운", "가온")), None);
         };
         let put = || controller.correct("가운누리에서 봐요".to_owned(), Vec::new()).0;
         // 끄거나 기록을 두지 않으면 배우지 않는다.
@@ -3558,7 +3577,7 @@ pub(super) mod tests {
         let (controller, dir) = controller();
         let rejected =
             |wrong: &str| controller.learned.lessons(|l| l.is_rejected(wrong, "로아", &controller.learned.key));
-        let fix = || controller.learn_fixes(&lessons::changes("오늘 로아가 온대요", "오늘 로하가 온대요"));
+        let fix = || controller.learn_fixes(&lessons::changes("오늘 로아가 온대요", "오늘 로하가 온대요"), None);
         // 사전에 없는 말을 고친 것은 앱이 바꾼 것이 아니다.
         fix();
         assert!(!rejected("로하"));

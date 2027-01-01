@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use super::*;
-use crate::record::Source;
+use crate::{habits::Habits, keyed, record::Source};
 
 const PLAIN: i32 = 0x1;
 const SENTENCES: i32 = 0x4001;
@@ -1844,4 +1844,146 @@ fn a_word_is_counted_once_when_the_keyboard_closes_and_forgets_the_field() {
             assert!(saved(&phone).contains("회의"), "not counted: {end:?} {left}");
         }
     }
+}
+
+/// 메신저의 대화 칸을 연다.
+fn chat(text: &str) -> Phone {
+    let mut phone = Phone::open(PLAIN, 0, text);
+    talk(&mut phone);
+    phone
+}
+
+/// 열린 칸을 메신저의 대화 칸으로 바꾼다.
+fn talk(phone: &mut Phone) {
+    let (text, at) = (phone.text(), phone.cursor.0 as i32);
+    let editor = Editor { talks: true, ..Editor::from_editor(PLAIN, 0) };
+    phone.keys.open(editor, &text, Cursor { start: at, end: at, composed: -1 });
+}
+
+fn has_manner(phone: &Phone) -> bool {
+    !phone.keys.memory.habits.manner().is_empty()
+}
+
+const SAID: &str = "ㅅㅜㄱㅗㅎㅐㅆㅇㅗ";
+
+#[test]
+fn endings_typed_and_sent_in_a_messenger_are_counted_without_letters() {
+    let mut phone = chat("");
+    for _ in 0..30 {
+        phone.type_keys(SAID);
+        assert_eq!(phone.text(), "수고했오");
+        send(&mut phone);
+    }
+    let manner = phone.keys.memory.habits.manner();
+    // 같은 글만 되풀이했으므로 낱말은 글자로 남지만, 말투에는 수만 있다.
+    let file = phone.keys.memory.habits.take_changed().unwrap();
+    let saved = serde_json::to_value(&file).unwrap()["manner"].to_string();
+    assert_eq!(saved, r#"{"반말 짧은 글":[30],"어":[0,30]}"#);
+    // 저장한 것을 읽으면 같다.
+    let read = serde_json::from_value(serde_json::to_value(&file).unwrap()).unwrap();
+    assert_eq!(Habits::restore(read, keyed::Key::fresh()).manner(), manner);
+    // 배운 낱말을 지우면 함께 지운다.
+    phone.keys.memory.forget_words(0);
+    assert!(!has_manner(&phone) && phone.keys.memory.habits.is_empty());
+}
+
+/// 엔터가 보내기인 칸, 글이 바뀌면 다시 열리는 칸에서도 한 번만 센다.
+#[test]
+fn a_text_is_counted_once_however_it_is_sent() {
+    let count = |phone: &Phone| {
+        let file = phone.keys.memory.habits.take_changed().unwrap();
+        serde_json::to_value(&file).unwrap()["manner"]["어"][1].as_u64().unwrap()
+    };
+    let mut phone = chat("");
+    phone.type_keys(SAID).type_keys("\n");
+    send(&mut phone);
+    send(&mut phone);
+    // 줄바꿈으로 끝나도 한 문장이다.
+    assert_eq!(count(&phone), 1);
+    let mut phone = chat("");
+    phone.type_keys(SAID);
+    let keys = phone.keys;
+    let mut phone = Phone::with(keys, PLAIN, 0, "");
+    talk(&mut phone);
+    assert_eq!(count(&phone), 1);
+}
+
+#[test]
+fn only_a_text_written_by_hand_from_the_beginning_is_counted() {
+    let learned = |mut phone: Phone| {
+        phone.keys.leave();
+        has_manner(&phone)
+    };
+    let sent = |before: &str, change: &dyn Fn(&mut Phone)| {
+        let mut phone = chat(before);
+        phone.type_keys(SAID);
+        change(&mut phone);
+        send(&mut phone);
+        learned(phone)
+    };
+    assert!(sent("", &|_| ()));
+    // 쓰다 만 글이 있던 칸.
+    assert!(!sent("오늘 ", &|_| ()));
+    // 받아쓴 글이나 붙여넣은 글이 들어왔다.
+    assert!(!sent("", &|phone| {
+        let end = phone.text.len();
+        phone.text.extend(" 좋아요".encode_utf16());
+        phone.cursor = (end + 4, end + 4);
+        phone.composing = None;
+        phone.notify();
+        phone.deliver();
+    }));
+    assert!(!sent("", &|phone| phone.keys.rewritten("수고했오", "수고했어")));
+    // 글자를 조합하는 동안 그 앞에 받아쓴 글이 들어왔다.
+    let mut phone = chat("");
+    phone.type_keys("ㄴ");
+    let put: Vec<u16> = "수고했어. ".encode_utf16().collect();
+    phone.text.splice(0..0, put.iter().copied());
+    let moved = |(a, b): (usize, usize)| (a + put.len(), b + put.len());
+    (phone.cursor, phone.composing) = (moved(phone.cursor), phone.composing.map(moved));
+    phone.notify();
+    phone.deliver();
+    phone.type_keys("ㅔ");
+    assert_eq!(phone.text(), "수고했어. 네");
+    send(&mut phone);
+    assert!(!learned(phone));
+    // 앞의 글을 고치려고 커서를 옮겼다. 커서 뒤의 글을 알 수 없다.
+    assert!(!sent("", &|phone| {
+        phone.touch(2, 2);
+        phone.deliver();
+    }));
+    // 번호가 든 글.
+    assert!(!sent("", &|phone| {
+        phone.keys.set_number_row(true);
+        phone.type_keys(" 482913");
+    }));
+    // 보내지 않고 떠났다.
+    let mut phone = chat("");
+    phone.type_keys(SAID);
+    phone.keys.finish();
+    assert!(!learned(phone));
+}
+
+#[test]
+fn endings_are_not_counted_outside_messengers_or_where_nothing_is_learned() {
+    // 보통의 칸, 비밀번호, 배우지 말라고 한 칸.
+    for (talks, input_type, ime_options) in [(false, PLAIN, 0), (true, PLAIN | 0x80, 0), (true, PLAIN, 0x0100_0000)] {
+        let mut phone = Phone::open(input_type, ime_options, "");
+        let editor = Editor { talks, ..Editor::from_editor(input_type, ime_options) };
+        phone.keys.open(editor, "", Cursor { start: 0, end: 0, composed: -1 });
+        if phone.keys.language() != Language::Hangul {
+            phone.press(Code::Language);
+        }
+        for _ in 0..3 {
+            phone.type_keys(SAID);
+            send(&mut phone);
+        }
+        assert!(!has_manner(&phone), "{talks} {input_type:#x} {ime_options:#x}");
+    }
+    // 기록을 남기지 않는 동안.
+    let mut phone = chat("");
+    phone.keys.memory.pause(true);
+    phone.type_keys(SAID);
+    send(&mut phone);
+    assert!(!has_manner(&phone));
 }

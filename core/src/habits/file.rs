@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::manner::Manner;
+
 /// 이 앱이 읽고 쓰는 형식의 버전.
 pub const VERSION: u32 = 1;
 
@@ -30,6 +32,9 @@ pub struct File {
     pub(super) barred: Vec<u64>,
     /// 이 번호의 기록까지는 빌리지 않는다.
     pub(super) since: u64,
+    /// 메신저에서 쓰는 말끝과 끝의 부호를 센 수.
+    #[serde(skip_serializing_if = "Manner::is_empty")]
+    pub(super) manner: Manner,
 }
 
 /// 파일의 버전만 읽는다. 더 새로운 앱이 쓴 파일은 모양이 달라 [`File`]로 읽히지 않을 수 있다.

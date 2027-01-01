@@ -1074,7 +1074,7 @@ mod tests {
         // 사용자가 두 번 고쳐서 배운 말은 음성 모델에 넘겨, 사전의 말처럼 바꾸지 않게 한다.
         let said = "오늘 새 디플로이멘트가 모두 끝났어요.";
         let changes = lessons::changes(said, &said.replace("이멘트", "이먼트"));
-        (0..2).for_each(|_| controller.learn_fixes(&changes));
+        (0..2).for_each(|_| controller.learn_fixes(&changes, None));
         assert_eq!(controller.options(controller.view.settings(), false).learned, ["디플로이먼트"]);
         controller.discard(Source::App);
     }

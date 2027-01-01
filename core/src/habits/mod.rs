@@ -18,6 +18,8 @@ pub(crate) use plain::is_plain;
 use crate::{
     keyed::Key,
     keys::{Editor, Text, words::Own},
+    lessons::Change,
+    manner::Manner,
     record::{Record, Source},
     state::{Segment, SegmentState},
 };
@@ -35,6 +37,17 @@ impl Permit {
     /// 앱의 마이크 버튼으로 말한 글.
     pub fn said_in_app() -> Self {
         Self(())
+    }
+}
+
+/// 이 칸에 적는 글에서 말투를 배워도 된다는 표시.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TalkPermit(());
+
+impl TalkPermit {
+    /// 메신저의 대화 칸이 아니거나, [`Permit`]을 얻을 수 없는 칸이면 `None`이다.
+    pub fn of(editor: &Editor) -> Option<Self> {
+        Permit::of(editor).filter(|_| editor.talks).map(|_| Self(()))
     }
 }
 
@@ -62,6 +75,8 @@ pub struct Habits(Arc<Mutex<Inner>>);
 
 struct Inner {
     counts: Counts,
+    /// 메신저에서 쓰는 말투.
+    manner: Manner,
     key: Key,
     /// 저장한 뒤에 바뀌었는지 여부.
     changed: bool,
@@ -81,12 +96,23 @@ impl Default for Habits {
 
 impl Habits {
     fn new(counts: Counts, key: Key) -> Self {
-        Self(Arc::new(Mutex::new(Inner { counts, key, changed: false, paused: false, frozen: false, turn: 0 })))
+        Self(Arc::new(Mutex::new(Inner {
+            counts,
+            manner: Manner::default(),
+            key,
+            changed: false,
+            paused: false,
+            frozen: false,
+            turn: 0,
+        })))
     }
 
     /// 저장한 통계.
-    pub fn restore(file: File, key: Key) -> Self {
-        Self::new(Counts::restore(file, &key), key)
+    pub fn restore(mut file: File, key: Key) -> Self {
+        let manner = std::mem::take(&mut file.manner);
+        let habits = Self::new(Counts::restore(file, &key), key);
+        habits.lock().manner = manner;
+        habits
     }
 
     /// 옛 형식에서 옮긴 통계. 바로 저장해야 한다.
@@ -145,6 +171,31 @@ impl Habits {
         self.lock().counts.send();
     }
 
+    /// 처음부터 끝까지 손으로 적어 보낸 글의 말투를 센다.
+    pub(crate) fn type_text(&self, _: &TalkPermit, text: &str) {
+        self.change_manner(|manner| manner.count(text));
+    }
+
+    /// 사용자가 받아쓴 글을 고쳤다. 말끝의 표기만 바꾼 것을 센다.
+    pub fn fix_endings(&self, _: &TalkPermit, changes: &[Change]) {
+        self.change_manner(|manner| changes.iter().for_each(|change| manner.fixed(&change.wrong, &change.right)));
+    }
+
+    fn change_manner(&self, change: impl FnOnce(&mut Manner)) {
+        let mut inner = self.lock();
+        if inner.paused {
+            return;
+        }
+        let before = inner.manner.clone();
+        change(&mut inner.manner);
+        inner.changed |= inner.manner != before;
+    }
+
+    /// 배운 말투의 사본.
+    pub fn manner(&self) -> Manner {
+        self.lock().manner.clone()
+    }
+
     pub fn suggest(&self, own: &Own, typed: &str, previous: &str, out: &mut Vec<Text>) {
         let inner = self.lock();
         inner.counts.suggest(&inner.key, own, typed, previous, out);
@@ -185,6 +236,7 @@ impl Habits {
     pub fn clear(&self, since: u64) {
         let mut inner = self.lock();
         inner.counts.clear(since);
+        inner.manner = Manner::default();
         // 다른 스레드가 지우기 전의 기록에서 낱말을 꺼내고 있으면, 늦게 끝나도 빌리지 않게 한다.
         inner.turn += 1;
         (inner.changed, inner.frozen) = (true, false);
@@ -196,7 +248,8 @@ impl Habits {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lock().counts.is_empty()
+        let inner = self.lock();
+        inner.counts.is_empty() && inner.manner.is_empty()
     }
 
     /// 오래된 해시를 버린다. `day`는 1970년부터 센 날수다.
@@ -209,7 +262,7 @@ impl Habits {
     pub fn take_changed(&self) -> Option<File> {
         let mut inner = self.lock();
         let wanted = std::mem::take(&mut inner.changed) && !inner.frozen;
-        wanted.then(|| inner.counts.file(&inner.key))
+        wanted.then(|| File { manner: inner.manner.clone(), ..inner.counts.file(&inner.key) })
     }
 
     /// 다음에 다시 저장하게 한다.

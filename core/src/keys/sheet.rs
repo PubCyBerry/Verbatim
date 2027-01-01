@@ -47,6 +47,8 @@ const EARLIER: usize = 4;
 pub struct Sheet {
     /// 커서 앞의 확정된 글.
     before: String,
+    /// 빈 칸에서부터 이 키보드의 글쇠로만 적은 글인지 여부.
+    typed: bool,
     composer: Composer,
     /// 끝난 글자를 확정하지 않고 조합 중인 글의 앞에 이어 두는지 여부. 글이 바뀔 때마다 입력란을 다시 여는 앱에서 켠다. 글쇠 하나로 글을 두 번
     /// 바꾸면 입력란도 두 번 다시 열리고, 그사이에 누른 글쇠가 옛 입력란으로 가서 없어진다.
@@ -77,6 +79,7 @@ impl Sheet {
     pub fn new() -> Self {
         Self {
             before: String::with_capacity(LONGEST + Text::MAX),
+            typed: false,
             composer: Composer::default(),
             joins: false,
             joined: 0,
@@ -209,7 +212,10 @@ impl Sheet {
         self.shown = self.underlined();
     }
 
+    /// 입력란의 글을 읽었다. 아는 글이 아니면 받아쓴 글이나 붙여넣은 글이 들어왔거나 커서가 옮겨진 것이다.
     fn read(&mut self, before: &str) {
+        let known = self.typed && before == self.before;
+        self.typed = known || before.is_empty() && self.seen.start == 0 && self.seen.end == 0;
         self.before.clear();
         self.before.push_str(tail(before, KEPT));
         self.at = Some(self.seen.start).filter(|&at| at >= 0);
@@ -256,6 +262,11 @@ impl Sheet {
     pub fn whole(&self) -> bool {
         let composed = units(&self.composed());
         self.at.is_none_or(|at| at as usize <= units(&self.before) + composed)
+    }
+
+    /// 글 전체를 이 키보드의 글쇠로 적었는지 여부.
+    pub fn is_typed(&self) -> bool {
+        self.typed && self.whole()
     }
 
     /// 이 자리에 적는 영어 글자를 대문자로 시작할지 여부.
@@ -359,6 +370,7 @@ impl Sheet {
 
     /// 다른 곳에서 커서 바로 앞의 확정된 글 `from`을 `to`로 바꿨다.
     pub fn rewritten(&mut self, from: &str, to: &str) {
+        self.typed = false;
         self.joined = 0;
         self.start_over();
         let kept = self.before.strip_suffix(from).map_or(0, str::len);

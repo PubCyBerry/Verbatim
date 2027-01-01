@@ -31,6 +31,7 @@ use verbatim_core::{
     catalog::{self, LANGUAGES},
     clip::{self, Paste, Preview},
     guard::guard,
+    habits::TalkPermit,
     haptic::Haptic,
     ipc::Event,
     keyboard::{
@@ -63,6 +64,7 @@ use verbatim_core::{
     },
     keys::{Action, Carried, Cursor, Editor, Gestures, Hangul, Standing, Swiped},
     lessons::Change as WordChange,
+    manner,
     phrases::{self, Phrase},
     polish,
     record::{Keep, Source},
@@ -196,6 +198,8 @@ struct Keyboard {
     holds: Option<u64>,
     /// 이 입력란의 글에서 낱말을 배워도 되는지 여부.
     learns: bool,
+    /// 말투를 배워도 되는 칸이면 있다.
+    talk: Option<TalkPermit>,
     /// 말해서 넣은 글을 사용자가 이어서 고치는지 보는 일.
     watching: Watching,
     /// 자주 쓰는 글.
@@ -706,6 +710,7 @@ impl Keyboard {
             called: None,
             holds: None,
             learns: false,
+            talk: None,
             watching: Watching::default(),
             phrases: Vec::new(),
             whole: None,
@@ -773,7 +778,7 @@ impl Keyboard {
         (self.unsure, self.unlined, self.unlined_page) = (last.unsure, last.unlined, last.unlined_page);
         (self.calling, self.called, self.holds) = (last.calling, last.called, last.holds);
         (self.unheard, self.warmed, self.pen) = (last.unheard, last.warmed, last.pen);
-        (self.learns, self.watching) = (last.learns, last.watching);
+        (self.learns, self.talk, self.watching) = (last.learns, last.talk, last.watching);
         self.turn.begin(uptime());
         (self.asked, self.left_out) = (last.asked, last.left_out);
         Ok(())
@@ -2102,7 +2107,7 @@ impl Keyboard {
         let learns = self.learns && self.field.style == Style::Prose;
         let typed = self.typing.as_ref().filter(|_| learns).map_or("", |typing| typing.typed());
         let changes = self.watching.follow(typed, uptime());
-        learn_fixes(changes);
+        learn_fixes(changes, self.talk);
         if self.watching.next().is_some_and(|at| at <= uptime()) { self.look_at_fixes(env) } else { Ok(()) }
     }
 
@@ -3081,7 +3086,7 @@ impl Keyboard {
         controller().forget_spoken(true);
         self.keep();
         self.leave();
-        learn_fixes(self.watching.end());
+        learn_fixes(self.watching.end(), self.talk);
         let typing = self.typing.take();
         if let Some(typing) = &typing {
             let kept = self.keeps_words();
@@ -3520,6 +3525,7 @@ impl Keyboard {
         self.ours = site.package == PACKAGE;
         editor.learns &= editor.field.keeps(self.ours);
         self.learns = editor.learns;
+        let talked = std::mem::replace(&mut self.talk, TalkPermit::of(&editor));
         // 끝 마침표는 규칙과 언어 모델이 읽는 글에서도 따로 다룬다. 끊긴 말의 뒤에 붙은 마침표를 알려 주지 않기 위해서다.
         editor.field.drops_stop = controller().view.settings().drop_stop;
         editor.field.marks = if editor.field.drops_stop { Marks::ENDS } else { Marks::default() };
@@ -3706,7 +3712,7 @@ impl Keyboard {
             controller().settle_typing();
         }
         if !stays {
-            learn_fixes(self.watching.end());
+            learn_fixes(self.watching.end(), talked);
         }
         // 다른 칸이면 고치려고 옮긴 커서가 아니다.
         self.came_from = came_from.filter(|_| stays);
@@ -3876,10 +3882,10 @@ fn hears_typing() -> bool {
     controller().view.read(|s| s.typing() && (s.recording || s.held))
 }
 
-/// 사용자가 고친 낱말을 배우게 한다. 저장하는 동안 자판이 멈추지 않게 따로 한다.
-fn learn_fixes(changes: Vec<WordChange>) {
+/// 사용자가 고친 낱말과 말끝을 배우게 한다. 저장하는 동안 자판이 멈추지 않게 따로 한다.
+fn learn_fixes(changes: Vec<WordChange>, talk: Option<TalkPermit>) {
     if !changes.is_empty() {
-        thread::spawn(move || controller().learn_fixes(&changes));
+        thread::spawn(move || controller().learn_fixes(&changes, talk));
     }
 }
 
@@ -4303,7 +4309,9 @@ fn read_site(env: &mut JNIEnv, info: &JObject) -> JniResult<(Site, Editor, i32)>
     let (input_type, ime_options) = (value("inputType")?, value("imeOptions")?);
     let package = env.get_field(info, "packageName", "Ljava/lang/String;")?.l()?;
     let package = if package.is_null() { String::new() } else { to_text(env, &package)? };
-    let editor = Editor::from_editor(input_type, ime_options);
+    let mut editor = Editor::from_editor(input_type, ime_options);
+    editor.talks = manner::Place::of(&package, input_type, ime_options) == manner::Place::Messenger
+        && controller().view.settings().lessons;
     Ok((Site { package, field_id, input_type, secret: editor.field.secret }, editor, ime_options))
 }
 
