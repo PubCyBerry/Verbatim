@@ -662,7 +662,6 @@ impl Controller {
     }
 
     fn on_session(&self, event: SessionEvent) {
-        self.hear_meeting(&event);
         match event {
             SessionEvent::Audio(level) => self.view.level(level),
             SessionEvent::Started { id, at } => self.start_segment(id, at),
@@ -768,9 +767,13 @@ impl Controller {
         // 글이 나온 구간만 화자 구분 모델에 넣는다. 전사는 구간 순서대로 끝나므로 넣는 순서도 말한 순서와 같다.
         let labeler = labeler.as_ref().filter(|_| done_here && settings.diarize);
         self.note_model(id, model.filter(|_| done));
+        let spoke = segment.state != SegmentState::Empty;
         self.edit(id, |s| {
             s.write(segment);
             s.labeling = labeler.is_some();
+            if spoke {
+                self.talked_until(s.started_at + s.audio_ms);
+            }
         });
         let memory_bytes = platform::rss_bytes();
         self.view.update(|s| s.memory_bytes = memory_bytes);
@@ -843,6 +846,7 @@ impl Controller {
             before: Vec::new(),
             joined: 0,
             affordable: 0,
+            lead: 0,
         }
     }
 

@@ -56,11 +56,13 @@ pub struct Link {
     pub follows: Option<i32>,
     /// 오래 쉬지 않고 이어 말한 앞 구간의 번호. 그 구간을 함께 듣는다.
     pub near: Option<i32>,
+    /// 음성의 앞에 붙인, 구간이 시작하기 전에 난 소리의 샘플 수.
+    pub lead: usize,
 }
 
 impl From<Option<i32>> for Link {
     fn from(follows: Option<i32>) -> Self {
-        Self { follows, near: follows }
+        Self { follows, near: follows, lead: 0 }
     }
 }
 
@@ -193,7 +195,8 @@ impl AsrWorker {
                 let mut heard: Option<(i32, String)> = None;
                 while let Some(mut job) = worker.next() {
                     let auto = job.options.language.is_none();
-                    let long = job.pcm.len() >= LONG;
+                    job.options.lead = job.link.lead;
+                    let long = job.pcm.len() - job.link.lead >= LONG;
                     let known = heard.as_ref().filter(|(id, _)| *id == job.id || Some(*id) == job.link.follows);
                     let inherited = auto && !long && job.options.language.is_none() && known.is_some();
                     if inherited {
@@ -359,10 +362,13 @@ impl Shared {
         if queue.discard || queue.speaking || !queue.finals.is_empty() || job.id < queue.plain_before {
             return false;
         }
-        queue.rewriting = Some(First { result: said.clone(), pcm: job.pcm.clone(), submitted: job.submitted });
+        let mut said = said.clone();
+        said.without_lead(job.link.lead);
+        let pcm = job.pcm[job.link.lead..].to_vec();
+        queue.rewriting = Some(First { result: said.clone(), pcm, submitted: job.submitted });
         self.notify_pending(&queue);
         drop(queue);
-        (self.listener)(AsrEvent::First { id: job.id, result: said.clone() });
+        (self.listener)(AsrEvent::First { id: job.id, result: said });
         true
     }
 
@@ -423,7 +429,10 @@ impl Shared {
         }
     }
 
-    fn finish(&self, job: Job, result: Transcript) {
+    fn finish(&self, mut job: Job, mut result: Transcript) {
+        // 기억하고 다시 듣는 동안에는 글과 음성이 맞아야 하므로, 넘길 때에야 뗀다.
+        result.without_lead(job.link.lead);
+        job.pcm.drain(..job.link.lead);
         let mut queue = self.lock();
         if result.usable() && result.audio_ms > 0 {
             // 중간 결과에 걸릴 시간을 내다보는 값이다. 최종 결과에서만 하는 일의 시간은 뺀다.
@@ -790,7 +799,7 @@ mod tests {
             }
         });
         let next = || events.recv_timeout(PATIENCE).expect("an event arrives");
-        let near = |near: i32| Link { follows: None, near: Some(near) };
+        let near = |near: i32| Link { follows: None, near: Some(near), lead: 0 };
         let run = |id: i32, link: Link, len: usize| {
             worker.submit_final(id, link, pcm(len), AsrOptions::default());
             next()
@@ -890,6 +899,43 @@ mod tests {
             worker.submit_final(1, None, pcm(len), AsrOptions::default());
             assert_eq!(next(), heard);
         }
+    }
+
+    /// 글에는 앞에 붙인 소리의 말도 들어 있다. 기억하거나 다시 들을 때 그 소리를 떼면 글과 어긋난다.
+    #[test]
+    fn the_sound_before_is_taken_off_only_when_the_text_is_told() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (told, again) = (log.clone(), log.clone());
+        let transcribe = |pcm: &[f32], options: &AsrOptions| {
+            let heard: Vec<_> = options.before.iter().map(|spoken| spoken.pcm.len()).collect();
+            let mut said = Transcript::fake("ko", samples_to_ms(pcm.len() - options.lead), 1, false);
+            said.text = format!("{heard:?}");
+            said.words = vec![verbatim_core::speaker::Word { text: said.text.clone(), start_ms: 30, end_ms: 50 }];
+            said
+        };
+        let rewrite = move |said: Transcript, pcm: &[f32], _: &AsrOptions, begin: &dyn Fn(&Transcript) -> bool| {
+            again.lock().unwrap().push(format!("again {} {}", pcm.len(), said.words[0].start_ms));
+            begin(&said);
+            said
+        };
+        let worker = AsrWorker::rewriting(transcribe, rewrite, Abort::default(), move |event| {
+            if let AsrEvent::Final { result, pcm, .. } = event {
+                let line = format!("final {} {} {}", result.text, pcm.len(), result.words[0].start_ms);
+                told.lock().unwrap().push(line);
+            }
+        });
+        let lead = 20 * SAMPLE_RATE / 1_000;
+        for (id, near) in [(0, None), (1, Some(0))] {
+            let link = Link { follows: None, near, lead };
+            worker.submit_final(id, link, vec![0.0; 3 * lead], AsrOptions::default());
+            while !worker.is_idle() {
+                std::thread::yield_now();
+            }
+        }
+        let (all, own) = (3 * lead, 2 * lead);
+        let again = format!("again {all} 30");
+        let finals = [format!("final [] {own} 10"), format!("final [{all}] {own} 10")];
+        assert_eq!(*log.lock().unwrap(), [again.clone(), finals[0].clone(), again, finals[1].clone()]);
     }
 
     #[test]

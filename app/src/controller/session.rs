@@ -321,6 +321,11 @@ impl Sessions {
         self.all().any(Dictation::busy)
     }
 
+    /// 앱에서 받아쓰는 말 가운데 아직 글로 정해지지 않은 것이 있는지 여부.
+    pub fn is_unwritten(&self) -> bool {
+        self.live.iter().flat_map(|live| &live.record.segments).any(Segment::pending)
+    }
+
     /// 말을 마친 받아쓰기에 할 일이 남았는지 여부. 음성 파일은 모델이 열리기를 기다리므로 세지 않는다. 모델을 여는 쪽이 이것을 기다리면
     /// 서로 기다린다.
     pub fn owes(&self) -> bool {

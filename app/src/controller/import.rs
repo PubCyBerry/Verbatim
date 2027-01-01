@@ -240,8 +240,8 @@ fn read_through(
     let config = VadConfig { frame_samples: vad.frame_samples(), ..*config };
     let (mut segmenter, mut buffer) = (VadSegmenter::new(&config), AudioBuffer::default());
     // 말이 시작되면 그 앞부분까지 구간에 넣는다.
-    let keep = verbatim_core::vad::ms_to_samples(config.pre_roll_ms) + 2 * config.frame_samples as u64;
-    let mut follows = false;
+    let keep = verbatim_core::vad::ms_to_samples(config.pre_roll_ms) + Vad::LEAD;
+    let (mut follows, mut closed) = (false, 0);
     let mut reader = Reader { desk, packer: Packer::default(), past: Past::default(), end: 0 };
     let (mut sound, mut ended) = (Vec::new(), None);
     while ended.is_none() {
@@ -267,10 +267,12 @@ fn read_through(
             for event in events {
                 match event {
                     VadEvent::Start { follows: joined, .. } => follows = joined,
-                    VadEvent::Discard { .. } => {}
-                    VadEvent::End { start, end, .. } => {
+                    VadEvent::Discard { .. } if !vad.whispering() => {}
+                    VadEvent::End { start, end, .. } | VadEvent::Discard { start, end, .. } => {
                         // 덧붙인 침묵은 파일에 없다.
                         let end = end.min(total);
+                        let start = vad.hears_from(start, end).max(closed);
+                        closed = end;
                         let piece = Piece { start, end, follows, pcm: buffer.copy_range(start, end) };
                         buffer.drop_before(end);
                         if let Err(Halted(at)) = reader.take(piece) {
@@ -785,6 +787,26 @@ mod tests {
             read(&mut sound(piece), &mut desk);
             assert_eq!((&desk.written, desk.kept), (&first.written, first.kept), "{piece}");
         }
+    }
+
+    /// 파일에서도 속삭임을 찾고, 늦게 찾은 만큼 앞에서부터 듣는다.
+    #[test]
+    fn a_whisper_in_a_file_is_read_from_its_start() {
+        let mut seed = 1_u32;
+        let mut noise = |seconds: usize, loud: f32| -> Vec<f32> {
+            let next = |_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                loud * ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0)
+            };
+            (0..seconds * SAMPLE_RATE).map(next).collect()
+        };
+        let pcm = [noise(10, 0.002), noise(3, 0.01), noise(2, 0.002), noise(3, 0.01), noise(2, 0.002)].concat();
+        let mut desk = Fake::default();
+        read(&mut Sound { pcm, piece: SAMPLE_RATE, ended: Ended::Whole }, &mut desk);
+        let second = SAMPLE_RATE as u64;
+        let (first, last) = (desk.written[0], *desk.written.last().unwrap());
+        assert!(first.0 <= 10 * second && first.1 >= 13 * second && last.1 >= 18 * second, "{:?}", desk.written);
+        assert!(desk.written.windows(2).all(|pair| pair[0].1 == pair[1].0), "{:?}", desk.written);
     }
 
     #[test]

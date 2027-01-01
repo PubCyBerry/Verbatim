@@ -79,6 +79,9 @@ pub struct AsrOptions {
     pub joined: usize,
     /// CPU로 실행할 때 `before`까지 합쳐 이만큼(샘플 수)을 넘지 않는다. NPU는 짧게 들어도 걸리는 시간이 거의 같으므로 보지 않는다.
     pub affordable: usize,
+    /// 음성의 앞에 붙인, 구간이 시작하기 전에 난 소리의 샘플 수. 함께 받아쓰지만 구간의 길이에는 넣지 않는다. 단어의 시각은 붙인 소리의
+    /// 처음부터 센다.
+    pub lead: usize,
 }
 
 /// 전사 결과.
@@ -210,6 +213,15 @@ impl Transcript {
         let at = self.languages.partition_point(|(from, _)| *from < start_ms);
         self.languages.splice(at..at, [(start_ms, other.to_owned()), (end_ms, after)]);
         self.mixed = true;
+    }
+
+    /// 앞에 붙인 소리([`AsrOptions::lead`])를 뗀 음성에 맞게 시각을 바꾼다.
+    pub(crate) fn without_lead(&mut self, lead: usize) {
+        let ms = samples_to_ms(lead) as i64;
+        for word in &mut self.words {
+            (word.start_ms, word.end_ms) = ((word.start_ms - ms).max(0), (word.end_ms - ms).max(0));
+        }
+        self.languages.iter_mut().for_each(|(at, _)| *at = (*at - ms).max(0));
     }
 
     /// 말한 시간에 견줘 글이 너무 적은지 여부. 앞과 다른 언어로 말하면 앞의 끝만 이어 적고 멈추기도 한다.
@@ -679,7 +691,7 @@ impl Asr {
         let spoken = before::last(&options.before, pcm.len(), self.room(pcm.len(), options));
         let Some(near) = spoken.last() else { return self.transcribe_after(&[], pcm, options) };
         let started = Instant::now();
-        let followed = language_after(near, pcm.len(), options);
+        let followed = language_after(near, pcm.len() - options.lead, options);
         let follows = followed.is_some();
         // 지금 구간의 언어를 모르면 글은 쓰지 않고 언어만 먼저 들어 본다.
         let language = followed.unwrap_or_else(|| self.choose(pcm, options));
@@ -764,8 +776,8 @@ impl Asr {
         if !spoken.is_empty() {
             transcript.text = before::without_ending(&transcript.text).to_owned();
         }
-        transcript.audio_ms = samples_to_ms(current.len());
-        transcript.before_ms = samples_to_ms(said.1);
+        transcript.audio_ms = samples_to_ms(current.len() - options.lead);
+        transcript.before_ms = samples_to_ms(said.1 + options.lead);
         transcript.wall_ms = started.elapsed().as_millis() as u64;
         transcript
     }

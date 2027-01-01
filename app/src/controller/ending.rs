@@ -14,7 +14,7 @@ use verbatim_core::{
     ending::{Action, Ending, Question, Watch},
     state::Unheard,
 };
-use verbatim_engine::{info, session::SessionEvent};
+use verbatim_engine::info;
 
 use super::{Controller, session::now};
 use crate::platform::{self, Motion};
@@ -71,28 +71,25 @@ impl Controller {
         self.ask_end(None);
     }
 
-    pub(super) fn hear_meeting(&self, event: &SessionEvent) {
-        let mut meeting = self.meeting();
-        let Some(meeting) = &mut *meeting else { return };
-        let now = meeting.at(Instant::now());
-        match event {
-            SessionEvent::Started { .. } => meeting.watch.started_talking(),
-            SessionEvent::Closed { .. } => meeting.watch.talked(now),
-            SessionEvent::Discarded(_) => meeting.watch.heard_noise(),
-            SessionEvent::Audio(_) => {}
+    /// 받아쓴 글이 있는 구간이 `at`(epoch ms)에 끝났다.
+    pub(super) fn talked_until(&self, at: u64) {
+        if let Some(meeting) = &mut *self.meeting() {
+            meeting.watch.talked(at.saturating_sub(meeting.started));
         }
     }
 
     /// 듣는 스레드가 소리를 받을 때마다 부른다. 답이 없으면 알림의 일시정지를 누른 것처럼 `stop`을 켠다.
     pub(super) fn look_for_end(&self, stop: &AtomicBool) {
+        if !self.meeting().as_ref().is_some_and(|meeting| meeting.at(Instant::now()) >= meeting.looked + LOOK) {
+            return;
+        }
+        // 글이 정해지기 전에는 말인지 알 수 없으므로, 말이 없었다고 보지 않는다.
+        let talking = self.sessions.lock().unwrap().is_unwritten();
         let (action, started, question) = {
             let mut meeting = self.meeting();
             let Some(meeting) = &mut *meeting else { return };
             let now = meeting.at(Instant::now());
-            if now < meeting.looked + LOOK {
-                return;
-            }
-            meeting.looked = now;
+            (meeting.looked, meeting.watch.talking) = (now, talking);
             let (deaf, ending) = self.view.read(|s| (s.unheard, s.settings.ending));
             let deaf = matches!(deaf, Some(Unheard::Taken | Unheard::Blocked));
             if deaf {
@@ -163,7 +160,7 @@ impl Controller {
 mod tests {
     use std::time::Duration;
 
-    use verbatim_core::settings::Change;
+    use verbatim_core::{settings::Change, state::SegmentState};
 
     use super::*;
     use crate::controller::session::tests::{controller, start};
@@ -174,10 +171,25 @@ mod tests {
     /// 5초 동안 말하고 `past`만큼 지났다.
     fn talk(controller: &'static Controller, past: Duration) {
         controller.open_meeting();
-        controller.hear_meeting(&SessionEvent::Started { id: 0, at: 0 });
-        pass(controller, Duration::from_secs(5));
-        controller.hear_meeting(&SessionEvent::Closed { id: 0, audio_ms: 5_000, language: None });
+        say(controller, 0, Duration::from_secs(5), true);
         pass(controller, past);
+    }
+
+    /// 구간 하나를 `length` 동안 듣고 바로 받아썼다. 글이 되었으면 `spoke`다.
+    fn say(controller: &'static Controller, id: i32, length: Duration, spoke: bool) {
+        controller.start_segment(id, 0);
+        pass(controller, length);
+        controller.edit(id, |s| s.state = if spoke { SegmentState::Done } else { SegmentState::Empty });
+        if spoke {
+            controller.talked_until(moment(controller));
+        }
+    }
+
+    /// 지금(epoch ms). 시험에서 지나간 것으로 한 시간도 센다.
+    fn moment(controller: &Controller) -> u64 {
+        let meeting = controller.meeting();
+        let meeting = meeting.as_ref().unwrap();
+        meeting.started + meeting.at(Instant::now())
     }
 
     fn pass(controller: &Controller, past: Duration) {
@@ -218,6 +230,49 @@ mod tests {
         assert!(controller.lapsed.load(Ordering::SeqCst), "going on would resume it");
         controller.close_meeting();
         assert!(told().0.is_none() && told().1.is_some());
+    }
+
+    #[test]
+    fn sounds_that_become_no_text_do_not_put_off_the_end() {
+        let (controller, _dir) = controller();
+        start(controller, false, Source::App, true, 0);
+        talk(controller, MINUTE);
+        // 자판 소리가 1분 동안 이어졌다.
+        (1..=6).for_each(|id| say(controller, id, Duration::from_secs(10), false));
+        assert!(!look(controller) && controller.view.read(|s| s.asks_end.is_some()));
+    }
+
+    #[test]
+    fn words_that_are_still_being_written_count_as_talk() {
+        // 2분 가까이 조용하다가 20초 말했고, 글은 구간이 닫히고 2초 뒤에 나온다.
+        let (controller, _dir) = controller();
+        start(controller, false, Source::App, true, 0);
+        talk(controller, Duration::from_secs(110));
+        controller.start_segment(1, 0);
+        pass(controller, Duration::from_secs(20));
+        controller.edit(1, |s| s.state = SegmentState::Queued);
+        let end = moment(controller);
+        let asks = || look(controller) || controller.view.read(|s| s.asks_end.is_some());
+        pass(controller, Duration::from_secs(2));
+        assert!(!asks());
+        controller.talked_until(end);
+        controller.edit(1, |s| s.state = SegmentState::Done);
+        pass(controller, MINUTE);
+        assert!(!asks());
+        // 묻는 동안 말하기 시작해, 멈출 때를 지나서 말을 마쳤다.
+        pass(controller, MINUTE);
+        assert!(asks());
+        pass(controller, Duration::from_secs(50));
+        controller.start_segment(2, 0);
+        pass(controller, Duration::from_secs(20));
+        assert!(!look(controller));
+        controller.edit(2, |s| s.state = SegmentState::Queued);
+        pass(controller, Duration::from_secs(2));
+        assert!(!look(controller));
+        controller.talked_until(moment(controller));
+        controller.edit(2, |s| s.state = SegmentState::Done);
+        pass(controller, Duration::from_secs(2));
+        assert!(!asks());
     }
 
     #[test]

@@ -124,8 +124,8 @@ pub enum Action {
 
 #[derive(Debug, Default)]
 pub struct Watch {
-    /// 말하는 중인지 여부.
-    talking: bool,
+    /// 말하고 있거나, 한 말이 아직 글로 정해지지 않았는지 여부. [`Self::look`]을 부르기 전에 적는다.
+    pub talking: bool,
     /// 마지막으로 말이 끝난 때. 아직 말이 없었으면 듣기 시작한 때인 0이다.
     spoke: u64,
     /// 이때까지는 말이 없었는지 알 수 없다. 마이크가 막혀 있던 동안이다.
@@ -141,18 +141,9 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn started_talking(&mut self) {
-        self.talking = true;
-    }
-
-    /// 말이 끝났다.
-    pub fn talked(&mut self, now: u64) {
-        (self.talking, self.spoke) = (false, now);
-    }
-
-    /// 말로 보았던 것이 말이 아니었다.
-    pub fn heard_noise(&mut self) {
-        self.talking = false;
+    /// `at`까지 말했다.
+    pub fn talked(&mut self, at: u64) {
+        self.spoke = self.spoke.max(at);
     }
 
     /// 다른 앱이 마이크를 쓰거나 막혀 있어 들리지 않는다.
@@ -267,8 +258,11 @@ mod tests {
         let (mut watch, mut done) = (Watch::default(), Vec::new());
         for second in 0..seconds {
             match second {
-                0 => watch.started_talking(),
-                5 => watch.talked(5 * SECOND),
+                0 => watch.talking = true,
+                5 => {
+                    watch.talking = false;
+                    watch.talked(5 * SECOND);
+                }
                 _ => {}
             }
             each(&mut watch, second);
@@ -323,9 +317,9 @@ mod tests {
         // 짧은 잡음은 말로 세지 않는다.
         let (_, done) = run(Ending::TwoMinutes, 180, |watch, second| {
             if second > 5 && second.is_multiple_of(10) {
-                watch.started_talking();
+                watch.talking = true;
             } else if second % 10 == 1 {
-                watch.heard_noise();
+                watch.talking = false;
             }
         });
         assert_eq!(done.len(), 1);
@@ -360,8 +354,11 @@ mod tests {
     fn speaking_again_takes_the_question_back() {
         let (_, done) = run(Ending::TwoMinutes, 400, |watch, second| match second {
             // 답을 기다리는 끝에 말하기 시작해도 끊지 않는다.
-            180 => watch.started_talking(),
-            190 => watch.talked(190 * SECOND),
+            180 => watch.talking = true,
+            190 => {
+                watch.talking = false;
+                watch.talked(190 * SECOND);
+            }
             _ => {}
         });
         assert_eq!(done.iter().map(|(second, _)| *second).collect::<Vec<_>>(), [125, 190, 310, 370]);
