@@ -2699,6 +2699,38 @@ fn gripped(grip: Grip, voice: bool) -> Scene {
     scene
 }
 
+/// "자동"에서 손을 알아낸 뒤 계속 치면, 추천이 나오고 사라져도 세 버튼이 그 손 쪽 끝에 그대로 있다.
+#[test]
+fn the_buttons_stay_at_the_found_hand_while_typing_goes_on() {
+    for (side, right) in [(1.0, true), (-1.0, false)] {
+        let mut scene = gripped(Grip::Auto, false);
+        let mut now = 1000;
+        type_with(&mut scene, &mut now, side);
+        let places =
+            |scene: &Scene, at| [Target::Board, Target::Mic, Target::Emojis].map(|target| rect(scene, target, at));
+        let (found, strip) = (places(&scene, now), scene.strip());
+        let edge = if right { strip.x + strip.w - found[0].x - found[0].w } else { found[0].x - strip.x };
+        assert!(edge.abs() < 0.1, "{found:?}");
+        assert!(found.windows(2).all(|pair| (pair[0].x > pair[1].x) == right), "{found:?}");
+        let (mut with, mut without) = (0, 0);
+        for _ in 0..4 {
+            for code in ['ㅂ', 'ㅐ', 'ㄷ', 'ㅑ', 'ㅈ'].map(Code::Char).into_iter().chain([Code::Space]) {
+                tap_key(&mut scene, &mut now, code, 0.5);
+                for at in (now..now + 200).step_by(16) {
+                    scene.tick(at);
+                    assert_eq!(places(&scene, at), found, "{code:?}");
+                }
+                let words: Vec<_> =
+                    scene.nodes(now).into_iter().filter(|node| matches!(node.target, Target::Suggestion(_))).collect();
+                // 추천은 세 버튼의 반대쪽에 있다.
+                assert!(words.iter().all(|word| (word.rect.x < found[2].x) == right), "{words:?}");
+                if words.is_empty() { without += 1 } else { with += 1 }
+            }
+        }
+        assert!(with > 4 && without > 0, "추천이 있을 때 {with}번, 없을 때 {without}번");
+    }
+}
+
 #[test]
 fn the_buttons_gather_to_the_hand_that_types() {
     let far = |scene: &Scene, now| (rect(scene, Target::Board, now).x, rect(scene, Target::Mic, now));
