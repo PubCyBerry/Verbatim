@@ -72,6 +72,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Word(word) => Box::new(WordForm::new(word, data)),
         Window::Phrase(call) => Box::new(PhraseForm::new(call, data)),
         Window::Language => Box::new(choices::language()),
+        Window::Locale => Box::new(choices::locale()),
         Window::Second => Box::new(choices::second(&data.state)),
         Window::Keep => Box::new(choices::keep()),
         Window::Ending => Box::new(choices::ending()),

@@ -28,7 +28,7 @@ words! {
     }
     listening { ko: "듣는 중", en: "Listening", ja: "聞き取り中", zh: "正在聆听" }
     /// 받아쓰는 언어. 화면의 언어는 [`locale`]이다.
-    language { ko: "언어", en: "Spoken language", ja: "話す言語", zh: "说话的语言" }
+    language { ko: "말하는 언어", en: "Spoken language", ja: "話す言語", zh: "说话的语言" }
     /// 받아쓰는 언어를 고르지 않았을 때.
     korean_and_english { ko: "한국어와 영어", en: "Korean and English", ja: "韓国語と英語", zh: "韩语和英语" }
     /// 음성 판의 고리에 적는 [`korean_and_english`].

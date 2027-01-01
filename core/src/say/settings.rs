@@ -4,6 +4,9 @@ use super::words;
 
 words! {
     // 설정. 다른 화면에도 나오는 이름은 용어표에 있다.
+    /// 화면에 관한 것을 모은 묶음.
+    display { ko: "화면", en: "Display", ja: "画面", zh: "显示" }
+    follow_phone { ko: "휴대폰 설정 따르기", en: "Match phone", ja: "端末の設定に合わせる", zh: "跟随手机设置" }
     /// 지금 고른 음성 모델 하나. 페이지의 이름은 [`models`](super::terms::models)다.
     model { ko: "모델", en: "Model", ja: "モデル", zh: "模型" }
     no_second { ko: "하지 않음", en: "Off", ja: "しない", zh: "不使用" }

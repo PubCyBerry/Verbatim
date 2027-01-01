@@ -5,7 +5,7 @@ use verbatim_core::{
     ipc::Command,
     keyboard::Setup,
     record::{Keep, describe_tape},
-    say::{self, terms},
+    say::{self, Locale, terms},
     settings::Change,
 };
 
@@ -34,6 +34,7 @@ const TAPE: u64 = 13;
 const TYPING: u64 = 14;
 const ENDING: u64 = 15;
 const AUTOFILL: u64 = 16;
+const LOCALE: u64 = 17;
 
 #[derive(Default)]
 pub struct Settings {
@@ -45,6 +46,11 @@ impl Page for Settings {
         let (state, settings, living) = (&data.state, &data.state.settings, &mut self.living);
         let mut stack = Stack::new(room);
         stack.title(terms::settings(), room);
+
+        // 모르는 언어로 바뀌어도 되돌릴 곳을 찾을 수 있게 맨 앞에 둔다.
+        let locale = settings.locale.map_or_else(say::settings::follow_phone, Locale::name);
+        let rows = vec![Row::new(LOCALE, terms::locale()).value(locale).opens(Act::Show(Window::Locale))];
+        stack.group(say::settings::display(), rows, living, room);
 
         let language = catalog::language_label(settings.language.as_deref());
         let mut rows = vec![

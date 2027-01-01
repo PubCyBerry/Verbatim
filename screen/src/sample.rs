@@ -117,7 +117,8 @@ pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 34] {
         ("word", "단어 고치기", Window::Word(Some("Hexagon".to_owned()))),
         ("new-phrase", "새 자주 쓰는 글", Window::Phrase(None)),
         ("phrase", "자주 쓰는 글 고치기", Window::Phrase(Some("집 주소".to_owned()))),
-        ("language", "언어", Window::Language),
+        ("language", "말하는 언어", Window::Language),
+        ("locale", "화면 언어", Window::Locale),
         ("second", "다시 받아쓸 모델", Window::Second),
         ("keep", "기록을 남겨 둘 기간", Window::Keep),
         ("ending", "녹음 자동 종료", Window::Ending),
@@ -460,6 +461,8 @@ impl App {
             }
             Command::Change(change) => {
                 self.state.settings.apply(change);
+                // 고르지 않았을 때의 언어는 앱이 휴대폰에서 읽는다.
+                self.state.locale = self.state.settings.locale.unwrap_or_default();
                 vec![self.state()]
             }
             Command::OpenRecord(id) => {
