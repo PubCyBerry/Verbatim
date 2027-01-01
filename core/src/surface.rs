@@ -17,7 +17,8 @@ use self::{
 use crate::{
     flow::{Track, Way},
     paint::{Color, LayerId, Pose, Rect},
-    spring::{DIM, FADE_IN, FADE_OUT, GLIDE, LIT, PRESSED, PRESSED_WIDE, Place, SNAP, TOUCH},
+    spring::{DIM, FADE_IN, FADE_OUT, GLIDE, LIT, MORPH, PRESSED, PRESSED_WIDE, Place, SNAP, TOUCH},
+    tokens::{ROUND_S, S8, TIGHT},
 };
 
 /// 페이지가 바뀌는 방향.
@@ -55,18 +56,15 @@ impl Turn {
 }
 
 /// 페이지가 바뀔 때 옮겨 가는 거리(dp). 방향을 알 수 있을 만큼만 움직인다.
-const SHIFT: f32 = 32.0;
+const SHIFT: f32 = S8;
 
 /// 새로 생기거나 없어지는 항목의 크기와, 화면 가운데에서 나타나는 창의 처음 크기.
 const SMALL: f32 = 0.96;
 const POP: f32 = 0.92;
 
-/// 눌린 면의 모서리와, 줄의 위아래에서 들어간 폭(dp).
-const GLOW_RADIUS: f32 = 12.0;
-const GLOW_INSET: f32 = 2.0;
-
 const GLIDES: Way = Way::Spring(GLIDE);
 const SNAPS: Way = Way::Spring(SNAP);
+const MORPHS: Way = Way::Spring(MORPH);
 
 /// 배치를 다시 한 까닭. 무엇이 움직여야 하는지가 다르다.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,19 +116,25 @@ impl Ids {
 struct Moves {
     x: Track,
     y: Track,
+    w: Track,
+    h: Track,
     scale: Track,
     alpha: Track,
     pivot: (f32, f32),
 }
 
 impl Moves {
-    fn rest(x: f32, y: f32) -> Self {
-        let one = Track::rest(1.0);
-        Self { x: Track::rest(x), y: Track::rest(y), scale: one, alpha: one, pivot: (0.0, 0.0) }
+    fn rest((x, y): (f32, f32), (w, h): (f32, f32)) -> Self {
+        let [x, y, w, h, one] = [x, y, w, h, 1.0].map(Track::rest);
+        Self { x, y, w, h, scale: one, alpha: one, pivot: (0.0, 0.0) }
     }
 
     fn end(&self) -> Time {
-        [&self.x, &self.y, &self.scale, &self.alpha].map(Track::end).into_iter().max().unwrap_or_default()
+        [&self.x, &self.y, &self.w, &self.h, &self.scale, &self.alpha]
+            .map(Track::end)
+            .into_iter()
+            .max()
+            .unwrap_or_default()
     }
 
     fn pose(&self, now: Time) -> Pose {
@@ -149,6 +153,7 @@ impl Moves {
 struct Drawn {
     size: (f32, f32),
     bleed: f32,
+    back: Option<(f32, Color)>,
     marks: Vec<Mark>,
     version: Option<u64>,
     next: Next,
@@ -177,7 +182,7 @@ struct Entry<A> {
 impl<A> Entry<A> {
     /// `at`은 면이 있으면 면에서, 없으면 내용이나 화면에서 잰 자리다.
     fn new(item: Item<A>, layer: LayerId, on: Option<Id>, at: (f32, f32)) -> Self {
-        let moves = Moves::rest(at.0, at.1);
+        let moves = Moves::rest(at, (item.rect.w, item.rect.h));
         let press = Track::rest(1.0);
         Self { item, layer, on, moves, rides: false, press, drawn: None, placed: None, flat: false, over: None }
     }
@@ -187,7 +192,7 @@ impl<A> Entry<A> {
     }
 
     fn enter(&mut self, now: Time) {
-        let Moves { x, y, scale, alpha, pivot } = &mut self.moves;
+        let Moves { x, y, w, h, scale, alpha, pivot } = &mut self.moves;
         let (to_x, to_y) = (x.target(), y.target());
         let fade = |start| Track::new(0.0, 1.0, Way::Ease(FADE_IN), start);
         match self.item.enter {
@@ -208,6 +213,12 @@ impl<A> Entry<A> {
                 *scale = Track::new(POP, 1.0, SNAPS, now);
                 *alpha = fade(now);
             }
+            Enter::Spread(from) => {
+                let track = |from: f32, to: f32| Track::new(from, to, MORPHS, now);
+                (*x, *y) = (track(to_x + from.x, to_x), track(to_y + from.y, to_y));
+                (*w, *h) = (track(from.w, w.target()), track(from.h, h.target()));
+                *alpha = fade(now);
+            }
         }
     }
 
@@ -221,6 +232,15 @@ impl<A> Entry<A> {
                 y.go(y.target() + dy, GLIDES, now, now);
             }
             Enter::Fade => self.moves.fade(0.0, FADE_OUT, now, now),
+            Enter::Spread(to) => {
+                let Moves { x, y, w, h, .. } = &mut self.moves;
+                x.go(x.target() + to.x, MORPHS, now, now);
+                y.go(y.target() + to.y, MORPHS, now, now);
+                w.go(to.w, MORPHS, now, now);
+                h.go(to.h, MORPHS, now, now);
+                // 가렸던 것을 지나간 뒤에 흐려진다.
+                self.moves.fade(0.0, FADE_OUT, now + FADE_OUT / 2, now);
+            }
             Enter::Grow | Enter::Pop(_) => {
                 if self.item.enter == Enter::Grow {
                     self.moves.pivot = self.center();
@@ -258,20 +278,21 @@ impl<A> Entry<A> {
     /// `pose`는 면의 움직임까지 넣은 모습이다.
     fn frame(&mut self, pose: Pose, now: Time, stage: &mut dyn Stage) -> Next {
         // 누르거나 읽기만 하는 자리에는 층을 두지 않는다.
-        if self.item.look.is_empty() {
+        if self.item.is_empty() {
             if self.drawn.take().is_some() {
                 stage.remove(self.layer);
             }
             (self.placed, self.flat) = (None, false);
             return Next::Rest;
         }
-        let size = (self.item.rect.w, self.item.rect.h);
+        let size = (self.moves.w.at(now).at, self.moves.h.at(now).at);
         let (marks, version) = match &self.item.look {
             Look::Marks(marks) => (Some(marks), None),
             Look::Live(live) => (None, Some(live.version())),
         };
         let fresh = self.drawn.as_ref().is_some_and(|drawn| {
-            let same = (drawn.size, drawn.bleed, drawn.version) == (size, self.item.bleed, version);
+            let same = (drawn.size, drawn.bleed, drawn.back, drawn.version)
+                == (size, self.item.bleed, self.item.back, version);
             let due = match drawn.next {
                 Next::Vsync => true,
                 Next::At(at) => now >= at,
@@ -280,11 +301,11 @@ impl<A> Entry<A> {
             same && !due && marks.is_none_or(|marks| drawn.marks == *marks)
         });
         if !fresh {
-            let look = &self.item.look;
-            stage.draw(self.layer, size, self.item.bleed, &mut |painter| look.draw(now, painter));
-            let next = if let Look::Live(live) = look { live.next(now) } else { Next::Rest };
+            let item = &self.item;
+            stage.draw(self.layer, size, item.bleed, &mut |painter| item.draw(size, now, painter));
+            let next = if let Look::Live(live) = &item.look { live.next(now) } else { Next::Rest };
             let marks = marks.cloned().unwrap_or_default();
-            self.drawn = Some(Drawn { size, bleed: self.item.bleed, marks, version, next });
+            self.drawn = Some(Drawn { size, bleed: item.bleed, back: item.back, marks, version, next });
         }
         let (shift, until) = match &self.item.look {
             Look::Live(live) => live.shift(now),
@@ -362,7 +383,7 @@ impl<A> Surface<A> {
             entries: Vec::new(),
             ghosts: Vec::new(),
             glow: None,
-            moves: Moves::rest(0.0, 0.0),
+            moves: Moves::rest((0.0, 0.0), (0.0, 0.0)),
             slide: Track::rest(0.0),
             placed: None,
             inside_placed: None,
@@ -469,8 +490,15 @@ impl<A> Surface<A> {
             };
             let shown = seen(item.rect, item.pinned) || seen(entry.item.rect, item.pinned);
             let moved = std::mem::replace(&mut entry.on, on) != on;
-            let Moves { x, y, .. } = &mut entry.moves;
+            let way = if item.back.is_some() { MORPHS } else { GLIDES };
+            let Moves { x, y, w, h, .. } = &mut entry.moves;
             let from = (x.target(), y.target());
+            if item.back.is_some() && cause != Cause::Still && item.glides && shown {
+                w.go(item.rect.w, way, now, now);
+                h.go(item.rect.h, way, now, now);
+            } else {
+                (*w, *h) = (Track::rest(item.rect.w), Track::rest(item.rect.h));
+            }
             if cause == Cause::Still || !item.glides || !shown || moved {
                 (*x, *y) = (Track::rest(to.0), Track::rest(to.1));
             } else if cause == Cause::Drag {
@@ -486,11 +514,11 @@ impl<A> Surface<A> {
                 };
                 (*x, *y) = (launch(x, to.0, velocity.0), launch(y, to.1, velocity.1));
             } else {
-                x.go(to.0, GLIDES, now, now);
-                y.go(to.1, GLIDES, now, now);
+                x.go(to.0, way, now, now);
+                y.go(to.1, way, now, now);
             }
             if cause == Cause::Still {
-                entry.moves = Moves { x: entry.moves.x, y: entry.moves.y, ..Moves::rest(0.0, 0.0) };
+                entry.moves = Moves::rest(to, (item.rect.w, item.rect.h));
             }
             entry.item = item;
             self.entries.push(entry);
@@ -608,10 +636,10 @@ impl<A> Surface<A> {
         }
         if entry.item.press == Press::Wide {
             // 위아래의 줄에 닿아 보이지 않게 조금 줄인다.
-            let rect = entry.item.rect.inset(GLOW_INSET * density);
+            let rect = entry.item.rect.inset(TIGHT * density);
             let rect = Rect { x: entry.item.rect.x, w: entry.item.rect.w, ..rect };
             let (Rect { w, h, .. }, pinned) = (rect, entry.item.pinned);
-            let radius = GLOW_RADIUS * density;
+            let radius = ROUND_S * density;
             let mut face = Item::new(
                 id,
                 rect,
@@ -621,7 +649,7 @@ impl<A> Surface<A> {
             );
             face.pinned = pinned;
             // 줄이 눌리고 옮겨 가는 대로 따라간다.
-            let mut glow = Entry::new(face, ids.give(), Some(id), (0.0, GLOW_INSET * density));
+            let mut glow = Entry::new(face, ids.give(), Some(id), (0.0, TIGHT * density));
             glow.moves.alpha = Track::new(0.0, 1.0, Way::Ease(LIT), now);
             self.dead.extend(self.glow.replace(Glow { of: id, entry: glow }).map(|glow| glow.entry.layer));
         }
@@ -722,7 +750,7 @@ impl<A> Surface<A> {
     fn arrange(&mut self, size: (f32, f32), height: f32, stage: &mut dyn Stage) {
         let (mut behind, mut inside, mut above) = (Vec::new(), Vec::new(), Vec::new());
         let glow = self.glow.as_ref().map(|glow| (glow.of, glow.entry.layer));
-        let drawn = |entry: &&Entry<A>| !entry.item.look.is_empty();
+        let drawn = |entry: &&Entry<A>| !entry.item.is_empty();
         for entry in self.in_order().into_iter().filter(drawn) {
             let list = match entry.item.pinned {
                 false => &mut inside,
@@ -784,5 +812,40 @@ mod tests {
         // 바탕을 덮는 것의 앞에 있던 것은 사라지는 동안에도 그 앞에 있다.
         assert_eq!(set(&mut surface, &["veil", "top", "new"], Cause::Change), ["veil", "chip", "text", "top", "new"]);
         assert_eq!(set(&mut surface, &["new"], Cause::Change), ["veil", "chip", "text", "top", "new"]);
+    }
+
+    #[test]
+    fn a_background_spreads_from_its_first_shape_and_folds_back_to_it() {
+        let mut ids = Ids::default();
+        let mut surface = Surface::<()>::new(&mut ids);
+        let mut set = |surface: &mut Surface<()>, width: Option<f32>, at: u64| {
+            let item = width.map(|width| {
+                let mut item = Item::new(Id::one("field"), Rect::new(0.0, 0.0, width, 40.0), Look::none());
+                item.back = Some((20.0, Color(0xff00_0000)));
+                item.enter = Enter::Spread(Rect::new(160.0, 0.0, 40.0, 40.0));
+                item
+            });
+            let news = News { cause: Cause::Change, view: (0.0, 100.0), scrolled: 0.0 };
+            surface.set(item.into_iter().collect(), news, &mut ids, Duration::from_millis(at));
+        };
+        // 왼쪽 끝과 폭.
+        let shape = |surface: &Surface<()>, at: u64| {
+            let (moves, now) = (surface.entries.iter().chain(&surface.ghosts).next()?.moves, Duration::from_millis(at));
+            Some((moves.x.at(now).at, moves.w.at(now).at))
+        };
+        set(&mut surface, Some(200.0), 0);
+        assert_eq!(shape(&surface, 0), Some((160.0, 40.0)));
+        let (x, w) = shape(&surface, 80).unwrap();
+        // 오른쪽 끝은 제자리에 있다.
+        assert!(x > 20.0 && (x + w - 200.0).abs() < 0.01, "{x} {w}");
+        // 펼쳐지던 도중에 접어도 그 자리에서 이어 간다.
+        set(&mut surface, None, 80);
+        assert_eq!(shape(&surface, 80), Some((x, w)));
+        set(&mut surface, Some(200.0), 120);
+        assert_eq!(shape(&surface, 3000), Some((0.0, 200.0)));
+        // 그대로 있으면서 폭만 바뀌어도 움직인다.
+        set(&mut surface, Some(100.0), 3000);
+        assert_eq!(shape(&surface, 3000), Some((0.0, 200.0)));
+        assert_eq!(shape(&surface, 6000), Some((0.0, 100.0)));
     }
 }

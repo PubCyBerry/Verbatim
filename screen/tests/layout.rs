@@ -393,10 +393,8 @@ impl Phone {
         let (mut inks, mut covers, mut order) = (Vec::new(), Vec::new(), 0);
         let screen = Rect::new(0.0, 0.0, self.shape.width, self.shape.height);
         for Laid { item, rect, clip, front } in self.screen.laid(self.now) {
-            let marks = match &item.look {
-                Look::Marks(marks) => marks.clone(),
-                Look::Live(live) => record(|painter| live.draw(self.now, painter)),
-            };
+            let size = (item.rect.w, item.rect.h);
+            let marks = record(|painter| item.draw(size, self.now, painter));
             // 층의 밖으로 나간 그림은 잘린다.
             let own = Rect::new(rect.x, rect.y, rect.w, rect.h).inset(-item.bleed);
             let seen = clip.map_or(own, |clip| overlap(own, clip));
@@ -725,10 +723,8 @@ impl Phone {
         let Shape { width, insets, .. } = self.shape;
         let right = width + insets[3] - insets[1] - left;
         for Laid { item, rect, .. } in laid.iter().filter(|laid| !APART.contains(&laid.item.id.0)) {
-            let marks = match &item.look {
-                Look::Marks(marks) => marks.clone(),
-                Look::Live(live) => record(|painter| live.draw(self.now, painter)),
-            };
+            let size = (item.rect.w, item.rect.h);
+            let marks = record(|painter| item.draw(size, self.now, painter));
             let mut flat = Vec::new();
             flatten(&marks, (rect.x, rect.y, 1.0), None, &mut flat);
             for (mark, (x, _, scale), _) in flat {

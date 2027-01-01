@@ -121,9 +121,11 @@ fn read(folder: &Path, root: &Path, found: &mut Vec<String>) {
 
 #[test]
 fn colors_and_lengths_come_from_the_tokens() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut found = Vec::new();
-    read(&root, &root, &mut found);
+    let screen = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/src");
+    let mut found = wrong("surface.rs", &fs::read_to_string(core.join("surface.rs")).unwrap());
+    read(&screen, &screen, &mut found);
+    read(&core.join("surface"), &core, &mut found);
     assert!(found.is_empty(), "토큰이 아닌 값 {}곳\n{}", found.len(), found.join("\n"));
 }
 
