@@ -218,3 +218,25 @@ words! {
     }
     lesson_forgotten { ko: "배운 말을 잊었습니다", en: "Correction forgotten", ja: "学習した修正を忘れました", zh: "已忘记该更正" }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::say::every_value_is_written;
+
+    #[test]
+    fn every_value_is_written_in_every_language() {
+        every_value_is_written(&[
+            (&["7", "2027"], || date_of(2027, 1, 7)),
+            (&["7"], || date(1, 7)),
+            (&["X"], || on_weekday("X", 6)),
+            (&["X", "7:05", "38"], || heading("X", "7:05", "38")),
+            (&["1"], || speakers(1)),
+            (&["7"], || speakers(7)),
+            (&["7"], || tidied_places(7)),
+            (&["7:05"], || written_until("7:05")),
+            (&["X"], || play("X")),
+            (&["X"], || forget("X")),
+        ]);
+    }
+}

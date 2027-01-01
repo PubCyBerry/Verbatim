@@ -5,7 +5,6 @@ use verbatim_core::{
     fmt,
     haptic::Haptic,
     ipc::Command,
-    keys::lexicon,
     say::{self, terms},
     settings::Change,
 };
@@ -103,7 +102,7 @@ impl Page for Tuning {
         let color = room.colors.ink_3;
         let npu = state.npu.as_deref().unwrap_or(say::settings::no_npu());
         stack.words(Id::one("npu"), npu, CAPTION, color, room);
-        stack.words(Id::one("lexicon"), lexicon::CREDIT, CAPTION, color, room);
+        stack.words(Id::one("lexicon"), say::models::lexicon_credit(), CAPTION, color, room);
         // 눌리는 곳이 보이는 글보다 위아래로 넓으므로 그만큼 떼어 놓는다.
         stack.space(12.0, room);
         let open = Act::Show(Window::License);

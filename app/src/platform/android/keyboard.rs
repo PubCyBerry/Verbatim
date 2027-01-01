@@ -65,7 +65,7 @@ use verbatim_core::{
     record::{Keep, Source},
     rewrite, say, screenshot,
     settings::Change,
-    state::{CUT_SHORT, Segment, SegmentState, State},
+    state::{Segment, SegmentState, State},
     writer::{Reply, Status, Step},
 };
 use verbatim_engine::{error, info};
@@ -2678,7 +2678,7 @@ impl Keyboard {
         // 손을 댄 뒤에는 어느 글이 말한 글인지 알 수 없다. 보냈거나 모두 지워 칸이 비었을 때만 없어진 것으로 본다.
         let stands = said || !self.is_blank(env)?;
         if self.caution.tell(&mut self.scene, stands, uptime()) {
-            self.view.announce(CUT_SHORT);
+            self.view.announce(verbatim_core::say::models::cut_short());
         }
         Ok(())
     }

@@ -204,3 +204,14 @@ words! {
     // 고르는 창
     keep_records { ko: "기록을 두는 기간", en: "Keep transcripts", ja: "記録を残す期間", zh: "记录保留时间" }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::say::every_value_is_written;
+
+    #[test]
+    fn every_value_is_written_in_every_language() {
+        every_value_is_written(&[(&["0.15"], || hold_time(150)), (&["7"], || buzz_level(7))]);
+    }
+}

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{fmt, sample::Sample};
+use crate::{fmt, sample::Sample, say::models};
 
 /// 기준 글과 이만큼 이상 같으면 통과. 모델마다 띄어쓰기와 표기가 조금씩 달라서 1로 두지 않는다.
 const PASS_SIMILARITY: f32 = 0.8;
@@ -93,8 +93,8 @@ pub fn mismatch(index: usize, text: &str, reference: &str) -> Option<String> {
     }
     let head: String = text.chars().take(40).collect();
     Some(match index {
-        0 => format!("결과가 기준과 다름: \"{head}\""),
-        _ => format!("{}번째 전사 결과가 기준과 다름: \"{head}\"", index + 1),
+        0 => models::result_differs(&head),
+        _ => models::later_result_differs(index + 1, &head),
     })
 }
 

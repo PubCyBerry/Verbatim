@@ -3,7 +3,7 @@
 //! 그 글이 입력란에 남아 있는 동안에만, 말이 끝난 뒤 한 번 보인다.
 
 use super::scene::Scene;
-use crate::state::{CUT_SHORT, Segment};
+use crate::{say::models::cut_short, state::Segment};
 
 /// 안내를 어디까지 했는지.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub struct Caution {
     kept: bool,
     /// 화면 낭독기로 이미 읽었는지 여부.
     read: bool,
+    /// [`Scene`]에 넘긴 글. 보이는 동안 화면 언어가 바뀌어도 그 알림을 찾는다.
+    told: &'static str,
 }
 
 impl Caution {
@@ -33,14 +35,14 @@ impl Caution {
             return;
         }
         // 앞의 안내가 남아 있으면 말이 끝난 뒤에 한 번만 알린다.
-        let left = scene.withdraw(CUT_SHORT).is_some() || matches!(self.stage, Stage::Waits(_));
+        let left = scene.withdraw(self.told).is_some() || matches!(self.stage, Stage::Waits(_));
         let kept = self.kept && left;
-        *self = Self { stage: Stage::Waits(None), kept, read: false };
+        *self = Self { stage: Stage::Waits(None), kept, ..Self::default() };
     }
 
     /// 일을 하나 마칠 때마다 부른다. `said`는 이번에 말한 글이 커서 앞에 그대로 있는지 여부다.
     pub fn follow(&mut self, said: bool, scene: &Scene) {
-        if self.stage == Stage::Told && !scene.tells(CUT_SHORT) {
+        if self.stage == Stage::Told && !scene.tells(self.told) {
             *self = Self::default();
         }
         self.kept |= self.stage != Stage::Over && !said;
@@ -64,9 +66,10 @@ impl Caution {
             *self = Self::default();
             return false;
         }
-        scene.tell_after(CUT_SHORT.to_owned(), now);
+        self.told = cut_short();
+        scene.tell_after(self.told.to_owned(), now);
         if let Some(until) = until {
-            scene.shorten_notice(CUT_SHORT, until);
+            scene.shorten_notice(self.told, until);
         }
         self.stage = Stage::Told;
         !std::mem::replace(&mut self.read, true)
@@ -75,7 +78,7 @@ impl Caution {
     /// 입력란이 다시 열려 [`Scene::open`]이 알림을 치우기 전에 부른다. 같은 칸이면 남은 시간만큼 다시 보인다. 글자를 칠 때마다 다시 여는
     /// 앱에서 안내가 계속 남지 않게 한다.
     pub fn reopen(&mut self, scene: &mut Scene, stays: bool) {
-        let shown = scene.withdraw(CUT_SHORT);
+        let shown = scene.withdraw(self.told);
         if !stays {
             *self = Self::default();
         } else if self.stage == Stage::Told {
@@ -104,7 +107,7 @@ impl Caution {
 
     /// 알리지 않는다. 보이고 있으면 치운다.
     pub fn withdraw(&mut self, scene: &mut Scene) {
-        scene.withdraw(CUT_SHORT);
+        scene.withdraw(self.told);
         *self = Self::default();
     }
 }
@@ -115,6 +118,7 @@ mod tests {
     use crate::{
         keyboard::scene::Enter,
         keys::{Cursor, Editor, Memory},
+        say::{Locale, within},
         state::SegmentState,
     };
 
@@ -144,7 +148,7 @@ mod tests {
         hear(&mut caution, &mut scene, " ", true);
         assert!(!caution.is_open());
         let (mut caution, mut scene) = cut();
-        assert!(caution.tell(&mut scene, true, 0) && scene.notice_shown() == Some(CUT_SHORT));
+        assert!(caution.tell(&mut scene, true, 0) && scene.notice_shown() == Some(cut_short()));
         assert!(!caution.tell(&mut scene, true, 10));
         scene.tick(4000);
         caution.follow(true, &scene);
@@ -162,7 +166,7 @@ mod tests {
             caution.follow(true, &scene);
             // 화면 낭독기로 다시 읽지 않는다.
             assert!(!caution.tell(&mut scene, true, now));
-            assert_eq!(scene.notice_shown(), Some(CUT_SHORT));
+            assert_eq!(scene.notice_shown(), Some(cut_short()));
         }
         scene.tick(4000);
         assert_eq!(scene.notice_shown(), None);
@@ -203,7 +207,7 @@ mod tests {
                     true => caution.take_back(&mut scene),
                     false => drop(caution.tell(&mut scene, false, 10)),
                 }
-                assert!(!caution.is_open() && !scene.tells(CUT_SHORT));
+                assert!(!caution.is_open() && !scene.tells(cut_short()));
                 assert!(!caution.tell(&mut scene, true, 20) && scene.notice_shown().is_none());
             }
         }
@@ -218,7 +222,19 @@ mod tests {
             hear(&mut caution, &mut scene, "뒤의 말", cut_again);
             caution.follow(true, &scene);
             caution.take_back(&mut scene);
-            assert!(caution.tell(&mut scene, true, 0) && scene.notice_shown() == Some(CUT_SHORT));
+            assert!(caution.tell(&mut scene, true, 0) && scene.notice_shown() == Some(cut_short()));
         }
+    }
+
+    #[test]
+    fn a_notice_in_the_language_before_is_still_found() {
+        let (mut caution, mut scene) = cut();
+        caution.tell(&mut scene, true, 0);
+        within(Locale::English, || {
+            caution.follow(true, &scene);
+            assert!(caution.is_open() && scene.notice_shown().is_some());
+            caution.withdraw(&mut scene);
+            assert_eq!(scene.notice_shown(), None);
+        });
     }
 }

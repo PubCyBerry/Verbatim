@@ -14,7 +14,7 @@ use crate::{
         scene::{Enter, Order, Scene, Shape, Target},
     },
     keys::{Cursor, Editor, Memory},
-    state::CUT_SHORT,
+    say,
 };
 
 /// 하는 일. 처음에는 늘 말한다.
@@ -198,7 +198,7 @@ impl Watch {
         }
         let now = self.now();
         self.reverted |= self.has(Target::Undo) && self.scene.reverts();
-        if self.scene.notice_shown() == Some(CUT_SHORT) {
+        if self.scene.notice_shown() == Some(say::models::cut_short()) {
             self.noted[0] = true;
             let sending = self.sent.is_some_and(|sent| now <= sent + 500);
             if self.keyboard.input.text().trim().is_empty() && !sending {

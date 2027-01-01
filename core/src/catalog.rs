@@ -7,7 +7,11 @@ use std::ops::Deref;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
-use crate::{device::Device, rewrite::Writer, say};
+use crate::{
+    device::Device,
+    rewrite::Writer,
+    say::{self, models, terms},
+};
 
 const HF: &str = "https://huggingface.co";
 const MIB: u64 = 1 << 20;
@@ -17,9 +21,6 @@ pub const HEXAGON_V79: u32 = 79;
 
 /// Snapdragon 8 Gen 3의 NPU 세대.
 pub const HEXAGON_V75: u32 = 75;
-
-/// 앱에서 받을 수 있는 NPU용 encoder가 없는 모델에 적는 글.
-pub const NO_NPU_FILE: &str = "이 기기용 파일이 없어 CPU로 실행합니다";
 
 /// 모델의 encoder를 NPU에서 실행하는 데 쓰는 파일. NPU의 세대마다 따로 컴파일된 QNN context binary이고, 다른 세대에서는 열리지 않는다.
 #[derive(Debug, PartialEq, Eq)]
@@ -110,7 +111,7 @@ impl WriterSpec {
     /// 답하기 전에 생각하게 할지 고를 때 보여 줄 글.
     pub fn thinking_note(&self) -> String {
         let (least, most) = self.thinking_seconds;
-        format!("까다로운 지시를 더 잘 따릅니다. 세 문장을 고치는 데 보통 {least}~{most}초 걸립니다")
+        models::thinking_note(least, most)
     }
 }
 
@@ -119,12 +120,10 @@ impl WriterSpec {
 pub struct License {
     pub name: &'static str,
     /// 사용자가 알아야 할 조건.
-    pub terms: &'static str,
+    pub terms: fn() -> &'static str,
     /// 전문이 있는 곳.
     pub url: &'static str,
 }
-
-const APACHE_TERMS: &str = "상업적으로도 쓸 수 있습니다. 다시 배포할 때는 라이선스와 저작권 표시를 함께 넣어야 합니다.";
 
 /// 내려받을 수 있는 모델 파일 하나.
 #[derive(Debug)]
@@ -696,7 +695,7 @@ static GEMMA4_E2B: ModelSpec = ModelSpec {
         rough_bytes: 0,
         license: License {
             name: "Apache 2.0",
-            terms: APACHE_TERMS,
+            terms: models::apache_terms,
             url: "https://ai.google.dev/gemma/docs/gemma_4_license",
         },
     }),
@@ -732,7 +731,7 @@ static LFM3_1_7B: ModelSpec = ModelSpec {
         rough_bytes: 0,
         license: License {
             name: "LFM Open License v1.0",
-            terms: "연 매출이 1천만 달러 이상인 회사는 상업적으로 쓸 수 없습니다.",
+            terms: models::revenue_terms,
             url: "https://huggingface.co/LiquidAI/LFM3-1.7B/blob/main/LICENSE",
         },
     }),
@@ -768,7 +767,7 @@ static QWEN3_1_7B: ModelSpec = ModelSpec {
         rough_bytes: 0,
         license: License {
             name: "Apache 2.0",
-            terms: APACHE_TERMS,
+            terms: models::apache_terms,
             url: "https://huggingface.co/Qwen/Qwen3-1.7B/blob/main/LICENSE",
         },
     }),
@@ -804,7 +803,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
         rough_bytes: 225_541_312,
         license: License {
             name: "Apache 2.0",
-            terms: APACHE_TERMS,
+            terms: models::apache_terms,
             url: "https://huggingface.co/KRAFTON/Raon-1-nano-gguf/blob/main/LICENSE",
         },
     }),
@@ -845,14 +844,6 @@ pub fn every() -> impl Iterator<Item = Model> {
     ALL.into_iter().chain([DIARIZER]).chain(WRITERS)
 }
 
-/// 받다 만 파일을 화면에서 부르는 이름과 설명.
-pub const PART_NAME: &str = "받다 만 파일";
-pub const PART_NOTE: &str = "지우면 다음에 처음부터 받습니다";
-
-/// 다시 놓아 저장한 가중치를 화면에서 부르는 이름과 설명.
-pub const PACKED_NAME: &str = "빨리 열기 위한 파일";
-pub const PACKED_NOTE: &str = "지워도 다음에 모델을 열 때 다시 만들어집니다. 저장 공간이 모자랄 때만 지우세요";
-
 /// [`DIARIZER`]가 구분할 수 있는 화자 수.
 pub const DIARIZER_MAX_SPEAKERS: usize = 8;
 
@@ -860,16 +851,23 @@ pub const DIARIZER_MAX_SPEAKERS: usize = 8;
 #[derive(Clone, Copy, Debug)]
 pub struct Language {
     pub code: Option<&'static str>,
-    pub label: &'static str,
+    /// 그 언어로 적은 이름. 저절로 정하는 것이면 비어 있다.
+    name: &'static str,
 }
 
-const fn language(code: &'static str, label: &'static str) -> Language {
-    Language { code: Some(code), label }
+impl Language {
+    pub fn label(&self) -> &'static str {
+        if self.code.is_none() { terms::korean_and_english() } else { self.name }
+    }
+}
+
+const fn language(code: &'static str, name: &'static str) -> Language {
+    Language { code: Some(code), name }
 }
 
 /// 한 언어만 받아쓰는 TinyASR을 빼고, 목록에 있는 모델이 모두 지원하는 언어만 둔다.
 pub static LANGUAGES: [Language; 15] = [
-    Language { code: None, label: "한국어와 영어" },
+    Language { code: None, name: "" },
     language("ko", "한국어"),
     language("en", "English"),
     language("ja", "日本語"),
@@ -887,7 +885,7 @@ pub static LANGUAGES: [Language; 15] = [
 ];
 
 pub fn language_label(code: Option<&str>) -> &'static str {
-    LANGUAGES.iter().find(|language| language.code == code).unwrap_or(&LANGUAGES[1]).label
+    LANGUAGES.iter().find(|language| language.code == code).unwrap_or(&LANGUAGES[1]).label()
 }
 
 #[cfg(test)]

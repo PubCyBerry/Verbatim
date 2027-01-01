@@ -9,6 +9,11 @@ type Done = (&'static str, &'static [&'static str]);
 
 /// 공통 글과 고치기.
 const COMMON: &[Done] = &[
+    ("core/src/keyboard/caution.rs", &[]),
+    ("core/src/keys/lexicon.rs", &[]),
+    ("core/src/state.rs", &[]),
+    ("core/src/writer.rs", &[]),
+    ("core/src/catalog.rs", &["한국어"]),
     ("core/src/download.rs", &[]),
     ("core/src/ending.rs", &[]),
     ("core/src/fmt.rs", &[]),

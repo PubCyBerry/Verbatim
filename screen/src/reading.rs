@@ -27,7 +27,7 @@ use verbatim_core::{
     shown::{Outline, as_said, outline, part_place, part_text, removed_words},
     speaker::Cast,
     spring::{GLIDE, Place},
-    state::{CUT_SHORT, Segment, SegmentState, Unheard},
+    state::{Segment, SegmentState, Unheard},
     words::tokens,
 };
 
@@ -519,7 +519,7 @@ impl Reading {
         self.outline = outline(&source.segments.iter().collect::<Vec<_>>(), &self.cast, self.as_it_was);
         let cut = self.outline.iter().any(|outline| outline.cut_short);
         let width = shape.width;
-        self.cut_short = cut.then(|| Rc::new(Words::new(CUT_SHORT, CAPTION, width, room)));
+        self.cut_short = cut.then(|| Rc::new(Words::new(say::models::cut_short(), CAPTION, width, room)));
         let known: HashMap<i32, &Segment> = source.segments.iter().map(|segment| (segment.id, segment)).collect();
         self.turns = if shape.talk { self.turns(source, &known, room) } else { Vec::new() };
         let block = |(i, Outline { speaker, close, parts, .. }): (usize, &Outline)| {
@@ -632,7 +632,7 @@ impl Reading {
                 let look = CutShort { ride: ride(index), words, width, ink: room.colors.ink_2 };
                 let mut item = Item::new(Id("cut-short", number), rect, Look::Live(Rc::new(look)));
                 (item.glides, item.enter) = (false, Enter::Fade);
-                items.push(item.node(Role::Text, CUT_SHORT));
+                items.push(item.node(Role::Text, say::models::cut_short()));
             }
             self.touches(&story, index, (left, origin), source, room, items);
         }

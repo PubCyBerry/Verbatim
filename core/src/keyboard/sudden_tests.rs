@@ -276,8 +276,8 @@ const EVENTS: [Event; 51] = [
     ("고치기 거절", |scene, now| scene.refuse(Target::Fix, now)),
     ("붙여넣기 거절", |scene, now| scene.refuse(Target::Paste, now)),
     ("말하는 언어", |scene, _| {
-        let next = LANGUAGES.iter().find(|language| language.label != scene.speech).unwrap();
-        scene.set_speech(next.label);
+        let next = LANGUAGES.iter().find(|language| language.label() != scene.speech).unwrap();
+        scene.set_speech(next.label());
     }),
     ("자판과 음성 판", |scene, now| click(scene, Target::Board, now)),
     ("언어 목록", |scene, now| click(scene, Target::Speech, now)),

@@ -3,6 +3,7 @@ use verbatim_core::{
     ipc::Command,
     record::Record,
     refine::{Rules, refine},
+    say,
     settings::Settings,
     speaker::SpeakerTurn,
     state::{SegmentState, Session, State, Unheard},
@@ -830,17 +831,17 @@ fn a_text_that_was_cut_short_says_so_below_it() {
         rows
     };
     let whole = Rig::dictating(vec![segment(0, "카드 번호는 1234"), segment(1, "다음 말")], false);
-    assert!(rows(&whole).iter().all(|(text, _)| text != CUT_SHORT));
+    assert!(rows(&whole).iter().all(|(text, _)| text != say::models::cut_short()));
     let rig = Rig::dictating(vec![cut(0, "카드 번호는 1234"), segment(1, "다음 말")], false);
     let texts = rows(&rig);
     let at = |word: &str| texts.iter().find(|(text, _)| text.contains(word)).unwrap_or_else(|| panic!("{texts:?}")).1;
-    assert!(at("1234") < at(CUT_SHORT) && at(CUT_SHORT) + 10.0 < at("다음"), "{texts:?}");
+    assert!(at("1234") < at(say::models::cut_short()) && at(say::models::cut_short()) + 10.0 < at("다음"), "{texts:?}");
     // 맨 끝에 있어도 막대에 가리지 않는다.
     let mut all: Vec<_> = (0..30).map(|i| Segment { started_at: i as u64 * 10_000, ..segment(i, "말") }).collect();
     all.push(Segment { started_at: 400_000, ..cut(30, "카드 번호는 1234") });
     let rig = Rig::dictating(all, true);
     let texts = rows(&rig);
-    let at = texts.iter().find(|(text, _)| text == CUT_SHORT).unwrap_or_else(|| panic!("{texts:?}")).1;
+    let at = texts.iter().find(|(text, _)| text == say::models::cut_short()).unwrap_or_else(|| panic!("{texts:?}")).1;
     assert!(at < 800.0 - 16.0 - 12.0 - 64.0, "{at} is behind the bar");
 }
 

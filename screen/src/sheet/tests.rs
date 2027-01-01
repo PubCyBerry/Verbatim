@@ -249,7 +249,7 @@ fn a_choice_is_marked_at_once_and_the_window_closes_by_itself() {
 #[test]
 fn a_long_panel_scrolls_and_is_pulled_down_only_from_the_top() {
     let mut rig = Rig::new(Window::Language, state(), Shape { height: 500.0, ..SHAPE }, 1.0);
-    let (first, last) = (LANGUAGES[0].label, LANGUAGES[LANGUAGES.len() - 1].label);
+    let (first, last) = (LANGUAGES[0].label(), LANGUAGES[LANGUAGES.len() - 1].label());
     assert!(rig.named(last).rect.y > 500.0);
     // 위로 밀면 내용이 올라온다.
     rig.pull((180.0, 400.0), -300.0);
@@ -514,7 +514,7 @@ fn a_model_without_an_encoder_for_this_device_only_tells_so() {
     let names = shown(catalog::HEXAGON_V79);
     assert!(names.iter().any(|name| name.contains("받기") && name.contains("4.11 GB")), "{names:?}");
     let names = shown(catalog::HEXAGON_V75);
-    assert!(names.iter().any(|name| name.contains(catalog::NO_NPU_FILE)), "{names:?}");
+    assert!(names.iter().any(|name| name.contains(say::models::no_npu_file())), "{names:?}");
     assert!(!names.iter().any(|name| name.contains("4.11 GB") || name.contains("넣는 방법")), "{names:?}");
 }
 

@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::say::terms;
+
 use super::{Kind, hangul};
 
 /// 판에 놓을 수 있는 키의 수.
@@ -72,8 +74,8 @@ impl Hangul {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Qwerty => "쿼티",
-            Self::Cheonjiin => "천지인",
+            Self::Qwerty => terms::qwerty(),
+            Self::Cheonjiin => terms::cheonjiin(),
         }
     }
 }

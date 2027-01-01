@@ -689,7 +689,7 @@ impl Scene {
             theme: Theme::LIGHT,
             still: false,
             face: Face::Ready,
-            speech: LANGUAGES[1].label,
+            speech: LANGUAGES[1].label(),
             suggested: Vec::new(),
             picking: false,
             behind: None,
@@ -3728,7 +3728,7 @@ impl Scene {
         }
         if self.picking {
             for (i, language) in LANGUAGES.iter().enumerate() {
-                nodes.add(Target::Language(i), self.language(i), language.label);
+                nodes.add(Target::Language(i), self.language(i), language.label());
             }
             return nodes.0;
         }

@@ -201,3 +201,26 @@ words! {
         zh: "说一次，每个模型都会转写",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::say::every_value_is_written;
+
+    #[test]
+    fn every_value_is_written_in_every_language() {
+        every_value_is_written(&[
+            (&["Nano"], || welcome_note("Nano")),
+            (&["38%"], || dividing_at(38)),
+            (&["38%"], || writing_at(38)),
+            (&["1.5 s"], || loaded_in("1.5 s")),
+            (&["12 MB"], || memory_used("12 MB")),
+            (&["7"], || up_to(7)),
+            (&["NPU"], || time_on("NPU")),
+            (&["12 MB"], || download_size("12 MB")),
+            (&["12 MB"], || resume_size("12 MB")),
+            (&["12 MB"], || delete_size("12 MB")),
+            (&["3/7"], || right(3, 7)),
+        ]);
+    }
+}

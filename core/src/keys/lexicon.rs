@@ -8,10 +8,6 @@ use super::{aim, words::Strokes};
 const KOREAN: &str = include_str!("lexicon/ko.txt");
 const ENGLISH: &str = include_str!("lexicon/en.txt");
 
-/// 앱에 보여 주는 출처와 라이선스.
-pub const CREDIT: &str = "자판의 낱말 목록은 국립국어원 \"현대 국어 사용 빈도 조사\"(2002, 공공누리 제1유형)와 AOSP LatinIME의 영어 \
-    낱말 목록(Copyright 2008 The Android Open Source Project, Apache License 2.0)을 고쳐 만들었습니다";
-
 /// Apache License 2.0의 전문. APK에도 파일로 들어 있다.
 const LICENSE: &str = include_str!("lexicon/LICENSE-APACHE");
 

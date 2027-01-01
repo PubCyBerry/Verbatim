@@ -60,6 +60,7 @@ words! {
     voice_keyboard { ko: "음성 키보드", en: "Voice keyboard", ja: "音声キーボード", zh: "语音键盘" }
     voice_panel { ko: "음성 판", en: "Voice panel", ja: "音声パネル", zh: "语音面板" }
     key_layout { ko: "자판", en: "Key layout", ja: "キー配列", zh: "键盘布局" }
+    qwerty { ko: "쿼티", en: "QWERTY", ja: "QWERTY", zh: "QWERTY" }
     cheonjiin { ko: "천지인", en: "Cheonjiin", ja: "天地人", zh: "天地人" }
     korean_layout { ko: "한글 자판", en: "Korean layout", ja: "ハングルのキー配列", zh: "韩文键盘布局" }
     /// 받아쓰는 언어가 아니라 자판의 한글과 영문을 바꾸는 키.

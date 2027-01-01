@@ -89,7 +89,7 @@ impl Confirm {
                 (say::sheets::delete_npu_title().to_owned(), text, terms::delete(), Command::DeleteNpu(model))
             }
             _ => {
-                let (title, text) = data.state.discarding(&data.segments).unwrap_or((say::sheets::discard_title(), ""));
+                let (title, text) = data.state.discarding(&data.segments).unwrap_or((say::models::discard_title(), ""));
                 (title.to_owned(), text.to_owned(), terms::discard(), Command::Discard)
             }
         };
