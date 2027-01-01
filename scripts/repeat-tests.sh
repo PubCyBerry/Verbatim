@@ -27,7 +27,8 @@ case $condition in
   busy) shuffled=1; for _ in $(seq $((cpus * 2))); do (while :; do :; done) & helpers+=($!); done ;;
   shuffle) shuffled=1 ;;
   disk) (while :; do dd if=/dev/zero of="$out/noise" bs=1M count=512 conv=fsync 2> /dev/null; done) & helpers+=($!) ;;
-  memory) export TMPDIR=/dev/shm ;;
+  # 메모리에 둔 파일은 메모리에서 비울 수 없다.
+  memory) export TMPDIR=/dev/shm; options+=(--skip a_file_in_use_is_not_evicted) ;;
   *) sed -n 2,11p "$0"; exit 2 ;;
 esac
 
