@@ -207,13 +207,13 @@ words! {
     // 모델을 받지 못한 까닭
     download_offline {
         ko: "인터넷 연결이 끊겨 받기를 멈췄습니다. 앱을 열면 이어 받습니다",
-        en: "Download stopped. The internet connection was lost. It resumes when you open the app",
+        en: "Download stopped because the connection was lost. It resumes when you open the app",
         ja: "インターネット接続が切れたため停止しました。アプリを開くと再開します",
         zh: "网络连接已断开，下载已停止。打开应用后会继续下载",
     }
     download_metered {
         ko: "Wi-Fi가 없어 받기를 멈췄습니다. 앱을 열면 이어 받습니다",
-        en: "Download stopped. There is no Wi-Fi. It resumes when you open the app",
+        en: "No Wi-Fi, so the download stopped. It resumes when you open the app",
         ja: "Wi-Fiがないため停止しました。アプリを開くと再開します",
         zh: "没有 Wi-Fi，下载已停止。打开应用后会继续下载",
     }

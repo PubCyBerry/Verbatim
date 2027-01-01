@@ -59,7 +59,7 @@ words! {
     }
     closing_silence {
         ko: "구간을 닫는 침묵 길이",
-        en: "Silence that ends a segment",
+        en: "Pause that ends a segment",
         ja: "区間を閉じる無音の長さ",
         zh: "结束片段的静音时长",
     }
@@ -68,11 +68,11 @@ words! {
     npu_blocked { ko: "NPU를 쓰지 않는 중", en: "NPU not in use", ja: "NPUを使っていません", zh: "未使用 NPU" }
     npu_blocked_note {
         ko: "NPU를 찾던 중 앱이 종료된 적이 있습니다",
-        en: "The app once closed while looking for the NPU",
+        en: "The app once closed unexpectedly while looking for the NPU",
         ja: "NPUを探している間にアプリが終了したことがあります",
         zh: "应用曾在查找 NPU 时退出",
     }
-    look_again { ko: "다시 찾기", en: "Look again", ja: "もう一度探す", zh: "重新查找" }
+    look_again { ko: "다시 찾기", en: "Try again", ja: "もう一度探す", zh: "重新查找" }
     no_npu {
         ko: "지원하는 NPU가 없어 CPU로 실행합니다",
         en: "No supported NPU, so models run on the CPU",

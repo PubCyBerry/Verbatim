@@ -78,7 +78,7 @@ words! {
         ja: "いろいろな書き方をされた名前や用語を探します",
         zh: "查找写法不一致的名称和术语",
     }
-    untidy { ko: "정리하기 전으로 되돌리기", en: "Undo tidying", ja: "整理する前に戻す", zh: "恢复到整理前" }
+    untidy { ko: "정리하기 전으로 되돌리기", en: "Undo cleanup", ja: "整理する前に戻す", zh: "恢复到整理前" }
     untidy_note {
         ko: "그 뒤에 직접 고친 곳은 그대로 둡니다",
         en: "Keeps the edits you made afterward",
@@ -257,7 +257,7 @@ words! {
         ja: format!("聞こえた言葉: {said}"),
         zh: format!("听到的词语：{said}"),
     }
-    use_tidied { ko: "다듬은 글 쓰기", en: "Use tidied text", ja: "整えた文章を使う", zh: "使用整理后的文字" }
+    use_tidied { ko: "다듬은 글 쓰기", en: "Use cleaned-up text", ja: "整えた文章を使う", zh: "使用整理后的文字" }
     use_as_spoken { ko: "말한 그대로 쓰기", en: "Use as spoken", ja: "話したまま使う", zh: "使用原话" }
     audio { ko: "음성", en: "Audio", ja: "音声", zh: "语音" }
     /// 전사에 걸린 시간. 예: "0.42초"

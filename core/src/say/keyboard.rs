@@ -56,9 +56,9 @@ words! {
         zh: "粘贴，已隐藏的内容",
     }
     /// 확정한 글을 언어 모델이 정리하는 동안 적는 글.
-    arranging { ko: "정리하는 중", en: "Tidying", ja: "整理中", zh: "正在整理" }
+    arranging { ko: "정리하는 중", en: "Cleaning up", ja: "整理中", zh: "正在整理" }
     /// 버튼 하나의 자리에만 적을 수 있을 때 [`arranging`]을 줄인 것. 본말과 같은 낱말을 쓰고 더 길지 않아야 한다. 40 dp에 들어가지 않는 언어에서는 그림으로 보인다.
-    arranging_short { ko: "정리 중", en: "Tidying", ja: "整理中", zh: "整理中" }
+    arranging_short { ko: "정리 중", en: "Cleaning up", ja: "整理中", zh: "整理中" }
     /// 말하는 언어를 바꿔 앞의 말을 다시 받아쓰는 동안 적는 글.
     rehearing { ko: "다시 받아쓰는 중", en: "Transcribing again", ja: "もう一度文字起こし中", zh: "正在重新转写" }
 
@@ -133,7 +133,7 @@ words! {
     undo_edit { ko: "고친 글 되돌리기", en: "Undo edit", ja: "修正を元に戻す", zh: "撤销修改" }
     undo_tidying {
         ko: "다듬기 전의 글로 되돌리기",
-        en: "Go back to the text before tidying",
+        en: "Go back to the text before cleanup",
         ja: "整える前の文章に戻す",
         zh: "恢复整理前的文字",
     }
@@ -227,7 +227,7 @@ words! {
     /// 말하는 도중에 칸을 떠나 입력란에 넣지 못한 말이 있다.
     left_out {
         ko: "넣지 못한 말이 있습니다. 앱의 기록에서 볼 수 있습니다",
-        en: "Some words weren't inserted. See Transcripts in the app",
+        en: "Some words weren't added. See Transcripts in the app",
         ja: "入力できなかった話があります。アプリの記録で確認できます",
         zh: "有些话未能插入。可在应用的记录中查看",
     }
@@ -250,7 +250,7 @@ words! {
         ja: "話し終わると送信します",
         zh: "说完后发送",
     }
-    tidied { ko: "정리했습니다", en: "Tidied", ja: "整理しました", zh: "已整理" }
+    tidied { ko: "정리했습니다", en: "Cleaned up", ja: "整理しました", zh: "已整理" }
     fixed { ko: "고쳤습니다", en: "Edited", ja: "修正しました", zh: "已修改" }
     answer_cut {
         ko: "답이 도중에 끊겼습니다",
