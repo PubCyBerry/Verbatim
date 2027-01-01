@@ -13,7 +13,7 @@ mod view;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Mutex, OnceLock, mpsc},
     thread,
@@ -98,6 +98,8 @@ const ECHO: u64 = 60_000;
 thread_local! {
     /// 열려 있는 키보드. 메인 스레드에만 있다.
     static KEYBOARD: RefCell<Option<Keyboard>> = const { RefCell::new(None) };
+    /// 시스템이 알린 커서 가운데 아직 받지 못한 것. 알린 차례대로 있다.
+    static CURSORS: RefCell<VecDeque<Cursor>> = const { RefCell::new(VecDeque::new()) };
 }
 
 struct Keyboard {
@@ -4033,6 +4035,8 @@ fn arrange(scene: &mut Scene, settings: &Settings) {
 
 /// 보이는 키보드로 입력란을 연다.
 fn enter(env: &mut JNIEnv, editor: &JObject, restarting: bool) {
+    // 앞의 칸에서 알린 커서는 새 칸의 것이 아니다.
+    CURSORS.with_borrow_mut(VecDeque::clear);
     with_keyboard(env, |keyboard, env| keyboard.view.request_insets(env));
     with_keyboard(env, |keyboard, env| keyboard.match_appearance(env));
     with_keyboard(env, |keyboard, env| {
@@ -4188,12 +4192,28 @@ extern "system" fn on_update_selection(
 ) {
     let arguments = [old_start, old_end, start, end, composed_start, composed_end].map(JValue::Int);
     run_parent(&mut env, &service, "onUpdateSelection", "(IIIIII)V", &arguments);
-    with_keyboard(&mut env, |keyboard, env| {
-        keyboard.trail.told(end);
-        keyboard.select(env, Cursor { start, end, composed: composed_end })?;
-        keyboard.let_go();
-        Ok(())
-    });
+    CURSORS.with_borrow_mut(|cursors| cursors.push_back(Cursor { start, end, composed: composed_end }));
+    take_cursors(&mut env);
+}
+
+/// 시스템이 알린 커서를 차례대로 받는다.
+///
+/// 이 앱의 칸은 키보드와 같은 스레드에 있다. Android 13에서는 키보드가 글을 바꾸는 도중에 바로 알려 오므로, 그때는 하던 일이 끝난 뒤에 받는다.
+fn take_cursors(env: &mut JNIEnv) {
+    if KEYBOARD.with(|keyboard| keyboard.try_borrow_mut().is_err()) {
+        return post(0, |env| {
+            take_cursors(env);
+            Ok(())
+        });
+    }
+    while let Some(cursor) = CURSORS.with_borrow_mut(VecDeque::pop_front) {
+        with_keyboard(env, |keyboard, env| {
+            keyboard.trail.told(cursor.end);
+            keyboard.select(env, cursor)?;
+            keyboard.let_go();
+            Ok(())
+        });
+    }
 }
 
 /// 앱이 커서의 자리를 알려 주기를 기다리는 시간(ms). 자리를 알려 준 적이 있거나 멈춰 있던 앱에서만 기다린다. 오지 않으면 받아쓰던 칸으로 본다.
