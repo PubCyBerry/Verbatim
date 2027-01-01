@@ -358,11 +358,6 @@ impl Controller {
         }
         if let Some(latest) = latest.as_mut().filter(|latest| !shared && fits(latest)) {
             (latest.since, latest.listening) = (first_segment, true);
-            // 이어서 말하면 아직 끝나지 않은 것이다.
-            if latest.record.ended.take().is_some() && saved && keep != Keep::Never {
-                let written = self.records.lock().unwrap().append_head(&latest.record);
-                written.unwrap_or_else(|e| self.warn(latest, &e));
-            }
             latest.replayed = self.view.read(|s| s.replaying);
             latest.taped = self.records.lock().unwrap().tape_samples(latest.record.id);
             latest.record.tape_ms = samples_to_ms(latest.taped as usize);
@@ -378,6 +373,9 @@ impl Controller {
         self.view.update(|s| s.by = source);
         self.save_finished(&mut sessions);
         self.expire(&sessions);
+        drop(sessions);
+        // 이어서 말하면 아직 끝나지 않은 것이다.
+        self.mark_ended(None);
     }
 
     /// 마이크가 켜진 새 받아쓰기를 만든다.
@@ -3839,14 +3837,21 @@ pub(super) mod tests {
 
     #[test]
     fn talking_on_forgets_that_the_meeting_ended() {
-        let (controller, _dir) = controller();
-        let id = ended_meeting(controller);
-        controller.act(Command::TrimRecord(id));
-        assert_eq!(start(controller, true, Source::App, true, 4), id);
-        // 이어 적기 전에 녹음을 잘라야 자리가 맞는다.
-        assert_eq!(controller.records.lock().unwrap().tape_ms(id), 18_000);
-        assert_eq!(controller.view.read(|s| s.session.clone().unwrap().ended), None);
-        stop(controller);
+        for trims in [false, true] {
+            let (controller, dir) = controller();
+            let id = ended_meeting(controller);
+            if trims {
+                controller.act(Command::TrimRecord(id));
+            }
+            assert_eq!(start(controller, true, Source::App, true, 4), id);
+            // 이어 적기 전에 녹음을 잘라야 자리가 맞는다.
+            let tape_ms = if trims { 18_000 } else { 60_000 };
+            assert_eq!(controller.records.lock().unwrap().tape_ms(id), tape_ms);
+            // 화면에 남으면, 자를 것이 없는데도 자르기가 메뉴에 나온다.
+            assert_eq!(controller.view.read(|s| s.session.clone().unwrap().ended), None, "trims={trims}");
+            assert_eq!(Records::open_unsettled(&dir.path().join("files")).load(id).unwrap().ended, None);
+            stop(controller);
+        }
     }
 
     #[test]
