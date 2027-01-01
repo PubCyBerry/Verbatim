@@ -3214,7 +3214,7 @@ fn the_ring_reaches_every_edge_of_any_screen() {
             let gap = (edge - if side == Some(Side::Left) { disc.x } else { disc.x + disc.w }).abs();
             assert!(gap <= 6.0, "{width}x{screen} {side:?}: {gap}");
             // 가장 높이 올리면 상태 막대의 바로 아래까지 간다.
-            let gestures = Gestures { height: 2000, ..scene.keys().gestures() };
+            let gestures = Gestures { rise: Gestures::TOP, ..scene.keys().gestures() };
             scene.set_gestures(gestures, 4000);
             let high = scene.footprint(8000).unwrap()[0];
             let top = high.y + screen - scene.height();
@@ -3232,7 +3232,7 @@ fn the_ring_reaches_every_edge_of_any_screen() {
         // 가운데에서 맨 위에 두면 알리는 글은 고리의 아래에 있다.
         let mut scene = gripped(None, true);
         scene.resize(Shape { width, screen, ..SHAPE });
-        scene.set_gestures(Gestures { height: 2000, ..Gestures::default() }, 0);
+        scene.set_gestures(Gestures { rise: Gestures::TOP, ..Gestures::default() }, 0);
         scene.nodes(0);
         let ring = scene.footprint(4000).unwrap()[0];
         scene.nodes(4000);
@@ -3245,7 +3245,7 @@ fn the_ring_stays_inside_the_window_the_system_gives() {
     let mut scene = gripped(Some(Side::Right), true);
     scene.resize(Shape { top: 180.0, ..SHAPE });
     scene.move_to(Some(Side::Right));
-    scene.set_gestures(Gestures { height: 2000, ..Gestures::default() }, 0);
+    scene.set_gestures(Gestures { rise: Gestures::TOP, ..Gestures::default() }, 0);
     assert!(scene.height() + scene.headroom() <= 600.0);
     assert!(scene.footprint(4000).unwrap()[0].y >= -scene.headroom());
 }
@@ -3309,10 +3309,10 @@ fn the_ring_stays_as_high_as_it_is_left() {
     let mut bent = open(TEXT, true);
     let orders = carry(&mut bent, (30.0, -120.0), 1000);
     assert!(orders.iter().any(|order| matches!(order, Order::Place(1..))), "{orders:?}");
-    let height = bent.keys().gestures().height;
+    let rise = bent.keys().gestures().rise;
     carry(&mut bent, (150.0, -30.0), 5000);
     assert_eq!(bent.toward(), Some(Side::Right));
-    assert_eq!(bent.keys().gestures().height, height);
+    assert_eq!(bent.keys().gestures().rise, rise);
     // 옆면에 붙은 고리는 마이크 버튼의 높이를 모두 넣어 뒤로 가기 손짓보다 먼저 받는다.
     let (claimed, disc) = (scene.claimed(8000).expect("it floats"), scene.fan().disc());
     assert!(claimed.h <= 200.1 && claimed.y < disc.y && claimed.y + claimed.h > disc.y + disc.h, "{claimed:?}");

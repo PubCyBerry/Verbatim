@@ -98,8 +98,9 @@ pub struct Gestures {
     pub erase: Pace,
     #[serde(deserialize_with = "known_or_default")]
     pub switch: Switch,
-    /// 음성 판의 고리를 끌어다 둔 높이. 고리의 아래에 두는 dp이고, 0이면 입력란을 가리지 않는 가장 낮은 곳에 둔다.
-    pub height: u16,
+    /// 음성 판의 고리를 끌어다 둔 높이. 화면의 맨 아래가 0, 맨 위가 [`Self::TOP`]이라 화면을 돌리거나 접어도 비슷한 자리다. 0이면 입력란을
+    /// 가리지 않는 가장 낮은 곳에 둔다.
+    pub rise: u16,
     /// 띄어쓰기 키를 길게 누르면 커서를 옮길지 여부.
     pub space: bool,
     /// 위의 줄의 빈 곳을 두 번 두드리면 버튼을 그쪽으로 옮길지 여부.
@@ -115,7 +116,7 @@ impl Default for Gestures {
             hold_ms: 150,
             erase: Pace::default(),
             switch: Switch::default(),
-            height: 0,
+            rise: 0,
             space: true,
             moves: true,
             buzz: 4,
@@ -133,6 +134,8 @@ impl Gestures {
     pub const HOLDS: RangeInclusive<u32> = 100..=500;
     pub const HOLD_STEP: u32 = 50;
     pub const STRONGEST: u8 = 5;
+    /// 고리를 가장 높이 올린 [`Self::rise`].
+    pub const TOP: u16 = 1000;
 
     /// 밀거나 길게 눌렀을 때 하는 일의 이름.
     pub fn cursor_label(on: bool) -> &'static str {

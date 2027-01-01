@@ -13,7 +13,7 @@ use super::{
     Face,
     card::Card,
     clipping::Clip,
-    draw::mix,
+    draw::{mix, part},
     fading::{Fades, Part},
     fan::Fan,
     moving::{Moving, Scroll, Wave},
@@ -1004,11 +1004,13 @@ impl Scene {
 
     /// 고리의 아래에 둘 높이. 끌어다 둔 곳이 있으면 거기에 두되, 입력란을 가리지 않는 데까지만 그렇게 한다.
     fn wanted_clearance(&self) -> f32 {
-        let height = self.keys.gestures().height;
         let [lowest, highest] = self.clearances();
-        match height > 0 {
-            true => self.dp(f32::from(height)).clamp(lowest, highest),
-            false => self.usual_clearance(),
+        match self.keys.gestures().rise {
+            0 => self.usual_clearance(),
+            rise => {
+                let share = f32::from(rise) / f32::from(Gestures::TOP);
+                mix(self.dp(LOWEST), self.most_clearance(), share).clamp(lowest, highest)
+            }
         }
     }
 
@@ -1316,14 +1318,14 @@ impl Scene {
         }
         let [lowest, highest] = self.clearances();
         let rest = throw(upward).clamp(lowest, highest);
-        let height = match () {
-            () if stays_high => gestures.height,
+        let rise = match () {
+            () if stays_high => gestures.rise,
             () if (rest - self.usual_clearance()).abs() < kept => 0,
-            () => (rest / self.shape.dp).round() as u16,
+            () => (part(rest, self.dp(LOWEST), self.most_clearance()) * f32::from(Gestures::TOP)).round() as u16,
         };
-        if gestures.height != height {
-            self.keys.set_gestures(Gestures { height, ..gestures });
-            self.orders.push(Order::Place(height));
+        if gestures.rise != rise {
+            self.keys.set_gestures(Gestures { rise, ..gestures });
+            self.orders.push(Order::Place(rise));
         }
         let (mut lean, mut under) = (self.lean.get(), self.under.get());
         if self.still {
