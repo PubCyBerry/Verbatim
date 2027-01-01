@@ -87,7 +87,11 @@ pub fn storage_ready() -> bool {
     true
 }
 
-/// 사용자의 언어 목록. 좋아하는 것부터 `ko-KR` 같은 태그로 적는다.
+#[cfg(all(windows, not(test)))]
+pub use verbatim_win::language::tags as language_tags;
+
+/// 사용자의 언어 목록. 시험은 어느 PC에서나 한국어로 견준다.
+#[cfg(any(not(windows), test))]
 pub fn language_tags() -> Vec<String> {
     vec!["ko-KR".to_owned()]
 }
