@@ -219,8 +219,7 @@ impl Controller {
 
     /// 앱이 바꾼 말을 사용자가 되돌렸다. 바꾸기 전의 말과 바꾼 말의 짝을 적어 두고 다시 바꾸지 않는다. 배우지 않는 설정이면 적지 않는다.
     pub(super) fn reject_words(&self, pairs: &[(String, String)]) {
-        let settings = self.view.settings();
-        if pairs.is_empty() || !settings.lessons || settings.keep == Keep::Never {
+        if pairs.is_empty() || !self.remembers() {
             return;
         }
         self.change_lessons(|lessons| {
@@ -232,13 +231,20 @@ impl Controller {
         });
     }
 
-    /// 음성 키보드에서 정리한 글을 말한 그대로 되돌렸다. 그 글에서 바꾼 낱말은 다시 바꾸지 않는다. `swaps`는 받아쓸 때 바꾼 낱말의, 들은 말과 바꾼
+    fn remembers(&self) -> bool {
+        let settings = self.view.settings();
+        settings.lessons && settings.keep != Keep::Never
+    }
+
+    /// 음성 키보드에서 글을 말한 그대로 되돌렸다. 그 글에서 바꾼 낱말이 또 되돌려지면 다시 바꾸지 않는다. `swaps`는 받아쓸 때 바꾼 낱말의, 들은 말과 바꾼
     /// 말이다.
     #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
-    pub fn reject_chosen(&self, swaps: impl IntoIterator<Item = (String, String)>) {
+    pub fn undo_chosen(&self, swaps: impl IntoIterator<Item = (String, String)>) {
         let mut chosen = std::mem::take(&mut *self.writer.doubted.chosen.lock().unwrap());
         chosen.extend(swaps);
-        self.reject_words(&chosen);
+        if !chosen.is_empty() && self.remembers() {
+            self.change_lessons(|lessons| lessons.undo(&chosen, &self.learned.key));
+        }
     }
 
     /// 음성 키보드로 방금 말한 글에 고를 낱말이 있거나, 있는지 찾고 있는지 여부.
