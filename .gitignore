@@ -29,3 +29,6 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+# 에뮬레이터로 하는 확인이 실패한 때의 화면
+/failed-*.png

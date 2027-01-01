@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "core", "engine", "nn", "screen", "tools/bench", "tools/gpu-check", "tools/npu", "tools/preview", "win", "win-screen", "xtask"]
+members = ["app", "core", "engine", "nn", "screen", "tools/bench", "tools/device", "tools/gpu-check", "tools/npu", "tools/preview", "win", "win-screen", "xtask"]
 
 [workspace.package]
 # 앱의 버전은 version.txt에 있고 xtask가 빌드할 때 넘긴다. crate의 버전은 쓰지 않는다.
