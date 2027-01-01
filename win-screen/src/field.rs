@@ -232,7 +232,7 @@ fn color(Color(color): Color) -> COLORREF {
     COLORREF(u32::from_le_bytes([r, g, b, 0]))
 }
 
-/// 화면이 할 일이 있는 글쇠는 창에 넘긴다. 한글을 조합하는 동안의 Enter와 Esc는 다른 글쇠로 오므로 여기에 걸리지 않는다.
+/// 화면이 할 일이 있는 글쇠는 창에 넘긴다. 한글을 조합하다가 Enter를 누르면 글자가 정해진 글이 먼저 오고 Enter가 이어서 온다.
 unsafe extern "system" fn on_key(
     edit: HWND,
     message: u32,
