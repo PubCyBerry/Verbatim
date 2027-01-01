@@ -27,8 +27,8 @@ use crate::{
     haptic::Haptic,
     ipc::Level,
     keys::{
-        self, Action, Board, Code, Cursor, Editor, Erasing, Gestures, Key, Keys, Kind, Layer, Shared, Side, Split,
-        emoji,
+        self, Action, Board, Code, Cursor, Editor, Erasing, Gestures, Key, Keys, Kind, Layer, Shared, Shortcut, Side,
+        Wide, emoji,
     },
     reader::Entry,
     say,
@@ -41,7 +41,7 @@ const HOLD: u64 = 400;
 /// 제안한 낱말을 이만큼 누르고 있으면 잊는다(ms).
 const FORGET: u64 = 600;
 
-/// 판의 가장 넓은 폭(dp).
+/// 휴대폰에서 판의 가장 넓은 폭(dp).
 const WIDEST: f32 = 640.0;
 
 /// 넓은 화면에서 천지인 판과 거기에서 연 판의 가장 넓은 폭(dp). 한 줄에 키가 넷뿐이라 더 넓히면 키가 옆으로 늘어진다. 가장
@@ -52,10 +52,15 @@ const WIDEST_CHEONJIIN: f32 = 464.0;
 const LARGE: f32 = 600.0;
 
 /// 넓은 화면에서 키보드가 차지하는 가장 큰 높이. 화면의 높이에 대한 비율이다.
-const TALLEST: f32 = 0.4;
+const TALLEST: f32 = 0.405;
 
-/// 판의 아래에 비워 두는 높이(dp).
+/// 판의 아래에 비워 두는 높이(dp). 넓은 화면에서는 조금 더 둔다.
 const BELOW: f32 = 5.0;
+const BELOW_LARGE: f32 = 7.0;
+
+/// 키의 양옆에 두는 틈(dp).
+const BESIDE: f32 = 2.5;
+const BESIDE_LARGE: f32 = 4.1;
 
 /// 말한 글을 정리하는 답을 이만큼(ms) 기다린 뒤에 기다리고 있음을 보여 준다. 답은 대개 그 전에 온다.
 const PATIENT: u64 = 1000;
@@ -303,6 +308,9 @@ fn key_id(code: Code, nth: usize) -> i32 {
         Code::Layer(Layer::Emoji) => 15,
         Code::Layer(Layer::Voice) => 16,
         Code::Layer(Layer::Letters(_)) => 17,
+        Code::Layer(Layer::Control) => 18,
+        Code::DeleteNext => 19,
+        Code::Shortcut(shortcut) => 20 + shortcut as i32,
     };
     FIRST + nth as i32 * SPAN + own
 }
@@ -363,7 +371,7 @@ impl Tap {
     fn key(code: Code) -> Self {
         match code {
             Code::Char(_) | Code::Stroke(_) | Code::Domain => Self::Letter,
-            Code::Delete => Self::Delete,
+            Code::Delete | Code::DeleteNext => Self::Delete,
             _ => Self::Function,
         }
     }
@@ -885,20 +893,26 @@ impl Scene {
 
     /// 글자 줄의 높이.
     fn row(&self) -> f32 {
-        self.board().h * Board::letter_row(self.tall())
+        let rows = if self.tall() { 5.0 } else { 4.0 };
+        if self.large() { self.board().h / rows } else { self.board().h * Board::letter_row(self.tall()) }
     }
 
     /// 판의 높이. 숫자 줄이 있으면 숫자 줄이 없는 판도 함께 높여, 판을 바꿀 때 앱의 화면이 움직이지 않게 한다.
     fn board_height(&self) -> f32 {
-        let height = self.dp(match (self.low(), self.tall()) {
+        if self.large() {
+            let rows = if self.tall() { 5.0 } else { 4.0 };
+            let room = self.shape.screen * TALLEST - self.strip_height() - self.below() - self.shape.insets[2];
+            return self.dp(rows * Wide::ROW).min(room);
+        }
+        self.dp(match (self.low(), self.tall()) {
             (false, tall) => Board::height(tall),
             (true, false) => 156.0,
             (true, true) => 165.0,
-        });
-        if !self.large() {
-            return height;
-        }
-        height.min(self.shape.screen * TALLEST - self.strip_height() - self.dp(BELOW) - self.shape.insets[2])
+        })
+    }
+
+    fn below(&self) -> f32 {
+        self.dp(if self.large() { BELOW_LARGE } else { BELOW })
     }
 
     fn strip_height(&self) -> f32 {
@@ -917,10 +931,13 @@ impl Scene {
     /// `board`가 놓이는 곳. 판이 바뀌는 동안 앞의 판은 그 판의 폭으로 그려야 키가 옆으로 몰리지 않는다.
     fn board_of(&self, board: &Board) -> Rect {
         let (left, room) = self.extent();
-        let widest = if self.large() && board.narrow { WIDEST_CHEONJIIN } else { WIDEST };
         // 고리는 나눈 판과 상관없이 손이 닿는 폭 안에 띄운다.
-        let whole = self.splitting() && board.layer != Layer::Voice;
-        let w = if whole { room } else { room.min(self.dp(widest)) };
+        let split = self.splitting() && board.layer != Layer::Voice;
+        let w = match self.large() {
+            true if board.narrow && !split => room.min(self.dp(WIDEST_CHEONJIIN)),
+            true => self.dp(self.wide(split).1),
+            false => room.min(self.dp(WIDEST)),
+        };
         let h = self.board_height();
         Rect::new(left + (room - w) / 2.0, self.strip_height(), w, h)
     }
@@ -931,6 +948,11 @@ impl Scene {
         (left + side, self.shape.width - left - right - 2.0 * side)
     }
 
+    /// 넓은 화면에 판을 놓는 방법과 그 폭(dp).
+    fn wide(&self, split: bool) -> (Wide, f32) {
+        Wide::new(self.extent().1 / self.shape.dp, self.shape.width > self.shape.screen, split)
+    }
+
     /// 판을 둘로 나눴는지 여부. 넓은 화면에서만 나눈다.
     fn splitting(&self) -> bool {
         self.large() && self.splits[usize::from(self.shape.width > self.shape.screen)]
@@ -939,7 +961,7 @@ impl Scene {
     /// 키보드의 높이(px).
     pub fn height(&self) -> f32 {
         let board = self.board();
-        (board.y + board.h + self.dp(BELOW) + self.shape.insets[2]).round()
+        (board.y + board.h + self.below() + self.shape.insets[2]).round()
     }
 
     /// 판의 키가 차지하는 자리.
@@ -955,13 +977,18 @@ impl Scene {
     /// 지금의 판이 아닐 수 있는 `board`의 키를 그리는 자리.
     pub(super) fn cap_of(&self, board: &Board, rect: keys::Rect) -> Rect {
         let Rect { x, y, w, h } = place(self.board_of(board), rect);
-        let (side, top) = (self.dp(2.5), self.dp(if self.low() { 2.5 } else { 4.0 }));
+        let (side, top) = (self.beside(), self.dp(if self.low() { 2.5 } else { 4.0 }));
         Rect::new(x + side, y + top, w - 2.0 * side, h - 2.0 * top)
+    }
+
+    /// 키의 양옆에 두는 틈.
+    fn beside(&self) -> f32 {
+        self.dp(if self.large() { BESIDE_LARGE } else { BESIDE })
     }
 
     /// 위의 줄에서 버튼의 자리에 칠하는 면. 줄의 끝에 있는 버튼이 아래 키의 끝과 맞게, 양옆은 [`Self::cap_of`]만큼만 줄인다.
     pub(super) fn pill(&self, button: Rect) -> Rect {
-        button.inset_by(self.dp(2.5), self.dp(S1))
+        button.inset_by(self.beside(), self.dp(S1))
     }
 
     pub(super) fn voice(&self) -> bool {
@@ -1536,7 +1563,7 @@ impl Scene {
 
     /// 듣는 동안의 파형의 자리. 버리기와 완료를 뺀 나머지를 모두 쓴다. 줄의 끝까지 쓰는 쪽은 아래 키의 끝에 맞춘다.
     pub(super) fn wave_of(&self, side: Option<Side>) -> Rect {
-        let (strip, seat, edge) = (self.strip(), self.dp(SEAT), self.dp(2.5));
+        let (strip, seat, edge) = (self.strip(), self.dp(SEAT), self.beside());
         let (from, to) = match side {
             Some(Side::Left) => (2.0 * seat, edge),
             Some(Side::Right) => (edge, 2.0 * seat),
@@ -1776,7 +1803,8 @@ impl Scene {
     /// 위의 줄의 오른쪽 끝에 마이크 버튼을 두는 판인지 여부. 천지인처럼 판에 마이크 키가 있으면 두지 않는다.
     pub(super) fn mic_above(&self) -> bool {
         let board = self.keys.board();
-        matches!(board.layer, Layer::Letters(_) | Layer::Symbols | Layer::More) && board.find(Code::Voice).is_none()
+        matches!(board.layer, Layer::Letters(_) | Layer::Symbols | Layer::More | Layer::Control)
+            && board.find(Code::Voice).is_none()
     }
 
     /// 자판에서 받아쓰기를 시작하는 버튼. 엄지로 띄어쓰기를 누를 때 닿지 않게 위의 줄에 둔다. 글을 치기 전에는 가운데에 크게, 글을 치는 동안에는
@@ -2092,7 +2120,7 @@ impl Scene {
         if self.voice() {
             let room = self.status_room();
             // 판의 맨 아래에 적은 글은 낮다. 글의 위와 판의 아래까지 눌린다.
-            let more = if self.lifts() { 0.0 } else { self.dp(BELOW) };
+            let more = if self.lifts() { 0.0 } else { self.below() };
             return Some(room.inset_by(0.0, -more));
         }
         let x = self.lead();
@@ -2348,8 +2376,7 @@ impl Scene {
 
     /// 판의 크기에 맞춘다.
     fn fit(&mut self) {
-        let width = self.extent().1 / self.shape.dp;
-        self.keys.set_split(self.splitting().then(|| Split::new(width)));
+        self.keys.set_wide(self.large().then(|| self.wide(self.splitting()).0));
         let Rect { w, h, .. } = self.board();
         // 화면에서 제자리에 있는 것은 키보드의 아래 끝이다. 움직이던 것과 옅어지던 것이 높이가 바뀐 만큼 뛰지 않게 한다.
         let (tall, last) = (self.height(), self.tall);
@@ -4145,6 +4172,17 @@ impl Scene {
             Code::Skip => say::keyboard::to_next_letter(),
             Code::Domain => say::keyboard::dot_com(),
             Code::Delete => say::terms::delete(),
+            Code::DeleteNext => say::keyboard::delete_next(),
+            Code::Layer(Layer::Control) => say::keyboard::control(),
+            Code::Shortcut(shortcut) => match shortcut {
+                Shortcut::SelectAll => say::keyboard::select_all(),
+                Shortcut::Copy => say::keyboard::copy(),
+                Shortcut::Cut => say::keyboard::cut(),
+                Shortcut::Paste => say::keyboard::paste(),
+                Shortcut::Undo => say::terms::undo(),
+                Shortcut::Redo => say::keyboard::redo(),
+            },
+            Code::Letters if self.keys.board().layer == Layer::Control => say::keyboard::control(),
             Code::Left => say::keyboard::cursor_left(),
             Code::Right => say::keyboard::cursor_right(),
             Code::Space => say::keyboard::space(),

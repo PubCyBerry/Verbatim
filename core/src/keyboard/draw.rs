@@ -1006,11 +1006,14 @@ impl Scene {
         let layer = self.was.as_ref().filter(|_| self.voice()).map_or(layer, |was| was.layer);
         let (back, ink) = match key.code {
             Code::Enter if self.enter != Enter::Line => (theme.ink, theme.on_ink),
+            Code::Char(_) if layer == Layer::Control => (theme.key, theme.ink_3),
             Code::Char(_) | Code::Stroke(_) | Code::Space | Code::Domain => (theme.key, theme.ink),
             Code::Shift if shift != Shift::Off => (theme.key, theme.ink),
+            // Ctrl과 함께 쓸 수 있는 키만 뚜렷하다.
+            Code::Shortcut(_) | Code::Letters if layer == Layer::Control => (theme.accent, theme.on_ink),
             _ => (theme.fill, theme.ink),
         };
-        let press = if back == theme.ink { theme.ink_2 } else { theme.press };
+        let press = if [theme.ink, theme.accent].contains(&back) { theme.ink_2 } else { theme.press };
         canvas.round_rect(cap, self.radius(), back.mix(press, pressed).fade(whole));
 
         let (center, ink) = (cap.center(), ink.fade(fade));
@@ -1039,6 +1042,10 @@ impl Scene {
             Code::Layer(Layer::Symbols) if layer == Layer::More => ("2/2", 15.0),
             Code::Layer(Layer::Symbols) => ("!#1", 15.0),
             Code::Layer(Layer::More) => ("1/2", 15.0),
+            Code::Shortcut(shortcut) => (shortcut.letter().encode_utf8(&mut letter), 21.0),
+            Code::DeleteNext => ("Del", 15.0),
+            Code::Layer(Layer::Control) => ("Ctrl", 15.0),
+            Code::Letters if layer == Layer::Control => ("Ctrl", 15.0),
             Code::Domain => (".com", 14.0),
             Code::Layer(Layer::Pad) => ("123", 15.0),
             Code::Letters if self.keys.language() == Language::Latin => ("ABC", 15.0),
