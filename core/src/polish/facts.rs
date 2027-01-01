@@ -21,7 +21,7 @@ mod restore;
 mod spans;
 mod spare;
 mod start;
-pub(super) mod stem;
+pub(crate) mod stem;
 mod tok;
 mod turn;
 mod unsure;

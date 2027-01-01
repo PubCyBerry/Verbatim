@@ -275,7 +275,7 @@ fn english_words(words: &[&str]) -> Option<Vec<String>> {
 }
 
 /// 한글로만 적었는데 한국어 낱말도, 한글로 적는 외래어도 아닌지 여부.
-fn is_unknown(word: &str) -> bool {
+pub(crate) fn is_unknown(word: &str) -> bool {
     let letters: Vec<char> = word.chars().filter(|c| sound::is_hangul(*c)).collect();
     if letters.len() < 2 || word.contains(|c: char| c.is_ascii_alphabetic()) {
         return false;

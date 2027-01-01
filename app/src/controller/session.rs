@@ -3442,6 +3442,17 @@ pub(super) mod tests {
         assert!(put().starts_with("가온누리"));
         controller.act(Command::ForgetWords);
         assert!(put().starts_with("가운누리") && !file().contains("누리"));
+        // 한국어에 없는 말로 잘못 적힌 것은 한 번만 고쳐도 배운다. 지우고 사전에 직접 넣어도 고친다.
+        let (wrong, right) = ("프로메태우스", "프로메테우스");
+        let put = || controller.correct(format!("{wrong}가 재밌어"), Vec::new()).0;
+        let [said, seen] = [wrong, right].map(|word| format!("어제 {word}를 읽었어"));
+        controller.learn_fixes(&lessons::changes(&said, &seen), None);
+        assert!(put().starts_with(right));
+        controller.act(Command::ForgetLesson { wrong: wrong.to_owned(), right: right.to_owned() });
+        assert!(put().starts_with(wrong));
+        let entry = Entry { word: right.to_owned(), heard: Vec::new() };
+        controller.act(Command::SaveWord { word: None, entry });
+        assert!(put().starts_with(right));
     }
 
     #[test]

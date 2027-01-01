@@ -1,7 +1,8 @@
 //! 사용자가 자판으로 고친 낱말에서 배운 것. 같은 낱말을 다음에 받아쓰면 바르게 적는다.
 //!
 //! 고친 까닭은 물어보지 않으면 알 수 없다. 뜻을 바꾸려고 고친 것까지 배우면 맞는 글을 틀리게 바꾸므로, 소리가 비슷하고 흔한 말이 아닌 것만 보고, 같은
-//! 짝을 두 번 고쳐야 쓴다. 한 번 고친 것은 글자로 남기지 않고 해시로만 둔다.
+//! 짝을 두 번 고쳐야 쓴다. 한 번 고친 것은 글자로 남기지 않고 해시로만 둔다. 잘못 적힌 말이 한국어에 없는 말이면 잘못 들은 것이 분명하므로
+//! 한 번만 고쳐도 쓴다([`is_slip`]).
 //!
 //! 흔한 말이나 사람의 이름으로 잘못 적힌 것은 저절로 바꾸지 않는다. 다음에는 그 말을 맞게 적은 것일 수 있다. 짝만 [`Lessons::doubts`]에 둔다.
 
@@ -10,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     alike,
     dictionary::{Entry, can_be_heard, is_common, is_full_name, is_title},
+    english::is_unknown,
     keyed::Key,
+    polish::facts::stem::may_inflect,
     refine::words::split_josa,
     sound::{self, Syllable},
 };
@@ -36,6 +39,16 @@ const MOST_AT_ONCE: usize = 3;
 /// 낱말이 이보다 많은 글은 견주지 않는다. 키보드가 멈춘다.
 const MOST_SAID: usize = 300;
 const MOST_SEEN: usize = 1500;
+
+/// 말투에 따라 바뀌는 말끝의 글자.
+#[rustfmt::skip]
+const MANNER: [char; 40] = [
+    '어', '오', '아', '야', '여', '유', '요', '용', '욤', '염', '엉', '옹', '웅', '당', '다', '댱', '네', '넹', '넴', '지', '징', '죠',
+    '쥬', '쥐', '까', '깡', '나', '냐', '니', '닝', '래', '랭', '자', '장', '게', '겡', '구', '궁', '든', '듕',
+];
+
+/// 세 글자인 곳의 이름이 끝나는 글자. "대방역", "청담동", "북한산"
+const PLACES: [char; 12] = ['동', '역', '구', '시', '군', '읍', '면', '리', '산', '천', '대', '고'];
 
 /// 배운 말로 고칠 자리.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,7 +201,8 @@ impl Lessons {
         if !doubtful && !can_be_heard(known, right, wrong) || doubtful && !(is_single(wrong) && is_single(right)) {
             return false;
         }
-        let short = wrong.chars().filter(|c| !c.is_whitespace()).count() < LONG;
+        let slip = !doubtful && is_slip(wrong, right);
+        let short = !slip && wrong.chars().filter(|c| !c.is_whitespace()).count() < LONG;
         let place = match &change.beside {
             _ if doubtful => Place::Nowhere,
             _ if !short => Place::Anywhere,
@@ -210,8 +224,10 @@ impl Lessons {
             return false;
         }
         let pair = hash(key, &[wrong, right]);
-        let at = match self.once.binary_search_by_key(&pair, |once| once.pair) {
-            Ok(at) => at,
+        let place = match self.once.binary_search_by_key(&pair, |once| once.pair) {
+            Ok(at) => self.once.remove(at).place.and(place),
+            // 되돌린 적이 있는 짝은 두 번 고쳐야 다시 배운다.
+            Err(_) if slip && !self.is_disputed(wrong, right, key) => place,
             Err(_) => {
                 if self.once.len() >= MOST_ONCE {
                     // 오래된 것을 알 수 없으므로 아무것이나 버린다.
@@ -222,10 +238,13 @@ impl Lessons {
                 return true;
             }
         };
-        let place = self.once.remove(at).place.and(place);
         if place == Place::Nowhere {
             self.doubt(wrong, right);
             return true;
+        }
+        // 되돌린 짝은 배웠어도 쓰지 않으므로, 다시 배우면 되돌린 것을 잊는다.
+        if let Ok(at) = self.rejected.binary_search(&swap(wrong, right, key)) {
+            self.rejected.remove(at);
         }
         // 같은 말을 이번에는 다르게 고쳤다. 나중에 고친 것이 맞다.
         self.list.retain(|lesson| lesson.wrong != *wrong);
@@ -329,6 +348,11 @@ impl Lessons {
     /// 이 짝을 바꿨다가 되돌려진 적이 있는지 여부. 앱이 스스로 바꾸기 전에 본다.
     pub fn is_rejected(&self, wrong: &str, right: &str, key: &Key) -> bool {
         self.rejected.binary_search(&swap(wrong, right, key)).is_ok()
+    }
+
+    /// 이 짝을 어느 쪽으로든 바꿨다가 되돌린 적이 있는지 여부.
+    fn is_disputed(&self, wrong: &str, right: &str, key: &Key) -> bool {
+        self.is_rejected(wrong, right, key) || self.is_rejected(right, wrong, key)
     }
 
     fn doubt(&mut self, wrong: &str, right: &str) {
@@ -440,6 +464,22 @@ fn is_misheard(wrong: &str, right: &str) -> bool {
         && reads_alike(wrong, right)
 }
 
+/// 잘못 들은 것이 분명해 한 번만 고쳐도 배울 만한지 여부. `wrong`이 아는 말도 그 활용도 아니고, `right`와 글자 수가 같고 소리가 아주 비슷하다.
+///
+/// 글자 수가 다르면 고치다가 만 것일 수 있다.
+fn is_slip(wrong: &str, right: &str) -> bool {
+    let count = wrong.chars().count();
+    let sounds = || sound::read(wrong.chars()).zip(sound::read(right.chars()));
+    count >= 3
+        && count == right.chars().count()
+        && sounds().is_some_and(|(a, b)| sound::distance(&a, &b) <= alike::limits(count).1)
+        && !wrong.ends_with(MANNER)
+        // 곳의 이름은 목록에 없고 서로 비슷하다. 만날 곳을 "내방역"에서 "대방역"으로 바꾼 것일 수 있다.
+        && !(count == 3 && wrong.ends_with(PLACES))
+        && is_unknown(wrong)
+        && !may_inflect(wrong)
+}
+
 /// 다음에는 `wrong`이 맞는 말일 수 있어 저절로 바꾸면 안 되는지 여부. "김민수"를 "김민서"로 고쳤어도 김민수라는 사람이 따로 있을 수 있다.
 fn is_doubtful(wrong: &str, right: &str) -> bool {
     let letters: String = wrong.split_whitespace().collect();
@@ -454,11 +494,10 @@ fn is_single(word: &str) -> bool {
 
 /// 말끝을 바꾼 것인지 여부. "수고했어"와 "수고했오"는 둘 다 맞게 들은 것이고 말투가 다르다.
 fn is_manner(wrong: &str, right: &str) -> bool {
-    const ENDS: &str = "어오아야여유요용욤염엉옹웅당다댱네넹넴지징죠쥬쥐까깡나냐니닝래랭자장게겡구궁든듕";
     let split =
         |word: &str| word.chars().next_back().map(|last| (word[..word.len() - last.len_utf8()].to_owned(), last));
     let (Some((a, from)), Some((b, to))) = (split(wrong), split(right)) else { return false };
-    let ends = |c| ENDS.contains(c);
+    let ends = |c| MANNER.contains(&c);
     // "먹어요"와 "먹었어요"는 때가 다른 말이다.
     if [from, to].into_iter().all(|last| "요다".contains(last)) {
         return true;
@@ -734,6 +773,81 @@ mod tests {
     }
 
     #[test]
+    fn a_word_that_does_not_exist_is_written_right_after_one_fix() {
+        for (wrong, right, [first, next]) in [
+            ("탈모드", "탈무드", ["를", "가"]),
+            ("신용음악개론", "실용음악개론", ["을", "이"]),
+            ("파라마조프", "카라마조프", ["를", "는"]),
+            ("파우스드", "파우스트", ["", "에서"]),
+        ] {
+            // 조사가 달라도 같은 말이다.
+            let mut lessons = Lessons::default();
+            teach(&mut lessons, &format!("어제 {wrong}{first} 읽었어"), &format!("어제 {right}{first} 읽었어"));
+            assert_eq!(put(&lessons, &format!("내일은 {wrong}{next} 필요해")), format!("내일은 {right}{next} 필요해"));
+            assert_eq!(lessons.once, [], "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_may_be_right_is_not_learned_from_one_fix() {
+        for (wrong, right) in [
+            // 생각이 바뀌어 다른 말로 바꿨다.
+            ("사과", "배"),
+            ("회의록", "회의실"),
+            ("내일은", "모레는"),
+            ("올리면", "내리면"),
+            ("내방역", "대방역"),
+            ("청담동", "정담동"),
+            // 실제로 있는 말로 잘못 적혔다.
+            ("탈모들", "탈무드"),
+            ("들려줬어", "돌려줬어"),
+            ("올리므로", "열리므로"),
+            ("돌아가셨", "돌아가서"),
+            // 말투와 이름.
+            ("들어용", "들어요"),
+            ("먹었노", "먹었누"),
+            ("그랬슈", "그랬수"),
+            ("김민사", "김민서"),
+            ("김민수", "김민서"),
+            // 고치다가 말았다.
+            ("파라마조프", "파라마조"),
+            ("탈모드", "탈무"),
+            // 짧은 말은 다른 낱말일 수 있다.
+            ("입행", "이펭"),
+            // 영어로 고친 것은 적는 버릇일 수 있다.
+            ("쿠버네티스", "Kubernetes"),
+        ] {
+            let mut lessons = Lessons::default();
+            teach(&mut lessons, &format!("오늘 {wrong} 얘기했지"), &format!("오늘 {right} 얘기했지"));
+            assert_eq!(lessons.list(), [], "{wrong} {right}");
+        }
+    }
+
+    #[test]
+    fn what_was_turned_back_is_learned_again_only_after_two_fixes() {
+        let mut lessons = Lessons::default();
+        // 앱은 되돌린 짝도 함께 적는다.
+        let turn = |lessons: &mut Lessons, next: &str| {
+            teach(lessons, &format!("오늘 탈무드 {next}"), &format!("오늘 탈모드 {next}"));
+            lessons.reject("탈모드", "탈무드", &key());
+        };
+        let fix = |lessons: &mut Lessons, next: &str| {
+            teach(lessons, &format!("오늘 탈모드 {next}"), &format!("오늘 탈무드 {next}"));
+        };
+        fix(&mut lessons, "읽었어");
+        turn(&mut lessons, "읽었어");
+        assert_eq!(lessons.list(), []);
+        // 거꾸로도 한 번에 배우지 않는다.
+        turn(&mut lessons, "빌렸어");
+        assert_eq!(lessons.list(), []);
+        fix(&mut lessons, "빌렸어");
+        assert_eq!(lessons.list(), []);
+        fix(&mut lessons, "샀어");
+        assert_eq!(lessons.list().len(), 1);
+        assert!(!lessons.is_rejected("탈모드", "탈무드", &key()), "what is learned again is used");
+    }
+
+    #[test]
     fn a_short_word_is_fixed_beside_the_same_word_until_it_is_fixed_elsewhere() {
         let mut lessons = Lessons::default();
         for _ in 0..2 {
@@ -754,6 +868,7 @@ mod tests {
         }
         assert_eq!(put(&lessons, "가운누리에서 봐요"), "가온누리에서 봐요");
         teach(&mut lessons, "가온누리에서 봐요", "가운누리에서 봐요");
+        lessons.reject("가운누리", "가온누리", &key());
         assert_eq!((lessons.list().len(), put(&lessons, "가운누리에서 봐요")), (0, "가운누리에서 봐요".to_owned()));
         // 되돌린 것은 거꾸로 배우지 않는다.
         teach(&mut lessons, "가온누리에서 만나요", "가운누리에서 만나요");
@@ -840,7 +955,7 @@ mod tests {
         for number in 0..MOST_ONCE + 20 {
             let tail = |at: usize| char::from_u32('각' as u32 + (at * 28) as u32).unwrap();
             let wrong = format!("헥사곤{}{}", tail(number / 300), tail(number % 300));
-            let change = Change { right: wrong.replace("헥사곤", "헥사콘"), wrong, beside: None, calls: false };
+            let change = Change { right: wrong.replace("헥사곤", "헥사"), wrong, beside: None, calls: false };
             assert!(lessons.note(&change, &[], &key()));
         }
         assert_eq!(lessons.once.len(), MOST_ONCE);
