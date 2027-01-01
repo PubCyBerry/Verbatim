@@ -36,7 +36,6 @@ words! {
     tidying { ko: "정리", en: "Cleanup", ja: "整理", zh: "整理" }
     auto_format { ko: "자동 포맷", en: "Auto format", ja: "自動整形", zh: "自动调整格式" }
     tidy_again { ko: "다시 정리하기", en: "Clean up again", ja: "もう一度整理", zh: "重新整理" }
-    as_spoken { ko: "말한 그대로", en: "As spoken", ja: "話したまま", zh: "原话" }
     drop_stop { ko: "문장 끝 부호 빼기", en: "Omit final punctuation", ja: "文末の記号を省く", zh: "省略句末标点" }
     fix_by_voice { ko: "말로 고치기", en: "Edit by voice", ja: "声で修正", zh: "语音修改" }
     find_same { ko: "이름과 용어 맞추기", en: "Match names and terms", ja: "名前と用語をそろえる", zh: "统一名称和术语" }
@@ -68,7 +67,6 @@ words! {
     korean_layout { ko: "한글 자판", en: "Korean layout", ja: "ハングルのキー配列", zh: "韩文键盘布局" }
     /// 받아쓰는 언어가 아니라 자판의 한글과 영문을 바꾸는 키.
     language_key { ko: "한/영 키", en: "Language key", ja: "韓/英キー", zh: "韩/英键" }
-    space_bar { ko: "띄어쓰기 키", en: "Space bar", ja: "スペースキー", zh: "空格键" }
     switch_languages { ko: "언어 변경 방법", en: "Switch languages with", ja: "言語の切り替え方法", zh: "切换语言的方式" }
     erase_speed { ko: "지우기 속도", en: "Delete speed", ja: "削除の速さ", zh: "删除速度" }
     one_hand {
@@ -79,8 +77,6 @@ words! {
     }
     phrases { ko: "자주 쓰는 글", en: "Saved phrases", ja: "定型文", zh: "常用语" }
     trigger { ko: "부르는 말", en: "Trigger phrase", ja: "呼び出す言葉", zh: "触发词" }
-    /// 자판이 제안하려고 배운 것.
-    learned_words { ko: "제안하는 낱말", en: "Suggested words", ja: "候補に出す単語", zh: "建议的词语" }
     /// 사용자가 고친 낱말에서 배워 받아쓴 글을 고치는 데 쓰는 것.
     lessons { ko: "내가 쓰는 말", en: "Your wording", ja: "自分の言葉づかい", zh: "我的用语" }
 
