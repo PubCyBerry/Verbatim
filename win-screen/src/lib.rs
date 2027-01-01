@@ -5,6 +5,7 @@
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]
 
 mod canvas;
+mod field;
 mod fonts;
 mod glass;
 mod gpu;

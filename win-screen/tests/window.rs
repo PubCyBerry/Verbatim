@@ -31,12 +31,12 @@ use windows::{
             Threading::GetCurrentProcess,
         },
         UI::WindowsAndMessaging::{
-            FindWindowW, GetClientRect, GetWindowRect, IsIconic, PW_RENDERFULLCONTENT, PostMessageW, SW_MINIMIZE,
-            SW_RESTORE, SendMessageW, SetWindowPos, ShowWindowAsync, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
-            WM_LBUTTONUP, WM_MOUSEWHEEL,
+            FindWindowExW, FindWindowW, GetClientRect, GetWindowRect, IsIconic, PW_RENDERFULLCONTENT, PostMessageW,
+            SW_MINIMIZE, SW_RESTORE, SendMessageW, SetWindowPos, ShowWindowAsync, WM_CHAR, WM_DPICHANGED,
+            WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
         },
     },
-    core::HSTRING,
+    core::{HSTRING, w},
 };
 
 /// 창의 이름으로 찾으므로 한 번에 하나만 연다.
@@ -326,5 +326,57 @@ fn the_title_and_the_window_follow_the_chosen_mode() {
     until(|| (!unsafe { IsIconic(shown.handle) }.as_bool()).then_some(()));
     let (title, inside) = brightness();
     assert!(title < 100 && inside == 0, "the restored window is not dark");
+    shown.close();
+}
+
+#[test]
+#[ignore = "shows a window"]
+fn text_is_typed_into_the_search_field() {
+    let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut shown = Shown::open();
+    let (width, height) = shown.size();
+    let density = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shown.handle) } as f32 / 96.0;
+    let at = |x: f32, y: f32| ((width as f32 / 2.0 + x * density) as i32, (y * density) as i32);
+    // 기록 탭과, 폭이 620 dp인 내용의 오른쪽 끝에 있는 찾기 버튼.
+    shown.click((at(-100.0, 0.0).0, height - (50.0 * density) as i32));
+    shown.settle();
+    shown.click(at(288.0, 36.0));
+    let edit = || unsafe { FindWindowExW(Some(shown.handle), None, w!("EDIT"), None).ok() };
+    let field = until(edit);
+
+    // 칸에 보이는 것. 글이 없을 때는 안내 글이, 적은 뒤에는 적은 글이 바탕 위에 보인다.
+    let look = || {
+        let (pixels, place, mut room) = (shown.settle(), shown.place(), RECT::default());
+        unsafe { GetWindowRect(field, &mut room).unwrap() };
+        let row = |y: i32| {
+            (room.left - 4..room.left + 120)
+                .map(|x| pixels[(((y - place.top) * (place.right - place.left) + x - place.left) * 4 + 1) as usize])
+                .collect::<Vec<u8>>()
+        };
+        let rows: Vec<Vec<u8>> = (room.top..room.bottom).map(row).collect();
+        rows
+    };
+    let inked = |rows: &[Vec<u8>]| rows.iter().flatten().filter(|&&c| c < 160).count();
+    let hint = look();
+    assert!(inked(&hint) > 100, "the hint is covered");
+
+    // 글자를 조합하기 시작하면 안내 글 대신 칸의 바탕이 보인다.
+    unsafe { PostMessageW(Some(field), WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0)).unwrap() };
+    assert!(inked(&look()) < 50, "the first letter would be hidden");
+
+    for unit in "회의 3".encode_utf16() {
+        unsafe { PostMessageW(Some(field), WM_CHAR, WPARAM(unit.into()), LPARAM(0)).unwrap() };
+    }
+    let typed = look();
+    assert!(inked(&typed) > 50 && typed != hint, "the typed text does not show");
+    // 글이 없는 곳은 칸의 바탕색이다.
+    assert!(typed.iter().all(|row| row[110].abs_diff(hint[0][0]) <= 1), "the field has another background");
+    until(|| {
+        let asked = shown.answer();
+        asked.iter().any(|command| matches!(command, Command::Search(text) if text == "회의 3")).then_some(())
+    });
+
+    unsafe { PostMessageW(Some(field), WM_KEYDOWN, WPARAM(0x1b), LPARAM(0)).unwrap() };
+    until(|| unsafe { FindWindowExW(Some(shown.handle), None, w!("EDIT"), None) }.is_err().then_some(()));
     shown.close();
 }
