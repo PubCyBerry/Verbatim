@@ -132,7 +132,7 @@ words! {
     not_cleaned_up {
         ko: "글이 바뀌어 정리한 글로 바꾸지 않았습니다",
         en: "The text changed, so it wasn't cleaned up",
-        ja: "文章が変わったため、整えた文章に置き換えませんでした",
+        ja: "文章が変わったため、整理した文章に置き換えませんでした",
         zh: "文字已更改，因此未替换为整理后的文字",
     }
     cursor_moved {
