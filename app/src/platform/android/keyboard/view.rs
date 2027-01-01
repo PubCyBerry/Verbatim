@@ -313,6 +313,7 @@ extern "system" fn on_draw(mut env: JNIEnv, _: JObject, canvas: JObject) {
         scene.draw(&mut pen, now);
         pen.finish()?;
         view.follow_ring(scene);
+        super::inline::carry(env, &view.view, scene.offer_moving(now), scene.headroom())?;
         if scene.moves(now) {
             // SAFETY: postInvalidateOnAnimation()은 인자와 반환값이 없다.
             unsafe { env.call_method_unchecked(&view.view, view.next_frame, VOID, &[])? };

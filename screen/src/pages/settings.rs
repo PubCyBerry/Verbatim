@@ -33,6 +33,7 @@ const SECOND: u64 = 12;
 const TAPE: u64 = 13;
 const TYPING: u64 = 14;
 const ENDING: u64 = 15;
+const AUTOFILL: u64 = 16;
 
 #[derive(Default)]
 pub struct Settings {
@@ -89,10 +90,15 @@ impl Page for Settings {
         };
         if let Some(setup) = setup {
             let set_up = Act::Do(Order::Ask(Command::SetUpKeyboard));
+            let autofill = Row::new(AUTOFILL, terms::autofill()).opens(Act::Open(PageName::Autofill));
             let rows = vec![
                 Row::new(KEYBOARD, say::settings::keyboard_setup()).value(setup).opens(set_up),
                 Row::new(TYPING, terms::typing()).opens(Act::Open(PageName::Typing)),
                 Row::new(GESTURES, terms::gestures()).opens(Act::Open(PageName::Gestures)),
+                match &state.autofill {
+                    Some(name) => autofill.value(name),
+                    None => autofill,
+                },
             ];
             stack.group(say::settings::keyboard(), rows, living, room);
         }

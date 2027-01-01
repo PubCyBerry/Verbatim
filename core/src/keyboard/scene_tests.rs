@@ -758,6 +758,57 @@ fn on_a_split_board_it_sits_between_the_two_microphones() {
 }
 
 #[test]
+fn offers_of_the_autofill_service_come_first() {
+    let shown = |scene: &Scene, target: Target| scene.nodes(0).iter().any(|node| node.target == target);
+    // 비밀번호와 숫자를 적는 칸에서도 나온다. 버튼과 겹치지 않는다.
+    for kind in [TEXT, 0x81, 0x2, 0x21] {
+        for (width, font) in [(280.0, 1.0), (360.0, 1.3), (1400.0, 1.0)] {
+            let mut scene = open(kind, false);
+            scene.resize(Shape { width, font, screen: 1400.0, ..SHAPE });
+            scene.set_copied(true);
+            scene.set_preview(preview("내일 10시에 만나요"));
+            assert_eq!(scene.offer_area(0), None);
+            scene.set_offers(true);
+            let area = scene.offer_area(0).unwrap();
+            // 여섯 자리 번호가 들어간다.
+            assert!(area.w >= 120.0 && area.x >= 0.0 && area.x + area.w <= width, "{kind:#x} {width}: {area:?}");
+            assert!(!shown(&scene, Target::Paste));
+            for node in scene.nodes(0).iter().filter(|node| node.rect.y < 10.0) {
+                let Rect { x, w, .. } = node.rect;
+                assert!(x + w <= area.x + 0.1 || x >= area.x + area.w - 0.1, "{kind:#x} {width}: {node:?} {area:?}");
+            }
+            scene.set_offers(false);
+            assert!(scene.offer_area(0).is_none() && shown(&scene, Target::Paste));
+        }
+    }
+    // 나눈 판에서는 두 마이크 버튼의 가운데에 놓이고 마이크 버튼은 그대로 있다.
+    for (width, screen) in [(673.0, 841.0), (640.0, 1024.0), (1318.0, 824.0)] {
+        let mut scene = open(TEXT, false);
+        scene.set_split([true; 2], Side::default());
+        scene.resize(Shape { width, screen, ..SHAPE });
+        let mics = |scene: &Scene| (scene.mic_twin().unwrap(), scene.mic_button());
+        let (one, other) = mics(&scene);
+        scene.set_offers(true);
+        let area = scene.offer_area(0).unwrap();
+        assert!((area.center().0 - (one.x + other.x + other.w) / 2.0).abs() < 1.0, "{width}: {area:?}");
+        assert_eq!(mics(&scene), (one, other));
+    }
+    // 글을 치기 시작하면 낱말의 제안에 자리를 내준다.
+    let mut scene = open(TEXT, false);
+    scene.set_offers(true);
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    press(&mut scene, letter, 0, 30);
+    assert_eq!(scene.offer_area(100), None);
+    // 음성 판에서는 고리의 바깥에 놓이고 키보드가 누른 것을 받는다.
+    let mut scene = open(TEXT, true);
+    scene.set_offers(true);
+    let area = scene.offer_area(0).unwrap();
+    assert!(scene.footprint(0).unwrap().contains(&area));
+    scene.set_face(LISTENING, 100);
+    assert_eq!(scene.offer_area(200), None);
+}
+
+#[test]
 fn what_was_copied_floats_beside_the_ring() {
     for grip in [Grip::Off, Grip::Left, Grip::Right] {
         let mut scene = open(TEXT, true);

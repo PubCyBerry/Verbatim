@@ -1,6 +1,7 @@
 //! JNI로 부르는 Android API.
 
 mod activity;
+mod autofill;
 mod export;
 mod http;
 mod insets;
@@ -44,6 +45,7 @@ use verbatim_core::{
 use verbatim_engine::{error, info};
 
 pub use self::{
+    autofill::{name as autofill_name, open as open_autofill},
     http::{get, is_metered},
     keyboard::{
         fix as fix_on_keyboard, play as play_on_keyboard, set_up as set_up_keyboard, setup as keyboard_setup, try_buzz,

@@ -530,6 +530,8 @@ pub struct State {
     /// 언어 모델의 상태.
     pub writer: writer::Status,
     pub keyboard: Setup,
+    /// 시스템에서 고른 자동 완성 서비스의 이름. 읽을 수 없으면 `None`이다.
+    pub autofill: Option<String>,
     /// 찍은 화면을 알아차릴 수 있게 사진을 모두 볼 수 있는지 여부.
     pub sees_images: bool,
     /// 사진을 볼 수 있게 허용해 달라고 처음으로 물어야 하는지 여부.
@@ -674,6 +676,7 @@ impl State {
             models_dir: String::new(),
             writer: writer::Status::default(),
             keyboard: Setup::default(),
+            autofill: None,
             sees_images: false,
             asks_for_images: false,
             asks_end: None,

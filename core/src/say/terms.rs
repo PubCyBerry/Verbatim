@@ -58,6 +58,12 @@ words! {
 
     // 음성 키보드
     voice_keyboard { ko: "음성 키보드", en: "Voice keyboard", ja: "音声キーボード", zh: "语音键盘" }
+    autofill {
+        ko: "인증번호와 비밀번호 제안",
+        en: "Code and password suggestions",
+        ja: "確認コードとパスワードの候補",
+        zh: "验证码和密码建议",
+    }
     voice_panel { ko: "음성 판", en: "Voice panel", ja: "音声パネル", zh: "语音面板" }
     key_layout { ko: "자판", en: "Key layout", ja: "キー配列", zh: "键盘布局" }
     qwerty { ko: "쿼티", en: "QWERTY", ja: "QWERTY", zh: "QWERTY" }

@@ -23,6 +23,7 @@ pub mod left_out;
 pub mod listing;
 pub mod marks;
 pub mod moving;
+pub mod offering;
 pub mod paint;
 pub mod pen;
 #[cfg(test)]

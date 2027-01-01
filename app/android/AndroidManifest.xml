@@ -24,6 +24,13 @@
     <!-- 듣는 동안 그 알림을 상태 표시줄에 늘 보여 준다(Android 16부터). -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
+    <!-- 시스템에서 고른 자동 완성 서비스의 이름을 설정에 보여 준다. 적지 않으면 다른 앱의 이름을 읽을 수 없다. -->
+    <queries>
+        <intent>
+            <action android:name="android.service.autofill.AutofillService" />
+        </intent>
+    </queries>
+
     <!-- NPU 쪽 프로세서(DSP)가 libQnnHtpV79Skel.so와 libQnnHtpV75Skel.so를 파일 경로로 읽으므로 라이브러리를 설치할 때 풀어 둔다. -->
     <application
         android:allowBackup="false"
