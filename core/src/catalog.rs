@@ -144,7 +144,8 @@ pub struct ModelSpec {
     /// Cohere Transcribe 2 모델 카드에 실린 FLEURS 한국어 글자 오류율(%). 양자화하지 않은 원본 모델의 값이다. 다른 곳에서 잰
     /// 값은 나란히 견줄 수 없으므로 넣지 않는다. 그런 모델과, 전사 모델이 아닌 모델은 0.
     pub error_rate: f32,
-    /// Galaxy S25에서 음성 1분을 전사하는 데 걸린 시간(초). 잰 기록은 docs/benchmarks에 있다. 재지 않았으면 `None`.
+    /// Galaxy S25에서 음성 1분을 전사하는 데 걸리는 시간(초). `nn/`으로 21.5초를 전사한 시간을 1분으로 바꾼 값이다
+    /// (docs/benchmarks/2026-12-27-s25-speed-and-memory.md). `nn/`으로 재지 않았으면 `None`.
     pub seconds_per_minute: Option<Seconds>,
     /// 원본 모델의 저장소.
     card: &'static str,
@@ -451,7 +452,7 @@ static COHERE_Q8_0: ModelSpec = ModelSpec {
     sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
     memory_bytes: 2502 * MIB,
     error_rate: 2.28,
-    seconds_per_minute: Some(Seconds { cpu: 13.8, npu: 7.2 }),
+    seconds_per_minute: Some(Seconds { cpu: 3.6, npu: 3.5 }),
     card: "CohereLabs/cohere-transcribe-2.0",
     word_timestamps: true,
     language_scores: true,
@@ -477,7 +478,7 @@ static COHERE_Q4_K_M: ModelSpec = ModelSpec {
     sha256: "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
     memory_bytes: 1596 * MIB,
     error_rate: 2.28,
-    seconds_per_minute: Some(Seconds { cpu: 17.4, npu: 6.9 }),
+    seconds_per_minute: None,
     card: "CohereLabs/cohere-transcribe-2.0",
     word_timestamps: true,
     language_scores: true,
@@ -503,7 +504,7 @@ static COHERE_NANO_Q8_0: ModelSpec = ModelSpec {
     sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
     memory_bytes: 772 * MIB,
     error_rate: 2.67,
-    seconds_per_minute: Some(Seconds { cpu: 4.2, npu: 1.9 }),
+    seconds_per_minute: Some(Seconds { cpu: 1.0, npu: 0.7 }),
     card: "CohereLabs/cohere-transcribe-2.0-nano",
     word_timestamps: true,
     language_scores: true,
@@ -529,7 +530,7 @@ static QWEN3_ASR_1_7B_Q8_0: ModelSpec = ModelSpec {
     sha256: "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
     memory_bytes: 2819 * MIB,
     error_rate: 2.67,
-    seconds_per_minute: Some(Seconds { cpu: 25.5, npu: 21.4 }),
+    seconds_per_minute: Some(Seconds { cpu: 10.5, npu: 10.3 }),
     card: "Qwen/Qwen3-ASR-1.7B",
     word_timestamps: false,
     language_scores: false,
@@ -581,7 +582,7 @@ static QWEN3_ASR_0_6B_Q8_0: ModelSpec = ModelSpec {
     sha256: "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
     memory_bytes: 1543 * MIB,
     error_rate: 3.28,
-    seconds_per_minute: Some(Seconds { cpu: 13.6, npu: 9.5 }),
+    seconds_per_minute: Some(Seconds { cpu: 4.4, npu: 4.2 }),
     card: "Qwen/Qwen3-ASR-0.6B",
     word_timestamps: false,
     language_scores: false,
@@ -608,7 +609,7 @@ static WHISPER_LARGE_V3_TURBO_Q8_0: ModelSpec = ModelSpec {
     memory_bytes: 1151 * MIB,
     // 모델 카드에 없어 whisper-large-v3의 값을 쓴다.
     error_rate: 2.69,
-    seconds_per_minute: Some(Seconds { cpu: 45.1, npu: 4.4 }),
+    seconds_per_minute: Some(Seconds { cpu: 12.1, npu: 2.0 }),
     card: "openai/whisper-large-v3-turbo",
     word_timestamps: false,
     language_scores: false,
