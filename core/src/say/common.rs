@@ -113,13 +113,13 @@ words! {
     }
     delete_all {
         ko: "지금까지의 기록과 녹음을 모두 지웁니다. 되돌릴 수 없습니다.",
-        en: "This deletes all your transcripts and recordings so far. It can't be undone.",
+        en: "This deletes all your transcripts and recordings. It can't be undone.",
         ja: "これまでの記録と録音をすべて削除します。元に戻せません。",
         zh: "将删除至今的所有记录和录音。此操作无法撤销。",
     }
     delete_all_and_learned {
         ko: "지금까지의 기록과 녹음, 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다.",
-        en: "This deletes all your transcripts, recordings, and learned words so far. It can't be undone.",
+        en: "This deletes all your transcripts, recordings, and learned words. It can't be undone.",
         ja: "これまでの記録、録音、学習した単語をすべて削除します。元に戻せません。",
         zh: "将删除至今的所有记录、录音和已学词语。此操作无法撤销。",
     }
