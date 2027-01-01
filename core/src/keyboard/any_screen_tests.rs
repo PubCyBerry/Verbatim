@@ -6,7 +6,7 @@ use super::{
     Face,
     paint::Rect,
     scene::{Enter, Node, Scene, Shape, Target},
-    sudden_tests::{EVENTS, START, Seen, What, clashes, dice, name},
+    sudden_tests::{EVENTS, START, Seen, What, clashes, dice, name, place_editor},
 };
 use crate::{
     clip::Preview,
@@ -258,6 +258,121 @@ fn states_on_top_of_each_other_fit_any_screen() {
         });
     }
     found.check();
+}
+
+/// 창을 필요한 만큼만 두는 화면에서 고리를 내리면 고리의 위에 자리가 없다. 붙여넣기 알약은 아래의 알릴 글과도 겹치지 않는다.
+#[test]
+fn the_clip_of_a_lowered_ring_leaves_the_words_below_it_alone() {
+    let mut found = Found::default();
+    for side in [None, Some(Side::Left), Some(Side::Right)] {
+        for font in [1.0, 2.0] {
+            let size = Size { name: "펼친 기기", width: 1156.0, height: 1079.0 };
+            let case = Case { size, dp: 2.625, font, snug: true, bar: 30.0, side };
+            let (mut scene, mut now) = (case.scene(true, false), 1_000);
+            scene.set_copied(true);
+            scene.set_preview(Some(Preview::Line("관리사무소 앞으로 와 주세요".to_owned())));
+            scene.show_rehearing(now);
+            let seen = case.wait(&mut scene, &mut now, 2_700);
+            let texts = seen.marks.iter().filter(|mark| matches!(mark.what, What::Text(_))).count();
+            assert!(texts >= 3, "{case:?}: {texts}");
+            found.add(case.faults(&scene, &seen, now), &format!("{case:?}"));
+        }
+    }
+    found.check();
+}
+
+/// 고리의 둘레에 나오는 알림과 알약은 입력란을 덮지 않는다. 입력란이 어디에 있든, 고리를 어디에 두었든 그렇다.
+#[test]
+fn what_floats_around_the_ring_stays_off_the_field() {
+    const NOTES: [&str; 9] = [
+        "알림",
+        "긴 알림",
+        "누르는 알림",
+        "복사한 글 미리 보기",
+        "찍은 화면",
+        "자동 완성 제안",
+        "사전의 단어로 바꾸기",
+        "다시 받아쓴 글",
+        "쓸 수 없음",
+    ];
+    let notes = NOTES.map(|name| *EVENTS.iter().find(|(event, _)| *event == name).unwrap());
+    let (mut found, mut checked, mut ways, mut full) = (Found::default(), 0, [0; 3], BTreeMap::new());
+    for (i, size) in sizes().into_iter().enumerate() {
+        for seed in 0..120_u64 {
+            let pick = |what: &str, most: u64| dice((i, seed, what)) % most;
+            let case = Case::new(size, dice((i, seed)));
+            let (note, act) = notes[pick("알림", 9) as usize];
+            let (mut scene, mut now) = (case.scene(true, true), 1_000);
+            let rise = [0, pick("높이", 1_001) as u16][pick("끌어 둠", 2) as usize];
+            scene.set_gestures(Gestures { rise, ..Gestures::default() }, now);
+            case.wait(&mut scene, &mut now, 900);
+            // 글이 나오지 않는 화면도 함께 움직여 고리의 자리를 견준다.
+            let (mut calm, mut then) = (case.scene(true, true), now);
+            calm.set_gestures(Gestures { rise, ..Gestures::default() }, then);
+            act(&mut scene, now);
+            case.wait(&mut scene, &mut now, 900);
+            case.wait(&mut calm, &mut then, 900);
+            // 나타나 있는 동안 입력란이 움직인다.
+            let (top, bottom) = place_editor(&mut scene, pick("입력란", size.height as u64) as f32, now);
+            let seen = case.wait(&mut scene, &mut now, 1_500);
+            let case_name = format!("{note} {rise} {top:.0}..{bottom:.0} {case:?}");
+            found.add(case.faults(&scene, &seen, now), &case_name);
+            let ring = scene.fan().area();
+            place_editor(&mut calm, pick("입력란", size.height as u64) as f32, then);
+            case.wait(&mut calm, &mut then, 1_500);
+            assert_eq!(ring.center(), calm.fan().area().center(), "글을 두려고 고리를 옮김: {case_name}");
+            let dp = case.dp;
+            let foot = scene.height() - case.shape().insets[2];
+            let high = scene.height() - case.shape().screen + case.shape().top;
+            // 낮은 화면에는 입력란의 위와 아래 어디에도 고리가 들어가지 않는 자리가 있다.
+            let low = top - high < ring.h + 22.0 * dp && foot - bottom < ring.h + 22.0 * dp;
+            // 글을 두려고 고리를 옮기지는 않는다. 가운데에 있는 고리의 위와 아래가 모두 모자라고 옆도 좁은 자리가 있다.
+            let [over, under] = match top < ring.center().1 {
+                true => [ring.y - bottom, foot - ring.y - ring.h],
+                false => [ring.y - high, top - ring.y - ring.h],
+            };
+            let wide = (case.shape().width - ring.w) / 2.0 >= 200.0 * dp;
+            if low || scene.leans_to() == 0.0 && !wide && over.max(under) < 53.0 * dp {
+                *full.entry(format!("{}x{}", size.width, size.height)).or_insert(0) += 1;
+                continue;
+            }
+            checked += 1;
+            let over = |rect: Rect| (rect.y + rect.h).min(bottom) - rect.y.max(top);
+            let rects = match note {
+                "자동 완성 제안" => vec![scene.offer_area(now).unwrap()],
+                _ => {
+                    // 고리에 있는 것은 뺀다. 둥근 고리는 모서리가 비어 있다.
+                    let apart = |rect: &Rect| {
+                        let ((x, y), (cx, cy)) = (rect.center(), ring.center());
+                        (x - cx).hypot(y - cy) > ring.h / 2.0
+                    };
+                    seen.marks.iter().filter(|mark| mark.alpha > 0.5).map(|mark| mark.shown).filter(apart).collect()
+                }
+            };
+            assert!(!rects.is_empty(), "{case_name}");
+            for rect in rects {
+                if scene.leans_to() == 0.0 {
+                    let (y, (_, cy)) = (rect.center().1, ring.center());
+                    ways[if y < cy - ring.h / 2.0 {
+                        0
+                    } else if y > cy + ring.h / 2.0 {
+                        1
+                    } else {
+                        2
+                    }] += 1;
+                }
+                if over(rect) > 1.0 {
+                    found.add(
+                        vec![(format!("입력란을 덮음: {note}"), format!("{:.0} dp", over(rect) / case.dp))],
+                        &case_name,
+                    );
+                }
+            }
+        }
+    }
+    found.check();
+    println!("{checked} {ways:?} {full:?}");
+    assert!(checked > 5_000 && ways.iter().all(|&count| count > 100), "{checked} {ways:?} {full:?}");
 }
 
 /// 고리를 화면의 위 끝과 아래 끝, 양옆까지 끌어 본다.

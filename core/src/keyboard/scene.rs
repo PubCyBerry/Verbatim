@@ -139,6 +139,9 @@ pub(super) const SHADE: f32 = 10.0;
 const STATUS: f32 = 30.0;
 const BUBBLE: f32 = 40.0;
 
+/// 고리의 옆에 글을 적을 수 있는 가장 좁은 폭.
+const BESIDE_RING: f32 = 180.0;
+
 /// 이만큼(dp) 움직이면 고리를 끄는 것으로 본다. 마이크 버튼에서는 말하는 동안 손가락이 흔들려도 끌리지 않게 더 멀다.
 const GRAB: f32 = 14.0;
 const GRAB_MIC: f32 = 28.0;
@@ -606,6 +609,10 @@ pub struct Scene {
     placing: Option<((f32, f32), u64)>,
     /// 고리를 이보다 높이 두면 위에 있는 입력란을 가린다.
     ceiling: f32,
+    /// 가운데에 있는 고리에서 알리는 글과 알약이 아래로 내려간 정도와 옆으로 비킨 정도, 고리의 옆에 있는 알약을
+    /// 입력란의 아래로 내린 거리(px). 뒤의 것은 자리를 셈할 때 쓰는 그 값이다.
+    sent: Cell<[Moving; 3]>,
+    spread: Cell<[f32; 3]>,
     /// 키보드가 열려 나타난 정도와, 다음에 그릴 때부터 나타나게 할지 여부.
     seen: Cell<Moving>,
     arrives: Cell<bool>,
@@ -760,6 +767,8 @@ impl Scene {
             bar_height: None,
             placing: None,
             ceiling: f32::MAX,
+            sent: Cell::new([none; 3]),
+            spread: Cell::new([0.0; 3]),
             seen: Cell::new(Moving::rest(1.0)),
             arrives: Cell::new(false),
             grounded: false,
@@ -965,15 +974,17 @@ impl Scene {
 
     /// 고리를 다 띄웠을 때 올라가는 거리. `under`는 고리의 아래에 두는 높이다.
     fn rise(&self, under: f32) -> f32 {
-        let room = self.ring_room();
-        let foot = room.center().1 + (room.h / 2.0).min(self.dp(RING));
-        foot - (self.foot() - under)
+        self.ring_foot() - (self.foot() - under)
+    }
+
+    /// 띄우지 않은 고리의 아래 끝.
+    fn ring_foot(&self) -> f32 {
+        self.ring_room().center().1 + self.ring_height() / 2.0
     }
 
     /// 고리의 아래에 두는 가장 큰 높이. 상태 막대의 바로 아래까지 올릴 수 있다.
     pub(super) fn most_clearance(&self) -> f32 {
-        let ring = 2.0 * (self.ring_room().h / 2.0).min(self.dp(RING));
-        let most = self.shape.screen - self.shape.top - self.shape.insets[2] - self.dp(SHADE) - ring;
+        let most = self.shape.screen - self.shape.top - self.shape.insets[2] - self.dp(SHADE) - self.ring_height();
         most.max(self.dp(LOWEST))
     }
 
@@ -986,6 +997,87 @@ impl Scene {
                 let share = f32::from(rise) / f32::from(Gestures::TOP);
                 mix(self.dp(LOWEST), self.most_clearance(), share).clamp(lowest, highest)
             }
+        }
+    }
+
+    /// 고리의 둘레에서 글을 둘 수 있는 위 끝과 아래 끝. 창의 밖과 입력란을 뺀다.
+    fn note_room(&self) -> [f32; 2] {
+        let top = self.dp(SHADE) - self.headroom();
+        if !self.lifts() {
+            return [top, self.height()];
+        }
+        let (foot, gap) = (self.foot(), self.dp(S1));
+        // 입력란이 고리의 위에 있으면 `ceiling`이, 아래에 있으면 `bar_height`가 그 끝을 안다.
+        let over = foot - self.ring_height() - self.dp(ABOVE) - self.ceiling;
+        [top.max(over + gap), foot - self.bar_height.unwrap_or(0.0) - gap]
+    }
+
+    /// 고리의 위에 글을 둘 수 있는 가장 높은 `clearance`와, 아래에 둘 수 있는 가장 낮은 것.
+    fn note_limits(&self) -> [f32; 2] {
+        let ([top, bottom], foot, note) = (self.note_room(), self.foot(), self.dp(S2 + BUBBLE));
+        [foot - self.ring_height() - note - top, foot - bottom + note]
+    }
+
+    fn ring_height(&self) -> f32 {
+        2.0 * (self.ring_room().h / 2.0).min(self.dp(RING))
+    }
+
+    /// 가운데에 있는 고리의 옆에 글을 둘 수 있는지 여부.
+    fn has_flank(&self) -> bool {
+        (self.stage().w - self.ring_height()) / 2.0 - 2.0 * self.dp(S2) >= self.dp(BESIDE_RING)
+    }
+
+    /// 고리가 다 옮겨 간 뒤에 알리는 글과 알약을 아래로 내릴지와 옆으로 비킬지. 위에 둘 수 있으면 위에 둔다.
+    fn note_way(&self) -> [bool; 2] {
+        let [over, beneath] = self.note_limits();
+        // 띄우지 않은 고리는 늘 같은 자리에 있다.
+        let under = if self.lifts() { self.under.get().target() } else { self.foot() - self.ring_foot() };
+        // 셈의 오차로 자리가 뒤집히지 않게 한다.
+        match 0.5 {
+            slack if under <= over + slack => [false, false],
+            // 띄우지 않은 고리의 아래에는 알릴 글의 줄이 있다.
+            _ if !self.lifts() => [false, true],
+            slack if under >= beneath - slack => [true, false],
+            _ if self.has_flank() => [false, true],
+            // 글을 두려고 고리를 옮기지는 않는다. 어디에 두어도 가리면 창을 벗어나지 않는 쪽에 둔다.
+            _ => {
+                let ring = self.foot() - under - self.ring_height();
+                [ring - self.dp(S2 + BUBBLE) < self.dp(SHADE) - self.headroom(), false]
+            }
+        }
+    }
+
+    /// 고리의 옆에 있는 알약을 내릴 거리. 고리의 위쪽은 둥글어 입력란과 조금 겹치게 두지만 알약은 겹치지 않게 한다.
+    fn note_dip(&self) -> f32 {
+        if !self.lifts() {
+            return 0.0;
+        }
+        let room = self.ring_room().shifted(0.0, -self.rise(self.under.get().target()));
+        let moon = Fan::new(room, self.leans_to(), self.dp(RING), self.dp(RING_GAP)).moon(self.dp(MOON));
+        (self.note_room()[0] - moon.y).max(0.0)
+    }
+
+    /// 알리는 글과 알약이 고리의 위와 아래를 오가는 중인지 여부. 그동안에는 고리의 뒤로 지나가 버튼을 가리지 않는다.
+    pub(super) fn note_passes(&self) -> bool {
+        (0.001..0.999).contains(&self.spread.get()[0])
+    }
+
+    /// 고리의 둘레에서 위의 자리와 아래의 자리 사이.
+    pub(super) fn hung(&self, above: f32, below: f32) -> f32 {
+        mix(above, below, self.spread.get()[0])
+    }
+
+    /// 알약을 둘 때 고리가 옆면에 붙었다고 보는 정도. 가운데에서 옆으로 비키면 왼쪽에 붙은 것과 같다.
+    fn clip_lean(&self) -> f32 {
+        let lean = self.leaning.get();
+        lean - self.spread.get()[1] * (1.0 - lean.abs()).max(0.0)
+    }
+
+    /// 알릴 글을 두는 쪽. 가운데에 있는 고리의 옆에 둘 때는 오른쪽이다.
+    pub(super) fn note_side(&self) -> f32 {
+        match self.status_side() {
+            0.0 if self.sent.get()[1].target() > 0.5 => -1.0,
+            side => side,
         }
     }
 
@@ -1470,6 +1562,15 @@ impl Scene {
         send(&mut lift, f32::from(self.lifts()), MORPH.over(far), self.still, now);
         self.lift.set(lift);
         self.lifted.set(lift.at(now));
+        let mut sent = self.sent.get();
+        let still = still || self.arrives.get();
+        let far = [(self.ring_height() + 2.0 * self.dp(S2 + BUBBLE)) / self.shape.dp, 0.0, 0.0];
+        let [hangs, flanks] = self.note_way().map(f32::from);
+        for ((value, to), far) in sent.iter_mut().zip([hangs, flanks, self.note_dip()]).zip(far) {
+            send(value, to, MORPH.over(far), still, now);
+        }
+        self.sent.set(sent);
+        self.spread.set(sent.map(|value| value.at(now)));
         self.sway_clip(now);
     }
 
@@ -1479,6 +1580,7 @@ impl Scene {
         self.leaning.set(self.lean.get().target());
         self.lifted.set(self.lift.get().target());
         self.clearance.set(self.under.get().target());
+        self.spread.set(self.sent.get().map(|value| value.target()));
     }
 
     /// 위의 줄의 왼쪽 끝에 두는 버튼들의 폭.
@@ -1811,10 +1913,10 @@ impl Scene {
         self.face == Face::Ready && !held && (self.voice() || self.suggested.is_empty() && !self.keys.in_word())
     }
 
-    /// 알약을 보일 자리가 있는지 여부. 고리의 위에 알리는 글이 있으면 그 자리를 쓴다.
+    /// 알약을 보일 자리가 있는지 여부. 고리의 위나 아래에서 알리는 글과 자리가 겹치면 내지 않는다.
     fn has_clip_room(&self) -> bool {
         match self.voice() {
-            true => !(self.lifts() && self.status_side() == 0.0 && self.has_word()),
+            true => !(self.lifts() && self.note_side() == 0.0 && self.has_word()),
             false => !self.typing,
         }
     }
@@ -1956,19 +2058,21 @@ impl Scene {
 
     /// 음성 판에서 작은 붙여넣기 버튼의 자리와, 알약의 자리.
     pub(super) fn moon(&self) -> Rect {
-        self.fan().moon(self.dp(MOON))
+        self.fan().moon(self.dp(MOON)).shifted(0.0, self.spread.get()[2])
     }
 
     /// 고리가 다 옮겨 간 뒤의 알약의 폭.
     pub(super) fn clip_settled(&self) -> f32 {
         let lean = self.leaning.replace(self.status_side());
+        let spread = self.spread.replace(self.sent.get().map(|value| value.target()));
         let width = self.clip_of_ring().w;
         self.leaning.set(lean);
+        self.spread.set(spread);
         width
     }
 
     pub(super) fn clip_of_ring(&self) -> Rect {
-        self.clip_afloat(self.fan().area(), self.moon(), self.leaning.get())
+        self.clip_afloat(self.fan().area(), self.moon(), self.clip_lean())
     }
 
     /// 알약이나 제안의 오른쪽에 다른 버튼을 두려고 남기는 폭.
@@ -2009,7 +2113,7 @@ impl Scene {
         match self.strip_row() {
             Row::Clip => true,
             // 고리가 옆면에 붙으면 알약과 자리가 겹친다. 위의 줄에서는 두 말이 다 보이게 비켜 준다.
-            Row::Hint => self.voice() && self.status_side() == 0.0 && self.can_paste(),
+            Row::Hint => self.voice() && self.note_side() == 0.0 && self.can_paste(),
             Row::Words => self.can_paste(),
             Row::Calm => self.can_paste() && self.has_paste_room(),
             _ => false,
@@ -2892,6 +2996,7 @@ impl Scene {
             || self.seen.get().moves(now)
             || self.arrives.get()
             || self.under.get().moves(now)
+            || self.sent.get().iter().any(|value| value.moves(now))
             || self.folded.moves(now)
             || self.scroll.moves(now)
             || self.fades.borrow().moves(now)
@@ -3323,6 +3428,7 @@ impl Scene {
     }
 
     /// 음성 판에서 알릴 글을 적는 자리. 고리를 띄우면 알약에 담아, 한쪽에 붙어 있을 때는 파형의 아래에, 가운데에 있을 때는 고리의 위에 둔다.
+    /// 위가 입력란이나 창의 끝에 막히면 [`Self::note_way`]가 고른 곳에 둔다.
     pub(super) fn status_room(&self) -> Rect {
         let stage = self.stage();
         let side = self.dp(S2);
@@ -3331,17 +3437,14 @@ impl Scene {
             return Rect::new(stage.x + side, stage.h - h, stage.w - 2.0 * side, h);
         }
         let (ring, gap, h) = (self.fan().area(), self.dp(S2), self.dp(BUBBLE));
-        let (lean, toward) = (self.leaning.get(), self.status_side());
+        let (lean, toward) = (self.leaning.get(), self.note_side());
         if toward == 0.0 {
-            // 고리의 위에 자리가 없으면 아래에 둔다.
-            let above = ring.y - gap - h;
-            let fits = above >= self.dp(SHADE) - self.headroom();
-            let y = if fits { above } else { ring.y + ring.h + gap };
+            let y = self.hung(ring.y - gap - h, ring.y + ring.h + gap);
             let w = (stage.w - 2.0 * side).min(self.dp(WIDEST));
             return Rect::new(stage.center().0 - w / 2.0, y, w, h);
         }
         // 고리가 다 붙었을 때의 폭을 쓴다. 고리가 움직이는 동안에도 글의 줄이 다시 나뉘지 않고 고리를 따라간다.
-        self.leaning.set(toward);
+        self.leaning.set(self.status_side());
         let settled = self.fan().area();
         self.leaning.set(lean);
         let y = ring.center().1 + self.dp(S8 + S1);
@@ -3366,7 +3469,7 @@ impl Scene {
 
     /// 알릴 글을 적는 자리의 이름. 이름이 바뀌면 글이 먼 곳으로 옮겨 가므로 이어서 움직이지 않고 옅어졌다가 새 자리에 나타난다.
     pub(super) fn status_place(&self) -> &'static str {
-        match self.status_side() {
+        match self.note_side() {
             _ if !self.lifts() => "아래",
             side if side < 0.0 => "오른쪽",
             side if side > 0.0 => "왼쪽",
