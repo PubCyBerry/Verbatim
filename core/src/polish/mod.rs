@@ -8,7 +8,7 @@
 
 mod change;
 mod cue;
-mod facts;
+pub(crate) mod facts;
 mod marks;
 pub(crate) mod mend;
 mod notation;

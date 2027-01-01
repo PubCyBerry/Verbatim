@@ -118,6 +118,22 @@ fn noun_tail(word: &str, count: usize) -> bool {
     is_tail(&no_quiet(sounds(&rest)), &rest)
 }
 
+/// `word`가 조사나 어미로 끝난 것일 수 있는지 여부. 줄기가 정말 있는 말인지는 보지 않는다.
+pub(crate) fn may_inflect(word: &str) -> bool {
+    /// 이만큼 긴 말은 끝의 받침 하나만 보고 활용으로 보지 않는다. "실용음악개론"
+    const LONG: usize = 5;
+    let count = word.chars().count();
+    let all = sounds(word);
+    let vowel = |c: &char| ('ㅏ'..='ㅣ').contains(c);
+    // 받침 ㅆ은 "먹었노"처럼 동사와 형용사에만 있다.
+    let past = |c| is_hangul(c) && (c as u32 - 0xac00) % 28 == 20;
+    // "올리므로"에서 조사처럼 보이는 "로"를 뗀 것.
+    word.ends_with('므')
+        || word.contains(past)
+        || (1..count).any(|at| noun_tail(word, at))
+        || (2..all.len() - usize::from(count >= LONG)).any(|at| all[..at].iter().any(vowel) && is_ending(&all[at..]))
+}
+
 /// 첫소리가 같은지 여부. 어간이 같으면 첫소리도 같으므로, 다르면 더 견주지 않는다.
 pub fn starts_alike(a: &str, b: &str) -> bool {
     let first =
