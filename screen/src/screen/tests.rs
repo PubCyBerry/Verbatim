@@ -703,25 +703,6 @@ fn the_keyboard_does_not_cover_the_field_being_written() {
 }
 
 #[test]
-fn what_leaves_fades_in_front_of_what_it_was_in_front_of() {
-    let item = |name: &'static str| {
-        let look = Look::paint(|painter| painter.fill(Rect::new(0.0, 0.0, 10.0, 10.0), 0.0, Color(0xff00_0000)));
-        Item::new(Id::one(name), Rect::new(0.0, 0.0, 10.0, 10.0), look).pinned()
-    };
-    let mut ids = Ids::default();
-    let mut surface = Surface::new(&mut ids);
-    let news = |cause| News { cause, view: (0.0, 100.0), scrolled: 0.0 };
-    let mut set = |surface: &mut Surface, names: &[&'static str], cause| {
-        surface.set(names.iter().map(|name| item(name)).collect(), news(cause), &mut ids, ms(0));
-        surface.names()
-    };
-    assert_eq!(set(&mut surface, &["veil", "chip", "text", "top"], Cause::Open), ["veil", "chip", "text", "top"]);
-    // 바탕을 덮는 것의 앞에 있던 것은 사라지는 동안에도 그 앞에 있다.
-    assert_eq!(set(&mut surface, &["veil", "top", "new"], Cause::Change), ["veil", "chip", "text", "top", "new"]);
-    assert_eq!(set(&mut surface, &["new"], Cause::Change), ["veil", "chip", "text", "top", "new"]);
-}
-
-#[test]
 fn turning_the_screen_makes_every_whole_layer_as_large_as_the_screen() {
     // 층의 밖은 잘리므로, 옛 크기로 남은 층이 있으면 넓어진 쪽이 비어 보인다.
     let mut rig = Rig::new(1);

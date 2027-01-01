@@ -8,6 +8,7 @@ use verbatim_core::{
     paint::{Colors, Face, LayerId, Letters, Rect},
     say,
     spring::TINT,
+    surface::{self, Cause, Ids, News},
 };
 
 use crate::{
@@ -15,7 +16,6 @@ use crate::{
     data::{Calendar, Data},
     dock::Dock,
     item::{Act, Drag, Field, Grab, Id, Item, Node, Order},
-    layers::{Cause, Ids, News, Surface},
     nav::Turn,
     page::{Lines, Measured, Page, PageName, Plan, Room, Window},
     pages,
@@ -24,6 +24,8 @@ use crate::{
     stage::{Next, ROOT, Stage, Time},
     toast::{Notice, Toast},
 };
+
+type Surface = surface::Surface<Act>;
 
 /// 손가락이 이보다 많이 움직이면 누른 것으로 보지 않는다(dp).
 const SLOP: f32 = 8.0;

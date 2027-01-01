@@ -66,6 +66,7 @@ pub mod speaker;
 pub mod spellings;
 pub mod spring;
 pub mod state;
+pub mod surface;
 pub mod text;
 pub mod tidy;
 pub mod tokens;

@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use verbatim_core::paint::{Color, Face, Icon, LayerId, Letters, Painter, Pose, Rect, Shadow, Tint};
+use crate::paint::{Color, Face, Icon, LayerId, Letters, Painter, Pose, Rect, Shadow, Tint};
 
 /// [`Painter`]의 함수를 한 번 부른 것.
 #[derive(Clone, Debug, PartialEq)]
