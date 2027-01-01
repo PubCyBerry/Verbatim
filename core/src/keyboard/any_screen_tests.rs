@@ -12,7 +12,7 @@ use crate::{
     clip::Preview,
     keys::{Code, Editor, Layer, Memory, Side},
     say::{Locale, within},
-    sizes::{SIZES, Size, random},
+    sizes::{DEVICES, SIZES, Size, density, random},
 };
 
 /// 누를 수 있는 것의 가장 작은 크기(dp).
@@ -437,34 +437,13 @@ fn the_control_board_fits_every_large_screen() {
     found.check();
 }
 
-/// 휴대폰, 접는 휴대폰, 태블릿 17종의 화면(px)과 처음의 dpi.
-const DEVICES: [(f32, f32, f32); 17] = [
-    (1080.0, 2340.0, 480.0),
-    (1440.0, 3120.0, 640.0),
-    (1080.0, 2400.0, 420.0),
-    (1080.0, 2400.0, 440.0),
-    (720.0, 1600.0, 320.0),
-    (1344.0, 2992.0, 480.0),
-    (1812.0, 2176.0, 420.0),
-    (1856.0, 2160.0, 420.0),
-    (904.0, 2316.0, 420.0),
-    (968.0, 2376.0, 420.0),
-    (1840.0, 2208.0, 420.0),
-    (1968.0, 2184.0, 420.0),
-    (1752.0, 2800.0, 340.0),
-    (1848.0, 2960.0, 340.0),
-    (1600.0, 2560.0, 340.0),
-    (1600.0, 2560.0, 320.0),
-    (1200.0, 1920.0, 240.0),
-];
-
 /// 화면의 크기를 설정에서 바꾸면 배율이 딱 떨어지지 않아, 셈한 자리의 끝자리가 어긋난다. 그래도 그리다가 멈추지 않고 줄 안에 있다.
 #[test]
 fn every_state_is_drawn_at_any_display_size() {
     for (i, (short, long, dpi)) in DEVICES.into_iter().enumerate() {
         for (width, height) in [(short, long), (long, short)] {
             for percent in (85..=145).step_by(3) {
-                let dp = (dpi * percent as f32 / 100.0).trunc() / 160.0;
+                let dp = density(dpi, percent);
                 let size = Size { name: "기기", width: width / dp, height: height / dp };
                 for side in [None, Some(Side::Left), Some(Side::Right)] {
                     for (board, voice, floats) in BOARDS {
