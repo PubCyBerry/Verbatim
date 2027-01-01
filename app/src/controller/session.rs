@@ -1063,7 +1063,9 @@ impl Controller {
             // 다시 받아쓴 기록은 이미 지웠다. 되돌릴 수 있게 두면 버린 말의 소리가 남는다.
             records.empty_trash();
         }
+        let uncounted = records.uncount(id);
         drop(records);
+        uncounted.unwrap_or_else(|e| self.cannot_remove(&e));
         if latest.record.segments.is_empty() && !latest.keeps_before() {
             *slot = None;
             let mut records = self.records.lock().unwrap();
@@ -1597,7 +1599,7 @@ impl Controller {
             places = tidied.places;
             put_segments(record, tidied.changed)
         });
-        if !matches!(edited, Edited::Failed) && !self.is_unsaved(id) {
+        if self.is_answered(id, &edited) {
             self.view.answer(Event::Tidied { record: id, places });
         }
     }
@@ -1611,7 +1613,7 @@ impl Controller {
             notice = undone.notice();
             put_segments(record, undone.changed)
         });
-        if !matches!(edited, Edited::Failed) && !self.is_unsaved(id) {
+        if self.is_answered(id, &edited) {
             self.view.notice_on_screen(notice);
         }
     }
@@ -2165,12 +2167,15 @@ pub(super) mod tests {
     fn discarding_removes_only_what_was_said_last() {
         let (controller, dir) = controller();
         dictate(controller, Source::App, 0, "남는 글");
+        let usage = || controller.records.lock().unwrap().usage.clone();
+        let before = usage();
         start(controller, true, Source::App, true, 1);
         controller.start_segment(1, 0);
         finish(controller, 1, "버리는 글");
         stop(controller);
+        assert_ne!(usage(), before);
         controller.discard(Source::App);
-        assert_eq!(saved(controller), ["남는 글"]);
+        assert_eq!((saved(controller), usage()), (vec!["남는 글".to_owned()], before.clone()));
 
         start(controller, false, Source::App, true, 2);
         controller.start_segment(2, 0);
@@ -2179,6 +2184,7 @@ pub(super) mod tests {
         controller.discard(Source::App);
         assert_eq!((saved(controller), after_restart(&dir)), (vec!["남는 글".to_owned()], vec!["남는 글".to_owned()]));
         assert!(controller.view.segments().is_empty() && controller.view.read(|s| s.session.is_none()));
+        assert_eq!(usage(), before);
     }
 
     #[test]

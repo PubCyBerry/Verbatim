@@ -625,12 +625,21 @@ impl Records {
         self.rewrite(&Record { segments: Vec::new(), ..record.clone() })
     }
 
+    /// 말한 시간이 늘었을 때만 바꾼다. 기록을 고치거나 잘라도 이미 말한 만큼은 그대로다.
     fn add_usage(&mut self, record: &Record) -> io::Result<()> {
         let usage = Usage::from(&record.summary());
-        self.usage.retain(|u| u.at != record.id && !outdated(u, record.id));
-        if usage.audio_ms > 0 {
-            self.usage.push(usage);
+        let counted = self.usage.iter().find(|u| u.at == record.id).map_or(0, |u| u.audio_ms);
+        if usage.audio_ms <= counted {
+            return Ok(());
         }
+        self.usage.retain(|u| u.at != record.id && !outdated(u, record.id));
+        self.usage.push(usage);
+        save(&self.dir.join(USAGE), &self.usage)
+    }
+
+    /// 방금 한 말을 버리는 기록의 사용량을 지운다. 남는 글이 있으면 [`Self::save`]가 다시 센다.
+    pub fn uncount(&mut self, id: u64) -> io::Result<()> {
+        self.usage.retain(|u| u.at != id);
         save(&self.dir.join(USAGE), &self.usage)
     }
 
@@ -2061,6 +2070,8 @@ mod tests {
         records.save(&record(1, &["하나", "둘"])).unwrap();
         records.count(&record(2, &["셋"])).unwrap();
         assert_eq!(ids(&records), [1]);
+        // 잘라서 짧아져도 말한 만큼은 그대로다.
+        records.save(&record(1, &["하나"])).unwrap();
         records.delete(1).unwrap();
         let records = Records::open(dir.path());
         assert!(records.summaries().is_empty());
