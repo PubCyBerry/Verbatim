@@ -50,7 +50,7 @@ impl From<By> for String {
 }
 
 impl By {
-    fn is_user(&self) -> bool {
+    pub fn is_user(&self) -> bool {
         *self == Self::User
     }
 }
@@ -155,6 +155,19 @@ pub fn swap<'a>(segment: &mut Segment, heard: &str, swaps: impl IntoIterator<Ite
         .collect();
     fixes.sort_by_key(|fix| fix.start);
     fixes.dedup_by(|next, before| next.start < before.end);
+    mark(segment, fixes);
+}
+
+/// 사전으로 다시 고친 `segment`에, 고치기 전의 `was`에서 바꿨던 낱말을 그대로 적는다. 사전이 바꾼 낱말은 사전을 따른다.
+pub fn keep(segment: &mut Segment, was: &Said) {
+    let text = segment.said();
+    let spots = was.fixes.iter().map(|fix| (fix.start..fix.end, fix));
+    let moved = |(word, fix): (Range<usize>, &Fix)| {
+        // 옮긴 자리는 띄어쓰기로 나눈 낱말이어서 앞뒤의 부호도 품는다.
+        let start = word.start + text[word].find(&was.text[fix.start..fix.end])?;
+        Some(Fix { start, end: start + fix.end - fix.start, ..fix.clone() })
+    };
+    let fixes = carry(&was.text, spots, text).into_iter().filter_map(moved).collect();
     mark(segment, fixes);
 }
 
