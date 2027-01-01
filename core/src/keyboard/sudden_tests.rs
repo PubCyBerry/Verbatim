@@ -27,7 +27,7 @@ use crate::{
 const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0 };
 /// 나눈 자판을 쓰는 태블릿.
 const WIDE: Shape = Shape { width: 824.0, screen: 1318.0, ..SHAPE };
-const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
+pub(super) const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
 const FRAME: u64 = 16;
 
 /// 한 프레임에 이만큼(0~1) 넘게 진해지거나 옅어지면 갑자기 바뀐 것이다. 가장 빠른 용수철(`TOUCH`)과 옅어짐이 겹쳐도 이를 넘지 않는다.
@@ -40,7 +40,7 @@ const FAINT: f32 = 0.06;
 const JUMP: f32 = 56.0;
 
 #[derive(Clone, Debug, PartialEq)]
-enum What {
+pub(super) enum What {
     Text(String),
     Icon(Icon),
     Fill,
@@ -49,31 +49,36 @@ enum What {
 }
 
 #[derive(Clone, Debug)]
-struct Mark {
-    what: What,
-    rect: Rect,
+pub(super) struct Mark {
+    pub(super) what: What,
+    pub(super) rect: Rect,
     color: u32,
-    alpha: f32,
+    pub(super) alpha: f32,
     /// 도형의 둘레에 있는 점.
     points: Vec<(f32, f32)>,
     /// 화면의 옆으로 나가지 않은 정도(0~1).
     inside: f32,
     /// 잘리지 않고 보이는 부분.
-    shown: Rect,
+    pub(super) shown: Rect,
     /// 도형의 선을 둥글게 넓힌 폭.
     round: f32,
 }
 
 /// 그린 것을 모두 적는다.
 #[derive(Default)]
-struct Seen {
-    marks: Vec<Mark>,
+pub(super) struct Seen {
+    pub(super) marks: Vec<Mark>,
     clip: Option<Rect>,
     /// 화면의 폭.
     screen: f32,
 }
 
 impl Seen {
+    /// 폭이 `screen`인 화면.
+    pub(super) fn new(screen: f32) -> Self {
+        Self { screen, ..Self::default() }
+    }
+
     fn add(&mut self, what: What, rect: Rect, color: Color) {
         let alpha = (color.0 >> 24) as f32 / 255.0;
         // 잘려서 일부만 보이면 그만큼만 있는 것으로 본다.
@@ -218,7 +223,7 @@ fn covers(cover: &Mark, at: (f32, f32)) -> bool {
 }
 
 /// 겹쳐 보이는 글과 그림의 쌍. 뒤에 그린 면이 가린 것은 보이는 만큼만 센다.
-fn clashes(marks: &[Mark]) -> Vec<(&Mark, &Mark)> {
+pub(super) fn clashes(marks: &[Mark]) -> Vec<(&Mark, &Mark)> {
     let seen = |i: usize, at: (f32, f32)| {
         let over = marks[i + 1..].iter().filter(|cover| covers(cover, at));
         marks[i].alpha * over.map(|cover| 1.0 - cover.alpha).product::<f32>()
@@ -248,7 +253,7 @@ fn clashes(marks: &[Mark]) -> Vec<(&Mark, &Mark)> {
         .collect()
 }
 
-fn name(mark: &Mark, scene: &Scene) -> String {
+pub(super) fn name(mark: &Mark, scene: &Scene) -> String {
     let theme = scene.theme();
     let colors = [
         (theme.canvas, "바탕"),
@@ -270,7 +275,7 @@ fn name(mark: &Mark, scene: &Scene) -> String {
     }
 }
 
-type Event = (&'static str, fn(&mut Scene, u64));
+pub(super) type Event = (&'static str, fn(&mut Scene, u64));
 
 fn card(note: Option<&str>) -> Card {
     let text = "내일 네 시에 만나요".to_owned();
@@ -278,7 +283,7 @@ fn card(note: Option<&str>) -> Card {
 }
 
 /// 앱이 화면에 알리는 것과 사용자가 누르는 것. 낱말을 치는 것은 뺐다. 치는 동안의 제안과 누른 키는 기다리지 않고 바뀌어야 한다.
-const EVENTS: [Event; 55] = [
+pub(super) const EVENTS: [Event; 55] = [
     ("왼쪽을 고름", |scene, _| lean(scene, Some(Side::Left))),
     ("오른쪽을 고름", |scene, _| lean(scene, Some(Side::Right))),
     ("가운데를 고름", |scene, _| lean(scene, None)),
@@ -492,7 +497,7 @@ impl Phone {
         }
         // 앱도 바뀔 때마다 묻는다.
         let _ = self.scene.take_renamed(self.now);
-        let mut seen = Seen { screen: self.scene.shape.width, ..Seen::default() };
+        let mut seen = Seen::new(self.scene.shape.width);
         self.scene.draw(&mut seen, self.now);
         // 판이 바뀌면 키보드의 높이가 달라진다. 화면의 아래에서 잰다.
         let height = self.scene.height();
@@ -572,7 +577,7 @@ impl Phone {
 }
 
 /// 값마다 늘 같은 수.
-fn dice(value: impl Hash) -> u64 {
+pub(super) fn dice(value: impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     hasher.finish()
