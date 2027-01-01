@@ -18,7 +18,7 @@ use super::{
 use crate::{
     catalog::LANGUAGES,
     clip::Preview,
-    keys::{Code, Cursor, Editor, Layer, Memory, Side},
+    keys::{Code, Cursor, Editor, Gestures, Layer, Memory, Side},
     rewrite::Part,
     say::{Locale, fixing, keyboard, locale, within},
     state::Unheard,
@@ -435,6 +435,58 @@ fn lean_and_change() {
     }
     found.dedup();
     assert!(found.is_empty(), "LEAN {:?} {}가지\n{}", locale(), found.len(), found.join("\n"));
+}
+
+/// 고리를 높이 올려 둔 채 판을 바꾸거나 말한다. 먼 거리를 한 프레임에 건너뛰지 않는다.
+#[test]
+fn a_ring_put_high_does_not_jump_to_the_row() {
+    let mut found = Vec::new();
+    for (wide, voice) in [(false, true), (false, false), (true, true), (true, false)] {
+        for rise in [0, 300, 600, 1000] {
+            for side in [None, Some(Side::Left), Some(Side::Right)] {
+                let mut phone = Phone::new(voice, true, wide);
+                phone.scene.set_gestures(Gestures { rise, ..Gestures::default() }, phone.now);
+                lean(&mut phone.scene, side);
+                (0..90).for_each(|_| drop(phone.frame()));
+                click(&mut phone.scene, Target::Board, phone.now);
+                found.extend(
+                    phone
+                        .watch(120)
+                        .into_iter()
+                        .map(|(what, how)| format!("wide={wide} voice={voice} rise={rise} {side:?}: {what} [{how}]")),
+                );
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}가지\n{}", found.len(), found.join("\n"));
+}
+
+/// 휴대폰에서 고리를 맨 위에 두어도 마이크 버튼이 늦게 앉지 않는다. 시간(ms)은 끝에서 2 dp 안에 들어와 머무를 때까지 잰 것이다. 거리와 상관없이
+/// 움직이던 때에는 차례로 400, 448, 432, 448이었다. 덮개 화면은 높아서 시간을 늘리는 거리를 조금 넘는다.
+#[test]
+fn a_ring_put_high_lands_as_soon_on_a_phone() {
+    for (width, screen, voice, most) in
+        [(360.0, 780.0, true, 400), (360.0, 780.0, false, 464), (344.0, 882.0, true, 512), (344.0, 882.0, false, 576)]
+    {
+        for side in [None, Some(Side::Left), Some(Side::Right)] {
+            let mut phone = Phone::new(voice, true, false);
+            phone.scene.resize(Shape { width, screen, ..SHAPE });
+            phone.scene.set_gestures(Gestures { rise: Gestures::TOP, ..Gestures::default() }, phone.now);
+            lean(&mut phone.scene, side);
+            (0..90).for_each(|_| drop(phone.frame()));
+            click(&mut phone.scene, Target::Board, phone.now);
+            let start = phone.now;
+            let places: Vec<_> = (0..90)
+                .map(|_| {
+                    phone.frame();
+                    (phone.now - start, phone.scene.bar(phone.now).center().1)
+                })
+                .collect();
+            let end = places[places.len() - 1].1;
+            let late = places.iter().rev().find(|(_, y)| (y - end).abs() > 2.0).map_or(0, |(at, _)| at + FRAME);
+            assert!(late <= most, "{width}x{screen} voice={voice} {side:?}: {late} ms");
+        }
+    }
 }
 
 /// 움직임을 줄이면 첫 프레임 뒤에 아무것도 움직이지 않는다.
