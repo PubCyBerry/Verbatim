@@ -15,11 +15,12 @@ use verbatim_core::{
     audio::{CHUNK_SAMPLES, SAMPLE_RATE, level, samples_to_ms},
     dictionary,
     english::Swap,
-    fix::{self, By, Fix, Listed},
+    fix::{self, By},
     fmt,
     ipc::{Event, Level, Notify},
     keyboard::Field,
     language,
+    lessons::Past,
     partial::LONG_MS,
     record::Source,
     refine::{Refined, refine},
@@ -793,7 +794,7 @@ impl Controller {
         let (failure, truncated) = (result.failure(), result.truncated());
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let (heard, swaps) = (result.text.clone(), self.wanted_english(&result.text, result.swaps));
-        let (text, words, fixes) = self.correct_listed(result.text, result.words, result.listed);
+        let (text, words) = self.correct(result.text, result.words);
         let language = language::of_segment(asked, result.language, &text);
         let refined = self.refine(&text, &words, source, language.as_deref());
         // 간투어만 말한 구간은 다듬으면 글이 남지 않는다.
@@ -808,9 +809,9 @@ impl Controller {
         let offers = result.offers;
         let mut segment =
             Segment { state, note, text, words, language, offers, audio_ms, wall_ms, ..Segment::default() };
-        fix::mark(&mut segment, fixes);
         fix::swap(&mut segment, &heard, swaps.iter().map(|swap| (swap.words.clone(), swap.text.as_str())), By::English);
         segment.set_refined(refined);
+        self.take_chosen(&mut segment);
         segment
     }
 
@@ -879,11 +880,14 @@ impl Controller {
         swaps
     }
 
-    /// 전사한 글을 사전으로 고친다. 되물어 바꾼 낱말은 음성 모델이 적은 말로 돌려놓고, 그것을 다시 바꾸는 [`Fix`]를 함께 돌려준다. 구간의 글로
-    /// 적은 뒤 [`fix::mark`]에 넘겨야 기록에서 알아보고 되돌릴 수 있다.
-    fn correct_listed(&self, text: String, words: Vec<Word>, listed: Option<Listed>) -> (String, Vec<Word>, Vec<Fix>) {
-        let (text, words) = self.correct(text, words);
-        listed.map_or_else(|| (text.clone(), words.clone(), Vec::new()), |listed| listed.take_back(&text, &words))
+    /// 사전의 단어로도 들린 말 가운데 사용자가 두 번 고른 짝을 바꾼다. 저절로 바꾸는 것은 이것뿐이고, 나머지는 사용자에게 보여 준다.
+    fn take_chosen(&self, segment: &mut Segment) {
+        for offer in segment.offers.clone() {
+            let past = self.learned.lessons(|all| all.past(&offer.wrong, &offer.right, &self.learned.key));
+            if past == Past::Chosen {
+                fix::take(segment, &offer);
+            }
+        }
     }
 
     /// 사전의 단어와, 사용자가 고친 낱말에서 배운 말로 고친다.
@@ -950,7 +954,7 @@ mod tests {
         dictionary::Entry,
         ipc::Event,
         keys::Keys,
-        lessons::{self, Past},
+        lessons,
         mishear::Offer,
         settings::Change,
     };
@@ -1048,14 +1052,15 @@ mod tests {
     }
 
     #[test]
-    fn a_word_swapped_for_a_listed_one_is_shown_and_can_be_put_back() {
-        let text = "음 꽈리고추 볶음이 맛있어요.";
-        let at = text.find("꽈리고추").map(|at| at..at + "꽈리고추".len()).unwrap();
+    fn a_word_chosen_twice_is_swapped_shown_and_can_be_put_back() {
+        let [wrong, right] = ["과리고추", "꽈리고추"].map(str::to_owned);
+        let offer = Offer { heard: wrong.clone(), text: right.clone(), wrong, right };
         let (controller, _dir) = controller();
+        (0..2).for_each(|_| controller.tap_offer(&offer));
         dictate(controller, Source::App, 0, &["장을 봤어요."]);
         controller.start_segment(1, 0);
-        let mut result = Transcript::written(text, 2_000, 100);
-        result.listed = Some(Listed { text: text.to_owned(), swaps: vec![(at, "과리고추".to_owned())] });
+        let mut result = Transcript::written("음 과리고추 볶음이 맛있어요.", 2_000, 100);
+        result.offers = vec![offer];
         controller.on_final(1, result, Vec::new());
         controller.recording.lock().unwrap().take().unwrap().finish();
         let id = controller.saved_records()[0].id;
@@ -1068,7 +1073,9 @@ mod tests {
         let (start, end, old) = (guess.range.start, guess.range.end, segment.text[guess.range].to_owned());
         controller.act(verbatim_core::ipc::Command::RejectGuess { record: id, segment: 1, start, end, old });
         assert_eq!(saved().text, "과리고추 볶음이 맛있어요.");
-        assert!(controller.learned.lessons(|all| all.is_rejected("과리고추", "꽈리고추", &controller.learned.key)));
+        // 한 번이라도 되돌리면 다시 묻는다.
+        let past = controller.learned.lessons(|all| all.past("과리고추", "꽈리고추", &controller.learned.key));
+        assert_eq!(past, Past::New);
     }
 
     #[test]
