@@ -688,42 +688,29 @@ impl Controller {
     }
 
     /// 다시 받아쓰는 동안 처음 모델의 글을 보인다. 그사이에 보내거나 입력란을 떠나도 이 글은 남는다.
-    fn on_first(&self, id: i32, result: Transcript) {
+    fn on_first(&self, id: i32, mut result: Transcript) {
         self.rewriting.store(id, Ordering::SeqCst);
-        let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
-        let (said, words, fixes) = self.correct_listed(result.text, result.words, result.listed);
-        let Some(mut owner) = self.owner(id) else { return };
-        owner.language = language::of_segment(owner.language, result.language, &said);
-        let refined = self.refine(&said, &words, &owner);
+        let Some(owner) = self.owner(id) else { return };
+        // 영어로 바꿀 낱말은 확정할 때 바꾼다.
+        result.swaps.clear();
+        let first = Segment { note: None, ..self.write_segment(result, owner.language, owner.source) };
         // 입력란에서는 이대로 보낼 수 있으므로 다듬은 글을 보인다. 앱의 화면은 빠지는 말을 확정할 때 보여 준다.
-        let mut first = Segment { text: said.clone(), ..Segment::default() };
-        fix::mark(&mut first, fixes.clone());
         let shown = match owner.source {
-            Source::Keyboard => {
-                first.set_refined(refined.clone());
-                &first.text
-            }
-            Source::App => &first.text,
+            Source::Keyboard => first.text.clone(),
+            Source::App => fix::spoken(&first).map_or_else(|| first.said().to_owned(), |(text, _)| text),
         };
         let shown = shown.trim_end_matches(['.', '。']).to_owned();
         if owner.source == Source::Keyboard {
-            self.hear_tongue(&refined.text, owner.language.as_deref());
+            self.hear_tongue(&first.text, first.language.as_deref());
         }
         self.edit(id, |s| {
             if s.pending() {
                 s.text = shown;
             }
         });
-        if refined.text.is_empty() {
-            return;
+        if first.state == SegmentState::Done {
+            self.keep_first(id, |s| s.write(first));
         }
-        self.keep_first(id, |s| {
-            s.state = SegmentState::Done;
-            (s.text, s.words, s.language) = (said, words, owner.language);
-            fix::mark(s, fixes);
-            s.set_refined(refined);
-            (s.audio_ms, s.wall_ms) = (audio_ms, wall_ms);
-        });
     }
 
     fn on_final(&self, id: i32, result: Transcript, pcm: Vec<f32>) {
@@ -740,21 +727,55 @@ impl Controller {
             result.decode_ms,
             self.loggable(&result.text)
         );
-        let (failure, truncated) = (result.failure(), result.truncated());
-        let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
-        let has_words = !result.words.is_empty();
-        let (heard, swaps) = (result.text.clone(), self.wanted_english(&result.text, result.swaps));
-        let (said, words, fixes) = self.correct_listed(result.text, result.words, result.listed);
         // 그 사이에 버리거나 지운 구간이면 결과를 쓰지 않는다.
-        let Some(mut owner) = self.owner(id) else { return };
-        owner.language = language::of_segment(owner.language, result.language, &said);
-        let refined = self.refine(&said, &words, &owner);
-        if owner.source == Source::Keyboard {
-            self.hear_tongue(&refined.text, owner.language.as_deref());
+        let Some(Owner { record, source, speakers, language }) = self.owner(id) else { return };
+        let (has_words, model) = (!result.words.is_empty(), result.model);
+        let segment = self.write_segment(result, language, source);
+        if source == Source::Keyboard {
+            self.hear_tongue(&segment.text, segment.language.as_deref());
             if !self.field.lock().unwrap().secret {
                 self.echo.lock().unwrap().push(id, &pcm);
             }
         }
+        if segment.state == SegmentState::Failed {
+            self.view.notice(say::app::part_failed_because(segment.note.as_deref().unwrap_or_default()));
+        }
+        let done = segment.state == SegmentState::Done;
+        let settings = self.view.settings();
+        let (engine, labeler) = (self.engine.read().unwrap(), self.labeler.read().unwrap());
+        // 입력란에 적는 글에는 단어의 시각도 화자도 쓰지 않는다.
+        let done_here = done && source != Source::Keyboard;
+        // 모델이 단어 타임스탬프를 내지 않았으면 정렬 모델에 맡긴다. 글은 지금 보여 주고 단어 시각은 나중에 채운다.
+        let wants_words = done_here && settings.word_timestamps && !has_words;
+        let aligner = engine.as_ref().and_then(|e| e.aligner.as_ref()).filter(|_| wants_words);
+        // 글이 나온 구간만 화자 구분 모델에 넣는다. 전사는 구간 순서대로 끝나므로 넣는 순서도 말한 순서와 같다.
+        let labeler = labeler.as_ref().filter(|_| done_here && settings.diarize);
+        self.note_model(id, model.filter(|_| done));
+        let (said, language) = (segment.said().to_owned(), segment.language.clone());
+        self.edit(id, |s| {
+            s.write(segment);
+            (s.aligning, s.labeling) = (aligner.is_some(), labeler.is_some());
+        });
+        let memory_bytes = platform::rss_bytes();
+        self.view.update(|s| s.memory_bytes = memory_bytes);
+        if let Some(labeler) = labeler {
+            labeler.submit(id, pcm.clone(), record, speakers);
+        }
+        if let Some(aligner) = aligner {
+            aligner.submit(id, pcm, language, said);
+        }
+    }
+
+    /// 전사한 결과로 만든 구간. 사전과 사용자가 되돌린 낱말을 따르고 자동 포맷을 마친 것이다. 번호와 시각은 부르는 쪽에서 넣는다.
+    ///
+    /// `asked`는 전사를 요청한 언어다. 실패했으면 [`SegmentState::Failed`], 남길 글이 없으면 [`SegmentState::Empty`]다.
+    pub(super) fn write_segment(&self, result: Transcript, asked: Option<String>, source: Source) -> Segment {
+        let (failure, truncated) = (result.failure(), result.truncated());
+        let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
+        let (heard, swaps) = (result.text.clone(), self.wanted_english(&result.text, result.swaps));
+        let (text, words, fixes) = self.correct_listed(result.text, result.words, result.listed);
+        let language = language::of_segment(asked, result.language, &text);
+        let refined = self.refine(&text, &words, source, language.as_deref());
         // 간투어만 말한 구간은 다듬으면 글이 남지 않는다.
         let (state, note) = if failure.is_some() {
             (SegmentState::Failed, failure)
@@ -763,39 +784,12 @@ impl Controller {
         } else {
             (SegmentState::Done, truncated.then(say::app::cut_short))
         };
-        if state == SegmentState::Failed {
-            self.view.notice(say::app::part_failed_because(note.unwrap_or_default()));
-        }
-        let done = state == SegmentState::Done;
-        let settings = self.view.settings();
-        let (engine, labeler) = (self.engine.read().unwrap(), self.labeler.read().unwrap());
-        // 입력란에 적는 글에는 단어의 시각도 화자도 쓰지 않는다.
-        let done_here = done && owner.source != Source::Keyboard;
-        // 모델이 단어 타임스탬프를 내지 않았으면 정렬 모델에 맡긴다. 글은 지금 보여 주고 단어 시각은 나중에 채운다.
-        let wants_words = done_here && settings.word_timestamps && !has_words;
-        let aligner = engine.as_ref().and_then(|e| e.aligner.as_ref()).filter(|_| wants_words);
-        // 글이 나온 구간만 화자 구분 모델에 넣는다. 전사는 구간 순서대로 끝나므로 넣는 순서도 말한 순서와 같다.
-        let labeler = labeler.as_ref().filter(|_| done_here && settings.diarize);
-        self.note_model(id, result.model.filter(|_| done));
-        self.edit(id, |s| {
-            s.state = state;
-            s.note = note.map(str::to_owned);
-            (s.text, s.words) = (said.clone(), words);
-            fix::mark(s, fixes);
-            swap_english(s, &heard, &swaps);
-            s.set_refined(refined);
-            (s.audio_ms, s.wall_ms) = (audio_ms, wall_ms);
-            s.language.clone_from(&owner.language);
-            (s.aligning, s.labeling) = (aligner.is_some(), labeler.is_some());
-        });
-        let memory_bytes = platform::rss_bytes();
-        self.view.update(|s| s.memory_bytes = memory_bytes);
-        if let Some(labeler) = labeler {
-            labeler.submit(id, pcm.clone(), owner.record, owner.speakers);
-        }
-        if let Some(aligner) = aligner {
-            aligner.submit(id, pcm, owner.language, said);
-        }
+        let note = note.map(str::to_owned);
+        let mut segment = Segment { state, note, text, words, language, audio_ms, wall_ms, ..Segment::default() };
+        fix::mark(&mut segment, fixes);
+        fix::swap(&mut segment, &heard, swaps.iter().map(|swap| (swap.words.clone(), swap.text.as_str())), By::English);
+        segment.set_refined(refined);
+        segment
     }
 
     pub(super) fn on_words(&self, id: i32, words: Vec<Word>) {
@@ -851,7 +845,7 @@ impl Controller {
     }
 
     /// 음성 모델이 적은 글 `heard`의 `swaps`에서, 사용자가 되돌린 적이 있는 짝을 뺀 것.
-    pub(super) fn wanted_english(&self, heard: &str, mut swaps: Vec<Swap>) -> Vec<Swap> {
+    fn wanted_english(&self, heard: &str, mut swaps: Vec<Swap>) -> Vec<Swap> {
         if !swaps.is_empty() {
             let words: Vec<&str> = heard.split_whitespace().collect();
             let rejected = |swap: &Swap| {
@@ -865,12 +859,7 @@ impl Controller {
 
     /// 전사한 글을 사전으로 고친다. 되물어 바꾼 낱말은 음성 모델이 적은 말로 돌려놓고, 그것을 다시 바꾸는 [`Fix`]를 함께 돌려준다. 구간의 글로
     /// 적은 뒤 [`fix::mark`]에 넘겨야 기록에서 알아보고 되돌릴 수 있다.
-    pub(super) fn correct_listed(
-        &self,
-        text: String,
-        words: Vec<Word>,
-        listed: Option<Listed>,
-    ) -> (String, Vec<Word>, Vec<Fix>) {
+    fn correct_listed(&self, text: String, words: Vec<Word>, listed: Option<Listed>) -> (String, Vec<Word>, Vec<Fix>) {
         let (text, words) = self.correct(text, words);
         listed.map_or_else(|| (text.clone(), words.clone(), Vec::new()), |listed| listed.take_back(&text, &words))
     }
@@ -909,13 +898,13 @@ impl Controller {
     }
 
     /// 확정된 구간 하나의 글을 다듬는다. 언어는 그 사이에 바뀌었을 수 있으므로 설정이 아니라 구간에 적어 둔 것을 쓴다.
-    pub(super) fn refine(&self, text: &str, words: &[Word], owner: &Owner) -> Refined {
+    pub(super) fn refine(&self, text: &str, words: &[Word], source: Source, language: Option<&str>) -> Refined {
         let rules = self.view.settings().rules();
-        let rules = match owner.source {
+        let rules = match source {
             Source::Keyboard => rules.for_field(*self.field.lock().unwrap()),
             Source::App => rules.for_segment(),
         };
-        refine(text, words, owner.language.as_deref(), rules)
+        refine(text, words, language, rules)
     }
 
     /// 열려 있는 모델의 전사 스레드로 `run`을 실행한다. 모델이 없으면 `None`.
@@ -927,11 +916,6 @@ impl Controller {
     pub fn labels_speakers(&self) -> bool {
         self.labeler.read().unwrap().is_some()
     }
-}
-
-/// 한글로 적힌 영어를 바꾼 것을 아직 다듬지 않은 `segment`에 적는다. `heard`는 음성 모델이 적은 글이다.
-pub(super) fn swap_english(segment: &mut Segment, heard: &str, swaps: &[Swap]) {
-    fix::swap(segment, heard, swaps.iter().map(|swap| (swap.words.clone(), swap.text.as_str())), By::English);
 }
 
 #[cfg(test)]

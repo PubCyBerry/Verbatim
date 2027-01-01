@@ -17,9 +17,7 @@ use verbatim_core::{
     audio::{AudioBuffer, CHUNK_SAMPLES, SAMPLE_RATE, samples_to_ms},
     catalog,
     catalog::Model,
-    fix,
     import::{Importing, Origin, Step},
-    language,
     pack::{Pack, Packer, Piece},
     record::{Keep, Record, Source},
     say,
@@ -37,7 +35,7 @@ use verbatim_engine::{
     vad::Vad,
 };
 
-use super::{Controller, again::Chosen, session::Owner, spawn, writer::SPARE_MEMORY};
+use super::{Controller, again::Chosen, spawn, writer::SPARE_MEMORY};
 use crate::{
     platform,
     sound::{Ended, SoundSource, Step as Read},
@@ -686,37 +684,10 @@ impl Controller {
 
     /// 전사한 결과로 만든 구간. 남길 글이 없으면 `None`.
     fn imported_segment(&self, id: i32, record: u64, result: Transcript, at_ms: u64) -> Option<Segment> {
-        if result.failure().is_some() {
-            return None;
-        }
-        let note = result.truncated().then(|| say::app::cut_short().to_owned());
-        let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
-        let (heard, swaps) = (result.text.clone(), self.wanted_english(&result.text, result.swaps));
-        let (said, words, fixes) = self.correct_listed(result.text, result.words, result.listed);
-        let language = language::of_segment(self.view.settings().language, result.language, &said);
-        let owner = Owner { record, source: Source::App, speakers: 0, language };
-        let refined = self.refine(&said, &words, &owner);
-        if refined.text.is_empty() {
-            return None;
-        }
-        let mut segment = Segment {
-            id,
-            state: SegmentState::Done,
-            text: said,
-            words,
-            note,
-            audio_ms,
-            wall_ms,
-            at_ms: Some(at_ms),
-            // 문단은 이 시각의 사이로 나눈다.
-            started_at: record + at_ms,
-            language: owner.language,
-            ..Segment::default()
-        };
-        fix::mark(&mut segment, fixes);
-        super::recording::swap_english(&mut segment, &heard, &swaps);
-        segment.set_refined(refined);
-        Some(segment)
+        let segment = self.write_segment(result, self.view.settings().language, Source::App);
+        // 문단은 이 시각의 사이로 나눈다.
+        let segment = Segment { id, at_ms: Some(at_ms), started_at: record + at_ms, ..segment };
+        (segment.state == SegmentState::Done).then_some(segment)
     }
 }
 

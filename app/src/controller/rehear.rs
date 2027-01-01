@@ -4,14 +4,7 @@
 
 use std::sync::Arc;
 
-use verbatim_core::{
-    audio::SAMPLE_RATE,
-    fix, language,
-    pack::Piece,
-    record::Source,
-    say,
-    state::{Segment, SegmentState},
-};
+use verbatim_core::{audio::SAMPLE_RATE, pack::Piece, record::Source, state::Segment};
 use verbatim_engine::{
     asr::{Abort, AsrOptions, Transcript},
     before, info,
@@ -20,7 +13,6 @@ use verbatim_engine::{
 use super::{
     Controller,
     import::{LONG, Past},
-    session::Owner,
     spawn,
 };
 
@@ -146,7 +138,8 @@ impl Controller {
             });
             let write = |(take, result): (&Take, Transcript)| {
                 let old = said.iter().find(|segment| segment.id == take.id)?;
-                Some(self.reheard(old, result, options.language.clone()))
+                let segment = self.write_segment(result, options.language.clone(), Source::Keyboard);
+                Some(Segment { id: old.id, started_at: old.started_at, at_ms: old.at_ms, ..segment })
             };
             let segments =
                 results.and_then(|results| pieces.iter().zip(results).map(write).collect::<Option<Vec<_>>>());
@@ -155,36 +148,6 @@ impl Controller {
             answer(segments);
         });
         true
-    }
-
-    /// 구간 `old`를 `asked`로 다시 받아쓴 것.
-    fn reheard(&self, old: &Segment, result: Transcript, asked: Option<String>) -> Segment {
-        let note = result.truncated().then(|| say::app::cut_short().to_owned());
-        let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
-        let (heard, swaps) = (result.text.clone(), self.wanted_english(&result.text, result.swaps));
-        let (said, words, fixes) = self.correct_listed(result.text, result.words, result.listed);
-        let language = language::of_segment(asked, result.language, &said);
-        let owner = Owner { record: 0, source: Source::Keyboard, speakers: 0, language };
-        let refined = self.refine(&said, &words, &owner);
-        let state = if refined.text.is_empty() { SegmentState::Empty } else { SegmentState::Done };
-        let (id, started_at, at_ms) = (old.id, old.started_at, old.at_ms);
-        let mut segment = Segment {
-            id,
-            started_at,
-            at_ms,
-            state,
-            note,
-            audio_ms,
-            wall_ms,
-            language: owner.language,
-            text: said,
-            words,
-            ..Segment::default()
-        };
-        fix::mark(&mut segment, fixes);
-        super::recording::swap_english(&mut segment, &heard, &swaps);
-        segment.set_refined(refined);
-        segment
     }
 
     /// 음성 키보드로 한 말의 구간을 `segments`로 바꾼다. 기록에도 남는다.
