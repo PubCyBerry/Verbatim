@@ -2906,9 +2906,11 @@ fn the_buttons_gather_to_the_hand_that_types() {
     }
 }
 
-/// 버튼은 가운데에 있는데 오른손으로 쓰는 것을 막 알아낸 키보드. 돌려주는 값은 손을 뗀 시각이다.
+/// 위의 줄에 손가락을 댄 채로 쳐서, 버튼은 가운데에 있는데 오른손으로 쓰는 것을 막 알아낸 키보드. 돌려주는 값은 손을 뗀 시각이다.
 fn found_a_hand() -> (Scene, u64) {
     let (mut typed, mut now) = (open(TEXT, false), 1000);
+    let (x, y) = rect(&typed, Target::Board, now).center();
+    typed.down(1, x, y, now);
     for _ in 0..3 {
         type_word(&mut typed, &mut now, 1.0);
     }
@@ -2920,22 +2922,40 @@ fn found_a_hand() -> (Scene, u64) {
 }
 
 #[test]
-fn the_hand_changes_while_typing_only_at_a_space() {
+fn the_hand_changes_while_typing() {
     let (mut scene, mut now) = (gripped(Grip::Auto, false), 1000);
+    // 띄어쓰기를 누르지 않아도 알아낸 글자에서 바로 바뀐다.
     type_word(&mut scene, &mut now, 1.0);
-    type_word(&mut scene, &mut now, 1.0);
-    scene.take_orders();
-    assert_eq!((scene.seat().hand(), scene.toward()), (Some(Side::Right), None));
-    tap_key(&mut scene, &mut now, Code::Space, 0.5);
     assert_eq!(scene.toward(), Some(Side::Right));
+    // 위의 줄의 버튼을 누르고 있으면 뗀 뒤에 바뀐다.
+    let (x, y) = rect(&scene, Target::Board, now).center();
+    scene.down(1, x, y, now);
+    type_word(&mut scene, &mut now, -1.0);
+    type_word(&mut scene, &mut now, -1.0);
+    assert_eq!(scene.toward(), Some(Side::Right));
+    scene.cancel(now);
+    scene.tick(now + 400);
+    assert_eq!(scene.toward(), Some(Side::Left));
+    // 천지인의 획도 글자다.
+    let mut strokes = gripped(Grip::Auto, false);
+    strokes.set_cheonjiin(true, 0);
+    for _ in 0..3 {
+        for stroke in ['ㅣ', 'ㅡ'] {
+            tap_key(&mut strokes, &mut now, Code::Stroke(stroke), 0.9);
+        }
+    }
+    assert_eq!(strokes.toward(), Some(Side::Right));
     // 비밀번호를 치는 동안에는 알아내지 않는다.
     let mut secret = gripped(Grip::Auto, false);
+    secret.set_gestures(Gestures { flick: true, ..Gestures::default() }, 0);
+    assert!(secret.watches_flicks());
     // InputType.TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD
     secret.open(Editor::from_editor(0x81, 0), "", START, Enter::Line, false);
     for letter in "qpwoeiqpwoei".chars() {
         tap_key(&mut secret, &mut now, Code::Char(letter), 0.9);
     }
     assert_eq!((secret.seat().hand(), secret.hand_score()), (None, 0.0));
+    assert!(!secret.watches_flicks());
 }
 
 #[test]

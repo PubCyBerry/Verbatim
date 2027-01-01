@@ -59,9 +59,9 @@ impl Seat {
 }
 
 /// 한 번 누를 때마다 앞의 점수를 이만큼만 남긴다.
-const KEEP: f32 = 0.85;
+const KEEP: f32 = 0.8;
 /// 점수가 이만큼 기울면 그 손으로 본다.
-const SURE: f32 = 1.2;
+const SURE: f32 = 1.0;
 /// 닿은 크기를 벗어난 거리와 견주는 무게.
 const SIZE: f32 = 0.7;
 /// 닿은 크기의 평균을 내는 횟수.
@@ -74,6 +74,8 @@ const MIDDLE: f32 = 0.05;
 pub struct Hands {
     score: f32,
     side: Option<Side>,
+    /// 바로 앞에 누른 키의 자리.
+    from: f32,
     /// 닿은 크기의 로그의 평균과 잰 횟수.
     usual: (f32, f32),
 }
@@ -84,9 +86,13 @@ impl Hands {
     pub fn letter(&mut self, key: f32, off: f32, size: f32) {
         let larger = if size > 0.0 { self.compare(size.ln()) } else { 0.0 };
         let sign = off.clamp(-1.0, 1.0) + SIZE * (-key * larger * 2.0).clamp(-1.0, 1.0);
+        // 같은 쪽의 키를 이어서 누르면 엄지가 건너가지 않아 어느 손인지 드러나지 않는다.
+        let from = std::mem::replace(&mut self.from, key);
+        if from * key >= 0.0 || key.abs() <= MIDDLE {
+            return;
+        }
         // 가까운 키는 어느 손으로 눌러도 비슷하므로, 그 손이 뻗어서 누른 키만 센다.
-        let reached = key.abs() > MIDDLE && sign * key < 0.0;
-        self.score = self.score * KEEP + if reached { sign } else { 0.0 };
+        self.score = self.score * KEEP + if sign * key < 0.0 { sign } else { 0.0 };
         if self.score.abs() >= SURE {
             self.side = Some(if self.score < 0.0 { Side::Left } else { Side::Right });
         }
@@ -172,7 +178,19 @@ mod tests {
     fn a_screen_that_does_not_tell_the_size_still_works() {
         for size in [0.0, 1.0] {
             let at = found(&mut Hands::default(), 20, Side::Right, |i, key| (reach(1.0)(i, key).0, size));
-            assert!(at.is_some_and(|at| at <= 12), "{size} {at:?}");
+            assert!(at.is_some_and(|at| at <= 16), "{size} {at:?}");
+        }
+    }
+
+    #[test]
+    fn keys_on_one_side_tell_nothing() {
+        // "ㅋㅋㅋ"처럼 가까운 키만 이어서 누르며 바깥쪽으로 벗어난다.
+        for (key, off) in [(-0.5, 0.6), (0.5, -0.6)] {
+            let mut hands = Hands::default();
+            for _ in 0..50 {
+                hands.letter(key, off, 9.0);
+            }
+            assert_eq!((hands.side(), hands.score()), (None, 0.0));
         }
     }
 
