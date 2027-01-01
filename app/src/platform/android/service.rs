@@ -45,6 +45,8 @@ const GO_ON: &str = "dev.verbatim.demo.GO_ON";
 
 const CHANNEL: &str = "work";
 const NOTIFICATION_ID: i32 = 1;
+/// 다 받았다는 알림. 서비스가 멈춰도 남는다.
+const RECEIVED_ID: i32 = 2;
 
 // ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, FOREGROUND_SERVICE_TYPE_MICROPHONE
 const DATA_SYNC: i32 = 1;
@@ -328,6 +330,34 @@ pub fn nudge() {
     }
 }
 
+/// 앱을 보지 않는 동안 파일을 다 받았음을 알린다. 누르면 앱이 열린다.
+pub fn tell_received(text: &str) {
+    let told = with_env(|env, context| {
+        make_channel(env, context)?;
+        let open = intent(env, context, ACTIVITY, None)?;
+        let open = pending(env, context, "getActivity", &open)?;
+        let (title, channel) = (env.new_string(text)?, env.new_string(CHANNEL)?);
+        let icon = resource(env, context, "drawable", "ic_notification")?;
+        let signature = "(Landroid/content/Context;Ljava/lang/String;)V";
+        let arguments = [context.into(), (&channel).into()];
+        let builder = env.new_object("android/app/Notification$Builder", signature, &arguments)?;
+        let mut set = |name: &str, form: &str, value: JValue| {
+            env.call_method(&builder, name, format!("({form})Landroid/app/Notification$Builder;"), &[value]).map(drop)
+        };
+        set("setSmallIcon", "I", JValue::Int(icon))?;
+        set("setContentTitle", "Ljava/lang/CharSequence;", (&title).into())?;
+        set("setContentIntent", "Landroid/app/PendingIntent;", (&open).into())?;
+        set("setAutoCancel", "Z", JValue::Bool(1))?;
+        let notification = env.call_method(&builder, "build", "()Landroid/app/Notification;", &[])?.l()?;
+        let manager = system_service(env, context, "notification")?;
+        let arguments = [JValue::Int(RECEIVED_ID), (&notification).into()];
+        env.call_method(&manager, "notify", "(ILandroid/app/Notification;)V", &arguments)?.v()
+    });
+    if let Err(e) = told {
+        error!("Verbatim", "received notification: {e}");
+    }
+}
+
 /// 이 앱의 activity나 서비스를 가리키는 intent.
 pub(super) fn intent<'a>(
     env: &mut JNIEnv<'a>,
@@ -456,7 +486,7 @@ fn started(env: &mut JNIEnv, service: &JObject, intent: &JObject) -> JniResult<(
 #[unsafe(export_name = "Java_dev_verbatim_demo_WorkService_onTimeout")]
 extern "system" fn on_timeout(_: JNIEnv, _: JObject, _: jint, _: jint) {
     if let Some(controller) = CONTROLLER.get() {
-        controller.cancel_transfers();
+        controller.pause_transfers();
         controller.stop_import();
     }
     let work = KEEPER.lock().unwrap().work;

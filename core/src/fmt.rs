@@ -20,6 +20,14 @@ pub fn transfer_speed(bytes_per_sec: u64) -> String {
     }
 }
 
+/// 다 받을 때까지 남은 시간. 어림한 값이므로 분까지만 적는다.
+pub fn time_left(seconds: u64) -> String {
+    match seconds.div_ceil(60) {
+        0 | 1 => common::ends_soon().to_owned(),
+        minutes => common::time_left(&duration(minutes * 60_000)),
+    }
+}
+
 /// 파라미터 수. B(10억) 또는 M(100만) 단위로 적는다.
 pub fn params(params: u64) -> String {
     if params >= 1_000_000_000 {
@@ -97,6 +105,17 @@ mod tests {
         assert_eq!(bytes(108_664_384), "109 MB");
         let speeds = [1, 120_400, 999_001, 1_400_000, 12_345_678].map(transfer_speed);
         assert_eq!(speeds, ["1 KB/초", "121 KB/초", "1000 KB/초", "1 MB/초", "12 MB/초"]);
+        let left = [0, 60, 61, 300, 3600, 3900, 7201].map(time_left);
+        let expected = [
+            "1분 안에 끝남",
+            "1분 안에 끝남",
+            "2분 남음",
+            "5분 남음",
+            "1시간 남음",
+            "1시간 5분 남음",
+            "2시간 1분 남음",
+        ];
+        assert_eq!(left, expected);
         assert_eq!(params(2_147_302_279), "2.15B");
         assert_eq!(params(99_259_800), "99M");
     }

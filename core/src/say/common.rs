@@ -41,6 +41,14 @@ words! {
         ja: format!("{hours}時間{minutes}分"),
         zh: format!("{hours}小时{minutes}分"),
     }
+    /// 다 받을 때까지 남은 시간. `time`은 "5분"처럼 적은 길이다.
+    time_left(time: &str) {
+        ko: format!("{time} 남음"),
+        en: format!("{time} left"),
+        ja: format!("残り{time}"),
+        zh: format!("还剩{time}"),
+    }
+    ends_soon { ko: "1분 안에 끝남", en: "Less than 1 min left", ja: "残り1分以内", zh: "不到1分钟" }
     /// 1초에 받는 크기. 예: "12 MB/초"
     each_second(size: &str) {
         ko: format!("{size}/초"),
@@ -173,19 +181,41 @@ words! {
     }
     downloading_model { ko: "모델 받는 중", en: "Downloading model", ja: "モデルをダウンロード中", zh: "正在下载模型" }
 
+    received(name: &str) {
+        ko: format!("{name} 받기를 마쳤습니다"),
+        en: format!("Finished downloading {name}"),
+        ja: format!("{name}のダウンロードが完了しました"),
+        zh: format!("{name} 下载完成"),
+    }
+
+    // 데이터 요금이 드는 연결에서 받기
+    ask_mobile_data {
+        ko: "모바일 데이터로 받을까요?",
+        en: "Download over mobile data?",
+        ja: "モバイルデータでダウンロードしますか？",
+        zh: "要使用移动数据下载吗？",
+    }
+    uses_data(size: &str) {
+        ko: format!("{size}를 씁니다"),
+        en: format!("This uses {size}"),
+        ja: format!("{size}を使います"),
+        zh: format!("将使用 {size}"),
+    }
+    on_wifi { ko: "Wi-Fi에서 받기", en: "Wait for Wi-Fi", ja: "Wi-Fiでダウンロード", zh: "等待 Wi-Fi" }
+    download_now { ko: "지금 받기", en: "Download now", ja: "今すぐダウンロード", zh: "立即下载" }
+
     // 모델을 받지 못한 까닭
     download_offline {
-        ko: "인터넷 연결이 끊겨 받기를 멈췄습니다",
-        en: "Download stopped. The internet connection was lost",
-        ja: "インターネット接続が切れたため、ダウンロードを停止しました",
-        zh: "网络连接已断开，下载已停止",
+        ko: "인터넷 연결이 끊겨 받기를 멈췄습니다. 앱을 열면 이어 받습니다",
+        en: "Download stopped. The internet connection was lost. It resumes when you open the app",
+        ja: "インターネット接続が切れたため停止しました。アプリを開くと再開します",
+        zh: "网络连接已断开，下载已停止。打开应用后会继续下载",
     }
-    /// "이어 받기"는 모델 창의 버튼이다.
     download_metered {
-        ko: "Wi-Fi가 끊겨 멈췄습니다. 이어 받기를 누르면 지금 연결로 받습니다",
-        en: "Download stopped. Wi-Fi was lost. Tap Resume to use your current connection",
-        ja: "Wi-Fiが切れたため停止しました。再開を押すと、今の接続でダウンロードします",
-        zh: "Wi-Fi 已断开，下载已停止。点按继续下载可使用当前网络",
+        ko: "Wi-Fi가 없어 받기를 멈췄습니다. 앱을 열면 이어 받습니다",
+        en: "Download stopped. There is no Wi-Fi. It resumes when you open the app",
+        ja: "Wi-Fiがないため停止しました。アプリを開くと再開します",
+        zh: "没有 Wi-Fi，下载已停止。打开应用后会继续下载",
     }
     download_no_space {
         ko: "저장 공간이 부족해 받기를 멈췄습니다",
@@ -268,6 +298,9 @@ mod tests {
             (&["7"], || hours(7)),
             (&["7", "38"], || hours_minutes(7, 38)),
             (&["12 MB"], || each_second("12 MB")),
+            (&["5 min"], || time_left("5 min")),
+            (&["Nano"], || received("Nano")),
+            (&["636 MB"], || uses_data("636 MB")),
             (&["7"], || speaker(7)),
             (&["7"], || new_speaker(7)),
             (&["1"], || delete_records_title(1)),

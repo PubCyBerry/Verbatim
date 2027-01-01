@@ -33,6 +33,7 @@ const SPOKEN: &str = "spoken-language.json";
 const EXPLAINED_IMAGES: &str = "explained-images.json";
 const TOLD_IMAGES: &str = "told-images.json";
 const TOLD_TAPE: &str = "told-recording.json";
+const DOWNLOADS: &str = "downloads.json";
 
 /// NPU가 모델을 올바르게 실행하는지 확인한 결과. 앱을 다시 설치하거나 업데이트하면 다시 확인한다.
 #[derive(Default, Serialize, Deserialize)]
@@ -250,6 +251,29 @@ impl Prefs {
         let path = self.dir.join(ASKED);
         let asked: u8 = read(&path).unwrap_or_default();
         asked < MOST_REQUESTS && write(&path, &(asked + 1)).is_ok()
+    }
+
+    /// 받기 시작했지만 아직 다 받지 못한 파일. key는 파일을 구분하는 이름이고, 값은 데이터 요금이 들지 않는 연결로만 받는지 여부다.
+    pub fn downloads(&self) -> BTreeMap<String, bool> {
+        let path = self.dir.join(DOWNLOADS);
+        path.exists().then(|| read(&path)).flatten().unwrap_or_default()
+    }
+
+    /// 다 받았거나 사용자가 취소해 이어 받지 않을 파일을 뺀다.
+    pub fn forget_download(&self, key: &str) {
+        self.change_downloads(|wanted| wanted.retain(|known, _| known != key));
+    }
+
+    /// 받는 파일을 `change`대로 고쳐 적는다. 한 번에 한 스레드에서만 부른다.
+    pub fn change_downloads(&self, change: impl FnOnce(&mut BTreeMap<String, bool>)) {
+        let before = self.downloads();
+        let mut after = before.clone();
+        change(&mut after);
+        if after != before
+            && let Err(e) = write(&self.dir.join(DOWNLOADS), &after)
+        {
+            error!("Verbatim", "could not note the downloads: {e}");
+        }
     }
 
     /// 사진을 왜 보려고 하는지 설명한 적이 있는지 여부.

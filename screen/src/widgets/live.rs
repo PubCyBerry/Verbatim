@@ -443,6 +443,7 @@ fn labels(transfer: Transfer) -> Vec<String> {
     if bytes_per_sec > 0 {
         labels.push(fmt::transfer_speed(bytes_per_sec));
     }
+    labels.extend(transfer.seconds_left().map(fmt::time_left));
     labels.extend(waiting.map(|wait| wait.text().to_owned()));
     labels
 }

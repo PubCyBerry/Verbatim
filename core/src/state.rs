@@ -418,6 +418,12 @@ impl Transfer {
         self.total_bytes.saturating_sub(self.done_bytes)
     }
 
+    /// 지금의 빠르기로 다 받을 때까지 남은 시간(초). 받고 있지 않으면 `None`.
+    pub fn seconds_left(self) -> Option<u64> {
+        let going = self.bytes_per_sec > 0 && !self.verifying && self.waiting.is_none();
+        going.then(|| self.left().div_ceil(self.bytes_per_sec))
+    }
+
     /// 받은 비율(%).
     pub fn percent(self) -> u8 {
         (self.done_bytes * 100 / self.total_bytes.max(1)).min(100) as u8

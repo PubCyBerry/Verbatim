@@ -1,14 +1,20 @@
 //! 모델 파일을 받고 지운다.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
 };
 
 use verbatim_core::{
     catalog::{self, Model, NpuSpec},
     download::{Reason, Watch},
-    fmt, say,
+    fmt,
+    ipc::{Event, Fetch},
+    say::{self, common, terms},
     settings::Change,
     state::{Engine, FileState, State, Transfer, WordSource},
 };
@@ -19,6 +25,9 @@ use crate::platform::{self, Permission};
 
 /// 파일을 받은 뒤에도 남아 있어야 하는 공간.
 pub(super) const FREE_SPACE_MARGIN: u64 = 64 << 20;
+
+/// 앱을 열어 첫 화면을 그린 뒤 이어 받기를 시작할 때까지의 시간.
+const AFTER_OPENING: Duration = Duration::from_secs(2);
 
 /// 받는 파일. NPU용 encoder는 양자화 수준만 다른 모델이 함께 쓴다.
 #[derive(Clone, Copy)]
@@ -54,6 +63,12 @@ fn shortage(bytes: u64, free: u64) -> Option<u64> {
 }
 
 impl Item {
+    /// [`Self::key`]로 찾는다. 앱을 업데이트해 없어진 파일이면 `None`.
+    fn find(key: &str) -> Option<Self> {
+        let npus = || catalog::every().flat_map(|model| model.npus).find(|npu| npu.dir_name == key);
+        Model::by_id(key).map(Self::Model).or_else(|| npus().map(Self::Npu))
+    }
+
     /// 같은 파일을 두 번 받지 않도록 구분하는 이름.
     fn key(self) -> &'static str {
         match self {
@@ -99,8 +114,8 @@ impl Controller {
     }
 
     /// 모델을 받는다. 화자 구분은 처음부터 켜져 있으므로 전사 모델이면 거기에 필요한 모델도 함께 받는다. 모두 받을 공간이 없으면
-    /// 하나도 받지 않는다. 이미 받았거나 받고 있는 것은 그대로 둔다.
-    pub(super) fn download(&'static self, model: Model) {
+    /// 하나도 받지 않는다. 이미 받았거나 받고 있는 것은 그대로 둔다. `free_only`는 [`Self::connection`]의 `answer`다.
+    pub(super) fn download(&'static self, model: Model, free_only: Option<bool>) {
         let joined = Model::transcriber_by_id(model.id).is_some() && self.view.settings().diarize;
         let models = [Some(model), joined.then_some(catalog::DIARIZER)].into_iter().flatten();
         let wanted = models.filter(|&model| !self.is_moving(model.id) && !self.files.installed(model));
@@ -109,14 +124,84 @@ impl Controller {
         let needed = |(model, done): &(Model, u64)| {
             model.size_bytes.saturating_sub(*done) + model.writer.map_or(0, |writer| writer.bundle_bytes)
         };
-        if self.has_space(wanted.iter().map(needed).sum()) {
-            for (wanted, done) in wanted {
-                self.transfer(Item::Model(wanted), done, wanted.size_bytes, wanted != model);
+        if wanted.is_empty() || !self.has_space(wanted.iter().map(needed).sum()) {
+            return;
+        }
+        let bytes = wanted.iter().map(|(model, done)| model.size_bytes.saturating_sub(*done)).sum();
+        let Some(free_only) = self.connection(Fetch { model, npu: false, bytes }, free_only) else { return };
+        self.ask_to_notify();
+        for (wanted, done) in wanted {
+            self.transfer(Item::Model(wanted), done, wanted.size_bytes, wanted != model, free_only);
+        }
+    }
+
+    /// 데이터 요금이 들지 않는 연결로만 받을지 여부. 사용자가 이미 답했으면 `answer`를 따른다. 묻지 않았고 지금 요금이 드는 연결이면
+    /// 화면에서 묻게 하고 `None`을 돌려준다.
+    fn connection(&self, fetch: Fetch, answer: Option<bool>) -> Option<bool> {
+        if answer.is_none() && platform::is_metered() {
+            self.view.answer(Event::CostsData(fetch));
+            return None;
+        }
+        Some(answer.unwrap_or(true))
+    }
+
+    /// 앱을 가린 동안의 진행 상황을 알림으로 보일 수 있게 한다.
+    fn ask_to_notify(&self) {
+        if self.wants_notifications() {
+            platform::ask_for(vec![Permission::Notifications]);
+        }
+    }
+
+    /// 앱이 끝났거나 연결이 오래 끊겨 받다 만 파일을 이어 받는다. 사용자가 취소한 것은 받지 않는다. 파일을 읽으므로 기다리지 않는다.
+    pub fn resume_downloads(&'static self) {
+        spawn("verbatim-resume", move || {
+            // 앱을 여는 동안에는 화면을 그리고 모델을 여는 일이 먼저다.
+            platform::wait_until_drawn();
+            thread::sleep(AFTER_OPENING);
+            // 그사이에 앱을 떠났으면 받는 일을 이어 갈 서비스를 시작할 수 없다. 다음에 열 때 받는다.
+            if self.view.visible() {
+                self.start_waiting();
+            }
+        });
+    }
+
+    /// [`Self::resume_downloads`]가 받을 파일을 받기 시작한다.
+    fn start_waiting(&'static self) {
+        let wanted = self.prefs.downloads();
+        let transcribes = wanted.keys().any(|key| Model::transcriber_by_id(key).is_some());
+        for (key, free_only) in wanted {
+            let Some(item) = Item::find(&key) else {
+                self.forget_download(&key);
+                continue;
+            };
+            if self.is_moving(&key) {
+                continue;
+            }
+            let (state, total, more) = match item {
+                Item::Model(model) => {
+                    let more = model.writer.map_or(0, |writer| writer.bundle_bytes);
+                    (self.files.state(model), model.size_bytes, more)
+                }
+                Item::Npu(npu) => (self.files.npu_state(npu), npu.transfer_bytes(), npu.unpacked_bytes()),
+            };
+            if state.installed {
+                self.forget_download(&key);
+                continue;
+            }
+            let done = state.partial_bytes;
+            // 공간이 모자라면 두었다가 다음에 다시 본다. 누른 것이 아니므로 알리지 않는다.
+            if shortage(total.saturating_sub(done) + more, self.spare_space()).is_none() {
+                self.transfer(item, done, total, transcribes && key == catalog::DIARIZER.id, free_only);
             }
         }
     }
 
-    pub(super) fn download_npu(&'static self, model: Model) {
+    fn forget_download(&self, key: &str) {
+        let _transfers = self.transfers.lock().unwrap();
+        self.prefs.forget_download(key);
+    }
+
+    pub(super) fn download_npu(&'static self, model: Model, free_only: Option<bool>) {
         let Some(npu) = self.npu_of(model) else { return };
         if !npu.can_download() || self.is_moving(npu.dir_name) {
             return;
@@ -124,9 +209,13 @@ impl Controller {
         let done = self.files.npu_state(npu).partial_bytes;
         let total = npu.transfer_bytes();
         // 압축된 파일은 다 받은 뒤에 풀기 때문에 두 파일이 함께 있는 동안의 공간이 필요하다.
-        if self.has_space(total.saturating_sub(done) + npu.unpacked_bytes()) {
-            self.transfer(Item::Npu(npu), done, total, false);
+        let bytes = total.saturating_sub(done);
+        if !self.has_space(bytes + npu.unpacked_bytes()) {
+            return;
         }
+        let Some(free_only) = self.connection(Fetch { model, npu: true, bytes }, free_only) else { return };
+        self.ask_to_notify();
+        self.transfer(Item::Npu(npu), done, total, false, free_only);
     }
 
     /// 모델을 받는 것을 멈춘다. 함께 시작한 화자 구분 모델도 멈추고, 받고 있는 다른 전사 모델이 있으면 그대로 둔다.
@@ -134,24 +223,35 @@ impl Controller {
         let transfers = self.transfers.lock().unwrap();
         let Some(moving) = transfers.get(model.id) else { return };
         moving.stop();
+        self.prefs.forget_download(model.id);
         let transcribes = |key: &str| Model::transcriber_by_id(key).is_some();
         if transcribes(model.id)
             && let Some(diarizer) = transfers.get(catalog::DIARIZER.id).filter(|moving| moving.joined)
             && !transfers.iter().any(|(key, moving)| transcribes(key) && !moving.stopped())
         {
             diarizer.stop();
+            self.prefs.forget_download(catalog::DIARIZER.id);
         }
     }
 
     pub(super) fn cancel_npu_download(&self, model: Model) {
         let transfers = self.transfers.lock().unwrap();
-        if let Some(moving) = model.npus.iter().find_map(|npu| transfers.get(npu.dir_name)) {
+        let found = model.npus.iter().find_map(|npu| Some((npu.dir_name, transfers.get(npu.dir_name)?)));
+        if let Some((key, moving)) = found {
             moving.stop();
+            self.prefs.forget_download(key);
         }
     }
 
-    /// 받고 있는 파일을 모두 멈춘다. 받은 부분은 남겨 두고 다음에 이어 받는다.
+    /// 사용자가 시켜 받고 있는 파일을 모두 멈춘다. 받은 부분은 남겨 두고, 다시 누르면 이어 받는다.
     pub fn cancel_transfers(&self) {
+        let transfers = self.transfers.lock().unwrap();
+        transfers.values().for_each(Moving::stop);
+        self.prefs.change_downloads(|wanted| wanted.retain(|key, _| !transfers.contains_key(key.as_str())));
+    }
+
+    /// 시스템이 더 받지 못하게 해서 모두 멈춘다. 앱을 다시 열면 저절로 이어 받는다.
+    pub fn pause_transfers(&self) {
         self.transfers.lock().unwrap().values().for_each(Moving::stop);
     }
 
@@ -176,12 +276,14 @@ impl Controller {
     pub(super) fn delete_part(&self, model: Model) {
         if !self.is_moving(model.id) && !model.npus.iter().any(|npu| self.is_moving(npu.dir_name)) {
             self.files.delete_part(model);
+            self.forget_download(model.id);
+            model.npus.iter().for_each(|npu| self.forget_download(npu.dir_name));
             self.view.update(|s| self.refresh_models(s));
         }
     }
 
     /// 파일을 받으면서 진행 상황을 화면에 알린다. 이미 받고 있는 파일이면 아무것도 하지 않는다. `joined`는 [`Moving::joined`]다.
-    fn transfer(&'static self, item: Item, done_bytes: u64, total_bytes: u64, joined: bool) {
+    fn transfer(&'static self, item: Item, done_bytes: u64, total_bytes: u64, joined: bool, free_only: bool) {
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut transfers = self.transfers.lock().unwrap();
@@ -189,12 +291,10 @@ impl Controller {
                 return;
             }
             transfers.insert(item.key(), Moving { cancel: cancel.clone(), joined });
+            self.prefs.change_downloads(|wanted| {
+                wanted.insert(item.key().to_owned(), free_only);
+            });
         }
-        if self.wants_notifications() {
-            platform::ask_for(vec![Permission::Notifications]);
-        }
-        // 받기를 누를 때의 연결을 따른다. 요금이 드는 연결에서 눌렀으면 그것을 쓰겠다는 뜻이다.
-        let free_only = !platform::is_metered();
         let started = Transfer { done_bytes, total_bytes, ..Transfer::default() };
         self.view.update(|s| item.show(s, Some(started)));
         spawn("verbatim-download", move || {
@@ -205,7 +305,16 @@ impl Controller {
                 Item::Model(model) => self.files.download(model, &watch),
                 Item::Npu(npu) => self.files.download_npu(npu, &watch),
             };
-            self.transfers.lock().unwrap().remove(item.key());
+            {
+                let mut transfers = self.transfers.lock().unwrap();
+                transfers.remove(item.key());
+                // 멈추라고 한 것은 멈출 때 이미 정했다.
+                let goes_on =
+                    |e: &(dyn std::error::Error + 'static)| cancel.load(Ordering::Relaxed) || Reason::of(e).passes();
+                if result.as_ref().map_or_else(|e| !goes_on(&**e), |()| true) {
+                    self.prefs.forget_download(item.key());
+                }
+            }
             if let Item::Npu(npu) = item {
                 self.forget_checks(npu);
             }
@@ -214,7 +323,13 @@ impl Controller {
                 self.refresh_models(s);
             });
             match result {
-                Ok(()) => self.on_received(item),
+                Ok(()) => {
+                    self.on_received(item);
+                    // 함께 받은 화자 구분 모델은 따로 알리지 않는다.
+                    if !joined {
+                        self.tell_received(item);
+                    }
+                }
                 Err(_) if cancel.load(Ordering::Relaxed) => {}
                 Err(e) => {
                     error!("Verbatim", "transfer of {} failed: {e}", item.key());
@@ -222,6 +337,17 @@ impl Controller {
                 }
             }
         });
+    }
+
+    fn tell_received(&self, item: Item) {
+        let text = match item {
+            Item::Model(model) => common::received(&model.title()),
+            Item::Npu(_) => common::received(terms::npu_encoder()),
+        };
+        if !self.view.visible() {
+            platform::tell_received(&text);
+        }
+        self.view.notice(text);
     }
 
     /// 방금 받은 파일을 기다리던 모델을 연다.
@@ -416,8 +542,34 @@ mod tests {
             // 크기만 맞춘다. 내용은 쓰지 않으므로 저장 공간이 거의 들지 않는다.
             file.set_len(model.size_bytes).unwrap();
         }
-        controller.download(catalog::ALIGNER);
+        controller.download(catalog::ALIGNER, None);
         assert!(controller.transfers.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_a_download_the_user_did_not_stop_is_resumed() {
+        let (controller, _dir) = controller();
+        let ([first, second, ..], npu) = (catalog::ALL, &catalog::DEFAULT.npus[0]);
+        let keys = [first.id, second.id, npu.dir_name];
+        let start = || {
+            let moving = |key| (key, Moving::default());
+            *controller.transfers.lock().unwrap() = keys.into_iter().map(moving).collect();
+            controller.prefs.change_downloads(|wanted| *wanted = keys.map(|key| (key.to_owned(), true)).into());
+        };
+        let left = || controller.prefs.downloads().into_keys().collect::<Vec<_>>();
+        start();
+        controller.cancel_download(first);
+        controller.cancel_npu_download(catalog::DEFAULT);
+        assert_eq!(left(), [second.id]);
+        start();
+        controller.cancel_transfers();
+        assert!(left().is_empty());
+        // 시스템이 멈추게 한 것은 다음에 이어 받는다.
+        start();
+        controller.pause_transfers();
+        assert_eq!(left().len(), keys.len());
+        assert!(keys.iter().all(|key| Item::find(key).is_some_and(|item| item.key() == *key)));
+        assert!(Item::find("gone").is_none());
     }
 
     #[test]
