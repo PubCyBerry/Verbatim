@@ -2,16 +2,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{
-    Style, chunk,
-    session::{Session, Written},
-};
+use super::{Style, chunk, session::Session};
 use crate::{
     Result,
-    doubt::chance,
     draft::Previous,
     generate::{Limits, Model, SCORED, Stop, generate, leave_repeats},
     transcript::Times,
+    weigh::chance,
 };
 
 /// 다른 언어로 받아쓴 글.
@@ -43,25 +40,14 @@ impl Session {
             return Ok(None);
         }
         let prompts = [self.config.prompt(Some(from), style)?, self.config.prompt(Some(to), style)?];
-        // 앞 구간과 함께 들은 글은 이 음성만 듣고 쓴 것과 다를 수 있어 상태를 되살리지 못한다.
-        let same = self.history.is(pcm);
         self.continue_from(pcm);
         let (mut times, aborted) = (Times::default(), || stop.load(Ordering::Relaxed));
         if !self.encode(pcm, 0..pcm.len(), false, &mut times, stop)? {
             return Ok(None);
         }
-        let written = self.written.take().filter(|_| same).map(|mut written| {
-            let near = written.kept.take().map_or_else(|| self.near(&written), |(near, _)| near);
-            (near, written.tokens)
-        });
+        self.written = None;
         self.decoder.start(&mut self.pools.many, &mut self.output.encoded)?;
         let shared = prompts[0].len() - 1;
-        // 글의 토큰은 상태에 하나도 남지 않는다.
-        self.written = written.map(|(near, tokens)| Written {
-            start: (shared + 1, prompts[0][shared]),
-            tokens,
-            kept: Some((near, 0)),
-        });
         let languages = prompts.each_ref().map(|prompt| ("", prompt[shared]));
         let scores = self.scores_of(&prompts[0], &languages);
         self.settle_decoder()?;
@@ -79,14 +65,12 @@ impl Session {
         let (decoder, pools) = (&mut self.decoder, &mut self.pools);
         let mut written = generate(decoder, pools, &prompts[1][shared..], None, &mut draft, limits, &aborted);
         leave_repeats(decoder, pools, start + 1, limits, &mut written, &aborted);
-        self.decoder.forget_near();
         if written.stop != Stop::End {
             return Ok(None);
         }
         let text = self.tokenizer.decode(&written.tokens);
         self.decoder.truncate(start);
         let Some(again) = self.chances(prompts[1][shared], &text, &aborted) else { return Ok(None) };
-        self.decoder.forget_near();
         // CPU도 이어받지 못했으면 글과 점수가 모두 헛것이다.
         self.settle_decoder()?;
         let gain = again.iter().sum::<f32>() - chances.iter().sum::<f32>();

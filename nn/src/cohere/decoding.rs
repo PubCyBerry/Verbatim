@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::config::{Config, DECODER};
 use crate::{
     Result,
-    decoder::{Decoder, Near},
+    decoder::Decoder,
     generate::{Insert, Model, SCORED},
     gguf::Gguf,
     kernels::Pool,
@@ -40,9 +40,6 @@ pub(super) struct Decoding {
     tokens: Vec<u32>,
     best: Vec<u32>,
     logits: Vec<f32>,
-    /// 고른 토큰 다음으로 가까웠던 것. [`Decoder::watch`]와 [`Decoder::near`]가 하는 일과 같다.
-    watched: Vec<u32>,
-    near: Vec<Near>,
     /// CPU용 decoder를 읽지 못한 까닭.
     error: Option<crate::Error>,
     /// 생긴 실패. 전사가 끝날 때 결과로 옮긴다.
@@ -54,7 +51,6 @@ impl Decoding {
         gguf: &Arc<Gguf>,
         config: &Config,
         external: Option<Box<dyn ExternalDecoder>>,
-        watched: Vec<u32>,
         pool: &mut Pool,
     ) -> Result<Self> {
         let mut decoding = Self {
@@ -66,8 +62,6 @@ impl Decoding {
             tokens: Vec::new(),
             best: Vec::new(),
             logits: Vec::new(),
-            watched,
-            near: Vec::new(),
             error: None,
             failures: Vec::new(),
         };
@@ -80,9 +74,7 @@ impl Decoding {
     /// CPU용 decoder를 읽는다. 파일로 저장한 가중치가 있으면 그것으로 바꾼다.
     pub fn load(&mut self, pool: &mut Pool) -> Result<()> {
         let decoder = |pool: &mut Pool| Decoder::load(&self.gguf, &self.config.decoder, &DECODER, pool);
-        let mut cpu = self.gguf.part(store::DECODER, pool, decoder)?;
-        cpu.watch(self.watched.clone());
-        self.cpu = Some(cpu);
+        self.cpu = Some(self.gguf.part(store::DECODER, pool, decoder)?);
         Ok(())
     }
 
@@ -106,22 +98,6 @@ impl Decoding {
             }
         }
         self.check()
-    }
-
-    /// 상태의 `at`번째 토큰부터, 그다음 토큰을 고를 때 가까웠던 것.
-    pub fn near(&self, at: usize) -> &[Near] {
-        match &self.cpu {
-            Some(cpu) => cpu.near(at),
-            None => self.near.get(at..self.tokens.len()).unwrap_or_default(),
-        }
-    }
-
-    /// 적어 둔 토큰을 지운다.
-    pub fn forget_near(&mut self) {
-        self.near = Vec::new();
-        if let Some(cpu) = &mut self.cpu {
-            cpu.forget_near();
-        }
     }
 
     /// 이 crate의 CPU 코드가 아닌 곳에서 실행하는지 여부.
@@ -151,8 +127,7 @@ impl Decoding {
         }
         if let Some(cpu) = &mut self.cpu {
             cpu.start(pool, &mut encoded);
-            // 가까웠던 토큰의 기록도 다시 만들려면 모든 자리의 점수가 필요하다.
-            cpu.advance(pool, &tokens, None, 0);
+            cpu.advance(pool, &tokens, None, tokens.len());
         }
     }
 }
@@ -161,7 +136,7 @@ impl Model for Decoding {
     fn advance(&mut self, pool: &mut Pool, tokens: &[u32], insert: Option<Insert>, from: usize) -> &[u32] {
         self.best.clear();
         let mut done = 0;
-        // 점수는 한 번에 `SCORED`개까지만 남으므로 나눠 넣고 그때마다 가까웠던 토큰을 적는다.
+        // 점수는 한 번에 `SCORED`개까지만 남으므로 나눠 넣는다.
         while let Some(external) = self.external.as_mut().filter(|_| done < tokens.len()) {
             assert!(insert.is_none(), "the decoder only reads tokens");
             let part = &tokens[done..tokens.len().min(done + SCORED)];
@@ -172,13 +147,7 @@ impl Model for Decoding {
                 self.give_up(pool, &e);
                 break;
             }
-            let first = self.tokens.len() + from;
             self.tokens.extend_from_slice(part);
-            self.near.resize(self.tokens.len(), Near::default());
-            let scores = self.logits.chunks_exact(self.config.decoder.vocab);
-            for ((near, scores), best) in self.near[first..].iter_mut().zip(scores).zip(&self.best[found..]) {
-                *near = Near::new(scores, *best as usize, &self.watched);
-            }
             done += part.len();
         }
         let (rest, from) = (&tokens[done..], from.saturating_sub(done));
@@ -251,7 +220,6 @@ impl Model for Decoding {
             cpu.trim();
         }
         (self.encoded, self.tokens, self.logits) = (Vec::new(), Vec::new(), Vec::new());
-        self.near = Vec::new();
     }
 
     fn memory(&self) -> Vec<(&'static str, usize)> {
@@ -298,8 +266,7 @@ mod tests {
         let mut pool = Pool::new(2);
         let mut encoded = vec![0.1; 4 * config.decoder.width];
         for starts in [0, 1] {
-            let mut decoding =
-                Decoding::new(&gguf, &wrong, Some(Box::new(Lost { starts })), Vec::new(), &mut pool).unwrap();
+            let mut decoding = Decoding::new(&gguf, &wrong, Some(Box::new(Lost { starts })), &mut pool).unwrap();
             let started = decoding.start(&mut pool, &mut encoded);
             assert_eq!(started.is_ok(), starts == 1);
             if starts == 1 {

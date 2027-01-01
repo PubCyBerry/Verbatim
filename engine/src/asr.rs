@@ -21,10 +21,7 @@ use verbatim_core::{
     say,
     speaker::Word,
 };
-pub use verbatim_nn::{
-    Unsaved,
-    transcript::{Doubt, Other},
-};
+pub use verbatim_nn::Unsaved;
 use verbatim_nn::{
     cohere::{self, External, Style},
     generate::Stop,
@@ -649,8 +646,8 @@ impl Asr {
             return;
         }
         let known: Vec<_> = guesses.iter().map(|guess| (guess.range.clone(), guess.text.clone())).collect();
-        let found = session.recheck(&transcript.text, &known, &self.abort.0);
-        let heard = recheck::heard(&found, &guesses);
+        let gaps = session.recheck(&transcript.text, &known, &self.abort.0);
+        let heard = recheck::heard(&gaps, &guesses);
         transcript.offers = heard.into_iter().map(|guess| guess.offer(&transcript.text)).collect();
         let took = started.elapsed().as_millis() as u64;
         transcript.retry_ms += took;

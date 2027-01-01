@@ -328,7 +328,7 @@ impl ExternalDecoder for FailingDecoder {
     }
 }
 
-/// 어디에서 실패해도 CPU만 쓴 것과 글, 단어의 시각, 고른 언어, 헷갈린 낱말이 같다.
+/// 어디에서 실패해도 CPU만 쓴 것과 글, 단어의 시각, 고른 언어, 되물은 점수가 같다.
 #[test]
 #[ignore = "needs model files"]
 fn the_cpu_takes_over_when_the_external_decoder_fails() {
@@ -358,13 +358,8 @@ fn the_cpu_takes_over_when_the_external_decoder_fails() {
         let expected = cpu.transcribe(&case.pcm(), &options, &go).unwrap();
         assert_eq!(expected.text, case.text());
         assert_eq!(expected.chosen.is_some(), language.is_none());
-        let doubts = cpu.doubts(&expected.text, &known(&expected.text), &go);
-        assert!(!expected.words.is_empty() && !doubts.is_empty());
-        // 아는 말만 먼저 견줘도 그 뒤에 찾는 것이 같다.
-        let again = cpu.transcribe(&case.pcm(), &options, &go).unwrap();
-        let known_only = cpu.recheck(&again.text, &known(&again.text), &go);
-        assert!(known_only.iter().flat_map(|doubt| &doubt.others).all(|other| other.known) && !known_only.is_empty());
-        assert_eq!(cpu.doubts(&again.text, &known(&again.text), &go), doubts);
+        let gaps = cpu.recheck(&expected.text, &known(&expected.text), &go);
+        assert!(!expected.words.is_empty() && !gaps.is_empty() && gaps.iter().all(Option::is_some));
         // 시작하면서, 처음 계산하면서, 글을 쓰는 도중에, 글을 다 쓴 뒤에 실패한다.
         for (starts, left) in [(0, 0), (1, 0), (1, 1), (1, 7), (1, usize::MAX)] {
             let decoder = Decoder::load(&gguf, &config.decoder, &DECODER, &mut pool).unwrap();
@@ -375,13 +370,7 @@ fn the_cpu_takes_over_when_the_external_decoder_fails() {
             let what = format!("{language:?} after {starts} starts and {left} passes");
             assert_eq!((&result.text, &result.words), (&expected.text, &expected.words), "{what}");
             assert_eq!(result.chosen, expected.chosen, "{what}");
-            assert_eq!(session.doubts(&result.text, &known(&result.text), &go), doubts, "{what}");
-            if left == usize::MAX {
-                // 밖의 decoder로도 아는 말을 먼저 견줄 수 있다.
-                let again = session.transcribe(&case.pcm(), &options, &go).unwrap();
-                assert_eq!(session.recheck(&again.text, &known(&again.text), &go), known_only, "{what}");
-                assert_eq!(session.doubts(&again.text, &known(&again.text), &go), doubts, "{what}");
-            }
+            assert_eq!(session.recheck(&result.text, &known(&result.text), &go), gaps, "{what}");
             let failures: &[&str] = if left == usize::MAX { &[] } else { &["external decoder: the device is lost"] };
             assert_eq!(result.failures, failures, "{what}");
             // 그 뒤로는 CPU에서 하고 실패를 다시 적지 않는다.
@@ -774,61 +763,4 @@ fn two_languages_in_one_segment_are_both_written() {
         let stopped = session.transcribe(&pcm, &partial, &AtomicBool::new(true)).unwrap();
         assert_eq!((stopped.stop, stopped.text.as_str()), (Stop::Aborted, ""));
     }
-}
-
-#[test]
-#[ignore = "needs model files"]
-fn listening_in_english_does_not_change_the_doubts() {
-    let cases = cohere_cases();
-    let go = AtomicBool::new(false);
-    let (mut found, mut heard) = (0, 0);
-    let mut session = Session::open(&cases[0].model, THREADS, None, None).unwrap();
-    for case in cases.iter().filter(|case| case.model == cases[0].model && case.language == "ko") {
-        let pcm = case.pcm();
-        // 소음을 섞어 헷갈리게 한다.
-        let mut seed = 7_u32;
-        let mut noise = || {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            (seed >> 16) as f32 / 32_768.0 - 1.0
-        };
-        let pcm: Vec<f32> = pcm.iter().map(|x| x + 0.005 * noise()).collect();
-        let mut run = |least: Option<f32>, asked: bool| {
-            session.trim();
-            let options = Options {
-                language: Some("ko"),
-                candidates: &[],
-                split: false,
-                said: "",
-                said_samples: 0,
-                style: case.style,
-                words: false,
-            };
-            let text = session.transcribe(&pcm, &options, &go).unwrap().text;
-            if asked {
-                // 사전의 단어를 먼저 되물으면 decoder의 상태가 글의 도중까지만 남는다.
-                let last = text.rfind(' ').map_or(0, |at| at + 1);
-                session.recheck(&text, &[(last..text.len(), "사전".to_owned())], &go);
-            }
-            if let Some(least) = least {
-                let again = session.again(&pcm, &text, ["ko", "en"], case.style, least, &go).unwrap();
-                assert!(again.is_none() || least < 0.0);
-                heard += usize::from(again.is_some());
-            }
-            session.doubts(&text, &[], &go)
-        };
-        let plain = run(None, false);
-        println!("{}: {} doubts", case.name(), plain.len());
-        found += plain.len();
-        // 끝까지 들었을 때와, 언어의 점수만 보고 그만두었을 때
-        for (least, asked) in [(f32::MIN, false), (f32::MAX, false), (f32::MIN, true), (f32::MAX, true)] {
-            let after = run(Some(least), asked);
-            assert_eq!(plain.len(), after.len());
-            for (a, b) in plain.iter().zip(&after) {
-                assert_eq!((&a.range, a.others.len()), (&b.range, b.others.len()));
-                assert!((a.margin - b.margin).abs() < 1e-3, "{a:?} {b:?}");
-            }
-        }
-    }
-    println!("{found} doubts, {heard} heard in English");
-    assert!(found > 0 && heard > 0);
 }

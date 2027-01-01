@@ -31,7 +31,6 @@ pub mod chat;
 pub mod cohere;
 pub mod decoder;
 pub mod diar;
-mod doubt;
 pub mod draft;
 pub mod gemma4;
 pub mod generate;
@@ -55,6 +54,7 @@ pub mod text;
 pub mod tiny;
 pub mod transcript;
 mod unpack;
+mod weigh;
 pub mod whisper;
 
 pub use bundle::{Large, Origin, Suspect, Unfit, check_large, evict, origin, unfinished};

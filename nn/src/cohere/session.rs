@@ -22,16 +22,15 @@ use super::{
 use crate::{
     Result, Unsaved,
     audio::{Mel, MelConfig},
-    decoder::Near,
-    doubt::{self, Branch, Reader, Spot},
     draft::Previous,
-    generate::{Limits, Model, Pools, SCORED, Stop, generate, leave_repeats},
+    generate::{Limits, Model, Pools, Stop, generate, leave_repeats},
     gguf::Gguf,
     history::History,
     kernels::Pool,
     store,
     text::{Tokenizer, unicode},
-    transcript::{Chosen, Doubt, Other, Times, Transcript, Word},
+    transcript::{Chosen, Times, Transcript, Word},
+    weigh::weigh,
 };
 
 /// 음성이 짧아도 이만큼은 만들 수 있다.
@@ -141,10 +140,8 @@ pub struct Session {
 /// 음성 하나를 듣고 쓴 글.
 pub(super) struct Written {
     /// 글을 쓰기 전에 decoder의 상태에 있던 토큰의 수와 그 마지막 토큰.
-    pub(super) start: (usize, u32),
-    pub(super) tokens: Vec<u32>,
-    /// 글을 쓴 뒤에 [`Session::recheck`]나 [`Session::again`]으로 decoder의 상태를 바꿨으면, 그 전에 적어 둔 것과 decoder의 상태에 남은 토큰의 수.
-    pub(super) kept: Option<(Vec<Near>, usize)>,
+    start: (usize, u32),
+    tokens: Vec<u32>,
 }
 
 /// 따로 전사할 조각.
@@ -181,7 +178,7 @@ impl Session {
             return Err("unsupported audio format of the model".into());
         }
         let encoder = if external.is_none() { Some(load_encoder(&gguf, &config, pool)?) } else { None };
-        let decoder = Decoding::new(&gguf, &config, decoder, first_bytes(&tokenizer), pool)?;
+        let decoder = Decoding::new(&gguf, &config, decoder, pool)?;
         let session = Self {
             labels: Labels::load(&gguf, &tokenizer)?,
             mel: Mel::new(mel.clone())?,
@@ -475,7 +472,7 @@ impl Session {
             out.tokens += generated.tokens.len();
             if whole && generated.stop == Stop::End {
                 let last = *rest.last().expect("a prompt ends with the language");
-                self.written = Some(Written { start: (start, last), tokens: generated.tokens.clone(), kept: None });
+                self.written = Some(Written { start: (start, last), tokens: generated.tokens.clone() });
             }
             let text = self.tokenizer.decode(&generated.tokens);
             if generated.stop != Stop::Aborted && options.words {
@@ -512,102 +509,37 @@ impl Session {
         Ok(out)
     }
 
-    /// 마지막 전사에서 모델이 헷갈린 낱말과 그 자리에 쓸 뻔한 말. `text`가 그 전사의 글과 다르면 비어 있다.
+    /// 마지막 전사의 글 `text`에서 `asked`의 자리를 그 말로 바꾸면, 거기와 바로 뒤의 글을 쓸 로그 확률이 낮아지는 정도. 더 높아지면 음수다.
     ///
-    /// `known`은 그 자리에 올 수 있다고 이미 아는 말이다. 자리는 `text`에서 띄어쓰기로 나뉜 낱말이나 이어진 두 낱말(조사와 문장 부호까지)의 바이트 범위이고, 모델이
-    /// 헷갈리지 않은 낱말이어도 된다.
-    ///
-    /// decoder를 더 실행하므로 글을 보여 준 뒤에 부르고, 새 음성이 오면 `stop`을 켠다. 멈췄거나, 음성을 나눠 전사했거나, 띄어쓰기를 하지
-    /// 않는 말이면 비어 있다.
-    pub fn doubts(&mut self, text: &str, known: &[(Range<usize>, String)], stop: &AtomicBool) -> Vec<Doubt> {
-        let doubts = self.find_doubts(text, known, stop);
-        self.decoder.forget_near();
-        doubts
-    }
-
-    fn find_doubts(&mut self, text: &str, known: &[(Range<usize>, String)], stop: &AtomicBool) -> Vec<Doubt> {
-        let Some(mut written) = self.written.take() else { return Vec::new() };
-        if self.tokenizer.decode(&written.tokens) != text || unicode::is_chinese_or_japanese(text) {
-            return Vec::new();
-        }
-        let near = match written.kept.take() {
-            Some((near, left)) => {
-                self.write_again(written.start, &written.tokens, left);
-                near
-            }
-            None => self.near(&written),
-        };
-        self.look(text, &written, &near, known, stop).unwrap_or_default()
-    }
-
-    /// 마지막 전사의 글 `text`에서 `known`의 말만 견준다. 점수는 [`Self::doubts`]와 같고, 그 뒤에 [`Self::doubts`]를 불러도 된다.
-    pub fn recheck(&mut self, text: &str, known: &[(Range<usize>, String)], stop: &AtomicBool) -> Vec<Doubt> {
-        let Some(mut written) = self.written.take().filter(|written| self.tokenizer.decode(&written.tokens) == text)
-        else {
-            return Vec::new();
-        };
-        let near = self.near(&written);
-        let sure = vec![Near::default(); near.len()];
-        // decoder가 실패했으면 이 글에서는 더 찾지 않는다.
-        let Some(doubts) = self.look(text, &written, &sure, known, stop) else { return Vec::new() };
-        // 견준 낱말의 바로 앞까지만 남아 있다.
-        let left = (0..written.tokens.len())
-            .find(|&at| {
-                let end = self.tokenizer.decode(&written.tokens[..=at]).len();
-                known.iter().any(|(place, _)| place.start < end)
-            })
-            .map_or(written.tokens.len(), |at| at.saturating_sub(1));
-        written.kept = Some((near, left));
-        self.written = Some(written);
-        doubts
-    }
-
-    /// decoder의 상태를 토큰 `left`개까지 되돌리고 나머지를 다시 넣는다.
-    fn write_again(&mut self, (start, before): (usize, u32), tokens: &[u32], left: usize) {
-        self.decoder.truncate(start + left - usize::from(left == 0));
-        let rest = if left == 0 { [&[before], tokens].concat() } else { tokens[left..].to_vec() };
-        for part in rest.chunks(SCORED) {
-            self.decoder.advance(self.pools.of(part.len()), part, None, part.len());
-        }
-    }
-
-    /// 글의 토큰마다 적어 둔 것. 되풀이한 말을 지워 글과 상태가 다르면 비어 있다.
-    pub(super) fn near(&self, written: &Written) -> Vec<Near> {
-        let near = self.decoder.near(written.start.0 - 1);
-        near.get(..written.tokens.len()).unwrap_or_default().to_vec()
-    }
-
-    /// 견줄 것이 적혀 있지 않거나 decoder가 실패하면 `None`이다.
-    fn look(
-        &mut self,
-        text: &str,
-        Written { start, tokens, .. }: &Written,
-        near: &[Near],
-        known: &[(Range<usize>, String)],
-        stop: &AtomicBool,
-    ) -> Option<Vec<Doubt>> {
-        if near.len() < tokens.len() {
-            return None;
-        }
+    /// 자리는 `text`에서 띄어쓰기로 나뉜 낱말이나 이어진 두 낱말(조사와 문장 부호까지)의 바이트 범위다. 그런 자리가 아니거나 부호만 다른 말이면
+    /// `None`이다. `text`가 그 전사의 글과 다르거나, 음성을 나눠 전사했거나, `stop`이 켜졌으면 모두 `None`이다. 한 전사에 한 번만 부를 수 있다.
+    pub fn recheck(&mut self, text: &str, asked: &[(Range<usize>, String)], stop: &AtomicBool) -> Vec<Option<f32>> {
+        let mut gaps = vec![None; asked.len()];
+        let Some(Written { start, tokens }) = self.written.take() else { return gaps };
         let tokenizer = &self.tokenizer;
-        let reader = Reader {
-            begins: &|token| tokenizer.piece(token).starts_with(Tokenizer::WORD_START),
-            speaks: &|token| tokenizer.piece(token).contains(char::is_alphanumeric) && !tokenizer.is_special(token),
-            aborted: &|| stop.load(Ordering::Relaxed),
-        };
-        let others = |word: Range<usize>| {
-            if known.is_empty() {
-                return Vec::new();
-            }
-            let range = place(tokenizer, tokens, word);
-            let here = known.iter().filter(|(place, _)| Some(place) == range.as_ref());
-            here.map(|(_, other)| tokenizer.encode(other)).filter(|tokens| !tokens.is_empty()).collect()
-        };
-        let decoder = &mut self.decoder;
-        let spots = doubt::find(decoder, &mut self.pools, *start, tokens, near, &others, &reader).unwrap_or_default();
+        // 되풀이한 말을 지워 글과 상태가 다르면 견줄 수 없다.
+        if tokenizer.decode(&tokens) != text || self.decoder.len() + 1 < start.0 + tokens.len() {
+            return gaps;
+        }
+        let begins = |&at: &usize| at == 0 || tokenizer.piece(tokens[at]).starts_with(Tokenizer::WORD_START);
+        let starts: Vec<usize> = (0..tokens.len()).filter(begins).chain([tokens.len()]).collect();
+        let words = [1, 2].into_iter().flat_map(|count| starts.windows(count + 1).map(move |run| run[0]..run[count]));
+        let words: Vec<_> = words.filter_map(|word| Some((place(tokenizer, &tokens, word.clone())?, word))).collect();
+        let letters = |word: &str| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        let found = asked.iter().enumerate().filter_map(|(index, (place, other))| {
+            let (_, word) = words.iter().find(|(known, _)| known == place)?;
+            let differs = letters(text.get(place.clone())?) != letters(other);
+            let other = Some(tokenizer.encode(other)).filter(|other| differs && !other.is_empty())?;
+            Some((index, (word.clone(), other)))
+        });
+        let (places, asked): (Vec<usize>, Vec<_>) = found.unzip();
+        let aborted = || stop.load(Ordering::Relaxed);
+        let found = weigh(&mut self.decoder, &mut self.pools, start, &tokens, &asked, &aborted);
         // 글은 이미 있으므로 실패는 다음 전사의 결과에 적는다.
-        decoder.check().ok()?;
-        Some(spots.into_iter().filter_map(|spot| name(tokenizer, text, tokens, spot)).collect())
+        if let Some(found) = found.filter(|_| self.decoder.check().is_ok()) {
+            places.into_iter().zip(found).for_each(|(index, gap)| gaps[index] = Some(gap));
+        }
+        gaps
     }
 
     /// `text`를 음성에 맞춰 정렬해 단어 타임스탬프를 구한다. 전사는 하지 않는다.
@@ -748,46 +680,9 @@ fn place(tokenizer: &Tokenizer, tokens: &[u32], range: Range<usize>) -> Option<R
     Some(end.checked_sub(own)?..end)
 }
 
-/// 토큰의 자리를 글의 자리로 바꾼다. 글이 되지 않거나 쓴 것과 부호만 다른 말은 뺀다.
-fn name(tokenizer: &Tokenizer, text: &str, tokens: &[u32], spot: Spot) -> Option<Doubt> {
-    let word = |tokens: &[u32]| unicode::strip(&tokenizer.join(tokens.iter().copied())).to_owned();
-    let own = word(&tokens[spot.range.clone()]);
-    let range = place(tokenizer, tokens, spot.range)?;
-    if own.is_empty() || text.get(range.clone()) != Some(&own) {
-        return None;
-    }
-    let others =
-        spot.others.iter().map(|Branch { tokens, gap, known }| Other { text: word(tokens), gap: *gap, known: *known });
-    let others = tidy(&own, others.collect());
-    (!others.is_empty()).then_some(Doubt { range, margin: spot.margin, others })
-}
-
-/// 글이 되지 않는 말, 쓴 낱말과 부호만 다른 말, 두 번 나온 말을 뺀다. 두 길로 나온 같은 말은 부르는 쪽이 준 것을 남긴다.
-fn tidy(own: &str, mut others: Vec<Other>) -> Vec<Other> {
-    let letters = |word: &str| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
-    let mut seen = vec![String::new(), letters(own)];
-    others.sort_by_key(|other| !other.known);
-    others.retain(|other| {
-        let plain = letters(&other.text);
-        let fits = !other.text.contains(char::REPLACEMENT_CHARACTER) && !seen.contains(&plain);
-        if fits {
-            seen.push(plain);
-        }
-        fits
-    });
-    others.sort_by(|a, b| a.gap.total_cmp(&b.gap));
-    others
-}
-
 /// 음성 `samples`개의 글에 쓸 토큰의 한도.
 pub(super) fn most_output(samples: usize) -> usize {
     MIN_OUTPUT + samples * OUTPUT_PER_SECOND / 16_000
-}
-
-/// 어휘에 없는 한글은 UTF-8 바이트로 적고, 이 바이트들로 시작한다. 첫 바이트가 다른 토큰에 밀려 있어도 거기로 갈라지면 나머지는 거의 언제나
-/// 맞게 이어 쓴다.
-fn first_bytes(tokenizer: &Tokenizer) -> Vec<u32> {
-    ["<0xEA>", "<0xEB>", "<0xEC>", "<0xED>"].iter().filter_map(|byte| tokenizer.id(byte)).collect()
 }
 
 fn load_encoder(gguf: &Gguf, config: &Config, pool: &mut Pool) -> Result<Encoder> {
@@ -824,19 +719,6 @@ fn shift(word: align::Word, start: usize) -> Word {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_word_heard_and_known_is_kept_once_as_the_known_one() {
-        let other = |text: &str, gap: f32, known: bool| Other { text: text.to_owned(), gap, known };
-        let others = vec![
-            other("결재를.", 0.5, false),
-            other("결제를,", 0.7, false),
-            other("결\u{fffd}", 0.8, false),
-            other("결과를", 2.0, false),
-            other("결재를", 1.0, true),
-        ];
-        assert_eq!(tidy("결제를", others), [other("결재를", 1.0, true), other("결과를", 2.0, false)]);
-    }
 
     #[test]
     fn only_the_words_after_what_was_said_are_left() {
