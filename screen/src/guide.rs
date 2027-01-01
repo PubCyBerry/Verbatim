@@ -90,7 +90,6 @@ impl Page for Guide {
         let top = if under { target.y - around } else { target.y - lifted - more - around };
         let spot = Rect::new(target.x - around, top, width, target.h + more + around * 2.0);
         let radius = if speaks { bar.h / 2.0 } else { room.dp(ROUND_M) };
-        let look = Look::paint(|painter| painter.fill(Rect::new(0.0, 0.0, spot.w, spot.h), radius, colors.raised));
         let at = if under { target.y + target.h + gap } else { top + if noted { pad } else { gap / 2.0 } };
         let look_words = Look::paint(|painter| {
             words.draw(painter, (0.0, 0.0), most, if speaks { Side::Center } else { Side::Start }, colors.ink_2);
@@ -102,7 +101,10 @@ impl Page for Guide {
         let stop = stop.place((stop_left, stop_top + gap / 2.0), None, room);
 
         // 바깥을 누르면 이번만 닫는다.
-        let mut items = vec![scrim(room, 1.0), Item { solid: true, ..Item::new(SPOT, spot, look) }];
+        let mut items = vec![
+            scrim(room, 1.0),
+            Item { solid: true, back: Some((radius, colors.raised)), ..Item::new(SPOT, spot, Look::none()) },
+        ];
         for item in &mut lit {
             item.rect = item.rect.shifted(0.0, -lifted);
         }
@@ -146,6 +148,7 @@ mod tests {
     use crate::{
         Gesture, PageName, Screen, Shape, Touch, TouchKind,
         fake::{FakeCalendar, FakeStage},
+        mark::Mark,
     };
 
     struct Rig {
@@ -291,5 +294,32 @@ mod tests {
         rig.press(say::sheets::close());
         let shown = rig.screen.shown(Time::from_millis(rig.now));
         assert!(shown.iter().all(|shown| (shown.rect.w - shown.item.rect.w).abs() < 0.01), "nothing looks pressed");
+    }
+
+    #[test]
+    fn the_lit_face_changes_its_height_little_by_little() {
+        let mut rig = Rig::new();
+        let raised = rig.screen.colors().raised;
+        let height = |rig: &Rig| {
+            let marks = rig.stage.placed().into_iter().flat_map(|(_, marks)| marks);
+            let mut faces = marks.filter_map(|mark| match mark {
+                Mark::Fill { rect, color, .. } if color == raised && rect.h > 80.0 => Some(rect.h),
+                _ => None,
+            });
+            faces.next_back().expect("the face is lit")
+        };
+        let from = height(&rig);
+        rig.state.model_mut(catalog::DEFAULT).file.transfer = Some(Transfer::default());
+        rig.screen.apply(Event::State(Box::new(rig.state.clone())), Time::from_millis(rig.now));
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            rig.screen.frame(Time::from_millis(rig.now), &mut rig.stage);
+            rig.now += 16;
+            seen.push(height(&rig));
+        }
+        let to = *seen.last().unwrap();
+        assert!(from != to);
+        let steps = || std::iter::once(&from).chain(&seen).zip(&seen).map(|(a, b)| (a - b).abs());
+        assert!(steps().all(|step| step < (from - to).abs() * 0.6), "{from} {seen:?}");
     }
 }
