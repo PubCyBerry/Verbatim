@@ -3408,19 +3408,22 @@ fn a_flick_moves_the_buttons_above_the_keys_too() {
     // 왼손으로 치면서 오른쪽으로 보내도 되돌아가지 않고, 손을 바꾸면 그 손을 따른다.
     let mut now = 4000;
     type_word(&mut scene, &mut now, -1.0);
-    scene.flick(Side::Left, now);
+    // 손을 떼자마자 끝난 것은 누를 때 밀린 것이 되돌아온 것이다.
+    scene.flick(Side::Left, now + 200);
+    assert_eq!(scene.toward(), Some(Side::Left));
+    scene.flick(Side::Left, now + 400);
     type_with(&mut scene, &mut now, -1.0);
     assert_eq!(scene.toward(), Some(Side::Right));
-    scene.flick(Side::Left, now);
+    scene.flick(Side::Left, now + 400);
     type_with(&mut scene, &mut now, -1.0);
     assert_eq!(scene.toward(), Some(Side::Left));
     type_with(&mut scene, &mut now, 1.0);
     assert_eq!(scene.toward(), Some(Side::Right));
-    scene.flick(Side::Left, now);
+    scene.flick(Side::Left, now + 400);
     // 누르고 있는 동안에는 누르려던 버튼이 달아나지 않는다.
     let (x, y) = rect(&scene, Target::Board, now).center();
     scene.down(0, x, y, now);
-    scene.flick(Side::Left, now);
+    scene.flick(Side::Left, now + 400);
     assert_eq!(scene.toward(), Some(Side::Left));
     scene.cancel(now);
     // 이모지 판의 위의 줄에는 옮길 것이 없다.
