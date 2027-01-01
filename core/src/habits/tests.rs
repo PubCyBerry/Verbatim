@@ -41,7 +41,7 @@ fn a_field_that_must_not_be_learned_gives_no_permit() {
 }
 
 #[test]
-fn nothing_is_counted_while_paused_and_a_newer_file_is_left_alone() {
+fn nothing_is_counted_while_paused() {
     let habits = Habits::default();
     let permit = Permit::said_in_app();
     habits.pause(true);
@@ -51,13 +51,6 @@ fn nothing_is_counted_while_paused_and_a_newer_file_is_left_alone() {
     assert!(habits.take_changed().is_some() && habits.take_changed().is_none());
     habits.touch();
     assert!(habits.take_changed().is_some());
-
-    let frozen = Habits::frozen(Key::fresh());
-    frozen.hear(&permit, Source::App, 1, "받아쓴 글");
-    assert!(frozen.take_changed().is_none());
-    // 사용자가 지우라고 하면 새 파일도 지운다.
-    frozen.clear(0);
-    assert!(frozen.take_changed().is_some());
 }
 
 #[test]

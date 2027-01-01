@@ -16,8 +16,6 @@ pub struct File {
     pub(super) check: u64,
     /// 낱말과 쓴 횟수. 오래된 것은 줄어들어 정수가 아니다.
     pub(super) words: Vec<(String, f32)>,
-    /// `words`와 같은 차례로, 글자로 남은 뒤에 손으로 친 횟수.
-    pub(super) typed: Vec<u16>,
     /// 앞의 낱말과 뒤의 낱말의 번호, 이어 쓴 횟수.
     pub(super) next: Vec<(u32, u32, f32)>,
     /// 문장의 처음에 쓴 낱말의 번호와 횟수.
@@ -35,20 +33,6 @@ pub struct File {
     /// 메신저에서 쓰는 말끝과 끝의 부호를 센 수.
     #[serde(skip_serializing_if = "Manner::is_empty")]
     pub(super) manner: Manner,
-}
-
-/// 파일의 버전만 읽는다. 더 새로운 앱이 쓴 파일은 모양이 달라 [`File`]로 읽히지 않을 수 있다.
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct Version {
-    version: u32,
-}
-
-impl Version {
-    /// 이 앱보다 새로운 앱이 쓴 파일인지 여부. 덮어쓰면 그 앱이 배운 것을 잃는다.
-    pub fn is_newer(self) -> bool {
-        self.version > VERSION
-    }
 }
 
 /// `learned.json`에 있던 옛 통계.
