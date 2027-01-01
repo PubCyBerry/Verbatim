@@ -1,6 +1,6 @@
 //! 음성 키보드에 적는 글이 화면 언어를 바꿔도 잘리거나 다른 글, 그림과 겹치지 않는지 본다.
 //!
-//! 움직임이 끝난 뒤의 모습만 본다. 글자의 폭은 휴대폰의 글꼴을 어림한 값이다. 새 알림을 만들면 [`notices`]에 넣는다.
+//! 움직임이 끝난 뒤의 모습만 본다. 글자의 폭은 Noto Sans KR(굵기 500)에서 잰 값이고, 휴대폰의 글꼴과는 조금 다르다. 새 알림을 만들면 [`notices`]에 넣는다.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +25,26 @@ const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
 
 /// 이보다 옅은 것은 보지 않는다.
 const FAINT: u32 = 40;
+
+/// 글자의 크기를 1로 할 때 띄어쓰기부터 `~`까지의 폭.
+#[rustfmt::skip]
+const ADVANCE: [f32; 95] = [
+    0.225, 0.343, 0.518, 0.570, 0.570, 0.939, 0.706, 0.298, 0.356, 0.356, 0.484, 0.570, 0.298, 0.357, 0.298, 0.390,
+    0.570, 0.570, 0.570, 0.570, 0.570, 0.570, 0.570, 0.570, 0.570, 0.570, 0.298, 0.298, 0.570, 0.570, 0.570, 0.492,
+    0.972, 0.622, 0.667, 0.646, 0.699, 0.600, 0.566, 0.701, 0.741, 0.309, 0.549, 0.664, 0.558, 0.830, 0.734, 0.754,
+    0.648, 0.754, 0.656, 0.608, 0.611, 0.733, 0.594, 0.894, 0.596, 0.553, 0.607, 0.356, 0.390, 0.356, 0.570, 0.562,
+    0.615, 0.575, 0.629, 0.517, 0.630, 0.566, 0.346, 0.578, 0.621, 0.288, 0.289, 0.575, 0.298, 0.943, 0.624, 0.615,
+    0.630, 0.630, 0.409, 0.480, 0.396, 0.620, 0.545, 0.829, 0.526, 0.544, 0.491, 0.356, 0.281, 0.356, 0.570,
+];
+
+/// 글자의 크기를 1로 할 때 `letter`의 폭.
+fn advance(letter: char) -> f32 {
+    match letter {
+        ' '..='~' => ADVANCE[letter as usize - ' ' as usize],
+        '가'..='힣' | 'ㄱ'..='ㅣ' => 0.92,
+        _ => 1.0,
+    }
+}
 
 struct Put {
     what: String,
@@ -73,7 +93,7 @@ impl Canvas for Page {
     }
 
     fn width(&mut self, text: &str, kind: Type) -> f32 {
-        text.chars().map(|letter| if letter.is_ascii() { 0.55 } else { 0.92 }).sum::<f32>() * kind.size
+        text.chars().map(advance).sum::<f32>() * kind.size
     }
 
     fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
@@ -265,7 +285,9 @@ fn every_word_fits_in_both_languages() {
     for locale in [Locale::Korean, Locale::English] {
         within(locale, || {
             for (name, shape, split) in shapes {
-                for grip in [Grip::Off, Grip::Left, Grip::Right] {
+                for (grip, emojis) in
+                    [Grip::Off, Grip::Left, Grip::Right].into_iter().flat_map(|grip| [(grip, true), (grip, false)])
+                {
                     for (voice, (state, act)) in [false, true].into_iter().flat_map(|voice| {
                         states()
                             .into_iter()
@@ -275,20 +297,22 @@ fn every_word_fits_in_both_languages() {
                         let mut scene = Scene::new(Shared::default());
                         scene.resize(shape);
                         scene.set_split([split; 2], Side::Right);
+                        scene.set_emojis(emojis);
                         scene.set_speech(catalog::language_label(None));
                         scene.open(Editor::from_editor(1, 4), "", START, Enter::Send, voice);
                         scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
                         act(&mut scene);
-                        scene.tick(1600);
-                        let page = || Page { room: (0.0, shape.width), puts: Vec::new() };
-                        // 처음 그릴 때 정한 움직임이 끝난 뒤를 본다.
-                        scene.draw(&mut page(), 1600);
-                        let mut page = page();
-                        scene.draw(&mut page, 3000);
+                        // 버튼을 모으는 움직임은 처음 그릴 때 시작한다. 다 움직일 때까지 프레임마다 그린다.
+                        let mut page = Page { room: (0.0, shape.width), puts: Vec::new() };
+                        for now in (0..2000).step_by(16) {
+                            page.puts.clear();
+                            scene.tick(now);
+                            scene.draw(&mut page, now);
+                        }
                         let board = if voice { "음성 판" } else { "자판" };
                         for fault in faults(&page.puts) {
                             let at = found.entry(format!("{board} {state}: {fault}")).or_default();
-                            at.insert(format!("{name} {grip:?}"));
+                            at.insert(format!("{name} {grip:?} 이모지={emojis}"));
                         }
                     }
                 }
