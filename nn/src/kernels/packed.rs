@@ -99,6 +99,14 @@ impl Packing {
         }
     }
 
+    /// block에서 값 앞에 있는 배율과 최솟값의 바이트.
+    pub(crate) const fn head_bytes(self) -> usize {
+        match self {
+            Self::Q8 | Self::S4 => PANEL * 2,
+            Self::Q4 => PANEL * 4,
+        }
+    }
+
     /// `rows` × `cols` 행렬이 차지하는 바이트.
     pub const fn size(self, rows: usize, cols: usize) -> usize {
         rows.div_ceil(PANEL) * cols.div_ceil(BLOCK) * self.block()

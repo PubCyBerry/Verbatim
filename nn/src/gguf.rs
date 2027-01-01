@@ -312,6 +312,11 @@ impl Gguf {
         self.bundle.as_ref().map_or(Ok(()), |bundle| bundle.check(pool, false))
     }
 
+    /// GGUF가 아니라 그것으로 만든 파일인지 여부.
+    pub fn is_bundle(&self) -> bool {
+        self.bundle.is_some()
+    }
+
     /// 만든 파일에 들어 있는 것의 이름, 형식, 모양. GGUF이면 비어 있다.
     pub fn contents(&self) -> Vec<String> {
         self.bundle.as_ref().map(Bundle::contents).unwrap_or_default()

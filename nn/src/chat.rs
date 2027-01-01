@@ -233,7 +233,11 @@ impl Chat {
     ///
     /// 지시문을 다시 읽는 편이 빨라 상태를 파일로 남기지 않는다.
     #[cfg(windows)]
-    pub fn open_on_gpu(path: &Path, threads: usize, adapter: &crate::gpu::Adapter) -> Result<Self> {
+    pub fn open_on_gpu<G>(path: &Path, threads: usize, gpu: G) -> Result<Self>
+    where
+        G: crate::gpu::Gpu + Send + 'static,
+        G::Buffer: Send,
+    {
         let gguf = Gguf::open(path)?;
         let name = gguf.text("general.architecture")?;
         if name != gemma4::ARCHITECTURE {
@@ -241,9 +245,7 @@ impl Chat {
         }
         let mut pools = Pools::with_few(threads, SINGLE.min(cores()));
         gguf.check(&mut pools.many)?;
-        let gpu = crate::gpu::D3d12::new(adapter)?;
         let opened = gemma4::open_on_gpu(gpu, &gguf, path, &mut pools.many)?;
-        gguf.give_back();
         Ok(Self::new(gguf, pools, opened))
     }
 
@@ -284,7 +286,14 @@ impl Chat {
         if fixed.len() >= self.model.max_tokens() {
             return Err(format!("the instruction is too long: {} tokens", fixed.len()).into());
         }
-        Ok(self.read_fixed(fixed, aborted))
+        let read = self.read_fixed(fixed, aborted);
+        self.check()?;
+        Ok(read)
+    }
+
+    /// 모델이 더는 계산할 수 없으면 오류를 돌려준다. 다시 열어야 한다.
+    fn check(&self) -> Result<()> {
+        self.model.failure().map_or(Ok(()), |why| Err(why.into()))
     }
 
     /// 이 앞부분을 읽어 두었거나 저장해 두었는지 여부. 아니면 [`answer`](Self::answer)가 처음부터 읽어야 해서 오래 걸린다.
@@ -400,7 +409,8 @@ impl Chat {
         out.tokens.answering = answer.tokens.len();
         out.passes += answer.passes;
         // 쓰다가 만 답을 다 쓴 것으로 보지 않게 한다.
-        self.model.take_error().map_or(Ok(out), Err)
+        self.check()?;
+        Ok(out)
     }
 
     /// 계산에 쓰는 메모리를 돌려준다. 가중치는 남고, 앞부분은 다음에 답할 때 다시 읽는다.
@@ -471,7 +481,7 @@ impl Chat {
         true
     }
 
-    /// `texts`마다의 로그 확률. 도중에 멈추면 `None`.
+    /// `texts`마다의 로그 확률. 도중에 멈추거나 계산하지 못하면 `None`.
     ///
     /// 대화가 아니라 글만 읽는다. 첫째와 같은 앞부분은 한 번만 계산하므로, 뒤쪽의 낱말만 다른 글일수록 빠르다. 읽어 둔 지시문의 상태는
     /// 사라지고, 다음에 물을 때 다시 올린다.
@@ -483,7 +493,7 @@ impl Chat {
         self.model.keep_logits(true);
         // 첫째의 토큰마다 거기까지의 합.
         let mut sums = Vec::new();
-        texts
+        let weights = texts
             .iter()
             .map(|text| {
                 let first = sums.is_empty();
@@ -513,7 +523,9 @@ impl Chat {
                 }
                 Some(Weight { log: sum, tokens: text.len() - 1 })
             })
-            .collect()
+            .collect();
+        // 계산하지 못한 점수는 모두 같아 아무 글이나 고르게 된다.
+        if self.check().is_ok() { weights } else { None }
     }
 
     /// `prompt`에 `limit`개까지 이어 쓴다.

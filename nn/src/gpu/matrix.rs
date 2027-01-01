@@ -130,6 +130,16 @@ impl<G: Gpu> Matrix<G> {
     pub fn copy(gpu: &mut G, pool: &mut Pool, from: &kernels::Matrix) -> Result<Self> {
         let packing = if from.packing() == Packing::Q8 { Packing::Q8 } else { Packing::Q4 };
         Self::fill(gpu, pool, [from.rows(), from.cols()], packing, |row, part, out| {
+            if part == Part::Values {
+                for (block, out) in out.chunks_exact_mut(part.bytes(packing)).enumerate() {
+                    out.as_chunks_mut()
+                        .0
+                        .iter_mut()
+                        .zip(from.pieces(row, block))
+                        .for_each(|(out, piece)| *out = *piece);
+                }
+                return;
+            }
             put_lanes(packing, part, out, |block| {
                 let mut lane = from.lane(row, block);
                 if from.packing() == Packing::S4 {

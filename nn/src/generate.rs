@@ -84,9 +84,9 @@ pub trait Model {
         false
     }
 
-    /// 계산하지 못해 해독을 끝낸 까닭. 있으면 나온 토큰을 쓰면 안 된다. [`advance`](Self::advance)가 오류를 돌려주지 않으므로 답을 다 쓴
-    /// 뒤에 부른다.
-    fn take_error(&mut self) -> Option<crate::Error> {
+    /// 더는 계산할 수 없는 까닭. 있으면 그 뒤로 나온 토큰과 점수를 쓰면 안 된다. [`advance`](Self::advance)가 오류를 돌려주지 않으므로
+    /// 결과를 쓰기 전에 부른다.
+    fn failure(&self) -> Option<&str> {
         None
     }
 }

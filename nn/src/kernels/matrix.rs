@@ -241,6 +241,14 @@ impl Matrix {
         self.packing.read(&self.bytes()[at..at + size], row % PANEL)
     }
 
+    /// `row`행의 `block`번째 묶음의 값이 놓인 8바이트 조각들. 이어 붙이면 GGUF의 Q8_0이나 Q4_0에 있는 값의 배치와 같다.
+    pub(crate) fn pieces(&self, row: usize, block: usize) -> impl Iterator<Item = &[u8; 8]> {
+        let size = self.packing.block();
+        let at = (row / PANEL * self.cols.div_ceil(BLOCK) + block) * size;
+        let values = &self.bytes()[at..at + size][self.packing.head_bytes()..];
+        values.as_chunks::<8>().0.iter().skip(row % PANEL).step_by(PANEL)
+    }
+
     /// 입력 `n`행(`x[n][cols]`)에 곱한 `out[n][rows]`를 쓴다.
     ///
     /// 모든 스레드가 같은 인자로 부르고, 돌아온 뒤에는 `out`을 모두 읽을 수 있다. 부르기 전에 `x`를 쓴 스레드와
