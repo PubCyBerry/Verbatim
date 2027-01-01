@@ -530,6 +530,11 @@ mod tests {
         one.use_said(true);
         assert!(shown(&one).is_empty());
         one.use_said(false);
+        // 저장할 때 글에 없는 말은 남기지 않는다.
+        assert_eq!(one.kept().offers.len(), 2);
+        let gone =
+            Segment { text: "헥사곤을 써요.".to_owned(), offers: one.offers.clone(), ..Segment::default() };
+        assert_eq!(gone.kept().offers, [word]);
     }
 
     #[test]

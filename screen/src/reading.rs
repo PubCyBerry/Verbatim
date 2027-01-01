@@ -24,7 +24,7 @@ use verbatim_core::{
     prose::full_text,
     record::speaker_name,
     say,
-    shown::{Outline, as_said, outline, part_place, part_text, removed_words},
+    shown::{Outline, as_said, first_offers, outline, part_place, part_text, removed_words},
     speaker::Cast,
     spring::{GLIDE, Place},
     state::{Segment, SegmentState, Unheard},
@@ -522,12 +522,19 @@ impl Reading {
         self.cut_short = cut.then(|| Rc::new(Words::new(say::models::cut_short(), CAPTION, width, room)));
         let known: HashMap<i32, &Segment> = source.segments.iter().map(|segment| (segment.id, segment)).collect();
         self.turns = if shape.talk { self.turns(source, &known, room) } else { Vec::new() };
+        let offers = first_offers(source.segments);
         let block = |(i, Outline { speaker, close, parts, .. }): (usize, &Outline)| {
             let part = |&(id, run): &Key| {
                 let segment = known[&id];
                 Part {
                     key: (id, run),
-                    tokens: part_text(segment, &self.cast, run, self.as_it_was),
+                    tokens: part_text(
+                        segment,
+                        &self.cast,
+                        run,
+                        self.as_it_was,
+                        offers.get(&id).map_or(&[], Vec::as_slice),
+                    ),
                     removed: removed_words(segment),
                     pending: segment.pending(),
                     // 화자를 알게 되어 구간을 나눠 생긴 조각은 이미 읽은 글이다.
@@ -1179,8 +1186,20 @@ impl Ride {
     }
 }
 
+/// 글자의 아래에 긋는 점선. 바꾸지 않은 글이므로 글자의 색은 그대로 두고 밑에만 긋는다. `at`은 글자가 놓인 선의 왼쪽 끝이다.
+pub fn dot_under(at: (f32, f32), width: f32, em: f32, color: Color, painter: &mut dyn Painter) {
+    let (size, step) = (em * 0.1, em * 0.24);
+    // 끝이 글자의 끝과 맞게 사이를 고르게 나눈다.
+    let count = ((width - size) / step).round().max(1.0);
+    let step = (width - size) / count;
+    for i in 0..=count as usize {
+        let rect = Rect::new(at.0 + i as f32 * step, at.1 + em * 0.2, size, size);
+        painter.fill(rect, size / 2.0, color);
+    }
+}
+
 fn draw(piece: &Piece, metrics: Metrics, colors: &Colors, painter: &mut dyn Painter) {
-    let Piece { letters, face, range, x, y, width, scale, shown, alpha, ink, strike, .. } = piece;
+    let Piece { letters, face, range, x, y, width, scale, shown, alpha, ink, strike, dotted, .. } = piece;
     if *alpha <= 0.0 || *shown <= 0.0 {
         return;
     }
@@ -1192,6 +1211,9 @@ fn draw(piece: &Piece, metrics: Metrics, colors: &Colors, painter: &mut dyn Pain
         if *strike > 0.0 {
             let rect = Rect::new(x - over, y + metrics.line * 0.53, (width + 2.0 * over) * strike, thick);
             painter.fill(rect, thick / 2.0, color);
+        }
+        if *dotted {
+            dot_under((*x, y + metrics.baseline), *width, metrics.em, colors.ink_3.fade(*alpha), painter);
         }
     };
     if (*scale, *shown) == (1.0, 1.0) {

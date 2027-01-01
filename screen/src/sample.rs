@@ -16,6 +16,7 @@ use verbatim_core::{
     ipc::{Command, Event, Fetch, Level, Notify},
     keyboard::Setup,
     lessons::Lesson,
+    mishear,
     phrases::Phrase,
     play::{Play, Playing},
     record::{Keep, Record, Source, Usage},
@@ -280,6 +281,9 @@ impl App {
         tape(&mut records[0]);
         guess(&mut records[0], 0, "캠펑은", "캠핑은");
         guess(&mut records[0], 2, "재소는", "채소는");
+        // 곳의 이름 "두물"이 사전에 있는데 "이번 주말 캠핑"으로 적힌 것이다.
+        let [heard, text, wrong, right] = ["주말", "두물", "주말", "두물"].map(str::to_owned);
+        records[0].segments[0].offers = vec![mishear::Offer { heard, text, wrong, right }];
         let entry = |word: &str, heard: &[&str]| Entry {
             word: word.to_owned(),
             heard: heard.iter().map(|&heard| heard.to_owned()).collect(),
@@ -587,6 +591,7 @@ impl App {
             }
             Command::UseSaid { record, segment, said } => self.use_said(record, segment, said),
             Command::RejectGuess { record, segment, start, end, .. } => self.reject(record, segment, &(start..end)),
+            Command::TakeOffer { record, offer } => self.take(record, &offer),
             Command::SaveWord { word, entry } => {
                 self.dictionary.retain(|known| Some(&known.word) != word.as_ref() && known.word != entry.word);
                 self.dictionary.push(entry);
@@ -828,6 +833,14 @@ impl App {
         let Some(record) = self.records.iter_mut().find(|known| known.id == record) else { return Vec::new() };
         record.segments.iter_mut().filter(|known| known.id == segment).for_each(|known| known.use_said(said));
         vec![opened(record)]
+    }
+
+    fn take(&mut self, record: u64, offer: &mishear::Offer) -> Vec<Event> {
+        let Some(record) = self.records.iter_mut().find(|known| known.id == record) else { return Vec::new() };
+        for known in &mut record.segments {
+            fix::take(known, offer);
+        }
+        vec![opened(record), Event::Fixed { more: 0 }]
     }
 
     fn reject(&mut self, record: u64, segment: i32, range: &Range<usize>) -> Vec<Event> {

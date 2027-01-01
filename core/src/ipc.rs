@@ -7,6 +7,7 @@ use crate::{
     dictionary::Entry,
     haptic::Haptic,
     lessons::Lesson,
+    mishear,
     moves::Reach,
     phrases::Phrase,
     play::Play,
@@ -160,6 +161,11 @@ pub enum Command {
         end: usize,
         old: String,
     },
+    /// 기록에 보이는 글에서 `offer`의 말을 모두 사전의 단어로 바꾼다.
+    TakeOffer {
+        record: u64,
+        offer: mishear::Offer,
+    },
     /// 기록에서 [`Event::Alike`]로 알린 모양 가운데 `forms`로 적힌 곳을 모두 `right`로 고친다.
     FixAlike {
         record: u64,
@@ -293,7 +299,7 @@ pub enum Event {
     Fixed {
         more: usize,
     },
-    /// [`Command::FixSpellings`]로 고친 곳의 수. [`Command::UndoFix`]로 되돌릴 수 있다.
+    /// [`Command::FixSpellings`]나 [`Command::TakeOffer`]로 고친 곳의 수. [`Command::UndoFix`]로 되돌릴 수 있다.
     SpellingsFixed(usize),
     /// 같은 말이 여러 가지로 적힌 것 같은 묶음. 없으면 비어 있다.
     Spellings {

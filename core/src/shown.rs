@@ -1,6 +1,10 @@
 //! 구간의 글을 화면에 보여 줄 모습으로 만든다. 다듬은 글과 말한 그대로의 글을 오가고, 문단에 이름과 사이를 정한다.
 
-use std::{borrow::Cow, collections::HashSet, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use crate::{
     fix, prose,
@@ -19,8 +23,8 @@ pub fn as_said(segment: &Segment) -> Cow<'_, Segment> {
 }
 
 /// 구간의 `run`번째 조각. `as_it_was`면 말한 그대로의 글이고, 자동 포맷이 뺀 말에 줄을 긋는다. 말한 그대로 쓰기로 한 구간은
-/// 뺀 말이 없으므로 긋지 않는다.
-pub fn part_text(segment: &Segment, cast: &Cast, run: usize, as_it_was: bool) -> Vec<Token> {
+/// 뺀 말이 없으므로 긋지 않는다. `offers`는 보이는 글에서 점선으로 나타낼 자리([`first_offers`])다.
+pub fn part_text(segment: &Segment, cast: &Cast, run: usize, as_it_was: bool, offers: &[Range<usize>]) -> Vec<Token> {
     let shown = if as_it_was { as_said(segment) } else { Cow::Borrowed(segment) };
     let mut runs = prose::runs(&shown, cast);
     if run >= runs.len() {
@@ -42,17 +46,34 @@ pub fn part_text(segment: &Segment, cast: &Cast, run: usize, as_it_was: bool) ->
     });
     let mut tokens = tokens(&text, &struck);
     let guesses = if as_it_was { Vec::new() } else { fix::guesses(segment) };
-    if !guesses.is_empty()
+    if !as_it_was
+        && !(guesses.is_empty() && offers.is_empty())
         && let Some(place) = part_place(segment, cast, run)
     {
         let mut start = place.start;
         for token in &mut tokens {
             let word = start..start + token.word().len();
-            token.guessed = guesses.iter().any(|guess| guess.range.start < word.end && word.start < guess.range.end);
+            let on = |range: &Range<usize>| range.start < word.end && word.start < range.end;
+            token.guessed = guesses.iter().any(|guess| on(&guess.range));
+            token.offered = offers.iter().any(on);
             start += token.text.len();
         }
     }
     tokens
+}
+
+/// 구간마다 사전의 단어로 바꿀 수 있는 말에서 점선으로 나타낼 자리. 같은 말은 처음 나온 한 곳만이다. 이름은 거듭 나오고 한 번에 모두 바꾸므로, 나온
+/// 곳마다 그으면 어수선하기만 하다.
+pub fn first_offers(segments: &[Segment]) -> HashMap<i32, Vec<Range<usize>>> {
+    let (mut seen, mut first) = (HashSet::new(), HashMap::<i32, Vec<_>>::new());
+    for segment in segments.iter().filter(|segment| !segment.offers.is_empty()) {
+        for (range, offer) in fix::offers(segment) {
+            if seen.insert((&offer.wrong, &offer.right)) {
+                first.entry(segment.id).or_default().push(range);
+            }
+        }
+    }
+    first
 }
 
 /// 구간의 `run`번째 조각이 구간에 보이는 글에서 있는 자리. 없으면 `None`이다.
@@ -138,6 +159,7 @@ pub fn totals<'a>(segments: impl IntoIterator<Item = &'a Segment>) -> (u64, u64)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mishear::Offer;
     use crate::{
         refine::{Rules, refine},
         speaker::{SpeakerTurn, Word},
@@ -189,7 +211,7 @@ mod tests {
     #[test]
     fn what_was_taken_out_is_struck_in_place() {
         let segment = refined("음, 내일 제가 제가 갈게요.", &[], &[]);
-        let text = |as_it_was| marked(&part_text(&segment, &Cast::default(), 0, as_it_was));
+        let text = |as_it_was| marked(&part_text(&segment, &Cast::default(), 0, as_it_was, &[]));
         assert_eq!(text(false), "내일 제가 갈게요.");
         assert_eq!(text(true), "[음,] 내일 [제가] 제가 갈게요.");
         assert_eq!(removed_words(&segment), Some(vec!["음".to_owned(), "제가".to_owned()]));
@@ -201,10 +223,42 @@ mod tests {
         let start = segment.text.find("소티").unwrap();
         assert!(fix::apply_by(&mut segment, start..start + 12, "소띠라서", fix::By::Listed));
         let guessed = |as_it_was| {
-            let tokens = part_text(&segment, &Cast::default(), 0, as_it_was);
+            let tokens = part_text(&segment, &Cast::default(), 0, as_it_was, &[]);
             tokens.into_iter().filter(|token| token.guessed).map(|token| token.text).collect::<String>()
         };
         assert_eq!((guessed(false).as_str(), guessed(true).as_str()), ("소띠라서 ", ""));
+    }
+
+    #[test]
+    fn a_word_that_can_be_swapped_is_marked_until_it_is() {
+        let mut segment = refined("음, 저는 헥사곤을 써요.", &[], &[]);
+        let [wrong, right] = ["헥사곤", "Hexagon"].map(str::to_owned);
+        let offer = Offer { heard: format!("{wrong}을"), text: format!("{right}을"), wrong, right };
+        segment.offers = vec![offer.clone()];
+        let marked = |segment: &Segment, as_it_was| {
+            let tokens = part_text(
+                segment,
+                &Cast::default(),
+                0,
+                as_it_was,
+                first_offers(std::slice::from_ref(segment)).get(&segment.id).map_or(&[], Vec::as_slice),
+            );
+            let text =
+                |on: fn(&Token) -> bool| tokens.iter().filter(|token| on(token)).map(Token::word).collect::<String>();
+            (text(|token| token.offered), text(|token| token.guessed))
+        };
+        assert_eq!(marked(&segment, false), ("헥사곤을".to_owned(), String::new()));
+        assert_eq!(marked(&segment, true), (String::new(), String::new()));
+        assert_eq!(fix::take(&mut segment, &offer), 1);
+        assert_eq!(marked(&segment, false), (String::new(), "Hexagon을".to_owned()));
+        // 이름이 거듭 나와도 기록에서 한 곳만 표시한다. 바꾸면 다른 곳도 함께 없어진다.
+        let again = |id: i32, text: &str| Segment { id, ..refined(text, &[], &[]) };
+        let mut all = [again(1, "헥사곤을 써요. 헥사곤을 봐요."), again(2, "헥사곤을 좋아해요.")];
+        all.iter_mut().for_each(|segment| segment.offers = vec![offer.clone()]);
+        let marks = first_offers(&all);
+        assert_eq!((marks.len(), marks[&1].len()), (1, 1));
+        all.iter_mut().for_each(|segment| assert!(fix::take(segment, &offer) > 0));
+        assert!(first_offers(&all).is_empty());
     }
 
     #[test]
@@ -221,7 +275,7 @@ mod tests {
     fn a_segment_used_as_said_has_nothing_struck() {
         let said = "내일 세 시, 아니 네 시에 만나요.";
         let mut segment = refined(said, &[], &[]);
-        let text = |segment: &Segment, as_it_was| marked(&part_text(segment, &Cast::default(), 0, as_it_was));
+        let text = |segment: &Segment, as_it_was| marked(&part_text(segment, &Cast::default(), 0, as_it_was, &[]));
         let (before, struck) = (text(&segment, false), text(&segment, true));
         assert!(struck.contains('['), "{struck}");
 
@@ -239,7 +293,7 @@ mod tests {
         let turn = |speaker, i: i64| SpeakerTurn { speaker, start_ms: i * 1000, end_ms: i * 1000 + 1900 };
         let segment = refined("음, 네. 음, 좋아요.", &words, &[turn(1, 0), turn(2, 2)]);
         let cast = Cast::of([&segment]);
-        let part = |run, as_it_was| marked(&part_text(&segment, &cast, run, as_it_was));
+        let part = |run, as_it_was| marked(&part_text(&segment, &cast, run, as_it_was, &[]));
         assert_eq!((part(0, false), part(1, false)), ("네.".to_owned(), "좋아요.".to_owned()));
         assert_eq!((part(0, true), part(1, true)), ("[음,] 네.".to_owned(), "[음,] 좋아요.".to_owned()));
     }

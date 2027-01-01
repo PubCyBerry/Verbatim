@@ -910,7 +910,7 @@ fn head(record: &Record) -> String {
 }
 
 fn segment_line(segment: &Segment) -> String {
-    line(&Line::Segment(Box::new(std::borrow::Cow::Borrowed(segment))))
+    line(&Line::Segment(Box::new(segment.kept())))
 }
 
 fn line(line: &Line) -> String {

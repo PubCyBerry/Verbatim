@@ -263,6 +263,11 @@ impl Lessons {
         untapped || !pairs.is_empty()
     }
 
+    /// 사용자가 제안을 눌러 바꾼 것을 되돌렸다. 누른 수를 처음부터 다시 센다. 여러 곳을 하나씩 되돌려도 다시 제안한다.
+    pub fn put_back(&mut self, wrong: &str, right: &str, key: &Key) -> bool {
+        self.untap(swap(wrong, right, key))
+    }
+
     /// 눌러서 바꾼 것을 처음부터 다시 센다. 누른 적이 없으면 `false`다.
     fn untap(&mut self, pair: u64) -> bool {
         let forget = |list: &mut Vec<u64>| list.binary_search(&pair).is_ok_and(|at| list.remove(at) == pair);

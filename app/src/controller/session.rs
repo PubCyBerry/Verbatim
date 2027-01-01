@@ -25,6 +25,7 @@ use verbatim_core::{
     habits::{Lent, Permit, own_words},
     import::{Origin, Step},
     ipc::Event,
+    mishear::Offer,
     record::{Keep, Record, Source},
     say,
     settings::Settings,
@@ -195,6 +196,8 @@ pub(super) struct Fixed {
     after: Vec<(usize, Segment)>,
     /// 함께 사전에 넣은 단어와, 넣기 전의 항목.
     listed: Option<(String, Option<Entry>)>,
+    /// 사전의 단어로 바꾸자는 제안을 고른 것이면, 들은 말과 그 단어.
+    offer: Option<(String, String)>,
 }
 
 /// 구간을 말한 받아쓰기.
@@ -1420,7 +1423,7 @@ impl Controller {
         };
         let pairs = before.into_iter().zip(&after).enumerate().filter(|(_, (old, new))| old != *new);
         let (before, after_all) = pairs.map(|(i, (old, new))| ((i, old), (i, new.clone()))).unzip();
-        *self.fixed.lock().unwrap() = Some(Fixed { record: id, before, after: after_all, listed: None });
+        *self.fixed.lock().unwrap() = Some(Fixed { record: id, before, after: after_all, listed: None, offer: None });
         Some(after)
     }
 
@@ -1460,18 +1463,47 @@ impl Controller {
 
     /// 앱이 바로잡은 낱말을 음성 모델이 적은 말로 되돌린다.
     pub(super) fn reject_guess(&self, id: u64, segment: i32, range: Range<usize>, old: &str) {
-        let pair = RefCell::new(None);
+        let guess = RefCell::new(None);
         let changed = self.change_text(id, |segments| {
             let Some(index) = segments.iter().position(|s| s.id == segment) else { return Vec::new() };
             let mut segment = segments[index].clone();
             let same = segment.text.get(range.clone()) == Some(old);
-            let guess = fix::guesses(&segment).into_iter().find(|guess| guess.range == range);
-            *pair.borrow_mut() = guess.map(|guess| guess.pair.unwrap_or((guess.said, old.to_owned())));
+            *guess.borrow_mut() = fix::guesses(&segment).into_iter().find(|guess| guess.range == range);
             if same && fix::reject(&mut segment, &range) { vec![(index, segment)] } else { Vec::new() }
         });
         if changed.is_some() {
-            self.reject_words(pair.into_inner().as_slice());
+            match guess.into_inner() {
+                Some(fix::Guess { pair: Some(pair), .. }) => self.put_back_offer(&pair),
+                Some(guess) => self.reject_words(&[(guess.said, old.to_owned())]),
+                None => {}
+            }
             self.view.answer(Event::Fixed { more: 0 });
+        } else {
+            self.view.notice(say::app::text_moved());
+        }
+    }
+
+    /// 기록에서 제안한 말을 모두 사전의 단어로 바꾼다. 한 번에 되돌릴 수 있다.
+    pub(super) fn take_offer(&self, id: u64, offer: &Offer) {
+        let count = Cell::new(0);
+        let changed = self.change_text(id, |segments| {
+            count.set(0);
+            let take = |(index, segment): (usize, &Segment)| {
+                let mut segment = segment.clone();
+                let taken = fix::take(&mut segment, offer);
+                count.set(count.get() + taken);
+                (taken > 0).then_some((index, segment))
+            };
+            let done = |(_, segment): &(usize, &Segment)| segment.state == SegmentState::Done;
+            segments.iter().enumerate().filter(done).filter_map(take).collect()
+        });
+        if changed.is_some() {
+            self.tap_offer(offer);
+            if let Some(fixed) = &mut *self.fixed.lock().unwrap() {
+                fixed.offer = Some((offer.wrong.clone(), offer.right.clone()));
+            }
+            let count = count.get();
+            self.view.answer(if count > 1 { Event::SpellingsFixed(count) } else { Event::Fixed { more: 0 } });
         } else {
             self.view.notice(say::app::text_moved());
         }
@@ -1555,7 +1587,7 @@ impl Controller {
 
     /// 마지막에 고친 글을 되돌린다. 그 뒤에 글을 또 바꾼 구간은 그대로 둔다.
     pub(super) fn undo_fix(&self) {
-        let Some(Fixed { record, before, after, listed }) = self.fixed.lock().unwrap().take() else { return };
+        let Some(Fixed { record, before, after, listed, offer }) = self.fixed.lock().unwrap().take() else { return };
         self.change_text(record, |segments| {
             let undone = |((index, before), (_, after)): (&(usize, Segment), &(usize, Segment))| {
                 Some((*index, fix::undo(segments.get(*index)?, before, after)?))
@@ -1563,6 +1595,9 @@ impl Controller {
             before.iter().zip(&after).filter_map(undone).collect()
         });
         *self.fixed.lock().unwrap() = None;
+        if let Some(offer) = offer {
+            self.put_back_offer(&offer);
+        }
         let Some((word, before)) = listed else { return };
         let mut records = self.records.lock().unwrap();
         let saved = match before {
@@ -2601,6 +2636,95 @@ pub(super) mod tests {
         assert!(controller.sessions.lock().unwrap().put_refined(older).is_empty());
         assert_eq!(controller.view.segments()[0].text, "음, 네.");
         assert_eq!(saved(controller), ["음, 네."]);
+    }
+
+    #[test]
+    fn a_similar_word_is_changed_from_the_record_and_from_the_keyboard() {
+        let offer = || {
+            let [heard, text, wrong, right] = ["김민수가", "김민서가", "김민수", "김민서"].map(str::to_owned);
+            Offer { heard, text, wrong, right }
+        };
+        for source in [Source::App, Source::Keyboard] {
+            let (controller, _dir) = controller();
+            controller.settle();
+            let id = start(controller, false, source, true, 0);
+            controller.start_segment(0, 0);
+            stop(controller);
+            controller.edit(0, |s| s.offers = vec![offer()]);
+            finish(controller, 0, "김민수가 왔어요.");
+            let saved = || {
+                let record = controller.saved_records().into_iter().find(|record| record.id == id).unwrap();
+                record.segments[0].clone()
+            };
+            // 바꾸지 않은 말은 적힌 그대로 저장하고, 앱을 다시 열어도 바꿀 수 있다.
+            assert_eq!((saved().text.as_str(), fix::offers(&saved()).len()), ("김민수가 왔어요.", 1), "{source:?}");
+            if source == Source::App {
+                controller.act(Command::TakeOffer { record: id, offer: offer() });
+            } else {
+                controller.take_typed(&[0], &offer());
+            }
+            let segment = saved();
+            assert_eq!((segment.text.as_str(), fix::offers(&segment).len()), ("김민서가 왔어요.", 0), "{source:?}");
+            let guess = fix::guesses(&segment).remove(0);
+            assert_eq!(guess.said, "김민수가");
+            // 되돌리면 다시 제안이 되고, 다시 바꾸지 않을 짝으로 적지는 않는다.
+            let (start, end) = (guess.range.start, guess.range.end);
+            let old = segment.text[guess.range].to_owned();
+            controller.act(Command::RejectGuess { record: id, segment: 0, start, end, old });
+            assert_eq!((saved().text.as_str(), fix::offers(&saved()).len()), ("김민수가 왔어요.", 1), "{source:?}");
+            let past = controller.learned.lessons(|all| all.past("김민수", "김민서", &controller.learned.key));
+            assert_eq!(past, lessons::Past::New);
+        }
+    }
+
+    #[test]
+    fn a_similar_word_is_changed_in_the_whole_record_and_put_back_at_once() {
+        let (controller, _dir) = controller();
+        controller.settle();
+        let [heard, text, wrong, right] = ["김민수가", "김민서가", "김민수", "김민서"].map(str::to_owned);
+        let offer = Offer { heard, text, wrong, right };
+        let id = start(controller, false, Source::App, true, 0);
+        let said = ["김민수가 왔어요.", "네, 들어오라고 하세요.", "김민수는 내일도 와요. 김민수가 그랬어요."];
+        for (at, _) in (0..).zip(said) {
+            controller.start_segment(at, 0);
+        }
+        stop(controller);
+        for (at, text) in (0..).zip(said) {
+            // 음성 모델이 한 구간에서만 그 단어로 들었어도, 그 기록의 같은 말을 모두 바꾼다.
+            controller.edit(at, |s| s.offers.extend((at == 0).then(|| offer.clone())));
+            finish(controller, at, text);
+        }
+        let texts = || {
+            let record = controller.saved_records().into_iter().find(|record| record.id == id).unwrap();
+            record.segments.into_iter().map(|segment| segment.text).collect::<Vec<_>>()
+        };
+        controller.act(Command::TakeOffer { record: id, offer: offer.clone() });
+        assert_eq!(texts(), ["김민서가 왔어요.", "네, 들어오라고 하세요.", "김민서는 내일도 와요. 김민서가 그랬어요."]);
+        // 여러 곳을 바꿔도 한 번 누른 것이다.
+        let past = || controller.learned.lessons(|all| all.past("김민수", "김민서", &controller.learned.key));
+        assert_eq!(past(), lessons::Past::New);
+        controller.act(Command::UndoFix);
+        assert_eq!(texts(), said);
+        // 되돌렸으면 고른 것으로 세지 않는다. 그래서 거듭해도 다음부터 저절로 바꾸지 않는다.
+        controller.act(Command::TakeOffer { record: id, offer: offer.clone() });
+        assert_eq!(past(), lessons::Past::New);
+        controller.act(Command::UndoFix);
+        assert_eq!((texts(), past()), (said.map(str::to_owned).to_vec(), lessons::Past::New));
+        // 하나씩 되돌려도, 두 번 골라 저절로 바꾸던 짝이어도 다시 제안한다.
+        for taps in [0, 1] {
+            (0..taps).for_each(|_| controller.tap_offer(&offer));
+            controller.act(Command::TakeOffer { record: id, offer: offer.clone() });
+            assert_eq!(past(), if taps == 1 { lessons::Past::Chosen } else { lessons::Past::New });
+            for segment in [0, 2, 2] {
+                let record = controller.saved_records().into_iter().find(|record| record.id == id).unwrap();
+                let text = &record.segments[segment as usize].text;
+                let range = fix::guesses(&record.segments[segment as usize]).remove(0).range;
+                let (start, end, old) = (range.start, range.end, text[range].to_owned());
+                controller.act(Command::RejectGuess { record: id, segment, start, end, old });
+                assert_eq!(past(), lessons::Past::New);
+            }
+            assert_eq!(texts(), said);
+        }
     }
 
     #[test]

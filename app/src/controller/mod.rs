@@ -37,6 +37,7 @@ use std::{
 
 use verbatim_core::{
     catalog::{self, Model},
+    fix,
     habits::TalkPermit,
     ipc::{Command, Event},
     keyboard::{Field, Setup},
@@ -670,6 +671,7 @@ impl Controller {
             Command::RejectGuess { record, segment, start, end, old } => {
                 self.reject_guess(record, segment, start..end, &old);
             }
+            Command::TakeOffer { record, offer } => self.take_offer(record, &offer),
             Command::FixAlike { record, wrong, right, forms, listed } => {
                 self.fix_alike(record, (&wrong, &right), &forms, &listed);
             }
@@ -861,6 +863,13 @@ impl Controller {
         });
     }
 
+    /// 제안을 눌러 바꾼 말을 사용자가 되돌렸다. 누른 수만 처음부터 다시 세고, 그 짝은 다시 제안한다.
+    pub(super) fn put_back_offer(&self, (wrong, right): &(String, String)) {
+        if self.remembers() {
+            self.change_lessons(|lessons| lessons.put_back(wrong, right, &self.learned.key));
+        }
+    }
+
     fn remembers(&self) -> bool {
         let settings = self.view.settings();
         settings.lessons && settings.keep != Keep::Never
@@ -910,8 +919,16 @@ impl Controller {
         self.show_lessons();
     }
 
-    /// 사전의 단어로 바꾸자는 제안을 눌렀다. 같은 짝을 두 번 누르면 다음부터 저절로 바꾼다.
+    /// 음성 키보드에서 제안을 눌러 입력란의 글을 바꿨다. 그 말을 한 구간들의 기록도 바꾼다.
     #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
+    pub fn take_typed(&self, segments: &[i32], offer: &Offer) {
+        self.tap_offer(offer);
+        for &id in segments {
+            self.edit(id, |segment| _ = fix::take(segment, offer));
+        }
+    }
+
+    /// 사전의 단어로 바꾸자는 제안을 눌렀다. 같은 짝을 두 번 누르면 다음부터 저절로 바꾼다.
     pub fn tap_offer(&self, offer: &Offer) {
         if self.remembers() {
             self.change_lessons(|lessons| lessons.tap(&offer.wrong, &offer.right, &self.learned.key));

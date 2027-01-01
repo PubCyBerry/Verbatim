@@ -251,6 +251,20 @@ words! {
         ja: format!("聞こえた言葉: {said}"),
         zh: format!("听到的词语：{said}"),
     }
+    /// 사전의 단어로도 들렸지만 바꾸지 않은 말의 묶음.
+    similar_in_dictionary {
+        ko: "사전에 있는 비슷한 말",
+        en: "Similar in dictionary",
+        ja: "辞書にある似た言葉",
+        zh: "词典中的相似词语",
+    }
+    /// `said`는 지금 글에 적혀 있는 말이다.
+    written(said: &str) {
+        ko: format!("적힌 말: {said}"),
+        en: format!("Written: {said}"),
+        ja: format!("書かれた言葉: {said}"),
+        zh: format!("当前文字：{said}"),
+    }
     use_tidied { ko: "정리한 글 쓰기", en: "Use cleaned-up text", ja: "整理した文章を使う", zh: "使用整理后的文字" }
     use_as_spoken { ko: "말한 그대로 쓰기", en: "Use as spoken", ja: "話したまま使う", zh: "使用原话" }
     audio { ko: "음성", en: "Audio", ja: "音声", zh: "语音" }
