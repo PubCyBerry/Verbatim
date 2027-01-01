@@ -3434,7 +3434,7 @@ impl Keyboard {
         if self.scene.take_resized() {
             self.view.request_layout(env)?;
         }
-        if self.scene.take_renamed() {
+        if self.scene.take_renamed(uptime()) {
             self.view.changed(&self.scene);
         }
         revive::remember(self.scene.choice());
@@ -4535,10 +4535,7 @@ extern "system" fn on_update_cursor_anchor_info(mut env: JNIEnv, _: JObject, inf
             let caret =
                 read_caret(env, &info)?.map(|caret| caret.rows()).map(|(top, bottom)| (top - base, bottom - base));
             keyboard.scene.set_editor((top - base, bottom - base), caret, uptime());
-            keyboard.arm();
-            if keyboard.scene.take_dirty() {
-                keyboard.view.invalidate(env)?;
-            }
+            keyboard.follow(env)?;
         }
         Ok(())
     });

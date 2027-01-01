@@ -483,6 +483,8 @@ impl Phone {
         while self.scene.wake().is_some_and(|at| at <= self.now) {
             self.scene.tick(self.now);
         }
+        // 앱도 바뀔 때마다 묻는다.
+        let _ = self.scene.take_renamed(self.now);
         let mut seen = Seen { screen: self.scene.shape.width, ..Seen::default() };
         self.scene.draw(&mut seen, self.now);
         // 판이 바뀌면 키보드의 높이가 달라진다. 화면의 아래에서 잰다.
@@ -647,4 +649,28 @@ fn words_on_top_of_each_other_are_found_unless_they_are_covered() {
     // 사이에 있는 면이 앞의 글을 가린다.
     assert_eq!(drawn(1.0, 1.0, Some(1.0)), 0);
     assert_eq!(drawn(1.0, 1.0, Some(0.2)), 1);
+}
+
+/// 고리를 끌어다 놓은 사람은 버튼이 어디로 갔는지 안다. 놓자마자 눌러도 받는다.
+#[test]
+fn the_buttons_work_right_after_the_ring_is_dropped() {
+    for across in [-15.0, 15.0] {
+        let mut phone = Phone::new(true, true, false);
+        phone.scene.set_gestures(Gestures { grip: Grip::Auto, ..Gestures::default() }, phone.now);
+        (0..80).for_each(|_| drop(phone.frame()));
+        let (x, y) = phone.scene.end_zones()[1].center();
+        phone.scene.down(0, x, y, phone.now);
+        for step in 1..=10_u8 {
+            (0..3).for_each(|_| drop(phone.frame()));
+            phone.scene.drag(0, x + across * f32::from(step), y, phone.now);
+        }
+        assert!(phone.scene.is_carried());
+        phone.scene.up(0, x + across * 10.0, y, phone.now);
+        (0..10).for_each(|_| drop(phone.frame()));
+        // 말하는 언어
+        let (x, y) = phone.scene.fan().spot(2).center();
+        phone.scene.down(0, x, y, phone.now);
+        phone.scene.up(0, x, y, phone.now + 30);
+        assert!(phone.scene.picking(), "{across}");
+    }
 }

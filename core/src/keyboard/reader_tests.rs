@@ -59,7 +59,7 @@ impl Rig {
     }
 
     fn settle(&mut self) {
-        if self.scene.take_renamed() {
+        if self.scene.take_renamed(self.now) {
             self.focus.changed(|| self.scene.entries(self.now));
         }
     }
@@ -155,6 +155,7 @@ fn finishing_just_after_it_ended_by_itself_does_not_start_again() {
             rig.now += 5000;
             rig.scene.set_rewriting(next == Face::Transcribing, rig.now);
             rig.scene.set_face(next, rig.now);
+            rig.settle();
             rig.scene.take_orders();
             assert!(!rig.scene.press_id(id, rig.now + 900));
             assert!(!rig.scene.take_orders().contains(&Order::Listen));

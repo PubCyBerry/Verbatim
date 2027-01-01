@@ -668,6 +668,10 @@ pub struct Scene {
     pub(super) pilled: Cell<Option<(&'static str, [Moving; 2])>>,
     /// 방금까지 있다가 없어진 것들.
     left: Vec<Left>,
+    /// 사용자가 마지막으로 본 것과 그 자리. 바뀐 것을 여기에 견주어 [`Self::left`]에 적는다.
+    known: Vec<(Target, Rect)>,
+    /// 그때 받아쓰기를 듣고 있었는지 여부.
+    heard: bool,
     /// 지시를 다 말한 것으로 보고 듣기를 끝낼 시각.
     quiet: Option<u64>,
     /// 지우기를 누르고 있는 동안 다음에 울릴 시각.
@@ -819,6 +823,8 @@ impl Scene {
             fades: RefCell::default(),
             pilled: Cell::new(None),
             left: Vec::new(),
+            known: Vec::new(),
+            heard: false,
             quiet: None,
             ordered: false,
             rewriting: false,
@@ -1351,6 +1357,8 @@ impl Scene {
         send(&mut pull, 0.0, SLIDE, self.still, now);
         self.pull.set(pull);
         (self.dirty, self.renamed) = (true, true);
+        // 스스로 옮겼으므로 어디로 갔는지 안다.
+        self.know(now);
     }
 
     /// 버튼을 모을 쪽. 손이 정해지면 글을 치든 안 치든 그대로다. 카드가 있으면 고리를 한쪽으로 붙여 남는 자리에 카드를 놓는다.
@@ -2499,6 +2507,8 @@ impl Scene {
             value.jump(0.0);
         }
         self.switches = false;
+        // 새로 연 입력란에서는 앞의 입력란에 있던 것을 누르려던 것이 아니다.
+        self.known.clear();
         self.suggest();
         self.renamed = true;
         self.fit();
@@ -2558,14 +2568,9 @@ impl Scene {
     }
 
     pub fn set_face(&mut self, face: Face, now: u64) {
-        if self.face != face {
-            self.changing(now, |scene| scene.turn_face(face, now));
-            // 지시를 듣고 있었는지는 그때의 완료가 없어지는 데까지만 쓴다.
-            self.ordered &= self.hears() || self.fixing.is_some();
+        if self.face == face {
+            return;
         }
-    }
-
-    fn turn_face(&mut self, face: Face, now: u64) {
         self.asked = None;
         if matches!(face, Face::Listening { .. }) {
             if self.asks {
@@ -2596,6 +2601,8 @@ impl Scene {
         {
             self.notify(text, now);
         }
+        // 지시를 듣고 있었는지는 그때의 완료가 없어지는 데까지만 쓴다.
+        self.ordered &= self.hears() || self.fixing.is_some();
     }
 
     pub fn face(&self) -> &Face {
@@ -2748,10 +2755,6 @@ impl Scene {
 
     /// 글을 고치는 지시를 듣는 동안 보여 줄 글을 정한다. 듣지 않으면 `None`이다.
     pub fn set_fixing(&mut self, fixing: Option<Caption>, now: u64) {
-        self.changing(now, |scene| scene.turn_fixing(fixing, now));
-    }
-
-    fn turn_fixing(&mut self, fixing: Option<Caption>, now: u64) {
         let thought = self.thinks();
         self.dirty |= self.fixing != fixing;
         self.renamed |= self.fixing.is_some() != fixing.is_some();
@@ -3145,7 +3148,8 @@ impl Scene {
     }
 
     /// 마지막으로 물은 뒤에 화면 낭독기가 읽을 것이 바뀌었는지 여부.
-    pub fn take_renamed(&mut self) -> bool {
+    pub fn take_renamed(&mut self, now: u64) -> bool {
+        self.notice(now);
         std::mem::take(&mut self.renamed)
     }
 
@@ -3348,7 +3352,11 @@ impl Scene {
             self.lift_mic(now);
         }
         self.speak(now);
+        let turned = self.keys.board().layer != before.layer;
         self.follow(before, now);
+        if turned {
+            self.know(now);
+        }
     }
 
     /// 자판의 마이크 키를 눌렀다. 듣는 중이면 멈추고, 아니면 음성 판을 열고 듣기 시작한다.
@@ -3400,18 +3408,24 @@ impl Scene {
         nodes.chain(stop).map(|(target, rect)| (target, rect.shifted(0.0, -self.height()))).collect()
     }
 
-    /// `run`이 바꾸기 전에 있던 것 가운데 없어졌거나 옮겨 간 것을 적는다.
-    fn changing(&mut self, now: u64, run: impl FnOnce(&mut Self)) {
-        let (before, by_itself) = (self.places(now), self.listening() && !self.ordered);
-        run(self);
-        let after = self.places(now);
+    /// 마지막으로 본 뒤에 없어졌거나 옮겨 간 것을 적는다. 무엇이 바꿨는지는 가리지 않는다.
+    fn notice(&mut self, now: u64) {
+        let by_itself = self.heard;
+        let before = self.know(now);
         self.left.retain(|left| now < left.at + SETTLE_LONG);
         for (target, rect) in before {
             let (x, y) = rect.center();
-            if !after.iter().any(|(other, place)| *other == target && place.contains(x, y)) {
+            if !self.known.iter().any(|(other, place)| *other == target && place.contains(x, y)) {
                 self.left.push(Left { target, rect, at: now, by_itself: by_itself && target == Target::Done });
             }
         }
+    }
+
+    /// 지금 있는 것을 사용자가 아는 것으로 적고, 앞서 알던 것을 돌려준다.
+    fn know(&mut self, now: u64) -> Vec<(Target, Rect)> {
+        self.heard = self.listening() && !self.ordered;
+        let places = self.places(now);
+        std::mem::replace(&mut self.known, places)
     }
 
     /// 사용자가 `target`을 눌러 그것이 곧 없어진다. 판을 바꾼 것처럼 사용자가 시킨 것이면, 다른 버튼을 누르러 가던 손가락은 없으므로 이것만 적는다.
@@ -3857,10 +3871,13 @@ impl Scene {
 
     /// 누른 것이 할 일을 한다.
     fn fire(&mut self, target: Target, now: u64) {
-        let target = target.single();
-        if matches!(target, Target::Discard | Target::Done | Target::Cease | Target::Board | Target::Expand) {
-            self.leave(target, now);
-        }
+        self.leave(target.single(), now);
+        self.act(target.single(), now);
+        // 누른 사람은 바로 바뀐 것을 알고 다음 것을 누른다. 거듭 누른 것만 받지 않는다.
+        self.know(now);
+    }
+
+    fn act(&mut self, target: Target, now: u64) {
         if matches!(target, Target::Suggestion(_) | Target::Cease | Target::Paste) {
             self.keep_clear(now);
         }
