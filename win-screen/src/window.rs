@@ -50,7 +50,7 @@ use windows::{
 use crate::{
     canvas::Canvas,
     field,
-    fonts::{Fonts, family},
+    fonts::{Fonts, family, sizes},
     gpu::{Gpu, PLAIN},
     system::{Taste, WindowsCalendar},
 };
@@ -356,9 +356,8 @@ impl State {
                 Order::Measure(texts) => self.measure(texts),
                 Order::Copy(text) => later.push(Later::Copy(text)),
                 Order::Edit(field) => {
-                    let Some(surface) = &mut self.surface else { continue };
-                    let field = field.map(|field| (field.clone(), surface.canvas.metrics(field.face)));
-                    later.push(Later::Edit(field));
+                    let scale = self.fit().scale;
+                    later.push(Later::Edit(field.map(|field| (field.clone(), sizes(field.face, scale)))));
                 }
                 Order::CarryField(x, y) => later.push(Later::Carry(x, y)),
                 // 진동은 PC에 없다. 글 고르기는 아직 만들지 않았다.
@@ -462,7 +461,7 @@ impl State {
             }
             WM_COMMAND if (first.0 >> 16) as u32 == EN_CHANGE => {
                 let now = self.now();
-                if let Some(text) = field::changed() {
+                if let Some(text) = field::text() {
                     self.screen.typed(&text, now);
                     self.next = Next::Vsync;
                 }
@@ -568,6 +567,9 @@ extern "system" fn procedure(window: HWND, message: u32, first: WPARAM, second: 
             _ => {}
         }
         let done = with(|state, later| state.handle(message, first, second, later)).flatten();
+        if message == WM_COMMAND {
+            field::show_hint(HWND(second.0 as *mut _));
+        }
         if message == WM_LBUTTONUP {
             let _ = ReleaseCapture();
         }

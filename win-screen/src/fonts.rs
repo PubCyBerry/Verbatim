@@ -184,8 +184,8 @@ impl Fonts {
             return Ok(font.clone());
         }
         let kind = face.style.value();
-        let (em, line) = (kind.size * self.scale, (kind.line * self.scale).round());
-        let metrics = Metrics { em, line, baseline: (line / 2.0 + MIDDLE * em).round(), fonts: self.generation };
+        let metrics = Metrics { fonts: self.generation, ..sizes(face, self.scale) };
+        let Metrics { em, line, .. } = metrics;
         let language = match face.han {
             Han::System | Han::Korean => w!("ko-KR"),
             Han::Japanese => w!("ja-JP"),
@@ -398,6 +398,13 @@ impl Fonts {
 }
 
 const MEASURED: &str = "DirectWrite can measure text";
+
+/// 1 sp가 `scale` px일 때 [`Face`]가 차지하는 크기.
+pub(crate) fn sizes(face: Face, scale: f32) -> Metrics {
+    let kind = face.style.value();
+    let (em, line) = (kind.size * scale, (kind.line * scale).round());
+    Metrics { em, line, baseline: (line / 2.0 + MIDDLE * em).round(), fonts: 0 }
+}
 
 impl Ruler for Fonts {
     fn metrics(&mut self, face: Face) -> Metrics {

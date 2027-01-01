@@ -2,20 +2,25 @@
 //!
 //! 한글의 조합, 커서, 고르기, 복사와 붙여넣기, 되돌리기, 화면 낭독기는 Windows가 한다. 칸의 바탕과 안내 글은 화면이 그린다.
 
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use verbatim_core::paint::{Color, Metrics};
 use verbatim_screen::{Field, Keys};
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
             ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateRectRgn, DC_BRUSH, DEFAULT_CHARSET,
-            DeleteObject, GetDC, GetStockObject, GetTextMetricsW, HDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS,
-            ReleaseDC, SelectObject, SetBkColor, SetDCBrushColor, SetTextColor, SetWindowRgn, TEXTMETRICW,
+            DeleteObject, GetDC, GetStockObject, GetTextMetricsW, GetWindowRgnBox, HDC, HFONT, InvalidateRect,
+            OUT_DEFAULT_PRECIS, RGN_ERROR, ReleaseDC, SelectObject, SetBkColor, SetDCBrushColor, SetTextColor,
+            SetWindowRgn, TEXTMETRICW,
         },
         UI::{
             Controls::{EM_SETMARGINS, EM_SETSEL},
+            Input::Ime::{GCS_COMPSTR, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext},
             Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN, VK_TAB},
             Shell::{DefSubclassProc, SetWindowSubclass},
             WindowsAndMessaging::*,
@@ -34,10 +39,10 @@ struct Input {
     font: HFONT,
     /// 입력란의 위에서 글자의 밑선까지.
     ascent: i32,
-    field: Field,
+    field: RefCell<Field>,
     metrics: Metrics,
     /// 마지막으로 그린 바탕.
-    surface: Color,
+    surface: Cell<Color>,
 }
 
 impl Drop for Input {
@@ -51,7 +56,12 @@ impl Drop for Input {
 }
 
 thread_local! {
-    static INPUT: RefCell<Option<Input>> = const { RefCell::new(None) };
+    static INPUT: RefCell<Option<Rc<Input>>> = const { RefCell::new(None) };
+}
+
+/// 지금 쓰는 입력란. 입력란을 만지면 Windows가 곧바로 창을 거쳐 여기를 다시 부르므로, `INPUT`을 빌린 채로 두지 않고 꺼내서 쓴다.
+fn current() -> Option<Rc<Input>> {
+    INPUT.with_borrow(Clone::clone)
 }
 
 /// 화면이 시킨 대로 입력란을 놓거나 옮기거나 없앤다. 입력란을 만지면 Windows가 곧바로 `parent`를 부르므로 창의 상태를 빌린 채로 부르지
@@ -64,18 +74,22 @@ pub(crate) fn apply(parent: HWND, family: &str, field: Option<(Field, Metrics)>)
         }
         return Ok(());
     };
-    let same = |last: &Input| (&last.field.name, last.field.keys, last.metrics) == (&field.name, field.keys, metrics);
+    let same = |last: &Rc<Input>| {
+        let known = last.field.borrow();
+        (&known.name, known.keys, last.metrics) == (&field.name, field.keys, metrics)
+    };
     let (input, pressed) = match last.filter(same) {
-        Some(mut last) => {
-            // 같은 것을 다시 받았으면 그 칸을 다시 누른 것이다.
-            let pressed = last.field == field;
-            if last.text() != field.text {
+        Some(last) => {
+            let same_text = last.text() == field.text;
+            if !same_text {
                 last.write(&field.text);
             }
-            last.field = field;
+            // 같은 것을 다시 받았으면 그 칸을 다시 누른 것이다.
+            let pressed = same_text && last.field.borrow().rect == field.rect;
+            last.field.replace(field);
             (last, pressed)
         }
-        None => (Input::open(parent, family, field, metrics)?, true),
+        None => (Rc::new(Input::open(parent, family, field, metrics)?), true),
     };
     input.place((0.0, 0.0));
     let edit = input.edit;
@@ -93,27 +107,20 @@ pub(crate) fn close() {
 
 /// 칸이 움직이는 동안 입력란도 `by`만큼 옮겨 둔다.
 pub(crate) fn carry(by: (f32, f32)) {
-    INPUT.with_borrow(|input| input.iter().for_each(|input| input.place(by)));
+    if let Some(input) = current() {
+        input.place(by);
+    }
 }
 
-/// 사용자가 글을 바꿨으면 그 글.
-pub(crate) fn changed() -> Option<String> {
-    INPUT.with_borrow_mut(|input| {
-        let input = input.as_mut()?;
-        let text = input.text();
-        if text == input.field.text {
-            return None;
-        }
-        input.field.text.clone_from(&text);
-        input.show_hint();
-        Some(text)
-    })
+/// 지금 칸에 있는 글. 화면이 글을 넣는 동안에는 `None`이다.
+pub(crate) fn text() -> Option<String> {
+    current().map(|input| input.text())
 }
 
 /// 창이 다시 앞으로 왔을 때 글을 이어서 적게 한다.
 pub(crate) fn refocus() {
-    if let Some(edit) = INPUT.with_borrow(|input| input.as_ref().map(|input| input.edit)) {
-        focus(edit);
+    if let Some(input) = current() {
+        focus(input.edit);
     }
 }
 
@@ -130,13 +137,10 @@ pub(crate) fn paint(paper: HDC, ink: Color, surface: Color) -> LRESULT {
 
 /// 화면의 색이 바뀌는 중이면 입력란도 다시 그린다.
 pub(crate) fn recolor(surface: Color) {
-    INPUT.with_borrow_mut(|input| {
-        if let Some(input) = input.as_mut().filter(|input| input.surface != surface) {
-            input.surface = surface;
-            // SAFETY: 이 스레드의 창이다.
-            let _ = unsafe { InvalidateRect(Some(input.edit), None, true) };
-        }
-    });
+    if let Some(input) = current().filter(|input| input.surface.replace(surface) != surface) {
+        // SAFETY: 이 스레드의 창이다.
+        let _ = unsafe { InvalidateRect(Some(input.edit), None, true) };
+    }
 }
 
 impl Input {
@@ -172,8 +176,9 @@ impl Input {
             let _ = GetTextMetricsW(paper, &mut sizes);
             SelectObject(paper, before);
             ReleaseDC(Some(edit), paper);
-            let input = Self { edit, font, ascent: sizes.tmAscent, field, metrics, surface: Color(0) };
-            input.write(&input.field.text);
+            let (text, surface) = (field.text.clone(), Cell::new(Color(0)));
+            let input = Self { edit, font, ascent: sizes.tmAscent, field: field.into(), metrics, surface };
+            input.write(&text);
             let _ = ShowWindow(edit, SW_SHOWNA);
             Ok(input)
         }
@@ -181,24 +186,16 @@ impl Input {
 
     /// 글자의 밑선이 화면이 그리는 글과 같은 높이에 오게 놓는다.
     fn place(&self, (x, y): (f32, f32)) {
-        let (rect, metrics) = (self.field.rect, self.metrics);
-        let above = if self.field.keys == Keys::Enter { self.field.above } else { (rect.h - metrics.line) / 2.0 };
+        let (metrics, Field { rect, keys, above, .. }) = (self.metrics, self.field.borrow().clone());
+        let lines = keys == Keys::Enter;
+        let above = if lines { above } else { (rect.h - metrics.line) / 2.0 };
         let top = (rect.y + y + above + metrics.baseline).round() as i32 - self.ascent;
-        let foot = if self.field.keys == Keys::Enter { rect.h - above } else { above + metrics.line };
+        let foot = if lines { rect.h - above } else { above + metrics.line };
         let foot = (rect.y + y + foot).round() as i32;
         let (left, width) = ((rect.x + x).round() as i32, rect.w.round() as i32);
         // SAFETY: 이 스레드의 창이다.
         let _ = unsafe { SetWindowPos(self.edit, None, left, top, width, foot - top, SWP_NOZORDER | SWP_NOACTIVATE) };
-        self.show_hint();
-    }
-
-    /// 글이 없으면 커서만 보이게 잘라, 아래에 화면이 그린 안내 글이 보이게 한다.
-    fn show_hint(&self) {
-        // SAFETY: 이 스레드의 창이고, 넘긴 모양은 Windows가 갖는다.
-        unsafe {
-            let shape = self.field.text.is_empty().then(|| CreateRectRgn(0, 0, CARET, i32::from(i16::MAX)));
-            SetWindowRgn(self.edit, shape, true);
-        }
+        show_hint(self.edit);
     }
 
     fn text(&self) -> String {
@@ -218,6 +215,21 @@ impl Input {
         unsafe {
             let _ = SetWindowTextW(self.edit, &HSTRING::from(text.replace('\n', "\r\n")));
             SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(end)), Some(LPARAM(end as isize)));
+        }
+    }
+}
+
+/// 글이 없으면 커서만 보이게 잘라, 아래에 화면이 그린 안내 글이 보이게 한다. 조합하는 글자가 있으면 자르지 않는다.
+pub(crate) fn show_hint(edit: HWND) {
+    // SAFETY: 이 스레드의 창이고, 넘긴 모양은 Windows가 갖는다.
+    unsafe {
+        let context = ImmGetContext(edit);
+        let composing = ImmGetCompositionStringW(context, GCS_COMPSTR, None, 0) > 0;
+        let _ = ImmReleaseContext(edit, context);
+        let empty = GetWindowTextLengthW(edit) == 0 && !composing;
+        let cut = GetWindowRgnBox(edit, &mut RECT::default()) != RGN_ERROR;
+        if empty != cut {
+            SetWindowRgn(edit, empty.then(|| CreateRectRgn(0, 0, CARET, i32::from(i16::MAX))), true);
         }
     }
 }
@@ -254,10 +266,10 @@ unsafe extern "system" fn on_key(
             }
             // 쓰지 않는 글쇠를 그대로 두면 Windows가 소리를 낸다.
             WM_CHAR if enter || escape || key == VK_TAB.0 => LRESULT(0),
-            WM_IME_STARTCOMPOSITION => {
-                // 첫 글자를 조합하는 동안 `show_hint`가 자른 곳에 가려지지 않게 한다.
-                SetWindowRgn(edit, None, true);
-                DefSubclassProc(edit, message, first, second)
+            WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
+                let done = DefSubclassProc(edit, message, first, second);
+                show_hint(edit);
+                done
             }
             _ => DefSubclassProc(edit, message, first, second),
         }
@@ -266,51 +278,153 @@ unsafe extern "system" fn on_key(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{
+        env, thread,
+        time::{Duration, Instant},
+    };
 
-    use verbatim_core::paint::{Face, Rect, Ruler, Style};
+    use verbatim_core::paint::{Face, Rect, Style};
+    use windows::Win32::UI::Input::Ime::{
+        CPS_CANCEL, ImmNotifyIME, ImmSetCompositionStringW, NI_COMPOSITIONSTR, SCS_SETSTR,
+    };
 
     use super::*;
-    use crate::fonts::{Fonts, family};
+    use crate::fonts::{family, sizes};
 
-    /// 보이지 않는 창에 놓은 칸에서 Enter를 누른 뒤의 글과, 창에 완료를 알렸는지 여부.
-    fn enter_in(keys: Keys, text: &str) -> (String, bool) {
-        let (family, face) = (family().unwrap(), Face::new(Style::Body));
-        let metrics = Fonts::new(family, 1.0).unwrap().metrics(face);
-        let field = Field {
-            rect: Rect::new(0.0, 0.0, 300.0, 120.0),
-            text: text.to_owned(),
-            name: String::new(),
-            face,
-            keys,
-            private: false,
-            above: 8.0,
-            opens: true,
-            waits: Duration::ZERO,
-        };
-        unsafe {
-            let parent = WS_OVERLAPPEDWINDOW;
-            let parent =
-                CreateWindowExW(Default::default(), w!("STATIC"), None, parent, 0, 0, 400, 200, None, None, None, None);
-            let parent = parent.unwrap();
-            let input = Input::open(parent, family, field, metrics).unwrap();
-            input.place((0.0, 0.0));
-            assert_eq!(input.text(), text);
-            SendMessageW(input.edit, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0.into())), None);
-            SendMessageW(input.edit, WM_CHAR, Some(WPARAM(VK_RETURN.0.into())), None);
-            let mut message = MSG::default();
-            let told = PeekMessageW(&mut message, Some(parent), SUBMIT, SUBMIT, PM_REMOVE).as_bool();
-            let text = input.text();
-            drop(input);
-            DestroyWindow(parent).unwrap();
-            (text, told)
+    thread_local! {
+        /// 창의 바탕색.
+        static SURFACE: Cell<Color> = const { Cell::new(Color(0xffff_ffff)) };
+    }
+
+    /// 색을 묻거나 글이 바뀌었을 때 앱의 창과 같은 일을 하는 창.
+    unsafe extern "system" fn parent(window: HWND, message: u32, first: WPARAM, second: LPARAM) -> LRESULT {
+        if message == WM_CTLCOLOREDIT {
+            recolor(SURFACE.get());
+            return paint(HDC(first.0 as *mut _), Color(0xff00_0000), SURFACE.get());
+        }
+        if message == WM_COMMAND {
+            show_hint(HWND(second.0 as *mut _));
+        }
+        // SAFETY: 받은 것을 그대로 넘긴다.
+        unsafe { DefWindowProcW(window, message, first, second) }
+    }
+
+    /// 칸 하나가 있는 창.
+    struct Page {
+        window: HWND,
+        edit: HWND,
+    }
+
+    impl Page {
+        fn open(keys: Keys, text: &str) -> Self {
+            assert!(env::var_os("GITHUB_ACTIONS").is_some(), "this test shows a window, so it runs only in CI");
+            let face = Face::new(Style::Body);
+            let field = Field {
+                rect: Rect::new(10.0, 10.0, 300.0, 120.0),
+                text: text.to_owned(),
+                name: String::new(),
+                face,
+                keys,
+                private: false,
+                above: 8.0,
+                opens: true,
+                waits: Duration::ZERO,
+            };
+            let window = unsafe {
+                let class = w!("verbatim-field-test");
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(parent), lpszClassName: class, ..Default::default() });
+                let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+                CreateWindowExW(WS_EX_TOPMOST, class, None, style, 0, 0, 400, 200, None, None, None, None).unwrap()
+            };
+            apply(window, family().unwrap(), Some((field, sizes(face, 1.0)))).unwrap();
+            let page = Self { window, edit: current().unwrap().edit };
+            page.pump();
+            page
+        }
+
+        /// 온 메시지를 처리하고, 창에 완료를 알렸는지 돌려준다.
+        fn pump(&self) -> bool {
+            let (end, mut message, mut told) = (Instant::now() + Duration::from_millis(200), MSG::default(), false);
+            while Instant::now() < end {
+                while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    told |= message.message == SUBMIT;
+                    unsafe {
+                        let _ = TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            told
+        }
+
+        fn press(&self, key: u16) {
+            for message in [WM_KEYDOWN, WM_CHAR] {
+                unsafe { SendMessageW(self.edit, message, Some(WPARAM(key.into())), None) };
+            }
+        }
+
+        /// 안내 글이 보이게 잘려 있는지 여부.
+        fn hints(&self) -> bool {
+            self.pump();
+            unsafe { GetWindowRgnBox(self.edit, &mut RECT::default()) != RGN_ERROR }
+        }
+    }
+
+    impl Drop for Page {
+        fn drop(&mut self) {
+            close();
+            let _ = unsafe { DestroyWindow(self.window) };
         }
     }
 
     #[test]
-    #[ignore = "makes a window"]
+    #[ignore = "shows a window"]
     fn enter_breaks_the_line_only_where_lines_are_written() {
-        assert_eq!(enter_in(Keys::Enter, "첫 줄\n둘째 줄"), ("첫 줄\n둘째 줄\n".to_owned(), false));
-        assert_eq!(enter_in(Keys::Done, "이름"), ("이름".to_owned(), true));
+        for (keys, text, then, tells) in
+            [(Keys::Enter, "첫 줄\n둘째 줄", "첫 줄\n둘째 줄\n", false), (Keys::Done, "이름", "이름", true)]
+        {
+            let page = Page::open(keys, text);
+            assert_eq!(super::text().as_deref(), Some(text));
+            page.press(VK_RETURN.0);
+            assert_eq!(page.pump(), tells);
+            assert_eq!(super::text().as_deref(), Some(then));
+        }
+    }
+
+    #[test]
+    #[ignore = "shows a window"]
+    fn a_letter_that_was_given_up_brings_the_hint_back() {
+        let page = Page::open(Keys::Done, "");
+        assert!(page.hints());
+        unsafe {
+            let context = ImmGetContext(page.edit);
+            let letter = ['ㄱ' as u16];
+            assert!(ImmSetCompositionStringW(context, SCS_SETSTR, Some(letter.as_ptr().cast()), 2, None, 0).as_bool());
+            assert!(!page.hints(), "the letter is hidden");
+            // 칸이 움직여도 조합하던 글자는 그대로 보인다.
+            carry((3.0, 4.0));
+            assert!(!page.hints(), "the letter is hidden after moving");
+            assert!(ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0).as_bool());
+            let _ = ImmReleaseContext(page.edit, context);
+        }
+        assert!(page.hints(), "the hint did not come back");
+    }
+
+    /// 입력란을 만지는 동안 창이 색을 물어 다시 들어와도 된다.
+    #[test]
+    #[ignore = "shows a window"]
+    fn the_window_may_ask_for_colors_while_the_field_moves() {
+        for text in ["", "이름"] {
+            let page = Page::open(Keys::Done, text);
+            for step in 0..20 {
+                SURFACE.set(Color(0xff00_0000 | step));
+                carry((step as f32, 0.0));
+                unsafe { SendMessageW(page.edit, WM_ERASEBKGND, None, None) };
+            }
+            page.pump();
+            let _ = unsafe { SetWindowTextW(page.edit, w!("")) };
+            page.pump();
+        }
     }
 }
