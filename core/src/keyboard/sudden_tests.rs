@@ -454,6 +454,8 @@ struct Phone {
     last: Vec<Mark>,
     /// 이모지 판이 열려 있는지 여부와 고리가 기운 정도.
     was: (bool, f32),
+    /// 버튼을 모은 쪽.
+    side: &'static str,
     /// 자판의 글자와 기호가 바뀐 때.
     turned: u64,
     layer: Layer,
@@ -467,7 +469,8 @@ impl Phone {
         scene.set_emojis(true);
         scene.set_grounded(!floats);
         scene.open(Editor::from_editor(0x1, 0), "", START, Enter::Line, voice);
-        let mut phone = Self { scene, now: 1_000, last: Vec::new(), was: (false, 0.0), turned: 0, layer: Layer::Voice };
+        let mut phone =
+            Self { scene, now: 1_000, last: Vec::new(), was: (false, 0.0), side: "", turned: 0, layer: Layer::Voice };
         (0..60).for_each(|_| drop(phone.frame()));
         phone.layer = phone.scene.keys().board().layer;
         phone
@@ -506,7 +509,9 @@ impl Phone {
                 (what, format!("{frame}번째 {x:.0},{y:.0} {:.2} {:.2}", a.alpha, b.alpha))
             }));
             // 이모지 판은 치는 동안의 판이다. 사용자가 판은 깜박임 없이 바로 바뀌기를 바랐다.
-            if was.0 != self.was.0 {
+            // 이모지 판을 연 채로는 설정에서만 손이 바뀐다. 묶음도 바로 새 자리에 있다.
+            let side = std::mem::replace(&mut self.side, self.scene.strip_name());
+            if was.0 != self.was.0 || self.was.0 && side != self.side {
                 continue;
             }
             let layer = std::mem::replace(&mut self.layer, self.scene.keys().board().layer);

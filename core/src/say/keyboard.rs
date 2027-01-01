@@ -57,8 +57,6 @@ words! {
     }
     /// 확정한 글을 언어 모델이 정리하는 동안 적는 글.
     arranging { ko: "정리하는 중", en: "Cleaning up", ja: "整理中", zh: "正在整理" }
-    /// 버튼 하나의 자리에만 적을 수 있을 때 [`arranging`]을 줄인 것. 본말과 같은 낱말을 쓰고 더 길지 않아야 한다. 40 dp에 들어가지 않는 언어에서는 그림으로 보인다.
-    arranging_short { ko: "정리 중", en: "Cleaning up", ja: "整理中", zh: "整理中" }
     /// 말하는 언어를 바꿔 앞의 말을 다시 받아쓰는 동안 적는 글.
     rehearing { ko: "언어를 바꾸는 중", en: "Switching language", ja: "言語を切り替え中", zh: "正在切换语言" }
 
