@@ -372,7 +372,7 @@ fn import(controller: &'static Controller, request: &Request, run: &Dictation, s
         if controller.view.read(going) {
             controller.stop_import();
             // 놓기 전에는 다음 파일을 받아쓰지 못한다.
-            while controller.view.read(going) || controller.holds_import() {
+            while controller.view.read(going) || controller.is_taken() {
                 thread::sleep(GLANCE);
             }
         }

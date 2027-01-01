@@ -18,7 +18,7 @@ use verbatim_engine::{
     info,
 };
 
-use super::{Controller, again::Recorded, engine::millis, import::AFTER_SPEECH, spawn, writer::SPARE_MEMORY};
+use super::{Controller, again::Recorded, engine::millis, spawn, writer::SPARE_MEMORY};
 use crate::{
     platform,
     sound::{Ended, SoundSource, Step as Read},
@@ -50,44 +50,32 @@ enum Halt {
 impl Controller {
     /// 기록 `id`의 화자를 녹음에서 다시 구한다. 음성 파일을 받아쓰는 것과 한 번에 하나만 한다.
     pub(super) fn divide_again(&'static self, id: u64) {
-        if self.importer.taken.swap(true, Ordering::SeqCst) {
-            return self.view.notice(say::app::file_busy());
-        }
-        self.importer.stopped.store(false, Ordering::SeqCst);
+        let Some(turn) = self.take_turn() else { return self.view.notice(say::app::file_busy()) };
         let source = {
             let records = self.records.lock().unwrap();
             records.tape(id).and_then(|path| Recorded::open(&path, records.tape_samples(id)).ok())
         };
-        let Some(source) = source else {
-            self.release_import();
-            return self.view.notice(say::app::unread_tape());
-        };
+        let Some(source) = source else { return self.view.notice(say::app::unread_tape()) };
         let total_ms = source.length_ms().unwrap_or(0);
         let importing = Importing { record: id, step: Step::Writing, total_ms, dividing: true, ..Importing::default() };
         self.view.update(|s| s.importing = Some(importing));
         spawn("verbatim-divide", move || {
             let started = Instant::now();
             let heard = self.another_diarizer().map_err(Halt::Failed);
-            match heard.and_then(|mut ear| self.listen_through(id, source, &mut ear)) {
-                Ok(found) => {
-                    info!("Verbatim", "divided again: audio={total_ms}ms wall={}ms", millis(started));
-                    let people = self.put_speakers(id, &found);
-                    self.release_import();
-                    if let Some(people) = people {
-                        self.view.answer(Event::Divided { record: id, people });
-                    }
-                }
-                Err(Halt::Stopped) => {
-                    self.release_import();
-                    // 기록을 지워서 멈춘 것이면 화자를 말할 것이 없다.
-                    if !self.segments_of(id).is_empty() {
-                        self.view.notice(say::app::divide_stopped());
-                    }
-                }
-                Err(Halt::Failed(why)) => {
-                    self.release_import();
-                    self.view.notice(why);
-                }
+            let found = heard.and_then(|mut ear| self.listen_through(id, source, &mut ear));
+            let people = found.map(|found| {
+                info!("Verbatim", "divided again: audio={total_ms}ms wall={}ms", millis(started));
+                self.put_speakers(id, &found)
+            });
+            // 화면의 진행을 지운 뒤에 알린다.
+            drop(turn);
+            match people {
+                Ok(Some(people)) => self.view.answer(Event::Divided { record: id, people }),
+                Ok(None) => {}
+                // 기록을 지워서 멈춘 것이면 화자를 말할 것이 없다.
+                Err(Halt::Stopped) if self.segments_of(id).is_empty() => {}
+                Err(Halt::Stopped) => self.view.notice(say::app::divide_stopped()),
+                Err(Halt::Failed(why)) => self.view.notice(why),
             }
         });
     }
@@ -153,11 +141,7 @@ impl Controller {
 
     /// 지금 들어도 되는지 여부. 말하는 글과 언어 모델이 먼저다.
     fn may_divide(&self) -> bool {
-        let spoke = *self.released.lock().unwrap();
-        spoke.is_none_or(|at| at.elapsed() >= AFTER_SPEECH)
-            && !self.is_dictating()
-            && !self.is_comparing()
-            && !self.writer.busy()
+        self.may_work() && !self.is_dictating()
     }
 
     /// 화자를 따로 기억하는 화자 구분 모델. 열려 있으면 가중치를 함께 쓰고, 화자 구분을 꺼 두었으면 새로 연다.

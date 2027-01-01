@@ -30,7 +30,7 @@ use verbatim_core::{
     settings::Settings,
     speaker::{Cast, Word},
     spellings::{self, Spelling},
-    state::{Segment, SegmentState, Session, State, refine_all, switch_said},
+    state::{Segment, SegmentState, Session, refine_all, switch_said},
     tidy,
 };
 use verbatim_engine::{
@@ -736,7 +736,6 @@ impl Controller {
         drop(records);
         if let Err(e) = saved {
             self.warn(dictation, &e);
-            self.leave_import(record.id);
             return false;
         }
         (dictation.changed, dictation.warned) = (false, false);
@@ -744,18 +743,8 @@ impl Controller {
         if self.view.read(|s| s.unkept != unkept) {
             self.view.update(|s| s.unkept = unkept);
         }
-        let id = record.id;
         self.view.answer(Event::Record(Box::new(record)));
-        self.leave_import(id);
         kept
-    }
-
-    /// 파일의 진행을 더 보이지 않는다. 그 사이에 다음 파일을 받아쓰기 시작했으면 그대로 둔다.
-    fn leave_import(&self, id: u64) {
-        let same = |s: &State| s.importing.as_ref().is_some_and(|file| file.record == id);
-        if self.view.read(same) {
-            self.view.update(|s| s.importing = None);
-        }
     }
 
     /// 앞으로 만들 기록의 번호를 정한다.
@@ -920,8 +909,7 @@ impl Controller {
         let splitting = sessions.file.as_ref().is_some_and(|d| !d.looking.done());
         self.view.update(|s| match &mut s.importing {
             Some(importing) if splitting => importing.step = Step::Splitting,
-            importing if !written => *importing = None,
-            // 다 저장한 뒤에 비운다. 먼저 비우면 그 사이에 화면에서 소리 줄이 없어졌다가 다시 나온다.
+            // 다 저장한 뒤에 차례를 놓으면서 비운다. 먼저 비우면 그 사이에 화면에서 소리 줄이 없어졌다가 다시 나온다.
             _ => {}
         });
         self.finish(sessions);
@@ -2934,6 +2922,7 @@ pub(super) mod tests {
             sink.lock().unwrap().extend(told);
         }));
         controller.set_visible(true);
+        let turn = controller.take_turn().unwrap();
         let record = open_import(controller).unwrap();
         controller.view.update(|s| s.importing = Some(Importing { record, ..Importing::default() }));
         // 글이 아직 없어도 기록을 열 수 있다.
@@ -2942,6 +2931,7 @@ pub(super) mod tests {
         assert!(controller.write_import(record, vec![written(100, "하나.", 0)], 1000, None));
         events.lock().unwrap().clear();
         assert!(controller.end_import(record, |file| file.done = true, None));
+        drop(turn);
         let events = events.lock().unwrap();
         let whole = events.iter().position(|event| event == "record true").expect("the whole record is sent");
         let gone = events.iter().position(|event| event == "importing false").expect("the progress goes away");

@@ -181,16 +181,19 @@ mod tests {
 
     use tempfile::{TempDir, tempdir};
     use verbatim_core::{
-        audio::decode_wav,
+        audio::{decode_wav, wav_header},
         catalog,
         ipc::{Command, Event},
         record::Source,
         settings::Change,
-        state::{Segment, SegmentState},
+        state::{self, Segment, SegmentState},
     };
 
     use super::*;
-    use crate::{platform::Dirs, records::Records};
+    use crate::{
+        platform::{Dirs, Picked},
+        records::Records,
+    };
 
     const CHUNK: usize = 1600;
 
@@ -541,6 +544,44 @@ mod tests {
         controller.leave_unread("까닭".to_owned());
         stop(controller);
         record
+    }
+
+    /// 사용자가 고른 파일이 열리는 동안에는 글이 없는 녹음을 저절로 채우지 않는다. 먼저 시작하면 고른 파일이 거절된다.
+    #[test]
+    fn a_picked_file_comes_before_a_sound_without_words() {
+        for opens in [true, false] {
+            let (controller, dir) = controller();
+            // 글이 없는 녹음 둘. 나중 것은 화면에 열려 있어 저절로 채우지 않는다.
+            let waiting = leave(controller, 0);
+            leave(controller, 1);
+            let model = controller.view.settings().model;
+            let path = controller.files.path(model);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::File::create(path).unwrap().set_len(model.size_bytes).unwrap();
+            let ready = state::Ready {
+                model,
+                description: String::new(),
+                device: verbatim_core::device::Device::Cpu,
+                load_ms: 0,
+                threads: 1,
+                supports_style: false,
+                words: state::WordSource::Off,
+            };
+            controller.view.update(|s| s.engine = state::Engine::Ready(ready));
+            // 가져오던 파일을 멈추고 바로 다른 파일을 골랐다.
+            let turn = controller.take_turn().unwrap();
+            let ticket = controller.expect_import();
+            drop(turn);
+            assert!(!controller.is_taken(), "the picked file is still being opened");
+            let sound = dir.path().join("picked.wav");
+            fs::write(&sound, wav_header(0)).unwrap();
+            let picked = opens.then(|| Picked { file: fs::File::open(sound).unwrap(), name: None, bytes: None });
+            controller.import(ticket, picked);
+            let working = controller.view.read(|s| s.importing.as_ref().map(|file| file.record));
+            // 열지 못했으면 미룬 것을 한다.
+            assert_eq!((controller.is_taken() || opens, working == Some(waiting)), (true, !opens));
+            controller.stop_import();
+        }
     }
 
     #[test]
