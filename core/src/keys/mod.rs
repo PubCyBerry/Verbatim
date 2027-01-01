@@ -36,7 +36,7 @@ pub use words::Own;
 
 use crate::{
     dictionary::Entry,
-    habits::{Permit, is_plain},
+    habits::{Permit, TalkPermit, is_plain},
 };
 use aim::Sample;
 use sheet::Sheet;
@@ -805,6 +805,9 @@ impl Keys {
         }
         self.end_piece();
         self.sheet.out.clear();
+        if let Some(permit) = TalkPermit::of(&self.editor).filter(|_| self.sheet.is_typed()) {
+            self.memory.habits.type_text(&permit, self.sheet.before());
+        }
         self.memory.habits.send();
     }
 

@@ -56,6 +56,11 @@ fn tone(end: &str) -> Option<Tone> {
     }
 }
 
+/// 문장의 끝 `end`가 반말이나 "~다"인지 여부.
+pub(crate) fn is_casual(end: &str) -> bool {
+    matches!(tone(end), Some(Tone::Casual | Tone::Plain))
+}
+
 pub(super) fn manner(text: &str) -> Option<Manner> {
     let tones: Vec<Tone> = ends(text).filter_map(tone).collect();
     let has = |tone| tones.contains(&tone);

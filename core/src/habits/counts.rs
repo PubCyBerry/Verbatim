@@ -483,6 +483,7 @@ impl Counts {
             hidden: self.hidden.clone(),
             barred: self.barred.clone(),
             since: self.since,
+            manner: Default::default(),
         }
     }
 

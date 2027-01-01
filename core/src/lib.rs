@@ -39,6 +39,7 @@ pub mod keys;
 pub mod language;
 pub mod latin;
 pub mod lessons;
+pub mod manner;
 pub mod mishear;
 pub mod moves;
 pub mod pack;

@@ -35,6 +35,7 @@ use std::{
 
 use verbatim_core::{
     catalog::{self, Model},
+    habits::TalkPermit,
     ipc::{Command, Event},
     keyboard::{Field, Setup},
     keys::Shared,
@@ -776,12 +777,16 @@ impl Controller {
         self.show_lessons();
     }
 
-    /// 받아쓴 글을 사용자가 자판으로 고쳤다. 기록을 두지 않거나 설정에서 껐으면 배우지 않는다.
+    /// 받아쓴 글을 사용자가 자판으로 고쳤다. `talk`이 있으면 고친 말끝도 센다. 기록을 두지 않거나 설정에서 껐으면 배우지 않는다.
     #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
-    pub fn learn_fixes(&self, changes: &[lessons::Change]) {
+    pub fn learn_fixes(&self, changes: &[lessons::Change], talk: Option<TalkPermit>) {
         let settings = self.view.settings();
         if changes.is_empty() || !settings.lessons || settings.keep == Keep::Never {
             return;
+        }
+        if let Some(talk) = talk {
+            self.learned.memory.habits.fix_endings(&talk, changes);
+            let _ = self.learned.save();
         }
         let known = self.records.lock().unwrap().dictionary.clone();
         let mut noted = 0;

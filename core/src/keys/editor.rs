@@ -45,6 +45,8 @@ pub struct Editor {
     pub suggest: bool,
     /// 적은 낱말과 누른 자리를 배워도 되는지 여부.
     pub learns: bool,
+    /// 메신저의 대화 칸인지 여부. 앱의 이름을 아는 쪽이 정한다.
+    pub talks: bool,
     /// 엔터가 줄바꿈이 아니라 보내기나 찾기인지 여부.
     pub submits: bool,
     /// 글을 읽을 수 없고 키 입력만 받는 곳인지 여부. 터미널이 여기에 든다.
@@ -109,6 +111,7 @@ impl Editor {
             caps,
             suggest,
             learns: suggest && !field.secret,
+            talks: false,
             submits: ime_options & NO_ENTER_ACTION == 0 && (GO..=PREVIOUS).contains(&(ime_options & ACTION)),
             raw: class == 0,
             latin: ime_options & FORCE_ASCII != 0 || matches!(kind, Kind::Url | Kind::Email | Kind::Password),
