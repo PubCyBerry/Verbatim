@@ -9,6 +9,7 @@ use super::{
     sudden_tests::{EVENTS, START, Seen, What, clashes, dice, name},
 };
 use crate::{
+    clip::Preview,
     keys::{Code, Editor, Layer, Memory, Side},
     say::{Locale, within},
     sizes::{SIZES, Size, random},
@@ -433,4 +434,50 @@ fn the_control_board_fits_every_large_screen() {
     }
     assert!(boards > 50, "{boards}");
     found.check();
+}
+
+/// 알약이 남은 자리를 꽉 채우면 셈의 끝자리가 어긋나 두 한도가 뒤바뀔 수 있다. 어느 폭과 배율에서도 셈하다 멈추지 않는다.
+#[test]
+fn a_preview_fits_a_row_of_any_width() {
+    for dp in [1.5, 1.75, 2.0, 2.125, 2.25, 2.625, 2.75, 2.8125, 3.0, 3.375, 3.5, 4.0] {
+        for width in (280..1400).map(|width| (width as f32 * dp).round()) {
+            for side in [None, Some(Side::Left), Some(Side::Right)] {
+                let size = Size { name: "", width: width / dp, height: 900.0 };
+                let case = Case { size, dp, font: 1.0, snug: false, bar: 24.0, side };
+                let mut scene = case.scene(false, true);
+                scene.set_copied(true);
+                scene.set_preview(Some(Preview::Hidden));
+                for undoes in [false, true] {
+                    scene.set_tidied(undoes, 1_000);
+                    let pill = scene.clip_in_row(scene.tail() - scene.reserved());
+                    assert!(pill.x >= 0.0 && pill.x + pill.w <= width + 0.5, "{width} {dp} {side:?}: {pill:?}");
+                }
+            }
+        }
+    }
+}
+
+/// 내려온 고리의 아래에는 복사한 글의 알약이 있다. 다시 받아쓰는 중이라는 글을 거기에 겹쳐 적지 않는다.
+#[test]
+fn a_status_is_not_written_over_the_preview() {
+    let listen = |scene: &mut Scene, now| scene.set_face(Face::Listening { since: 0, unheard: None }, now);
+    for size in sizes() {
+        for (font, rehears) in [(1.0, true), (1.0, false), (2.0, true), (2.0, false)] {
+            let snug = size.width.min(size.height) >= 600.0;
+            let case = Case { size, dp: 2.625, font, snug, bar: 30.0, side: None };
+            let (mut scene, mut now) = (case.scene(true, false), 1_000);
+            listen(&mut scene, now);
+            case.wait(&mut scene, &mut now, 900);
+            scene.set_face(Face::Ready, now);
+            case.wait(&mut scene, &mut now, 900);
+            scene.set_copied(true);
+            scene.set_preview(Some(Preview::Hidden));
+            match rehears {
+                true => scene.show_rehearing(now),
+                false => scene.set_fixed(Some(crate::say::keyboard::rehearing().to_owned()), now),
+            }
+            let seen = case.wait(&mut scene, &mut now, 3_000);
+            assert!(clashes(&seen.marks).is_empty(), "{case:?} {rehears}");
+        }
+    }
 }

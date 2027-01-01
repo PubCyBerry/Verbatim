@@ -218,7 +218,7 @@ impl Scene {
         let even = 2.0 * (middle - from).min(end - middle);
         let room = if even >= self.dp(AMPLE) { even } else { end - from };
         let w = room.min(self.dp(WIDEST));
-        let x = (middle - w / 2.0).clamp(from, end - w);
+        let x = (middle - w / 2.0).min(end - w).max(from);
         Rect { x, w, ..strip }
     }
 
