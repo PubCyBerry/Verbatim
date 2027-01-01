@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     clip::Preview,
-    keys::{Code, Editor, Layer, Memory, Side},
+    keys::{Code, Editor, Gestures, Layer, Memory, Side},
     say::{Locale, within},
     sizes::{DEVICES, SIZES, Size, density, random},
 };
@@ -493,6 +493,27 @@ fn a_status_is_not_written_over_the_preview() {
             }
             let seen = case.wait(&mut scene, &mut now, 3_000);
             assert!(clashes(&seen.marks).is_empty(), "{case:?} {rehears}");
+        }
+    }
+}
+
+/// 접는 기기를 펼친 직후처럼 상태 막대의 높이만 나중에 바로잡혀도, 맨 위에 둔 고리와 창이 그 높이를 따른다.
+#[test]
+fn the_ring_follows_a_status_bar_that_is_told_late() {
+    for (i, size) in sizes().into_iter().enumerate() {
+        for (early, late) in [(52.0, 24.0), (24.0, 52.0)] {
+            let late = Case { bar: late, ..Case::new(size, i as u64) };
+            let early = Case { bar: early, ..late };
+            let place = |first: Case| {
+                let (mut scene, mut now) = (first.scene(true, true), 1_000);
+                scene.set_gestures(Gestures { rise: Gestures::TOP, ..Gestures::default() }, now);
+                first.wait(&mut scene, &mut now, 900);
+                late.fit(&mut scene);
+                let seen = late.wait(&mut scene, &mut now, 1_500);
+                assert!(late.faults(&scene, &seen, now).is_empty(), "{late:?}");
+                (scene.fan().area().y, scene.height() + scene.headroom())
+            };
+            assert_eq!(place(early), place(late), "{early:?} {late:?}");
         }
     }
 }
