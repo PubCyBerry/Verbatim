@@ -29,8 +29,6 @@ const TRUSTED: u8 = 2;
 const UNLISTED: u8 = 3;
 /// 사전에 있는 낱말은 이만큼 쓴 것으로 본다.
 const OWN: f32 = 8.0;
-/// 조사를 뗀 말은 어절을 한 번 쓸 때마다 이만큼 쓴 것으로 본다.
-const STEM: f32 = 0.5;
 /// 낱말을 이만큼 쓸 때마다 앞에서 센 횟수가 반이 된다.
 const HALF: f32 = 5000.0;
 /// 새로 세는 값이 이보다 커지면 모두 함께 나눈다.
@@ -123,6 +121,12 @@ pub struct Counts {
     once: Once,
     /// 앱에 든 낱말 목록에서 제안하지 않을 낱말. 사용자가 제안을 길게 눌러 지운 것이다.
     hidden: Vec<String>,
+    /// 기록에서 빌린 낱말. 저장하지 않는다.
+    lent: Lent,
+    /// 기록에서 빌리지 않을 낱말의 해시. 사용자가 제안을 길게 눌러 지운 것이다.
+    barred: Vec<u64>,
+    /// 이 번호의 기록까지는 빌리지 않는다. 배운 낱말을 지운 때다.
+    since: u64,
     /// 이번에 보낼 글에서 적은 것. 지우고 다시 적은 것을 두 번 적은 것으로 세지 않게 한다.
     typed: Vec<u64>,
     /// 이번에 보낼 글에서 키보드로 말한 것. 말한 낱말을 지우고 다시 친 것을 두 번 쓴 것으로 세지 않게 한다.
@@ -225,7 +229,7 @@ impl Counts {
         }
     }
 
-    /// 낱말 하나와, 조사를 뗀 말을 센다. `exact`가 아니면 이미 배운 표기를 바꾸지 않는다. `previous`가 비었으면 문장의 처음이다.
+    /// 낱말 하나와, 조사를 뗀 말을 한 번씩 센다. `exact`가 아니면 이미 배운 표기를 바꾸지 않는다. `previous`가 비었으면 문장의 처음이다.
     ///
     /// 낱말을 글자로 두었으면 `true`를 돌려준다.
     pub fn learn(&mut self, key: &Key, way: Way, word: &str, previous: &str, exact: bool) -> bool {
@@ -234,11 +238,11 @@ impl Counts {
             return false;
         }
         self.fade();
-        let kept = self.count(key, way, word, 1.0, exact);
+        let kept = self.count(key, way, word, exact);
         // "회의는"과 "회의를"이 따로 모이면 어느 것도 자주 쓴 낱말이 되지 못한다.
         let stem = split_josa(word).0;
         if stem != word && learnable(stem) {
-            self.count(key, way, stem, STEM, false);
+            self.count(key, way, stem, false);
         }
         if !kept {
             return false;
@@ -267,10 +271,10 @@ impl Counts {
         }
     }
 
-    /// 낱말 하나를 `times`번 쓴 것으로 센다. 글자로 두었으면 `true`를 돌려준다.
-    fn count(&mut self, key: &Key, way: Way, word: &str, times: f32, exact: bool) -> bool {
+    /// 낱말 하나를 한 번 쓴 것으로 센다. 글자로 두었으면 `true`를 돌려준다.
+    fn count(&mut self, key: &Key, way: Way, word: &str, exact: bool) -> bool {
         let Some(strokes) = Strokes::of(word) else { return false };
-        let more = times * self.unit.0;
+        let more = self.unit.0;
         if let Ok(at) = self.find(strokes.get()) {
             self.all += more;
             let known = &mut self.list[at];
@@ -349,6 +353,21 @@ impl Counts {
         self.all = self.list.iter().map(|word| word.count).sum();
     }
 
+    /// 기록에서 빌린 낱말을 바꾼다.
+    pub fn lend(&mut self, key: &Key, mut lent: Lent) {
+        lent.0.retain(|(_, word)| self.barred.binary_search(&key.hash(&[word])).is_err());
+        self.lent = lent;
+    }
+
+    pub fn since(&self) -> u64 {
+        self.since
+    }
+
+    /// 배운 것을 모두 지운다. 번호가 `since`까지인 기록에서는 더 빌리지 않는다.
+    pub fn clear(&mut self, since: u64) {
+        *self = Self { since, ..Self::default() };
+    }
+
     /// 낱말을 잊는다. 제안은 적던 글에 맞춰 대문자로 바뀌므로, 대소문자가 달라도 같은 낱말로 본다.
     pub fn forget(&mut self, key: &Key, word: &str) {
         self.drop_once(key, [word, ""]);
@@ -356,6 +375,12 @@ impl Counts {
         let same = |other: &str| Strokes::of(other).is_some_and(|other| other.get() == strokes.get());
         self.list.retain(|known| known.strokes != strokes.get());
         self.settle();
+        for (_, lent) in self.lent.0.extract_if(.., |(form, _)| form == strokes.get()) {
+            let hash = key.hash(&[&lent]);
+            if let Err(at) = self.barred.binary_search(&hash) {
+                self.barred.insert(at, hash);
+            }
+        }
         // 앱에 든 목록은 바꿀 수 없으므로 지운 것을 따로 적어 둔다.
         let listed = lexicon::starting(strokes.get()).next().map(|(listed, _)| listed).filter(|listed| same(listed));
         if let Some(listed) = listed.filter(|listed| !self.hidden.iter().any(|hidden| hidden == listed)) {
@@ -421,6 +446,12 @@ impl Counts {
         for known in from(&self.list, start, |word| &word.strokes).filter(|known| known.word != typed) {
             rank(&mut best, score(context.chance(&known.word, known.count, None)), &known.word);
         }
+        // 한 번만 말해 글자로 남지 않은 낱말도 기록에 있는 동안에는 제안한다.
+        for (form, word) in from(&self.lent.0, start, |(form, _)| form) {
+            if word != typed && self.find(form).is_err() {
+                rank(&mut best, score(context.chance(word, self.unit.0, None)), word);
+            }
+        }
         for (word, level) in lexicon::starting(start).filter(|_| listed) {
             let at = Strokes::of(word).and_then(|strokes| self.find(strokes.get()).ok());
             // 대소문자만 다르게 배웠으면 배운 표기로 제안한다.
@@ -464,12 +495,14 @@ impl Counts {
             once: [self.once.young.clone(), self.once.old.clone()],
             turned: self.once.turned,
             hidden: self.hidden.clone(),
+            barred: self.barred.clone(),
+            since: self.since,
         }
     }
 
     /// 저장한 것. `key`가 저장할 때와 다르면 해시는 버린다.
     pub fn restore(file: File, key: &Key) -> Self {
-        let mut counts = Self { hidden: file.hidden, ..Self::default() };
+        let mut counts = Self { hidden: file.hidden, since: file.since, ..Self::default() };
         let typed = |i: usize| file.typed.get(i).copied().unwrap_or_default();
         let word = |(i, (word, count)): (usize, &(String, f32))| Some(Word { typed: typed(i), ..entry(word, *count)? });
         counts.put_list(file.words.iter().enumerate().filter_map(word).collect());
@@ -492,6 +525,8 @@ impl Counts {
                 hashes.dedup();
                 hashes.truncate(MOST_ONCE);
             });
+            counts.barred = file.barred;
+            counts.barred.sort_unstable();
             counts.once = Once { young, old, turned: file.turned };
         }
         counts
@@ -539,6 +574,26 @@ impl Counts {
         list.dedup_by(|a, b| a.strokes == b.strokes);
         self.list = list;
         self.settle();
+    }
+}
+
+/// 저장해 둔 기록에 있는 낱말. 글쇠의 순서로 정렬되어 있다.
+///
+/// 한 번만 말한 낱말은 통계에 글자로 남기지 않지만, 받아쓴 글은 기록에 있다. 기록이 있는 동안에만 메모리에 두므로, 기록을 지우면 함께 없어진다.
+#[derive(Clone, Debug, Default)]
+pub struct Lent(Vec<(Vec<u8>, String)>);
+
+impl Lent {
+    pub fn of(texts: &[impl AsRef<str>]) -> Self {
+        let pieces = texts.iter().flat_map(|text| text.as_ref().split_whitespace()).filter(|piece| is_plain(piece));
+        let words = pieces.map(bare).flat_map(|word| [word, split_josa(word).0]);
+        // 앱의 목록에 없는 로마자는 비밀번호일 수 있다.
+        let words = words.filter(|word| learnable(word) && wanted(word) == TRUSTED);
+        let mut list: Vec<_> =
+            words.filter_map(|word| Some((Strokes::of(word)?.get().to_vec(), word.to_owned()))).collect();
+        list.sort();
+        list.dedup();
+        Self(list)
     }
 }
 

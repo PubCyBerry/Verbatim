@@ -26,6 +26,10 @@ pub struct File {
     pub(super) turned: u64,
     /// 제안하지 않게 지운 낱말.
     pub(super) hidden: Vec<String>,
+    /// 기록에서 빌리지 않을 낱말의 해시.
+    pub(super) barred: Vec<u64>,
+    /// 이 번호의 기록까지는 빌리지 않는다.
+    pub(super) since: u64,
 }
 
 /// 파일의 버전만 읽는다. 더 새로운 앱이 쓴 파일은 모양이 달라 [`File`]로 읽히지 않을 수 있다.

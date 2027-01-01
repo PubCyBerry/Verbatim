@@ -32,6 +32,7 @@ pub(crate) use hangul::strokes;
 pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, Side, Split, shifted};
 pub use memory::{Memory, Shared};
 pub use sheet::{Carried, Standing};
+pub use words::Own;
 
 use crate::{
     dictionary::Entry,
@@ -39,7 +40,6 @@ use crate::{
 };
 use aim::Sample;
 use sheet::Sheet;
-use words::Own;
 
 /// 띄어쓰기와 한/영 키는 길게 누르는 시간을 짧게 골라도 이만큼(ms) 기다린다. 천천히 친 것이 다른 일을 하면 글이 틀린다.
 const SURE: u64 = 300;

@@ -166,7 +166,7 @@ mod tests {
         let learned = Learned::open(dir.path());
         assert!(learned.memory.has_words());
 
-        learned.memory.forget_words();
+        learned.memory.forget_words(0);
         learned.save().unwrap();
         assert!(!files(dir.path()).contains("hello") && !Learned::open(dir.path()).memory.has_words());
     }

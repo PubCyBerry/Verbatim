@@ -801,7 +801,7 @@ impl Controller {
     }
 
     fn forget_words(&self) {
-        self.learned.memory.forget_words();
+        self.learned.memory.forget_words(session::now());
         let forgotten = self.learned.change_lessons(|lessons| {
             lessons.clear();
             true
