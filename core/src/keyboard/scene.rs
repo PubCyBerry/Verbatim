@@ -591,6 +591,8 @@ pub struct Scene {
     seat: Seat,
     /// 마지막 손가락을 뗀 시각.
     lifted_at: u64,
+    /// 손가락이 닿은 크기.
+    contact: f32,
     /// 버튼을 치는 손 쪽으로 모은 정도. -1이면 왼쪽, 1이면 오른쪽이다.
     lean: Cell<Moving>,
     /// 지금 그리거나 누르는 자리를 셈할 때 쓰는 `lean`의 값.
@@ -764,6 +766,7 @@ impl Scene {
             hands: Hands::default(),
             seat: Seat::default(),
             lifted_at: 0,
+            contact: 0.0,
             lean: Cell::new(none),
             leaning: Cell::new(0.0),
             lift: Cell::new(none),
@@ -1136,6 +1139,8 @@ impl Scene {
     /// 닫혀 있던 키보드가 열렸다. 다음에 그릴 때부터 서서히 나타난다.
     pub fn arrive_anew(&mut self) {
         self.arrives.set(true);
+        // 글이 있는 입력란으로 돌아와도 아직 치기 전이다.
+        self.typing = false;
         self.clip.begin();
         self.dirty = true;
     }
@@ -1174,9 +1179,14 @@ impl Scene {
         self.grounded = grounded;
     }
 
-    /// 치는 손을 알아내는 데 쓴 값. 가까운 키와 먼 키의 시간(ms), 띄어쓰기를 누른 자리다.
-    pub fn hand_measures(&self) -> [Option<f32>; 3] {
-        self.hands.measures()
+    /// 치는 손을 알아내는 점수.
+    pub fn hand_score(&self) -> f32 {
+        self.hands.score()
+    }
+
+    /// 이어서 누를 손가락이 닿은 크기. 손가락마다 견주기만 하므로 단위는 상관없고, 모르면 0이다.
+    pub fn set_contact(&mut self, size: f32) {
+        self.contact = size;
     }
 
     /// 고리를 끌고 있는지 여부.
@@ -1401,7 +1411,8 @@ impl Scene {
         }
     }
 
-    /// 손이 바뀌어 버튼을 옮길 시각. 글을 치는 동안에는 옮기지 않는다. 음성 판에는 치던 자판이 보이지 않으므로 옮겨도 된다.
+    /// 손이 바뀌어 버튼을 옮길 시각. 글을 치는 동안에는 띄어쓰기를 누를 때 옮기므로 여기에서는 기다린다. 음성 판에는 치던 자판이 보이지 않으므로
+    /// 옮겨도 된다.
     fn hand_moves(&self) -> Option<u64> {
         let waits = self.typing && !self.voice() || !self.fingers.is_empty() || self.carry.is_some();
         (!waits && self.seat != self.seat()).then_some(self.lifted_at + REACH_AGAIN)
@@ -1423,8 +1434,9 @@ impl Scene {
     pub(super) fn sway(&self, now: u64) {
         let mut lean = self.lean.get();
         if self.carry.is_none() {
-            // 이모지 판의 위의 줄에는 묶음이 가득 차 있어 옮겨 갈 틈이 없다.
-            send(&mut lean, self.leans_to(), MORPH, self.still || self.emojis_open(), now);
+            // 이모지 판의 위의 줄에는 묶음이 가득 차 있어 옮겨 갈 틈이 없다. 키보드가 열릴 때는 처음부터 그 자리에 있다.
+            let jumps = self.still || self.emojis_open() || self.arrives.get();
+            send(&mut lean, self.leans_to(), MORPH, jumps, now);
         }
         self.lean.set(lean);
         self.pulled.set(self.pull.get().at(now));
@@ -3460,19 +3472,20 @@ impl Scene {
         ((x - board.x) / board.w, (y - board.y) / board.h)
     }
 
-    /// 누른 자리로 치는 손을 알아낸다. 글자는 보지 않으며, 비밀번호를 치는 동안에는 자리와 시간도 보지 않는다.
-    fn watch_hand(&mut self, x: f32, y: f32, now: u64) {
+    /// 누른 자리로 치는 손을 알아낸다. 글자는 보지 않으며, 비밀번호를 치는 동안에는 누른 자리도 보지 않는다.
+    fn watch_hand(&mut self, x: f32, y: f32) {
         let board = self.keys.board();
         if self.kind == Kind::Password || !matches!(board.layer, Layer::Letters(_)) {
-            return self.hands.pause();
+            return;
         }
         match board.at(x, y) {
-            Some(key) if matches!(key.code, Code::Char(_)) => self.hands.letter(x, now),
-            Some(key) if key.code == Code::Space => {
-                let half = key.rect.w / 2.0;
-                self.hands.space(((x - key.rect.x - half) / half).clamp(-1.0, 1.0));
+            Some(key) if matches!(key.code, Code::Char(_)) => {
+                let (half, center) = (key.rect.w / 2.0, key.rect.center().0);
+                self.hands.letter(center * 2.0 - 1.0, (x - center) / half, self.contact);
             }
-            _ => self.hands.pause(),
+            // 낱말을 마치는 때에는 위의 줄에 손이 가지 않으므로, 누르려던 버튼이 달아나지 않는다.
+            Some(key) if key.code == Code::Space && self.carry.is_none() => self.move_to_hand(),
+            _ => {}
         }
     }
 
@@ -3539,7 +3552,7 @@ impl Scene {
             return;
         }
         self.fingers.last_mut().expect("just pushed").target = Some(Target::Key(0));
-        self.watch_hand(x, y, now);
+        self.watch_hand(x, y);
         // 진동이 글자를 넣는 것을 기다리지 않게 먼저 적는다.
         let code = self.keys.board().at(x, y).map(|key| key.code);
         if code == Some(Code::Voice) {
