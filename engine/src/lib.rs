@@ -16,7 +16,6 @@ pub mod log;
 mod missed;
 pub mod npu;
 pub mod pack;
-pub mod recheck;
 pub mod samples;
 pub mod session;
 pub mod vad;

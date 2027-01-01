@@ -95,7 +95,7 @@ pub struct Segment {
     /// 다듬기 전의 글. 고친 곳이 없으면 `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub said: Option<Said>,
-    /// 사전의 단어로도 들리지만 저절로 바꾸지 않은 말. 음성 키보드가 바로 물어보는 데만 쓰고 저장하지 않는다.
+    /// 사전의 단어로도 들린 말. 잘 들린 것부터 있다. 음성 키보드가 바로 물어보는 데만 쓰고 저장하지 않는다.
     #[serde(skip)]
     pub offers: Vec<Offer>,
     /// 이 구간을 전사한 언어의 코드. 모델이 언어를 정했거나 알 수 없으면 `None`.

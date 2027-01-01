@@ -17,7 +17,7 @@ use verbatim_core::{
     catalog::Model,
     english::{self, Swap},
     fmt, inflate, language,
-    mishear::{self, Offer},
+    mishear::{self, Guess, Offer},
     say,
     speaker::Word,
 };
@@ -37,7 +37,6 @@ use crate::{
     error, gpu, info,
     missed::{self, Loud},
     npu::{self, length::Lengths},
-    recheck,
 };
 
 /// 모델을 올릴 장치.
@@ -101,7 +100,7 @@ pub struct Transcript {
     pub decode_ms: f32,
     /// 단어 타임스탬프. 요청하지 않았거나 모델이 지원하지 않으면 비어 있다.
     pub words: Vec<Word>,
-    /// 사전의 단어로도 들리지만 저절로 바꾸지 않은 말. 글에는 적힌 그대로 있다.
+    /// 사전의 단어로도 들린 말. 글에는 적힌 그대로 있다. 잘 들린 것부터 있고, 한 자리에 여럿이거나 서로 겹칠 수 있다.
     pub offers: Vec<Offer>,
     /// 전사한 언어의 코드. 모델이 정한 언어를 그대로 썼으면 `None`.
     pub language: Option<String>,
@@ -647,8 +646,11 @@ impl Asr {
         }
         let known: Vec<_> = guesses.iter().map(|guess| (guess.range.clone(), guess.text.clone())).collect();
         let gaps = session.recheck(&transcript.text, &known, &self.abort.0);
-        let heard = recheck::heard(&gaps, &guesses);
-        transcript.offers = heard.into_iter().map(|guess| guess.offer(&transcript.text)).collect();
+        let close = |(gap, guess): (Option<f32>, _)| gap.map(|gap| (gap, guess));
+        let mut heard: Vec<(f32, &Guess)> = gaps.into_iter().zip(&guesses).filter_map(close).collect();
+        heard.retain(|(gap, guess)| *gap <= guess.room);
+        heard.sort_by(|a, b| a.0.total_cmp(&b.0));
+        transcript.offers = heard.into_iter().map(|(_, guess)| guess.offer(&transcript.text)).collect();
         let took = started.elapsed().as_millis() as u64;
         transcript.retry_ms += took;
         // 말한 내용은 로그에 적지 않는다.
