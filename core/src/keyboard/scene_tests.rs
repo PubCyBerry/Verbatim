@@ -2290,6 +2290,22 @@ fn nothing_can_be_pressed_before_a_tidied_text_is_seen() {
     }
 }
 
+/// 알림이 위의 줄을 모두 쓰면 그 밑의 제안은 보이지 않는다. 보이지 않는 것은 읽거나 누를 수 없다.
+#[test]
+fn words_under_a_notice_cannot_be_pressed() {
+    let mut scene = open(TEXT, false);
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    press(&mut scene, letter, 0, 30);
+    let word = scene.nodes(0).into_iter().find(|node| node.target == Target::Suggestion(0)).expect("a word is shown");
+    scene.notify("알림".to_owned(), 1000);
+    scene.take_orders();
+    let (x, y) = word.rect.center();
+    scene.down(0, x, y, 1100);
+    scene.up(0, x, y, 1150);
+    assert!(!scene.take_orders().iter().any(|order| matches!(order, Order::Type(_))));
+    assert!(!scene.nodes(1200).iter().any(|node| matches!(node.target, Target::Suggestion(_))));
+}
+
 /// 거듭 누른 손가락 때문에 버튼을 비운 자리에서 낱말의 제안이 눌리지 않는다.
 #[test]
 fn nothing_takes_the_place_while_the_button_is_held_back() {

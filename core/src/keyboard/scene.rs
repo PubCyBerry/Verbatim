@@ -444,6 +444,28 @@ struct Carry {
     trail: VecDeque<(u64, f32, f32)>,
 }
 
+/// 위의 줄이나 음성 판의 고리의 둘레에 지금 있는 것. 앞의 것이 있으면 뒤의 것은 없다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Row {
+    /// 이모지의 묶음.
+    Emojis,
+    /// 듣거나, 전사하거나, 언어 모델을 기다리는 막대.
+    Bar,
+    /// 고칠 글이나 들은 지시.
+    Fixing,
+    Notice,
+    /// 음성 판에서 언어 목록이나 카드가 덮고 있다.
+    Covered,
+    /// 자동 완성 서비스의 제안.
+    Offers,
+    /// 복사한 것의 내용을 보여 주는 알약.
+    Clip,
+    /// 글을 치는 중이다. 낱말의 제안이 나온다.
+    Words,
+    /// 버튼만 있다.
+    Calm,
+}
+
 /// 막대가 놓이는 곳. 자리는 늘 그곳이 정한 것을 그대로 쓰므로, 그곳이 움직이면 함께 움직인다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
@@ -1301,8 +1323,8 @@ impl Scene {
     /// 붙여 남는 자리에 카드를 놓는다.
     pub(super) fn leans_to(&self) -> f32 {
         let card = self.card_shown().is_some();
-        let calm = self.voice() || self.docked() || self.is_calm();
-        if !card && (!calm || self.emojis_open() || self.low()) {
+        let calm = self.voice() || matches!(self.strip_row(), Row::Bar | Row::Calm);
+        if !card && (!calm || self.low()) {
             return 0.0;
         }
         // 나눈 판에는 마이크 버튼이 양쪽에 있어 위의 줄은 옮길 것이 없다. 음성 판의 고리는 하나이므로 옮긴다.
@@ -1692,7 +1714,7 @@ impl Scene {
     /// 마이크 버튼을 가운데에 둘지 여부. 낱말마다 자리가 바뀌면 깜박이는 것으로 보이므로, 글을 치기 시작하면 보내거나 말하거나 다른
     /// 입력란으로 옮길 때까지 오른쪽에 둔다.
     pub(super) fn mic_centered(&self) -> bool {
-        self.mic_above() && self.is_calm() && !self.paired()
+        self.mic_above() && !self.paired() && self.strip_row() == Row::Calm
     }
 
     /// 마이크 버튼을 위의 줄의 양쪽 끝에 하나씩 두는지 여부. 나눈 판은 두 손으로 쥐고 치므로 어느 엄지로든 누를 수 있어야 한다.
@@ -1705,13 +1727,38 @@ impl Scene {
         self.paired().then(|| Rect { w: self.dp(MIC), ..self.strip() })
     }
 
-    /// 위의 줄에 글을 보일 것이 없어 버튼만 두는지 여부.
-    fn is_calm(&self) -> bool {
-        !self.typing
-            && self.suggested.is_empty()
-            && self.fixing.is_none()
-            && self.notice_shown().is_none()
-            && (self.voice() || self.previewed().is_none() && !self.offered())
+    /// 위의 줄은 지금 무엇인가. 음성 판에서는 고리의 둘레를 말한다. 우선순위는 여기에만 있다.
+    pub(super) fn strip_row(&self) -> Row {
+        let (voice, covered) = (self.voice(), self.picking || self.card_shown().is_some());
+        match () {
+            () if self.emojis_open() => Row::Emojis,
+            () if self.hears() || self.thinks() => Row::Bar,
+            () if self.fixing.is_some() => Row::Fixing,
+            () if self.notice.is_some() => Row::Notice,
+            () if covered => Row::Covered,
+            () if self.has_offers && (voice || !self.typing && self.suggested.is_empty()) => Row::Offers,
+            () if self.preview.is_some() && self.can_paste() && self.has_clip_room() => Row::Clip,
+            () if !voice && (self.typing || !self.suggested.is_empty()) => Row::Words,
+            () => Row::Calm,
+        }
+    }
+
+    /// 복사한 것을 지금 내놓을 수 있는지 여부. 적는 중인 낱말이 있으면 제안이 나올 자리이므로 비워 둔다. 음성 판에는 낱말의 제안이 나오지 않는다.
+    fn can_paste(&self) -> bool {
+        let free = self.suggested.is_empty() && (self.image.is_some() || !self.keys.in_word());
+        self.copied
+            && self.pastes
+            && self.clear.is_none()
+            && self.undone.is_none()
+            && (self.voice() || self.fresh || free)
+    }
+
+    /// 복사한 것의 내용까지 보일 자리가 있는지 여부. 고리의 위에 알리는 글이 있으면 그 자리를 쓴다.
+    fn has_clip_room(&self) -> bool {
+        match self.voice() {
+            true => !(self.lifts() && self.status_side() == 0.0 && self.has_word()),
+            false => !self.typing,
+        }
     }
 
     /// 마이크 버튼이 가운데에 있을 때 오른쪽 끝의 자리. 앱 버튼과 좌우가 맞게 버튼 하나만 둔다. 되돌리기, 고른 글 고치기, 붙여넣기의 차례로
@@ -1886,20 +1933,6 @@ impl Scene {
         found
     }
 
-    /// 위의 줄이나 고리의 옆을 다른 것이 쓰지 않는지 여부.
-    pub(super) fn is_plain(&self) -> bool {
-        self.fixing.is_none()
-            && self.notice_shown().is_none()
-            && self.card_shown().is_none()
-            && !self.picking
-            && !self.emojis_open()
-    }
-
-    /// 입력란을 열고 아직 글을 치지 않았는지 여부.
-    pub(super) fn is_untouched(&self) -> bool {
-        !self.typing && self.suggested.is_empty()
-    }
-
     /// 위의 줄에 보일 것이 바뀌었다.
     pub(super) fn renew(&mut self) {
         (self.dirty, self.renamed) = (true, true);
@@ -1916,33 +1949,31 @@ impl Scene {
         self.dp(S10) + self.sp(56.0)
     }
 
-    /// 적는 중인 낱말이 있으면 제안이 나올 자리이므로 비워 둔다.
     pub(super) fn paste_shown(&self) -> bool {
-        !self.offered()
-            && self.copied
-            && self.pastes
-            && self.clear.is_none()
-            && self.undone.is_none()
-            // 음성 판에는 낱말의 제안이 나오지 않는다. 글을 복사했으면 적던 낱말을 마칠 때까지 기다리고, 그림은 제안이 없으면 보인다.
-            && (self.voice()
-                || self.fresh
-                || self.suggested.is_empty() && (self.image.is_some() || !self.keys.in_word()))
-            && !matches!(self.face, Face::Listening { .. } | Face::Transcribing)
-            && self.fixing.is_none()
-            && self.notice_shown().is_none()
-            && self.card_shown().is_none()
-            && !self.picking
-            && !self.emojis_open()
-            // 이모지 버튼까지 있거나 버튼을 한쪽으로 모으면 마이크 버튼과 겹친다.
-            && !(self.mic_centered()
-                && self.slot_taken()
-                && (self.leans_to() != 0.0 || self.lead() + self.dp(SEAT) > self.mic_button().x))
+        match self.strip_row() {
+            Row::Clip => true,
+            Row::Words => self.can_paste(),
+            Row::Calm => self.can_paste() && self.has_paste_room(),
+            _ => false,
+        }
     }
 
-    /// 낱말의 제안을 보일지 여부. 찍은 화면을 붙여넣는 버튼이나 되돌리기 버튼이 있으면 그 자리를 내어 준다.
+    /// 마이크 버튼이 가운데에 있을 때 그 왼쪽에 붙여넣기 버튼을 둘 자리가 있는지 여부. 오른쪽 끝을 다른 버튼이 쓸 때만 왼쪽에 둔다. 이모지
+    /// 버튼까지 있거나 버튼을 한쪽으로 모으면 마이크 버튼과 겹친다.
+    fn has_paste_room(&self) -> bool {
+        let fits = || self.leans_to() == 0.0 && self.lead() + self.dp(SEAT) <= self.mic_button().x;
+        !self.mic_centered() || !self.slot_taken() || fits()
+    }
+
+    /// 낱말의 제안을 보일지 여부. 찍은 화면을 붙여넣는 버튼이나 되돌리기 버튼이 있으면 그 자리를 내어 준다. 정리한 글을 확인하는 동안에는 되돌리기
+    /// 버튼의 자리를 비워 둔다.
     pub(super) fn suggestions_shown(&self) -> bool {
-        // 정리한 글을 확인하는 동안에는 다른 알림이 떠도 되돌리기 버튼의 자리를 비워 둔다.
-        !self.offered() && !self.paste_shown() && !self.undo_placed() && !self.landing && self.undone.is_none()
+        // 막대가 올라오는 동안에는 옅어지며 비켜 준다.
+        matches!(self.strip_row(), Row::Words | Row::Bar)
+            && !self.paste_shown()
+            && !self.undo_placed()
+            && !self.landing
+            && self.undone.is_none()
     }
 
     /// 눌러서 앱을 여는 알림의 자리.
@@ -2011,24 +2042,20 @@ impl Scene {
         self.card_tall.set(tall);
     }
 
+    /// 고치기 버튼이 보이는지 여부. 자판에서는 글을 골랐거나 그 자리를 쓰는 것이 없을 때만 있다.
     pub(super) fn fix_shown(&self) -> bool {
-        if self.thinks() {
-            return false;
-        }
-        self.fixable
-            // 자판에서는 알림이 위의 줄을 모두 쓴다.
-            && (self.voice() || self.notice_shown().is_none())
-            && (self.voice()
-                || self.chosen
-                || self.mic_above() && self.is_calm() && !self.paste_shown() && !self.slot_held() && !self.undo_placed())
-            // 자판에서는 되돌리기 버튼과 같은 자리를 쓴다.
-            && (self.voice() || !self.mic_centered() || !self.undo_placed())
-            && self.face == Face::Ready
-            // 듣기 시작하기 전의 한 장면에 나왔다 사라지지 않게 한다.
-            && self.asked.is_none()
-            && self.settling.is_none()
-            && !self.picking
-            && !self.emojis_open()
+        // 듣기 시작하기 전의 한 장면에 나왔다 사라지지 않게 한다.
+        let ready = self.face == Face::Ready && self.asked.is_none() && self.settling.is_none();
+        let here = match self.strip_row() {
+            Row::Emojis | Row::Bar => false,
+            _ if self.voice() => !self.picking,
+            Row::Fixing | Row::Notice => false,
+            Row::Calm if !self.chosen => {
+                self.mic_above() && !self.paste_shown() && !self.slot_held() && !self.undo_placed()
+            }
+            _ => self.chosen,
+        };
+        self.fixable && ready && here
     }
 
     /// 음성 판에 보이는, 방금 고친 것을 짧게 적은 글.
@@ -2051,17 +2078,16 @@ impl Scene {
     /// 말하는 동안에는 글이 더 늘거나 바뀌므로 받아쓰기를 마친 뒤에 보인다. 무엇을 되돌릴 수 있는지는 그 전에도 알려 둔다. 음성 판에서 쉬는 동안
     /// 정리했으면 다시 말하기 전까지 되돌리기 버튼만 보인다. 자판에서는 듣는 동안의 막대가 그 줄을 모두 쓴다.
     pub(super) fn undo_placed(&self) -> bool {
-        if self.listening() {
-            return self.voice() && self.paused && self.tidied && self.fixing.is_none();
-        }
-        let speaking = self.face == Face::Transcribing;
-        let undone = self.undo || self.tidied || self.landing || self.fixed.is_some();
-        // 자판에서는 저절로 다듬은 글을 되돌릴 때만 있다. 글을 치면 되돌릴 수 없게 되어 제안에 자리를 내어 준다.
-        let here = self.voice() || (self.untidies() || self.fixed.is_some()) && !self.chosen;
         // 되돌리기 버튼을 잠시 내놓지 않을 때도 자리는 그대로 둔다. 그 자리에서 낱말의 제안이 눌리지 않는다.
-        let placed = undone && here && !speaking && (self.held_back.is_none() || self.untidies());
-        // 자판에서는 알림이 위의 줄을 모두 쓴다.
-        placed && (self.voice() || self.notice_shown().is_none())
+        let kept = self.held_back.is_none() || self.untidies();
+        match self.strip_row() {
+            Row::Bar if self.listening() => self.voice() && self.paused && self.tidied && self.fixing.is_none(),
+            _ if self.face == Face::Transcribing => false,
+            _ if self.voice() => kept && (self.undo || self.reverts() || self.landing),
+            Row::Emojis | Row::Bar | Row::Fixing | Row::Notice => false,
+            // 자판에서는 저절로 다듬은 글을 되돌릴 때만 있다. 글을 치면 되돌릴 수 없게 되어 제안에 자리를 내어 준다.
+            _ => kept && !self.chosen && (self.reverts() || self.landing),
+        }
     }
 
     /// 판에 보이는 알림.
@@ -2469,22 +2495,7 @@ impl Scene {
 
     /// 지금 보여 줄 미리 보기.
     pub(super) fn previewed(&self) -> Option<&Preview> {
-        let there = !self.offered()
-            && self.copied
-            && self.pastes
-            && self.clear.is_none()
-            && self.undone.is_none()
-            && self.fixing.is_none()
-            && self.notice_shown().is_none()
-            && !matches!(self.face, Face::Listening { .. } | Face::Transcribing)
-            && !self.picking
-            && !self.emojis_open()
-            // 고리의 위에 알리는 글이 있으면 그 자리를 쓴다. 붙여넣기는 작은 버튼으로 있다.
-            && !(self.lifts() && self.status_side() == 0.0 && self.has_word());
-        let calm = || {
-            !self.typing && (self.fresh || self.suggested.is_empty()) && (self.image.is_some() || !self.keys.in_word())
-        };
-        self.preview.as_ref().filter(|_| there && (self.voice() || calm()))
+        self.preview.as_ref().filter(|_| self.strip_row() == Row::Clip)
     }
 
     pub fn set_undo(&mut self, undo: bool) {
@@ -3884,7 +3895,7 @@ impl Scene {
             }
             nodes.add(Target::Mic, self.mic_button(), name);
         }
-        if self.mic_centered() || self.paired() || self.clip.flips() {
+        if !self.voice() {
             // 여기까지는 위의 줄에 있는 것뿐이다. 왼쪽부터 읽는다.
             nodes.0.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
         }
