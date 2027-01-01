@@ -268,6 +268,7 @@ impl Bubble {
             Show::Listening(tail) if tail.is_empty() => (dp(NARROW), dp(LOW)),
             Show::Listening(tail) => {
                 // 방금 한 말이 중요하므로, 길면 앞을 뺀다.
+                let tail = tail.replace('\n', " ");
                 let mut tail = tail.as_str();
                 let mut words = Words::new(tail, Face::new(Style::Body), f32::INFINITY, 1, ruler);
                 while words.width() > room

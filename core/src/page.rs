@@ -137,6 +137,11 @@ impl Page {
         (&self.sheet.text[self.sheet.given..start], &self.sheet.text[start..])
     }
 
+    /// 언어 모델이 정리한 글인지 여부.
+    pub fn is_tidied(&self) -> bool {
+        self.typing.untidy().is_some()
+    }
+
     /// 말하고 있는 구간이 없어, 지금의 글을 모두 확정된 것으로 보아도 되는지 여부.
     pub fn is_quiet(&self) -> bool {
         self.pending.is_empty()

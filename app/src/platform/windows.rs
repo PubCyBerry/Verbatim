@@ -230,10 +230,13 @@ pub fn run(trial: Option<Trial>) {
                 }
             }
             Choice::Get(model) => {
-                _ = asks.send(Told::Want(model));
+                if model.writer.is_none() {
+                    _ = asks.send(Told::Want(model));
+                }
                 controller.act(Command::Download(model));
             }
             Choice::Stop(model) => controller.act(Command::CancelDownload(model)),
+            Choice::Model(model) if model.writer.is_some() => controller.change([Change::Writer(model)]),
             Choice::Model(model) => _ = asks.send(Told::Want(model)),
             Choice::Finish => controller.stop_typing(),
             Choice::Device(device) => controller.change([Change::Device(device)]),
@@ -295,7 +298,7 @@ enum Choice {
     Quit,
 }
 
-/// 바꿀 모델을 정하는 데 쓰는 것. 마지막에 고른 것이 이긴다.
+/// 바꿀 음성 모델을 정하는 데 쓰는 것. 마지막에 고른 것이 이긴다.
 #[derive(Default)]
 struct Models {
     /// 메뉴에서 마지막에 고른 모델. 받아 두었으면 바로, 아니면 다 받은 때 그것으로 바꾼다.
@@ -354,11 +357,6 @@ fn model_row(state: &State, model: Model, chosen: Model) -> Row<Choice> {
         None if file.installed => Row { checked: model == chosen, ..Row::new(&name, Choice::Model(model)) },
         None => Row::new(&format!("{name}\t받기, {}", fmt::bytes(model.size_bytes)), Choice::Get(model)),
     }
-}
-
-/// 이 모델로 바꾸는 설정.
-fn choose(model: Model) -> Change {
-    if model.writer.is_some() { Change::Writer(model) } else { Change::Model(model) }
 }
 
 /// 실행 장치를 고르는 줄. 고른 줄의 옆에는, 그것과 다른 장치로 실행하고 있으면 그 이름을 적는다.
@@ -443,7 +441,7 @@ fn choose_installed(controller: &'static Controller) {
 }
 
 enum Told {
-    /// 메뉴에서 고른 모델. 아직 받지 않은 것일 수 있다.
+    /// 메뉴에서 고른 음성 모델. 아직 받지 않은 것일 수 있다.
     Want(Model),
     Pressed(Press),
     Seen(Seen),
@@ -605,7 +603,7 @@ impl Desk {
         }
         let aim = Aim::take(self.watch.touched());
         if self.reader.is_password() {
-            return self.watch.listen(false);
+            return self.stay_quiet();
         }
         let controller = controller();
         let drops_stop = controller.view.settings().drop_stop;
@@ -618,7 +616,7 @@ impl Desk {
         // 이메일을 적는 칸인지, 배우지 말라고 한 칸인지 알 수 없고 배운 낱말을 제안할 자판도 없으므로 낱말을 세지 않는다.
         let Some(first) = controller.listen_for_keyboard(true, false, sample) else {
             info!("Verbatim", "the dictation did not start");
-            return self.watch.listen(false);
+            return self.stay_quiet();
         };
         self.watch.listen(true);
         self.until = None;
@@ -652,19 +650,27 @@ impl Desk {
         });
     }
 
+    /// 듣지 않는다. 정리를 그만두고 온 것이면 작은 창에 정리하는 중이라고 남아 있다.
+    fn stay_quiet(&self) {
+        self.watch.listen(false);
+        self.pane.show(Show::Nothing);
+    }
+
     /// 정리만 남았으면 그만두고 true. 말한 글은 이미 칸에 모두 적었다. 정리가 끝나기를 기다리게 하면 그동안 이어 말하지 못한다.
     fn leave_tidying(&mut self) -> bool {
-        let ready =
-            |talk: &mut Talk| talk.page.is_quiet() && talk.closed.is_some_and(|closed| closed.elapsed() > TWICE);
-        let Some(mut talk) = self.talk.take_if(ready) else { return false };
-        stop_asking(&mut talk);
+        let Some(talk) = &self.talk else { return false };
         let (settled, open) = talk.page.text();
         let whole = format!("{settled}{open}");
+        let rested = talk.closed.is_some_and(|closed| closed.elapsed() > TWICE);
+        // 적지 못한 글이 있으면 정리가 끝난 뒤 작은 창에 남겨야 한다.
+        if !rested || !talk.page.is_quiet() || talk.typist.typed() != whole {
+            return false;
+        }
+        self.talk.take().iter_mut().for_each(stop_asking);
         *self.last.lock().unwrap() = whole.trim().to_owned();
         self.ghost.show(None);
         // 새로 말하는 동안 손댄 것만 본다.
         self.watch.touched().store(false, Ordering::SeqCst);
-        self.watch.listen(false);
         info!("Verbatim", "the tidying was left for the next dictation");
         true
     }
@@ -691,10 +697,10 @@ impl Desk {
 
     fn follow_models(&mut self, state: &State) {
         match self.models.follow(state) {
-            Some(Turn::To(model)) => controller().change([choose(model)]),
+            Some(Turn::To(model)) => controller().change([Change::Model(model)]),
             Some(Turn::Back(model)) => {
                 tray::tell("음성 모델을 열지 못해 앞의 모델로 돌아갑니다");
-                controller().change([choose(model)]);
+                controller().change([Change::Model(model)]);
             }
             None => {}
         }
@@ -886,7 +892,7 @@ impl Desk {
     fn finish(&mut self, talk: &Talk, whole: &str) {
         self.ghost.show(None);
         // 말한 글은 모두 적었는데, 정리한 글로 바꾸기 전에 사용자가 손댔다.
-        let arranged = !talk.typist.typed().is_empty() && !whole.starts_with(talk.typist.typed());
+        let arranged = !talk.typist.typed().is_empty() && talk.page.is_tidied();
         let why = match (talk.refused, talk.typist.is_stopped()) {
             (true, _) => "이 앱에는 글을 적을 수 없습니다",
             (_, true) if arranged => "글이 바뀌어 정리한 글로 바꾸지 않았습니다",
@@ -1022,8 +1028,6 @@ mod tests {
         );
         let told = |readying| writer_rows(&state, readying)[0].text.ends_with("\t준비하는 중");
         assert_eq!([told(true), told(false)], [true, false]);
-        assert_eq!(choose(catalog::DEFAULT), Change::Model(catalog::DEFAULT));
-        assert_eq!(choose(catalog::DEFAULT_WRITER), Change::Writer(catalog::DEFAULT_WRITER));
     }
 
     #[test]

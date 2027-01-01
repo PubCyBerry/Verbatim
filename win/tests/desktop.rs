@@ -750,3 +750,20 @@ fn speaking_again_while_tidying_keeps_what_was_said() {
     }
     println!("both dictations: {:?}", page.text());
 }
+
+/// 정리하는 동안 비밀번호 칸으로 옮겨 단축키를 누르면 듣지 않고, 작은 창도 남지 않는다.
+#[test]
+#[ignore = "types into the window in front"]
+fn a_password_box_ends_the_tidying_without_listening() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = Page::open("RICHEDIT50W");
+    let Some(mut app) = App::start(&[TIDY, "tidyMs=30000"]) else { return };
+    app.talk();
+    wait_for(&page, SAID.trim_start(), "");
+    thread::sleep(Duration::from_secs(5));
+    let secret = Page::open_with("EDIT", ES_PASSWORD);
+    tap(VK_RMENU);
+    until("the small window to go", || pane().is_none());
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!((page.text().as_str(), secret.text().as_str()), (SAID.trim_start(), ""));
+}
