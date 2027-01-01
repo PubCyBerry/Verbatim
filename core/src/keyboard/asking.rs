@@ -51,7 +51,7 @@ impl Asking {
     pub fn new(unread: Unread, model: Model, before: &[Turn], dictionary: &[String], now: u64) -> Result<Self, Miss> {
         let Model { writer, think } = model;
         let (target, said) = (unread.target(), unread.said());
-        let ask = ask(Order { target, said, before, dictionary, writer, think, masks: false });
+        let ask = ask(Order { target, said, before, dictionary, writer, think });
         match ask {
             Ok(ask) => {
                 let limit = if think { THINKING } else { LIMIT };

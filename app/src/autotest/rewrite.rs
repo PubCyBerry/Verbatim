@@ -29,16 +29,8 @@ pub fn run(controller: &'static Controller, request: &Request, run: &Rewrite, st
     }
     let writer = model.writer.ok_or("not a language model")?.kind;
     let think = controller.view.settings().thinks(model);
-    let ask = rewrite::ask(Order {
-        target: &run.text,
-        said: &run.said,
-        before: &[],
-        dictionary: &[],
-        writer,
-        think,
-        masks: false,
-    })
-    .map_err(|e| format!("cannot ask: {e:?}"))?;
+    let ask = rewrite::ask(Order { target: &run.text, said: &run.said, before: &[], dictionary: &[], writer, think })
+        .map_err(|e| format!("cannot ask: {e:?}"))?;
     info!("Verbatim", "AUTOTEST_REWRITE_BEGIN model={} think={think} said={}", model.id, run.said);
     if run.prepare {
         let started = Instant::now();

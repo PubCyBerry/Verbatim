@@ -42,7 +42,7 @@ fn before(target: &str) -> [Before; 1] {
 }
 
 fn order<'a>(target: &'a str, before: &'a [Before], writer: Kind, think: bool) -> Order<'a> {
-    Order { target, said: "더 공손하게 바꿔 줘", before, dictionary: &[], writer, think, masks: false }
+    Order { target, said: "더 공손하게 바꿔 줘", before, dictionary: &[], writer, think }
 }
 
 /// 맡길 수 있는 가장 긴 글은 어느 모델에나 들어가고, 처음 고칠 때는 생각할 자리도 남는다.

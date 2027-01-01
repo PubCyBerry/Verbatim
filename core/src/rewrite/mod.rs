@@ -10,7 +10,6 @@ pub(crate) mod diff;
 pub(crate) mod facts;
 mod find;
 mod list;
-mod mask;
 mod prompt;
 mod read;
 mod relay;
@@ -20,8 +19,7 @@ mod wish;
 
 pub use ask::{Answer, Ask, LONGEST, Message, Order, Role, THOUGHT, Turn, Unfit, ask, opening};
 pub use change::{Change, Part, apply};
-pub use check::{Refusal, Verdict, check, faults, judge};
-pub use mask::{Masked, Shape, mask};
+pub use check::{Refusal, Verdict, faults, judge};
 pub use prompt::Writer;
 pub use read::{Instruction, read};
 

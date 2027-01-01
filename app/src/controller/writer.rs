@@ -1051,7 +1051,6 @@ mod tests {
             dictionary: &[],
             writer: Kind::Lfm3,
             think,
-            masks: false,
         })
         .unwrap()
     }
