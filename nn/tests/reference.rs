@@ -340,7 +340,10 @@ fn the_cpu_takes_over_when_the_external_decoder_fails() {
     let languages = ["ko", "en"].map(String::from);
     let go = AtomicBool::new(false);
     // 모델이 헷갈리지 않은 음성이라, 한 낱말에 아는 말을 주어 견줄 것을 만든다.
-    let known = |word: &str| if word == "동굴만큼" { vec!["동물만큼".to_owned()] } else { Vec::new() };
+    let known = |text: &str| -> Vec<_> {
+        let places = text.match_indices("동굴만큼");
+        places.map(|(at, word)| (at..at + word.len(), "동물만큼".to_owned())).collect()
+    };
     for language in [Some("ko"), None] {
         let options = Options {
             language,
@@ -355,8 +358,13 @@ fn the_cpu_takes_over_when_the_external_decoder_fails() {
         let expected = cpu.transcribe(&case.pcm(), &options, &go).unwrap();
         assert_eq!(expected.text, case.text());
         assert_eq!(expected.chosen.is_some(), language.is_none());
-        let doubts = cpu.doubts(&expected.text, &known, &go);
+        let doubts = cpu.doubts(&expected.text, &known(&expected.text), &go);
         assert!(!expected.words.is_empty() && !doubts.is_empty());
+        // 아는 말만 먼저 견줘도 그 뒤에 찾는 것이 같다.
+        let again = cpu.transcribe(&case.pcm(), &options, &go).unwrap();
+        let known_only = cpu.recheck(&again.text, &known(&again.text), &go);
+        assert!(known_only.iter().flat_map(|doubt| &doubt.others).all(|other| other.known) && !known_only.is_empty());
+        assert_eq!(cpu.doubts(&again.text, &known(&again.text), &go), doubts);
         // 시작하면서, 처음 계산하면서, 글을 쓰는 도중에, 글을 다 쓴 뒤에 실패한다.
         for (starts, left) in [(0, 0), (1, 0), (1, 1), (1, 7), (1, usize::MAX)] {
             let decoder = Decoder::load(&gguf, &config.decoder, &DECODER, &mut pool).unwrap();
@@ -367,7 +375,13 @@ fn the_cpu_takes_over_when_the_external_decoder_fails() {
             let what = format!("{language:?} after {starts} starts and {left} passes");
             assert_eq!((&result.text, &result.words), (&expected.text, &expected.words), "{what}");
             assert_eq!(result.chosen, expected.chosen, "{what}");
-            assert_eq!(session.doubts(&result.text, &known, &go), doubts, "{what}");
+            assert_eq!(session.doubts(&result.text, &known(&result.text), &go), doubts, "{what}");
+            if left == usize::MAX {
+                // 밖의 decoder로도 아는 말을 먼저 견줄 수 있다.
+                let again = session.transcribe(&case.pcm(), &options, &go).unwrap();
+                assert_eq!(session.recheck(&again.text, &known(&again.text), &go), known_only, "{what}");
+                assert_eq!(session.doubts(&again.text, &known(&again.text), &go), doubts, "{what}");
+            }
             let failures: &[&str] = if left == usize::MAX { &[] } else { &["external decoder: the device is lost"] };
             assert_eq!(result.failures, failures, "{what}");
             // 그 뒤로는 CPU에서 하고 실패를 다시 적지 않는다.

@@ -26,7 +26,8 @@ pub struct Doubt {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Other {
     pub text: String,
-    /// 쓴 말보다 뒤진 점수. 쓸 뻔한 말은 갈라진 토큰 하나의 차이이고, 이미 아는 말은 낱말 전체의 로그 확률의 차이라서 서로 견줄 수 없다.
+    /// 쓴 말보다 뒤진 점수. 쓸 뻔한 말은 갈라진 토큰 하나의 차이이고, 이미 아는 말은 낱말과 바로 뒤의 글을 쓸 로그
+    /// 확률의 차이라서 서로 견줄 수 없다.
     pub gap: f32,
     /// 부르는 쪽이 준 말인지 여부. 모델이 쓸 뻔한 말이기도 하면 참이다.
     pub known: bool,

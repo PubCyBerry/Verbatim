@@ -400,9 +400,13 @@ impl Controller {
         });
     }
 
-    pub(super) fn open_asr(&self, model: Model, threads: usize, placement: Placement) -> Result<Asr, String> {
+    pub(super) fn open_asr(&'static self, model: Model, threads: usize, placement: Placement) -> Result<Asr, String> {
         let store = self.files.packed_dir(model);
-        Asr::open_stored(&self.files.path(model), threads, placement, Some(&store))
+        let mut asr = Asr::open_stored(&self.files.path(model), threads, placement, Some(&store))?;
+        let learned = &self.learned;
+        asr.rejected =
+            Some(Box::new(|wrong, right| learned.lessons(|lessons| lessons.is_rejected(wrong, right, &learned.key))));
+        Ok(asr)
     }
 
     /// CPU로 여는 데 필요한 가중치가 모두 파일로 저장되어 있는지 여부.
@@ -551,7 +555,7 @@ impl Controller {
         worker.find_doubts(
             move |id, said| {
                 let wants = self.wants_doubts(id);
-                if wants { doubter.lock().unwrap().doubts(said, &|_| Vec::new()) } else { Vec::new() }
+                if wants { doubter.lock().unwrap().doubts(said, &[]) } else { Vec::new() }
             },
             move |id, said, doubts| self.tell_doubts(id, said, doubts),
         );

@@ -802,7 +802,12 @@ impl Controller {
     /// 지금 설정과 사전으로 전사를 요청하는 값.
     pub(super) fn options(&self, settings: Settings, typing: bool) -> AsrOptions {
         let vocabulary = self.records.lock().unwrap().dictionary.iter().map(|entry| entry.word.clone()).collect();
-        let Settings { language, clean, word_timestamps, .. } = settings;
+        let Settings { language, clean, word_timestamps, lessons, .. } = settings;
+        let learned = if lessons {
+            self.learned.lessons(|lessons| lessons.list().iter().map(|lesson| lesson.right.clone()).collect())
+        } else {
+            Vec::new()
+        };
         let candidates = language::heard(language.as_deref());
         AsrOptions {
             language,
@@ -812,6 +817,7 @@ impl Controller {
             clean,
             words: word_timestamps && !typing,
             vocabulary,
+            learned,
             retry: false,
             before: Vec::new(),
             joined: 0,

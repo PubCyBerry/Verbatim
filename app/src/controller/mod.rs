@@ -775,8 +775,17 @@ impl Controller {
         let known = self.records.lock().unwrap().dictionary.clone();
         let mut noted = 0;
         let saved = self.learned.change_lessons(|lessons| {
-            noted = changes.iter().filter(|change| lessons.note(change, &known, &self.learned.key)).count();
-            noted > 0
+            let mut rejected = false;
+            for change in changes {
+                // 사전의 단어나 배운 말로 적힌 것을 고쳤다. 앱이 그 단어로 바꿨던 것일 수 있다.
+                let listed = known.iter().map(|entry| &entry.word);
+                let learned = lessons.list().iter().map(|lesson| &lesson.right);
+                if listed.chain(learned).any(|word| *word == change.wrong) {
+                    rejected |= lessons.reject(&change.right, &change.wrong, &self.learned.key);
+                }
+                noted += usize::from(lessons.note(change, &known, &self.learned.key));
+            }
+            rejected || noted > 0
         });
         // 고친 낱말은 로그에 적지 않는다.
         info!("Verbatim", "words fixed by hand: {} noted={noted} saved={}", changes.len(), saved.is_ok());
