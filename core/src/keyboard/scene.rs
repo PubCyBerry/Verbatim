@@ -19,6 +19,7 @@ use super::{
     hand::{Hands, Seat},
     moving::{Moving, Scroll, Wave},
     paint::{Rect, Theme},
+    sliding::Sliding,
 };
 use crate::tokens::{self, S1, S2, S6, S8, S10};
 use crate::{
@@ -595,6 +596,8 @@ pub struct Scene {
     eased: Option<(Target, Moving)>,
     /// 고리의 고치기와 되돌리기가 쓸 수 없어 어두운 정도.
     idles: Cell<Option<[Moving; 2]>>,
+    /// 위의 줄에서 마지막으로 그린 버튼의 자리.
+    pub(super) slid: Cell<Option<Sliding>>,
     /// 마이크 버튼이 쓸 수 없는 모양인 정도.
     pub(super) muted: Moving,
     /// 막대가 자판의 마이크 버튼으로 돌아가고 있으면 다 돌아가는 시각. 그때까지는 버튼을 따로 그리지 않는다.
@@ -775,6 +778,7 @@ impl Scene {
             dimmed: Moving::rest(0.0),
             eased: None,
             idles: Cell::new(None),
+            slid: Cell::new(None),
             muted: Moving::rest(0.0),
             lands: None,
             turn: Moving::rest(1.0),
@@ -1366,7 +1370,7 @@ impl Scene {
         self.toward().filter(|_| !self.splitting() && !self.low())
     }
 
-    /// 위의 줄에서 버튼을 모은 쪽의 이름. 반대쪽으로 옮기면 다른 것으로 보아, 줄을 가로지르지 않고 옅어졌다가 나타난다.
+    /// 위의 줄에서 버튼을 모은 쪽의 이름. 글은 반대쪽으로 옮기면 다른 것으로 보아, 옅어졌다가 나타난다.
     pub(super) fn strip_name(&self) -> &'static str {
         match self.strip_side() {
             None => "",
@@ -1617,7 +1621,7 @@ impl Scene {
                     Some(now) if self.shown.at(now) > 0.01 && !self.paired() => {
                         self.between(|side| side.map_or_else(|| self.mic_roaming(now), |_| self.mic_home_of(side)))
                     }
-                    Some(now) => self.mic_drawn(now),
+                    Some(now) => self.slide(now)[1],
                 };
                 self.pill(twin.unwrap_or_else(mic))
             }
@@ -3116,6 +3120,7 @@ impl Scene {
             || self.scroll.moves(now)
             || self.fades.borrow().moves(now)
             || self.eased.is_some_and(|(_, dimmed)| dimmed.moves(now))
+            || self.slid.get().is_some_and(|sliding| sliding.moves(now))
             || self.idles.get().is_some_and(|idles| idles.iter().any(|value| value.moves(now)))
             || self.pilled.get().is_some_and(|(_, pill)| pill.iter().any(|value| value.moves(now)))
             || shakes

@@ -674,3 +674,58 @@ fn the_buttons_work_right_after_the_ring_is_dropped() {
         assert!(phone.scene.picking(), "{across}");
     }
 }
+
+/// 버튼을 모은 쪽이 바뀌면 세 버튼이 사라지지 않고 새 자리까지 이어서 간다. 마이크는 늘 하나다. 도중에 다시 바뀌어도 그 자리에서 이어 간다.
+#[test]
+fn the_buttons_slide_to_the_other_side() {
+    let centers = |phone: &Phone, icon: &str| -> Vec<f32> {
+        let strip = 44.0 - phone.scene.height();
+        let icons = phone.last.iter().filter(|mark| mark.rect.y < strip);
+        icons.filter(|mark| format!("{:?}", mark.what).contains(icon)).map(|mark| mark.rect.center().0).collect()
+    };
+    for (from, to) in [(Grip::Left, Grip::Right), (Grip::Right, Grip::Left), (Grip::Off, Grip::Right)] {
+        for (typed, turns) in [(false, false), (true, false), (true, true)] {
+            let mut phone = Phone::new(false, true, false);
+            lean(&mut phone.scene, from, phone.now);
+            if typed {
+                let key = phone.scene.keys().board().keys().iter().position(|key| key.code == Code::Char('ㅎ'));
+                click(&mut phone.scene, Target::Key(key.unwrap()), phone.now);
+            }
+            (0..80).for_each(|_| drop(phone.frame()));
+            let mut last = ["Voice", "Mic", "Smile"].map(|icon| centers(&phone, icon)[0]);
+            lean(&mut phone.scene, to, phone.now);
+            for frame in 0..60 {
+                if turns && frame == 6 {
+                    lean(&mut phone.scene, from, phone.now);
+                }
+                drop(phone.frame());
+                for (icon, last) in ["Voice", "Mic", "Smile"].into_iter().zip(&mut last) {
+                    let now = centers(&phone, icon);
+                    assert_eq!(now.len(), 1, "{from:?} {to:?} {icon} {frame}: {now:?}");
+                    assert!((now[0] - *last).abs() < 45.0, "{from:?} {to:?} {icon} {frame}: {last} {now:?}");
+                    *last = now[0];
+                }
+            }
+            let seats = [Target::Board, Target::Mic, Target::Emojis].map(|target| {
+                let nodes = phone.scene.nodes(phone.now);
+                nodes.into_iter().find(|node| node.target == target).unwrap().rect.center().0
+            });
+            assert!(last.iter().zip(seats).all(|(at, seat)| (at - seat).abs() < 0.1), "{last:?} {seats:?}");
+        }
+    }
+}
+
+/// 시스템에서 움직임을 껐으면 미끄러지지 않고 바로 새 자리에 있다.
+#[test]
+fn the_buttons_do_not_slide_when_motion_is_off() {
+    let mut phone = Phone::new(false, true, false);
+    phone.scene.set_still(true);
+    lean(&mut phone.scene, Grip::Left, phone.now);
+    (0..3).for_each(|_| drop(phone.frame()));
+    lean(&mut phone.scene, Grip::Right, phone.now);
+    drop(phone.frame());
+    let mic = phone.last.iter().find(|mark| format!("{:?}", mark.what).contains("Icon(Mic")).unwrap().rect.center().0;
+    let nodes = phone.scene.nodes(phone.now);
+    let seat = nodes.into_iter().find(|node| node.target == Target::Mic).unwrap().rect.center().0;
+    assert!((mic - seat).abs() < 0.1, "{mic} {seat}");
+}

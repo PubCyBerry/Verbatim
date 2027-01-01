@@ -13,6 +13,8 @@ use crate::spring::{FADE_IN, FADE_OUT, GLIDE, Place};
 pub enum Part {
     /// 위의 줄에 알리는 글.
     Notice,
+    /// 위의 줄의 제안한 낱말.
+    Suggestions,
     /// 음성 판에서 알리는 글을 담는 알약과, 그 글, 오른쪽에 덧붙이는 글.
     Pill,
     Words,
@@ -204,7 +206,9 @@ impl Fades {
     /// 이모지 판을 열 때 위의 줄에 있던 것을 옅어지는 것 없이 없앤다.
     pub fn clear_row(&mut self, open: Option<&'static str>) {
         if open.is_some() && self.cleared != open {
-            let row = |part| is_in_row(part) || matches!(part, Part::Mic | Part::Words | Part::Note);
+            let row = |part| {
+                is_in_row(part) || matches!(part, Part::Mic | Part::Voice | Part::Emojis | Part::Words | Part::Note)
+            };
             self.slots.retain(|slot| !row(slot.part));
             self.leaving.retain(|old| !row(old.part));
         }
@@ -251,7 +255,7 @@ impl Fades {
             }
             None => {
                 let (full, now) = (FADE_IN.as_millis() as i64, now as i64);
-                let words = matches!(part, Part::Words | Part::Note | Part::Notice | Part::Clipped);
+                let words = matches!(part, Part::Words | Part::Note | Part::Notice | Part::Clipped | Part::Suggestions);
                 // 알림과 붙여넣을 내용도 자리가 같다.
                 let row = |part| matches!(part, Part::Notice | Part::Clipped | Part::Words);
                 let same = |other: Part| other == part || row(other) && row(part);
@@ -266,7 +270,9 @@ impl Fades {
                 let back = back.map(|at| self.leaving.remove(at));
                 let alpha = back.map_or(0.0, |old| old.alpha(now as u64) * strength(&old.marks));
                 let settled = GLIDE.duration().as_millis() as i64;
-                let since = if still || !self.begun {
+                // 제안은 반대쪽으로 옮길 때만 옅어졌다가 나타난다.
+                let at_once = part == Part::Suggestions && clear.is_none();
+                let since = if still || !self.begun || at_once {
                     now - settled
                 } else if let Some(clear) = clear.filter(|_| alpha <= 0.0) {
                     // 같은 자리의 글은 앞의 것이 사라진 뒤에 나타난다. 함께 보이면 겹쳐 읽을 수 없다.
@@ -349,20 +355,26 @@ fn is_above(part: Part) -> bool {
     matches!(part, Part::Words | Part::Note | Part::Discard | Part::Done | Part::Wave | Part::Chosen)
 }
 
-/// 자판의 위의 줄에서 마이크 버튼보다 뒤에 있는 것.
+/// 자판의 위의 줄에서 늘 있는 버튼보다 뒤에 있는 것.
 fn is_in_row(part: Part) -> bool {
-    use Part::{Arranging, Clip, Clipped, Emojis, Fix, Notice, Paste, Undo, Voice};
-    matches!(part, Arranging | Clip | Clipped | Emojis | Fix | Notice | Paste | Undo | Voice)
+    use Part::{Arranging, Clip, Clipped, Fix, Notice, Paste, Suggestions, Undo};
+    matches!(part, Arranging | Clip | Clipped | Fix | Notice | Paste | Suggestions | Undo)
 }
 
-/// 자판에서 마이크 버튼을 그리기 전에 불러, 사라지는 것이 옮겨 가는 마이크 버튼을 덮지 않게 한다.
+/// 자판에서 늘 있는 버튼을 그리기 전에 불러, 사라지는 것이 옮겨 가는 버튼을 덮지 않게 한다.
 pub fn finish_row(fades: &std::cell::RefCell<Fades>, canvas: &mut dyn Canvas, still: bool, now: u64) {
     fades.borrow_mut().leave(canvas, is_in_row, still, now);
 }
 
+/// 음성 키보드와 이모지 버튼을 그린 뒤, 마이크 버튼을 그리기 전에 부른다.
+pub fn finish_buttons(fades: &std::cell::RefCell<Fades>, canvas: &mut dyn Canvas, still: bool, now: u64) {
+    fades.borrow_mut().leave(canvas, |part| matches!(part, Part::Voice | Part::Emojis), still, now);
+}
+
 /// 막대를 그리기 전에 불러, 사라지는 버튼과 알약이 날아가는 마이크 버튼을 덮지 않게 한다. `row`는 [`finish_row`]를 이미 불렀는지 여부다.
 pub fn finish_below(fades: &std::cell::RefCell<Fades>, canvas: &mut dyn Canvas, row: bool, still: bool, now: u64) {
-    let picks = |part| part != Part::Card && !is_above(part) && !(row && is_in_row(part));
+    let drawn = |part| row && (is_in_row(part) || matches!(part, Part::Voice | Part::Emojis));
+    let picks = |part| part != Part::Card && !is_above(part) && !drawn(part);
     fades.borrow_mut().leave(canvas, picks, still, now);
 }
 
