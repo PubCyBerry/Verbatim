@@ -61,7 +61,7 @@ flowchart LR
 
 | 모델 | NPU용 encoder | 준비 방법 |
 |---|---|---|
-| Cohere Transcribe 2 Nano | F16 GGUF를 `cargo npu convert`로 변환한 `encoder_0.bin`. 30초 그래프 하나면 755 MB, 5초, 10초, 20초, 30초를 함께 담으면 780 MB. 단어 경계 head는 `boundary.bin`, 5 MB(없으면 CPU가 계산) | 모델 목록의 NPU 줄에서 받기. [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders)에 올린 파일을 받아 SHA-256 검증. 30초 그래프 하나만 든 755 MB 파일이고, 네 길이를 담은 파일과 `boundary.bin`은 PC에서 변환해 복사 |
+| Cohere Transcribe 2 Nano | F16 GGUF를 `cargo npu convert`로 변환한 `encoder_0.bin`. 30초 그래프 하나면 755 MB, 5초, 10초, 20초, 30초를 함께 담으면 780 MB. 단어 경계 head는 `boundary.bin`, 5 MB(없으면 CPU가 계산) | 모델 목록의 NPU 줄에서 받기. [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders)에 올린 파일을 받아 SHA-256 검증. 네 길이를 담은 780 MB 파일이고, `boundary.bin`은 PC에서 변환해 복사. 전에 받은 30초 그래프 하나의 755 MB 파일도 그대로 쓰며, 네 길이의 파일을 쓰려면 "NPU용 encoder" 줄에서 지우고 다시 받음 |
 | Cohere Transcribe 2 | 같은 도구로 세 구간으로 나눠 변환한 `encoder_0.bin` ~ `encoder_2.bin`, 각 1.37 GB | Nano와 같은 곳에서 받기. 세 파일(4.11 GB)을 이어서 받고, 모두 있어야 NPU로 실행. Q8_0과 Q4_K_M이 함께 씀 |
 
 앱에서 받으려면 모델 목록에서 모델을 누르고 "NPU 가속 파일" 줄의 "다운로드"를 누릅니다. 이 줄은 NPU가 있는 기기에만 나옵니다. 끊기면 받은 데까지 남겨 두고 이어 받습니다. 지금 고른 모델이면 다 받은 뒤 모델을 다시 열어 [NPU 결과 검증](#npu-결과-검증)을 합니다. 모델을 지우면 그 모델만 쓰던 NPU용 encoder도 함께 지웁니다. PC에서 변환한 파일을 넣는 방법은 [tools/npu/README.md](../../tools/npu/README.md#기기로-복사)에 있습니다.
