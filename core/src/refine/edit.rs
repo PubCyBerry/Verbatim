@@ -2,7 +2,10 @@
 
 use std::ops::Range;
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{IntoDeserializer, value},
+};
 
 use crate::speaker::{Word, locate};
 
@@ -26,8 +29,16 @@ pub enum Kind {
 pub struct Edit {
     pub start: usize,
     pub end: usize,
+    #[serde(deserialize_with = "known_kind")]
     pub kind: Kind,
     pub text: String,
+}
+
+/// 새 버전이 더한 종류는 표기를 바꾼 것으로 본다. 읽지 못하면 그 구간의 말한 그대로의 글이 보이지 않는다.
+fn known_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Kind, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    let known: Result<_, value::Error> = Kind::deserialize(name.as_str().into_deserializer());
+    Ok(known.unwrap_or(Kind::Notation))
 }
 
 /// 고친 곳마다 원래 글에서의 자리. 글자(`char`) 단위로 센다.

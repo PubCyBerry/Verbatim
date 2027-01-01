@@ -13,7 +13,7 @@
 //! 쓰는 기록에는 표식만 둔다. 파일을 가진 기록을 지울 때는 함께 쓰는 다른 기록의 폴더로 먼저 옮긴다.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{self, Read as _, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -37,10 +37,13 @@ use verbatim_core::{
 };
 use verbatim_engine::error;
 
+use self::unknown::Lines;
 use crate::{
     prefs::{read, read_kept, replace, save},
     tape,
 };
+
+mod unknown;
 
 const USAGE: &str = "usage.json";
 const DICTIONARY: &str = "dictionary.json";
@@ -568,7 +571,7 @@ impl Records {
         // 소리를 적기 시작할 때의 머리에는 그 뒤에 정한 것이 없다.
         let new = self.begun.remove(&record.id) || !holds_something(&self.path(record.id));
         let new = if new { head(record) } else { String::new() };
-        self.write_more(record.id, &(new + &line(&Line::Segment(Box::new(std::borrow::Cow::Borrowed(segment))))))
+        self.write_more(record.id, &(new + &segment_line(segment)))
     }
 
     /// 받아쓰는 도중에 바뀐 머리를 저장한다. 아직 저장한 구간이 없으면 첫 구간과 함께 저장되므로 쓰지 않는다.
@@ -646,9 +649,20 @@ impl Records {
 
     fn rewrite(&mut self, record: &Record) -> io::Result<()> {
         let path = self.path(record.id);
-        let mut text = head(record);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            // 읽지 못한 채로 쓰면 이 버전이 모르는 값을 잃는다.
+            Err(e) => return report(&path, Err(e)),
+        };
+        let (old, _, lines) = parse_lines(record.id, &bytes);
+        let known: HashMap<i32, &Segment> = old.segments.iter().map(|segment| (segment.id, segment)).collect();
+        let mut text = unknown::keep_head(&lines, &old, record);
         for segment in &record.segments {
-            text += &line(&Line::Segment(Box::new(std::borrow::Cow::Borrowed(segment))));
+            text += &unknown::keep_segment(&lines, known.get(&segment.id).copied(), segment);
+        }
+        for line in &lines.others {
+            text += &String::from_utf8_lossy(line);
         }
         replace(&path, text.as_bytes(), true)?;
         self.change(record.id);
@@ -854,6 +868,10 @@ fn head(record: &Record) -> String {
     })
 }
 
+fn segment_line(segment: &Segment) -> String {
+    line(&Line::Segment(Box::new(std::borrow::Cow::Borrowed(segment))))
+}
+
 fn line(line: &Line) -> String {
     serde_json::to_string(line).expect("the value has only string keys") + "\n"
 }
@@ -968,7 +986,7 @@ enum Read {
     Whole,
     /// 쓰다가 끊긴 마지막 줄만 읽지 못했거나 파일이 비어 있다.
     Cut,
-    /// 온전한 줄을 읽지 못했다. 새 버전이 적은 글일 수 있다.
+    /// 온전한 줄이 무엇인지 모른다. 새 버전이 적은 글일 수 있다. 아는 줄에 모르는 값만 있으면 그 값만 빼고 읽는다.
     Unknown,
 }
 
@@ -976,14 +994,27 @@ enum Read {
 fn parse_all(path: &Path) -> Option<(Record, Read)> {
     let bytes = fs::read(path).ok()?;
     let id = path.file_stem()?.to_str()?.parse().ok()?;
-    let mut record = Record { id, ..Record::default() };
+    let (record, read, _) = parse_lines(id, &bytes);
+    Some((record, read))
+}
+
+/// 기록 `id`의 파일에 든 것을 읽는다.
+fn parse_lines(id: u64, bytes: &[u8]) -> (Record, Read, Lines<'_>) {
+    let (mut record, mut lines) = (Record { id, ..Record::default() }, Lines::default());
     let mut read = if bytes.is_empty() { Read::Cut } else { Read::Whole };
     for line in bytes.split_inclusive(|&byte| byte == b'\n').filter(|line| *line != b"\n") {
-        let Ok(line) = serde_json::from_slice(line) else {
+        let Some(known) = serde_json::from_slice(line).ok().or_else(|| unknown::read(line)) else {
             read = if line.ends_with(b"\n") { Read::Unknown } else { read.max(Read::Cut) };
+            if unknown::is_whole(line) {
+                lines.others.push(line);
+            }
             continue;
         };
-        match line {
+        match &known {
+            Line::Head { .. } => lines.head = Some(line),
+            Line::Segment(segment) => drop(lines.segments.insert(segment.id, line)),
+        }
+        match known {
             Line::Head { source, names, own, moves, apart, file, model, ended, divided, rest, untaped, .. } => {
                 (record.source, record.names, record.moves) = (source, names, moves);
                 (record.own, record.apart, record.file, record.model) = (own, apart, file, model);
@@ -1006,7 +1037,7 @@ fn parse_all(path: &Path) -> Option<(Record, Read)> {
         // 정리하기 전으로 되돌릴 때 쓴다.
         segment.before.iter_mut().filter_map(|before| before.said.as_mut()).for_each(fit);
     }
-    Some((record, read))
+    (record, read, lines)
 }
 
 /// 글에 맞지 않는 자리를 뺀다. 고친 자리는 글의 바이트로, 앞에서부터 겹치지 않게 적는다. 그렇지 않은 자리로 글을 자르면 앱이 종료된다.
@@ -1559,8 +1590,8 @@ mod tests {
         let mut records = Records::open(dir.path());
         let head = head(&record(1, &[]));
         let texts = [
-            // 새 버전이 적은 구간, 0으로 채워진 파일, 빈 파일, 쓰다가 끊긴 줄.
-            format!("{head}{}\n", r#"{"segment":{"id":0,"state":"someday","text":"글"}}"#),
+            // 새 버전이 적은 줄, 0으로 채워진 파일, 빈 파일, 쓰다가 끊긴 줄.
+            format!("{head}{}\n", r#"{"someday":{"id":0,"text":"글"}}"#),
             "\0".repeat(300),
             String::new(),
             format!("{head}{}", r#"{"segment":{"id":0,"sta"#),
@@ -1578,6 +1609,125 @@ mod tests {
         // 두는 기간이 지나거나 모두 지우면 함께 지운다.
         Records::open(dir.path()).expire(Keep::Never, u64::MAX, &[]);
         assert_eq!(names(dir.path()), [[""; 0]; 2]);
+    }
+
+    /// 기록 1의 파일에 `lines`를 적고 연다.
+    fn written(lines: &[&str]) -> (Records, tempfile::TempDir) {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("records")).unwrap();
+        fs::write(dir.path().join("records/1.jsonl"), lines.join("\n") + "\n").unwrap();
+        (Records::open(dir.path()), dir)
+    }
+
+    /// 기록 1의 파일에 든 줄.
+    fn lines(records: &Records) -> Vec<serde_json::Value> {
+        let text = fs::read_to_string(records.path(1)).unwrap();
+        text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    const NEW_HEAD: &str = r#"{"head":{"id":1,"source":"watch","names":[[1,"지수"],[2,"민호"]],"moves":[{"since":"start","from":1,"to":2},{"since":{"someday":3},"from":2,"to":1}],"model":"someday","mood":"calm"}}"#;
+    const NEW_SEGMENT: &str = r#"{"segment":{"id":0,"state":"done","text":"내일 봐요","audio_ms":900,"said":{"text":"음 내일 봐요","edits":[{"start":0,"end":4,"kind":"someday","text":""}]},"stars":5}}"#;
+
+    /// 새 버전이 적은 기록을 이 버전에서 고친 뒤에 새 버전으로 돌아간다.
+    #[test]
+    fn what_this_version_does_not_know_is_kept_when_the_record_changes() {
+        let plain = r#"{"segment":{"id":1,"state":"someday","text":"네"}}"#;
+        let other = r#"{"someday":{"id":7}}"#;
+        let (mut records, _dir) = written(&[NEW_HEAD, NEW_SEGMENT, other, plain]);
+        let record = records.load(1).unwrap();
+        let texts: Vec<_> = record.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!((texts, record.names.len(), record.source), (vec!["내일 봐요", "네"], 2, Source::App));
+        assert_eq!(record.segments[0].said.as_ref().unwrap().text, "음 내일 봐요");
+
+        records.edit(1, |record| set_name(&mut record.names, 1, "서연")).unwrap().unwrap();
+        let [head, first, second, last] = &lines(&records)[..] else { panic!("{:?}", lines(&records)) };
+        let was: Vec<serde_json::Value> =
+            [NEW_HEAD, NEW_SEGMENT, plain, other].map(|line| serde_json::from_str(line).unwrap()).into();
+        for (key, value) in was[0]["head"].as_object().unwrap().iter().filter(|(key, _)| *key != "names") {
+            assert_eq!(&head["head"][key], value, "{key}");
+        }
+        assert_eq!(head["head"]["names"], serde_json::json!([[2, "민호"], [1, "서연"]]));
+        assert_eq!((first, second, last), (&was[1], &was[2], &was[3]));
+        // 다시 고쳐도 같다.
+        records.edit(1, |_| ()).unwrap().unwrap();
+        assert_eq!(lines(&records)[1..], was[1..]);
+        assert_eq!(records.load(1).unwrap().names[1].1, "서연");
+    }
+
+    /// 화자를 더 바꿔도 이 버전이 모르는 방법으로 바꾼 것이 남는다.
+    #[test]
+    fn a_list_that_grows_keeps_what_was_not_known() {
+        let (mut records, _dir) = written(&[NEW_HEAD, NEW_SEGMENT]);
+        let known = records.load(1).unwrap().moves;
+        assert_eq!(known.len(), 1);
+        records.edit(1, |record| record.moves.push(known[0].clone())).unwrap().unwrap();
+        let moves = lines(&records)[0]["head"]["moves"].as_array().unwrap().clone();
+        assert_eq!((moves.len(), &moves[1]["since"]), (3, &serde_json::json!({ "someday": 3 })));
+        assert_eq!((&moves[0]["from"], &moves[2]["to"]), (&moves[2]["from"], &moves[0]["to"]));
+    }
+
+    /// 지우거나 고친 글은 이 버전이 모르는 값에도 남지 않는다.
+    #[test]
+    fn what_was_deleted_or_rewritten_is_gone_from_the_file() {
+        let secret = r#"{"segment":{"id":0,"state":"done","text":"비밀이야","draft":"비밀이야"}}"#;
+        let plain = r#"{"segment":{"id":1,"state":"done","text":"네"}}"#;
+        let has_secret = |records: &Records| fs::read_to_string(records.path(1)).unwrap().contains("비밀");
+        let (mut records, _dir) = written(&[NEW_HEAD, secret, plain]);
+        records.edit(1, |record| record.segments[0].text = "안녕".to_owned()).unwrap().unwrap();
+        assert!(!has_secret(&records));
+        let (mut records, _dir) = written(&[NEW_HEAD, secret, plain]);
+        records.edit(1, |record| drop(record.segments.remove(0))).unwrap().unwrap();
+        assert!(!has_secret(&records));
+        // 같은 구간을 뒤에 다시 적었으면 앞의 것은 남지 않는다.
+        let (mut records, _dir) = written(&[NEW_HEAD, secret, &secret.replace("비밀이야", "안녕")]);
+        records.edit(1, |_| ()).unwrap().unwrap();
+        assert!(!has_secret(&records) && lines(&records)[1]["segment"]["draft"] == "안녕");
+        // 기록을 지우면 무엇인지 모르는 줄까지 파일째 지운다.
+        let (mut records, _dir) = written(&[NEW_HEAD, secret, r#"{"someday":"비밀"}"#]);
+        assert!(records.delete(1).unwrap());
+        records.empty_trash();
+        assert!(!records.path(1).exists() && !records.trash(1).exists());
+    }
+
+    /// 뒷부분을 자르면 되돌릴 수 있는 동안만 남는다.
+    #[test]
+    fn a_trimmed_ending_is_gone_once_it_cannot_be_put_back() {
+        let at = |id: i32, started_at: u64, text: &str| {
+            format!(
+                r#"{{"segment":{{"id":{id},"state":"done","text":"{text}","audio_ms":1000,"started_at":{started_at},"draft":"{text}"}}}}"#
+            )
+        };
+        let head = r#"{"head":{"id":1,"source":"watch","ended":50000}}"#;
+        let (mut records, dir) = written(&[head, &at(0, 1000, "회의"), &at(1, 90_000, "비밀")]);
+        records.edit(1, |record| assert!(record.trim())).unwrap().unwrap();
+        assert_eq!(records.load(1).unwrap().segments.len(), 1);
+        records.edit(1, |record| assert!(record.untrim())).unwrap().unwrap();
+        assert_eq!(records.load(1).unwrap().segments[1].text, "비밀");
+        records.edit(1, |record| assert!(record.trim())).unwrap().unwrap();
+        records.settle_rest(1).unwrap();
+        let text = fs::read_to_string(records.path(1)).unwrap();
+        assert!(!text.contains("비밀") && text.contains(r#""draft":"회의""#) && text.contains("watch"), "{text}");
+        drop(dir);
+    }
+
+    /// 쓰다가 끊긴 줄과 깨진 줄은 남기지 않는다.
+    #[test]
+    fn broken_lines_are_dropped_when_the_record_changes() {
+        let (mut records, _dir) = written(&[NEW_HEAD, r#"{"segment":{"id":3,"te"#, "\0\0", "[1]", NEW_SEGMENT]);
+        records.edit(1, |_| ()).unwrap().unwrap();
+        assert_eq!(lines(&records).len(), 2);
+    }
+
+    /// 모르는 값이 없으면 파일은 전과 같다.
+    #[test]
+    fn a_record_of_this_version_is_written_as_before() {
+        let (dir, whole) = (tempdir().unwrap(), record(1, &["하나", "둘"]));
+        let mut records = Records::open(dir.path());
+        records.save(&whole).unwrap();
+        let text = fs::read_to_string(records.path(1)).unwrap();
+        assert_eq!(text, head(&whole) + &segment_line(&whole.segments[0]) + &segment_line(&whole.segments[1]));
+        records.edit(1, |_| ()).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(records.path(1)).unwrap(), text);
     }
 
     #[test]
