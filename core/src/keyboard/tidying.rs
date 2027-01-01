@@ -845,7 +845,7 @@ mod tests {
             let both = said.replace("잠깐만", "잠깐만 그리고").replace("잠깐 ", "잠깐 그리고 ");
             assert_eq!(Answer::check(&both, answer, true), Answer::Refused, "{both}");
         }
-        // 때와 개수만 다시 말했어도, 부호가 없어도 알린다.
+        // 때와 개수만 다시 말했어도, 부호가 없어도 말이 끝난 뒤에 넣는다.
         for (said, answer) in [
             ("5시에 와 줘. 아 잠깐 6시에 와 줘.", "6시에 와 줘."),
             ("물 두 번 줘. 아 잠깐 세 번 줘.", "물 세 번 줘."),
@@ -1065,7 +1065,7 @@ mod tests {
         }
     }
 
-    /// 거둔 때는 뺐다고 알리므로 답을 버리지 않는다.
+    /// 거둔 때를 뺀 답은 버리지 않고 말이 끝난 뒤에 넣는다.
     #[test]
     fn a_time_taken_back_is_told() {
         for (said, answer) in [

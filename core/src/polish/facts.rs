@@ -100,7 +100,7 @@ fn choose(said: &str, answer: &str, lines: bool) -> Result<Kept, Fault> {
 /// 답을 그대로 보고 정한 글.
 fn decide(said: &str, answer: &str, lines: bool) -> Result<Kept, Fault> {
     let first = first(said, answer, lines);
-    // 걸린 줄을 말한 글로 되돌린 것보다, 넣고 알릴 수 있는 모델의 답이 낫다.
+    // 걸린 줄을 말한 글로 되돌린 것보다, 말이 끝나면 넣을 수 있는 모델의 답이 낫다.
     let sure = if let Ok(Kept::Sure(text)) = &first { Some(text.as_str()) } else { None };
     let as_answered = sure.is_some_and(|text| same_letters(text, answer));
     if !as_answered
@@ -129,7 +129,7 @@ pub fn accept(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     }
 }
 
-/// 말한 사실이 그대로인 답. 맺은 말이 빠졌으면 알릴 글이다.
+/// 말한 사실이 그대로인 답. 맺은 말이 빠졌으면 말이 끝난 뒤에 넣을 글이다.
 fn first(said: &str, answer: &str, lines: bool) -> Result<Kept, Fault> {
     let text = settle(said, answer, lines)?;
     Ok(match last::check(said, &read(said), &text, None)? {
@@ -270,7 +270,6 @@ fn taken(said: &str, answer: &str, lines: bool) -> Result<String, Fault> {
     }
     let (asked, mut kept) = (asked_first(&old, &new), turns(&old));
     kept.extend(restated(&old));
-    kept.extend(mirror::reasoned(&old));
     // 같은 말을 여러 번 되풀이한 글에서는 같은 글이 여럿 나온다.
     let mut seen = HashSet::new();
     kept.retain(|kept| seen.insert(kept.iter().map(|tok| tok.raw.clone()).collect::<Vec<_>>()));
