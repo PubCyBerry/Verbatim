@@ -194,7 +194,7 @@ pub fn softmax(x: &mut [f32], scale: f32) {
     softmax_on(cpu(), x, scale);
 }
 
-fn softmax_on(cpu: &Cpu, x: &mut [f32], scale: f32) {
+pub(super) fn softmax_on(cpu: &Cpu, x: &mut [f32], scale: f32) {
     let mut lanes = [f32::NEG_INFINITY; 16];
     let (whole, rest) = x.as_chunks::<16>();
     whole.iter().for_each(|x| lanes.iter_mut().zip(x).for_each(|(max, x)| *max = max.max(*x)));
