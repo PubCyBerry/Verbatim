@@ -107,6 +107,8 @@ pub struct Lessons {
     doubts: Vec<Entry>,
     /// 앱이 스스로 바꿨는데 사용자가 되돌린 짝의 해시. 값의 차례로 있다.
     rejected: Vec<u64>,
+    /// 글 전체를 되돌릴 때 함께 한 번 되돌려진 짝의 해시. 값의 차례로 있다.
+    undone: Vec<u64>,
     /// 해시를 만든 열쇠를 알아보는 값.
     check: u64,
 }
@@ -125,7 +127,11 @@ impl Lessons {
 
     /// 한 번 고친 것도 없는지 여부.
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty() && self.once.is_empty() && self.doubts.is_empty() && self.rejected.is_empty()
+        self.list.is_empty()
+            && self.once.is_empty()
+            && self.doubts.is_empty()
+            && self.rejected.is_empty()
+            && self.undone.is_empty()
     }
 
     /// 저장한 것을 읽은 뒤에 부른다. 다른 열쇠로 만든 해시는 알아볼 수 없으므로 버린다. 새 휴대폰으로 옮기면 열쇠가 바뀐다.
@@ -134,6 +140,7 @@ impl Lessons {
         if self.check != check {
             self.once.clear();
             self.rejected.clear();
+            self.undone.clear();
             self.list.retain(|lesson| !matches!(lesson.place, Place::Beside(_)));
             self.check = check;
         }
@@ -205,16 +212,26 @@ impl Lessons {
 
     /// 앱이 `wrong`을 `right`로 바꾼 것을 사용자가 되돌렸다. 새로 적었으면 `true`다. 글자는 남기지 않는다.
     pub fn reject(&mut self, wrong: &str, right: &str, key: &Key) -> bool {
-        let pair = swap(wrong, right, key);
-        let Err(at) = self.rejected.binary_search(&pair) else { return false };
-        self.rejected.insert(at, pair);
-        if self.rejected.len() > MOST_REJECTED {
-            // 오래된 것을 알 수 없으므로 방금 적은 것이 아닌 아무것이나 버린다.
-            let last = self.rejected.len() - 1;
-            let other = (pair % last as u64) as usize;
-            self.rejected.remove(if other == at { last } else { other });
+        remember(&mut self.rejected, swap(wrong, right, key))
+    }
+
+    /// 앱이 바꾼 낱말이 든 글을 사용자가 통째로 되돌렸다. `pairs`는 바꾸기 전의 말과 바꾼 말이다. 새로 적었으면 `true`다.
+    ///
+    /// 다른 것이 마음에 들지 않아 되돌렸을 수 있으므로, 같은 짝이 다른 글에서 두 번 되돌려졌을 때 [`Self::reject`]와 같이 적는다.
+    pub fn undo(&mut self, pairs: &[(String, String)], key: &Key) -> bool {
+        let mut pairs: Vec<u64> = pairs.iter().map(|(wrong, right)| swap(wrong, right, key)).collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        pairs.retain(|pair| self.rejected.binary_search(pair).is_err());
+        for &pair in &pairs {
+            if let Ok(at) = self.undone.binary_search(&pair) {
+                self.undone.remove(at);
+                remember(&mut self.rejected, pair);
+            } else {
+                remember(&mut self.undone, pair);
+            }
         }
-        true
+        !pairs.is_empty()
     }
 
     /// 이 짝을 바꿨다가 되돌려진 적이 있는지 여부. 앱이 스스로 바꾸기 전에 본다.
@@ -260,6 +277,19 @@ impl Lessons {
     pub fn clear(&mut self) {
         *self = Self { check: self.check, ..Self::default() };
     }
+}
+
+/// 값의 차례로 있는 `list`에 `pair`를 넣는다. 이미 있으면 `false`다.
+fn remember(list: &mut Vec<u64>, pair: u64) -> bool {
+    let Err(at) = list.binary_search(&pair) else { return false };
+    list.insert(at, pair);
+    if list.len() > MOST_REJECTED {
+        // 오래된 것을 알 수 없으므로 방금 적은 것이 아닌 아무것이나 버린다.
+        let last = list.len() - 1;
+        let other = (pair % last as u64) as usize;
+        list.remove(if other == at { last } else { other });
+    }
+    true
 }
 
 /// 열쇠를 함께 쓰는 다른 통계와 값이 겹치지 않게 이름을 앞에 넣는다.
@@ -873,5 +903,25 @@ mod tests {
             assert!(lessons.reject(&pair.0, &pair.1, &key()) && lessons.is_rejected(&pair.0, &pair.1, &key()));
         }
         assert!(lessons.rejected.len() == MOST_REJECTED && lessons.rejected.is_sorted());
+    }
+
+    #[test]
+    fn a_pair_undone_with_the_whole_text_is_rejected_the_second_time() {
+        let mut lessons = Lessons::default().unlock(&key());
+        let pair = |wrong: &str, right: &str| (wrong.to_owned(), right.to_owned());
+        let rejected = |lessons: &Lessons| lessons.is_rejected("커스터머", "customer", &key());
+        assert!(!lessons.undo(&[], &key()));
+        // 한 글에 두 번 있어도 한 번 되돌린 것이다.
+        let both = [pair("커스터머", "customer"), pair("커스터머가", "customer가"), pair("유저", "user")];
+        assert!(lessons.undo(&both, &key()) && !rejected(&lessons) && !lessons.is_empty());
+        let saved = serde_json::to_string(&lessons).unwrap();
+        assert!(!saved.contains("customer") && !saved.contains("커스터머"));
+        let mut lessons = serde_json::from_str::<Lessons>(&saved).unwrap().unlock(&key());
+        assert!(lessons.undo(&[pair("커스터머를", "customer를")], &key()) && rejected(&lessons));
+        assert!(!lessons.is_rejected("유저", "user", &key()));
+        // 이미 적은 짝은 더 적지 않는다.
+        assert!(!lessons.undo(&[pair("커스터머", "customer")], &key()));
+        lessons.clear();
+        assert!(lessons.is_empty() && !rejected(&lessons));
     }
 }
