@@ -358,61 +358,15 @@ impl Counts {
 
     /// `typed`로 시작하는 낱말. `typed`가 비었으면 `previous`의 다음에 쓸 낱말이다. 쓸 확률이 높은 것이 처음이다.
     pub fn suggest(&self, key: &Key, own: &Own, typed: &str, previous: &str, out: &mut Vec<Text>) {
-        write(&self.likely(key, own, typed, previous, true), typed, out);
-    }
-
-    /// `listed`가 아니면 앱에 든 목록의 낱말은 넣지 않는다.
-    fn likely<'a>(&'a self, key: &Key, own: &'a Own, typed: &str, previous: &str, listed: bool) -> Best<'a> {
-        let mut best: Best = [(0, ""); SHOWN];
-        // 문장의 처음에는 붙여넣기 버튼을 두고, 한 글자라도 적은 뒤에 제안한다.
-        if typed.is_empty() && previous.is_empty() {
-            return best;
+        let mut choice = Choice::new(self, key, own, typed, previous);
+        if !typed.is_empty() {
+            choice.offer_learned();
+            choice.offer_listed();
+        } else if !previous.is_empty() {
+            // 문장의 처음에는 붙여넣기 버튼을 두고, 한 글자라도 적은 뒤에 제안한다.
+            choice.offer_next();
         }
-        let context = Context::new(self, previous);
-        if typed.is_empty() {
-            for (word, _) in context.next {
-                let count =
-                    Strokes::of(word).and_then(|s| self.find(s.get()).ok()).map_or(0.0, |at| self.list[at].count);
-                let chance = context.chance(word, count, lexicon::level(word));
-                if chance >= LIKELY {
-                    rank(&mut best, score(chance), word);
-                }
-            }
-            return best;
-        }
-        let Some(strokes) = Strokes::of(typed) else { return best };
-        let start = strokes.get();
-        for (form, word) in from(&own.0, start, |(form, _)| form) {
-            if form.starts_with(start) && word != typed {
-                let known = self.find(form).map_or(0.0, |at| self.list[at].count);
-                rank(&mut best, score(context.chance(word, known + OWN, None)), word);
-            }
-        }
-        for known in from(&self.list, start, |word| &word.strokes).filter(|known| known.word != typed) {
-            rank(&mut best, score(context.chance(&known.word, known.count, None)), &known.word);
-        }
-        // 한 번만 말해 글자로 남지 않은 낱말도 기록에 있는 동안에는 제안한다.
-        for (form, word) in from(&self.lent.0, start, |(form, _)| form) {
-            if word != typed && self.find(form).is_err() {
-                rank(&mut best, score(context.chance(word, 1.0, None)), word);
-            }
-        }
-        for (word, level) in lexicon::starting(start).filter(|_| listed) {
-            let at = Strokes::of(word).and_then(|strokes| self.find(strokes.get()).ok());
-            // 대소문자만 다르게 배웠으면 배운 표기로 제안한다.
-            let shown = at.map_or(word, |at| self.list[at].word.as_str());
-            if shown == typed || at.is_none() && self.hidden.iter().any(|hidden| hidden == word) {
-                continue;
-            }
-            // 글자로 남지 않은 낱말도 목록에 있으면 해시로 알아본다. 한 번만 써도 다음부터 앞에 나온다.
-            let count = match at {
-                Some(at) => self.list[at].count,
-                None if self.once.has(stage(key, [word, ""], 1)) => 1.0,
-                None => 0.0,
-            };
-            rank(&mut best, score(context.chance(shown, count, Some(level))), shown);
-        }
-        best
+        write(&choice.best, typed, out);
     }
 
     /// 저장할 모양. 이어진 것에는 낱말 대신 `words`에서의 번호를 적는다.
@@ -552,26 +506,83 @@ fn usable(count: f32) -> f32 {
     if count.is_finite() { count.clamp(0.0, 1e6) } else { 0.0 }
 }
 
-/// 앞의 낱말이 정해졌을 때 낱말의 확률을 구하는 데 쓰는 것.
-struct Context<'a> {
+/// 적던 글 뒤에 제안할 낱말을 고르는 일.
+struct Choice<'a> {
     counts: &'a Counts,
+    key: &'a Key,
+    own: &'a Own,
+    typed: &'a str,
     /// 앞의 낱말 뒤에 쓴 낱말. 앞의 낱말이 없으면 문장의 처음에 쓴 낱말이다.
     next: &'a [(String, f32)],
     /// `next`의 횟수를 더한 값.
     all: f32,
+    best: Best<'a>,
 }
 
-impl<'a> Context<'a> {
-    fn new(counts: &'a Counts, previous: &str) -> Self {
+impl<'a> Choice<'a> {
+    fn new(counts: &'a Counts, key: &'a Key, own: &'a Own, typed: &'a str, previous: &str) -> Self {
         let known = || Strokes::of(previous).and_then(|strokes| counts.find(strokes.get()).ok());
         let next = match previous {
             "" => &counts.first[..],
             _ => known().map_or(&[][..], |at| &counts.list[at].next),
         };
-        Self { counts, next, all: next.iter().map(|(_, count)| count).sum() }
+        let all = next.iter().map(|(_, count)| count).sum();
+        Self { counts, key, own, typed, next, all, best: [(0, ""); SHOWN] }
     }
 
-    /// `word`를 쓸 확률. `count`는 쓴 횟수, `level`은 앱의 낱말 목록에 있으면 자주 쓰는 정도다.
+    /// 사용자의 사전과 배운 낱말, 기록에 있는 낱말. 한 번만 말해 글자로 남지 않은 낱말도 기록에 있는 동안에는 제안한다.
+    fn offer_learned(&mut self) {
+        let Some(strokes) = Strokes::of(self.typed) else { return };
+        let start = strokes.get();
+        let (own, lent) =
+            (from(&self.own.0, start, |(form, _)| form), from(&self.counts.lent.0, start, |(form, _)| form));
+        let known = from(&self.counts.list, start, |word| &word.strokes).map(|word| (&word.strokes, &word.word));
+        for (form, word) in own.chain(lent).map(|(form, word)| (form, word)).chain(known) {
+            self.offer(form, word, None, 0.0);
+        }
+    }
+
+    /// 앱에 든 목록의 낱말.
+    fn offer_listed(&mut self) {
+        let Some(strokes) = Strokes::of(self.typed) else { return };
+        for (word, level) in lexicon::starting(strokes.get()) {
+            let Some(strokes) = Strokes::of(word) else { continue };
+            let hidden = self.counts.hidden.iter().any(|hidden| hidden == word);
+            if !hidden || self.counts.find(strokes.get()).is_ok() {
+                self.offer(strokes.get(), word, Some(level), 0.0);
+            }
+        }
+    }
+
+    /// 앞의 낱말 다음에 쓸 낱말.
+    fn offer_next(&mut self) {
+        for (word, _) in self.next {
+            if let Some(strokes) = Strokes::of(word) {
+                self.offer(strokes.get(), word, lexicon::level(word), LIKELY);
+            }
+        }
+    }
+
+    /// 글쇠가 `form`인 낱말을 견준다. `level`은 앱의 목록에 있으면 자주 쓰는 정도다. 확률이 `least`보다 낮으면 넣지 않는다.
+    fn offer(&mut self, form: &[u8], word: &'a str, level: Option<u8>, least: f32) {
+        let counts = self.counts;
+        let own = from(&self.own.0, form, |(form, _)| form).any(|(own, entry)| own == form && entry == word);
+        let known = counts.find(form).ok().map(|at| &counts.list[at]);
+        // 대소문자만 다르게 배웠으면 배운 표기로 제안한다.
+        let word = known.filter(|_| !own).map_or(word, |known| &known.word);
+        // 글자로 남지 않은 낱말도 해시나 기록으로 알아본다. 한 번만 써도 다음부터 앞에 나온다.
+        let once = || {
+            let lent = counts.lent.0.binary_search_by(|(lent, _)| lent.as_slice().cmp(form)).is_ok();
+            f32::from(lent || counts.once.has(stage(self.key, [word, ""], 1)))
+        };
+        let count = known.map_or_else(once, |known| known.count) + if own { OWN } else { 0.0 };
+        let chance = self.chance(word, count, level);
+        if word != self.typed && chance >= least {
+            rank(&mut self.best, score(chance), word);
+        }
+    }
+
+    /// `word`를 쓸 확률. `count`는 쓴 횟수다.
     ///
     /// 사용자가 쓴 비율과 목록의 비율을 섞고, 앞의 낱말 뒤에 쓴 비율을 다시 섞는다. 앞의 낱말 뒤에 온 낱말이 여러 가지일수록 다음에도 다른
     /// 낱말이 올 수 있으므로 앞의 낱말을 덜 믿는다(Witten-Bell).

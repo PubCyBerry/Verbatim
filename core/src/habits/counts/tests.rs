@@ -58,8 +58,14 @@ impl User {
     }
 
     fn known_with(&self, own: &Own, typed: &str, previous: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        write(&self.counts.likely(&key(), own, typed, previous, false), typed, &mut out);
+        let (key, mut out) = (key(), Vec::new());
+        let mut choice = Choice::new(&self.counts, &key, own, typed, previous);
+        if typed.is_empty() {
+            choice.offer_next()
+        } else {
+            choice.offer_learned()
+        }
+        write(&choice.best, typed, &mut out);
         out.iter().map(|text| text.to_string()).collect()
     }
 
@@ -471,7 +477,7 @@ fn a_word_seldom_said_next_is_not_offered() {
         user.say(&format!("오늘 {word}"), 9);
     }
     assert!(!user.known("", "오늘").contains(&"회의".to_owned()));
-    assert!(user.known("", "").is_empty());
+    assert!(user.filled("").is_empty());
 }
 
 #[test]
