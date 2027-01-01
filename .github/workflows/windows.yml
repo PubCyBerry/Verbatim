@@ -97,7 +97,8 @@ jobs:
           $first = Start-Process $exe -PassThru
           Start-Sleep 10
           if ($first.HasExited) { throw "the app ended by itself ($($first.ExitCode))" }
-          if ($first.MainWindowHandle -ne 0) { throw 'the app opened a window' }
+          # 받은 음성 모델이 없으면 단축키와 받기 버튼이 있는 창을 연다. 콘솔 창은 열지 않는다.
+          if ($first.MainWindowTitle -ne 'Verbatim') { throw "the window in front is '$($first.MainWindowTitle)'" }
           $files = Join-Path $env:LOCALAPPDATA 'Verbatim/files'
           if (-not (Test-Path $files)) { throw "no folder: $files" }
           $second = Start-Process $exe -PassThru

@@ -13,7 +13,7 @@ use verbatim_core::{
     paint::{Color, Face, Icon, Pose, Rect, Style},
     record::{DAYS, Week},
     say::{self, terms},
-    state::{Engine, State},
+    state::{Engine, FileState, State},
 };
 
 use super::history::{hold_record, open_record, record_row};
@@ -179,25 +179,37 @@ impl Home {
         let text = say::home::welcome_note(model.label());
         stack.words(Id::one("why"), &text, BODY, soft, room);
         stack.space(40.0, room);
-        if let Some(transfer) = file.transfer {
-            let at = (stack.left, stack.y);
-            stack.items.extend(self.living.progress(WELCOME, transfer, at, stack.width, room));
-            stack.y += Living::progress_height(transfer, stack.width, room);
-            stack.space(16.0, room);
-            let stop = Act::Do(Order::Ask(Command::CancelDownload(model)));
-            stack.button(
-                Button::new(Id::one("cancel"), say::home::cancel_download(), stop).enabled(!transfer.verifying),
-                room,
-            );
-            return;
+        get_model(state, download_label, &mut self.living, stack, room);
+        if file.transfer.is_none() {
+            stack.space(8.0, room);
+            let others = Button::new(Id::one("others"), say::home::other_models(), Act::Open(PageName::Models));
+            stack.button(others.kind(Kind::Plain), room);
         }
-        let bytes = model.size_bytes + if state.suggests_diarizer() { catalog::DIARIZER.size_bytes } else { 0 };
-        let get = Act::Do(Order::Ask(Command::Download(model)));
-        stack.button(Button::new(GET, download_label(file, bytes), get).kind(Kind::Primary), room);
-        stack.space(8.0, room);
-        let others = Button::new(Id::one("others"), say::home::other_models(), Act::Open(PageName::Models));
-        stack.button(others.kind(Kind::Plain), room);
     }
+}
+
+/// 처음 쓸 모델을 받는 버튼이나, 받고 있는 진행 상황. `label`은 받을 파일과 크기로 버튼의 글을 만든다.
+pub(super) fn get_model(
+    state: &State,
+    label: fn(FileState, u64) -> String,
+    living: &mut Living,
+    stack: &mut Stack,
+    room: &mut Room,
+) {
+    let model = catalog::DEFAULT;
+    let file = state.model(model).file;
+    if let Some(transfer) = file.transfer {
+        let at = (stack.left, stack.y);
+        stack.items.extend(living.progress(WELCOME, transfer, at, stack.width, room));
+        stack.y += Living::progress_height(transfer, stack.width, room);
+        stack.space(16.0, room);
+        let stop = Act::Do(Order::Ask(Command::CancelDownload(model)));
+        let stop = Button::new(Id::one("cancel"), say::home::cancel_download(), stop);
+        return stack.button(stop.enabled(!transfer.verifying), room);
+    }
+    let bytes = model.size_bytes + if state.suggests_diarizer() { catalog::DIARIZER.size_bytes } else { 0 };
+    let get = Act::Do(Order::Ask(Command::Download(model)));
+    stack.button(Button::new(GET, label(file, bytes), get).kind(Kind::Primary), room);
 }
 
 /// 방금 놓은 것을 화면 낭독기가 따로 읽지 않게 한다. 바로 앞의 값이 함께 읽는다.

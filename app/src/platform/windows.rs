@@ -55,7 +55,8 @@ mod pane;
 use ghost::{Ghost, Line};
 use pane::Pane;
 
-use verbatim_win_screen::{FieldFont, Fonts, family};
+use verbatim_screen::PageName;
+use verbatim_win_screen::{FieldFont, Fonts, Host, Window, family};
 
 use super::Dirs;
 use crate::{
@@ -112,6 +113,8 @@ pub struct Trial {
     pub opens: Duration,
     /// 언어 모델 대신 하는 답.
     pub tidy: Option<Script>,
+    /// 단축키를 고르는 창을 연다.
+    pub window: bool,
 }
 
 /// 앱을 켠다. 이미 켜져 있으면 바로 돌아온다. 기록을 쓰는 프로세스는 하나여야 한다.
@@ -124,6 +127,7 @@ pub fn run(trial: Option<Trial>) {
     }
     let controller = controller();
     let sample = trial.as_ref().map(|trial| trial.sample);
+    let opens = trial.as_ref().is_some_and(|trial| trial.window);
     controller.script_tidier(trial.and_then(|trial| trial.tidy));
     // 폴더를 옮긴 뒤 켜면 다음 로그인에도 켜지게 고친다. 켜 두지 않았으면 아무 일도 하지 않는다.
     if let Err(e) = startup::follow() {
@@ -132,26 +136,8 @@ pub fn run(trial: Option<Trial>) {
     choose_installed(controller);
     controller.finish_readying();
     let taste = Taste::open(controller.dirs.files.join("windows.json"));
-    let (keys, way) = taste.keys();
-    let mut taken = None;
+    controller.view.update(|state| state.usual_keys = usual_keys());
     let (tell, told) = mpsc::channel();
-    // 글쇠를 받는 스레드는 알리기만 한다. 늦으면 모든 앱의 입력이 늦어진다.
-    let start = |keys, way| {
-        let to = tell.clone();
-        Watch::start(keys, way, move |seen| _ = to.send(Told::Seen(seen)))
-    };
-    let (keys, way, watch) = match start(keys, way) {
-        // 고른 키를 다른 앱이 먼저 등록했다. 단축키가 없으면 앱을 쓸 수 없으므로 이번에는 처음 값으로 켠다.
-        Err(_) if keys != usual_keys() => {
-            taken = Some(keys);
-            (usual_keys(), Way::Press, start(usual_keys(), Way::Press))
-        }
-        watch => (keys, way, watch),
-    };
-    let watch = match watch {
-        Ok(watch) => watch,
-        Err(e) => return error!("Verbatim", "the keys cannot be watched: {e}"),
-    };
     // 듣는 동안이 아니어도 연결해 두어, 말하기 전에 모델을 열어 둔다.
     let to = tell.clone();
     controller.set_keyboard(Some(Box::new(move |event| {
@@ -160,14 +146,11 @@ pub fn run(trial: Option<Trial>) {
             _ = to.send(Told::Event(event));
         }
     })));
-    if get_model(controller).is_some() {
-        tray::tell("작업 표시줄의 아이콘을 눌러 음성 모델을 받으면 말로 글을 적을 수 있습니다");
-    } else if let Some(taken) = taken {
-        let (taken, keys) = (taken.name(), keys.name());
-        tray::tell(&format!("다른 앱이 {taken} 키를 쓰고 있어 {keys} 키로 시작합니다"));
+    if opens || get_model(controller).is_some() {
+        _ = tell.send(Told::Open);
     } else if !startup::is_on() {
         // 로그인할 때마다 켜지면 매번 알리지 않는다.
-        tray::tell(&format!("{} 키를 누르고 말하면 쓰던 칸에 글이 적힙니다", keys.name()));
+        tray::tell(&say::desk::ready(&controller.view.read(State::shortcut).0.name()));
     }
     let last = Arc::new(Mutex::new(String::new()));
     let taste = Arc::new(Mutex::new(taste));
@@ -179,8 +162,10 @@ pub fn run(trial: Option<Trial>) {
         match Reader::new() {
             Ok(reader) => {
                 Desk {
-                    watch,
-                    way,
+                    watch: None,
+                    keys: (usual_keys(), Way::Press),
+                    picking: false,
+                    window: None,
                     reader,
                     tell: to,
                     started: Instant::now(),
@@ -215,13 +200,14 @@ pub fn run(trial: Option<Trial>) {
             let taste = tasted.lock().unwrap();
             (taste.sounds, taste.ghost)
         };
+        let (keys, way) = controller.view.read(State::shortcut);
         let mut rows = vec![
             match hears {
                 true => row(&format!("받아쓰기 끝내기\t{}", keys.name()), true, Choice::Finish),
                 false => row(&format!("받아쓰기 시작\t{}", keys.name()), false, Choice::None),
             },
+            row(say::desk::shortcut(), true, Choice::Shortcut),
             Item::Gap,
-            row(&format!("마지막 글 다시 적기\t{}+V", keys.name()), false, Choice::None),
             row("마지막 글 복사", said, Choice::Copy),
             Item::Gap,
             check("시작과 끝의 소리", sounds, Choice::Sounds),
@@ -235,6 +221,9 @@ pub fn run(trial: Option<Trial>) {
             Item::Gap,
             row("끝내기", true, Choice::Quit),
         ];
+        if way == Way::Press {
+            rows.insert(3, row(&format!("마지막 글 다시 적기\t{}+V", keys.name()), false, Choice::None));
+        }
         if let Some(get) = get_model(controller) {
             rows.insert(0, Item::Row(get));
         }
@@ -244,6 +233,7 @@ pub fn run(trial: Option<Trial>) {
     let chose = move |choice| {
         match choice {
             Choice::None => {}
+            Choice::Shortcut => _ = asks.send(Told::Open),
             Choice::Copy => {
                 if let Err(e) = clip::copy(&last.lock().unwrap()) {
                     error!("Verbatim", "the last text cannot be copied: {e}");
@@ -299,6 +289,8 @@ pub fn run(trial: Option<Trial>) {
 enum Choice {
     /// 단축키를 알려 주기만 하는 줄. 메뉴를 누르면 쓰던 칸을 떠나므로 여기에서 시작하지 않는다.
     None,
+    /// 단축키를 고르는 창을 연다.
+    Shortcut,
     Copy,
     /// 음성 모델을 받는다.
     Get(Model),
@@ -405,17 +397,13 @@ struct Taste {
     sounds: bool,
     /// 굳지 않은 글을 커서 뒤에 겹쳐 그릴지 여부. 아니면 작은 창에 보인다.
     ghost: bool,
-    /// 고른 단축키의 [`Keys::id`]. 비었거나 모르는 이름이면 이 PC에 맞는 처음 값을 쓴다.
-    keys: String,
-    /// 누르고 있는 동안에만 듣는지 여부.
-    hold: bool,
     #[serde(skip)]
     path: PathBuf,
 }
 
 impl Default for Taste {
     fn default() -> Self {
-        Self { sounds: true, ghost: true, keys: String::new(), hold: false, path: PathBuf::new() }
+        Self { sounds: true, ghost: true, path: PathBuf::new() }
     }
 }
 
@@ -424,11 +412,6 @@ impl Taste {
     fn open(path: PathBuf) -> Self {
         let read = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
         Self { path, ..read.unwrap_or_default() }
-    }
-
-    fn keys(&self) -> (Keys, Way) {
-        let keys = Keys::from_id(&self.keys).unwrap_or_else(usual_keys);
-        (keys, if self.hold && keys.can_hold() { Way::Hold } else { Way::Press })
     }
 
     fn save(&self) {
@@ -473,10 +456,40 @@ enum Told {
     /// 메뉴에서 고른 음성 모델. 아직 받지 않은 것일 수 있다.
     Want(Model),
     Pressed(Press),
+    /// 단축키를 고르는 창을 연다.
+    Open,
+    Closed,
+    /// 창에서 키를 고르기 시작했다.
+    Pick,
+    /// 고른 키. 그만두었으면 `None`이다.
+    Picked(Option<Keys>),
     Seen(Seen),
     Event(Event),
     Answer(u64, Answer),
     Quit,
+}
+
+/// 단축키를 고르는 창이 부탁하는 것을 넘긴다.
+struct Asks(Sender<Told>);
+
+impl Host for Asks {
+    fn ask(&self, command: Command) {
+        _ = match command {
+            Command::PickShortcut => self.0.send(Told::Pick),
+            Command::PickedShortcut(keys) => self.0.send(Told::Picked(keys)),
+            command => return controller().act(command),
+        };
+    }
+
+    fn copy(&self, text: String) {
+        if let Err(e) = clip::copy(&text) {
+            error!("Verbatim", "the text cannot be copied: {e}");
+        }
+    }
+
+    fn closed(&self) {
+        _ = self.0.send(Told::Closed);
+    }
 }
 
 /// 한 번 말하는 것.
@@ -518,8 +531,12 @@ struct Undo {
 }
 
 struct Desk {
-    watch: Watch,
-    way: Way,
+    /// 키를 고르는 동안에는 없다.
+    watch: Option<Watch>,
+    /// 지켜보는 단축키와 듣는 방법.
+    keys: (Keys, Way),
+    picking: bool,
+    window: Option<Window>,
     reader: Reader,
     tell: Sender<Told>,
     started: Instant,
@@ -551,6 +568,7 @@ impl Desk {
     }
 
     fn serve(&mut self, told: &Receiver<Told>) {
+        self.follow_keys();
         loop {
             let until = self.until.map(|until| until.saturating_duration_since(Instant::now()).as_millis() as u64);
             let yields = self.yields.filter(|_| self.talk.is_none());
@@ -562,6 +580,13 @@ impl Desk {
             match told {
                 Ok(Told::Seen(seen)) => self.see(seen),
                 Ok(Told::Pressed(press)) => self.press(press),
+                Ok(Told::Open) => self.open_window(),
+                Ok(Told::Closed) => self.window = None,
+                Ok(Told::Pick) => {
+                    self.close();
+                    (self.picking, self.watch) = (true, None);
+                }
+                Ok(Told::Picked(keys)) => self.picked(keys),
                 Ok(Told::Want(model)) => {
                     self.models.wanted = Some(model);
                     self.follow_models(&controller().view.read(State::clone));
@@ -618,15 +643,13 @@ impl Desk {
             Seen::Act(Act::Start) => self.start(),
             // 정리하는 동안에는 듣는 것이 끝났어도 끝내기로 온다. 누르고 있는 동안 듣는 방법에서는 뗀 것이므로 시작하지 않는다.
             Seen::Act(Act::Finish)
-                if self.way == Way::Press && self.talk.as_ref().is_some_and(|talk| talk.closed.is_some()) =>
+                if self.keys.1 == Way::Press && self.talk.as_ref().is_some_and(|talk| talk.closed.is_some()) =>
             {
                 self.start()
             }
             Seen::Act(Act::Finish) => self.close(),
             Seen::Act(Act::Discard) => self.discard(),
             Seen::Act(Act::Again) => {
-                // 누르고 있는 동안 듣는 방법에서는 단축키를 누를 때 이미 듣기 시작했다. 말하려던 것이 아니다.
-                self.discard();
                 let last = self.last.lock().unwrap().clone();
                 // 단축키를 아직 누르고 있다. 떼기를 기다리는 동안 칸이 바뀔 수 있으므로 비밀번호 칸인지는 그 뒤에 본다.
                 if !last.is_empty() && input::hands_off(LET_GO) && !self.reader.is_password() {
@@ -648,7 +671,8 @@ impl Desk {
         if self.talk.is_some() && !self.leave_tidying() {
             return self.close();
         }
-        let aim = Aim::take(self.watch.touched());
+        let Some(watch) = &self.watch else { return };
+        let aim = Aim::take(watch.touched());
         if self.reader.is_password() {
             return self.stay_quiet();
         }
@@ -665,7 +689,7 @@ impl Desk {
             info!("Verbatim", "the dictation did not start");
             return self.stay_quiet();
         };
-        self.watch.listen(true);
+        self.listen(true);
         self.until = None;
         self.left.clear();
         self.undo = None;
@@ -698,9 +722,65 @@ impl Desk {
         });
     }
 
+    /// 듣는 동안에만 사용자가 손댄 것과 Esc를 본다.
+    fn listen(&self, on: bool) {
+        if let Some(watch) = &self.watch {
+            watch.listen(on);
+        }
+    }
+
+    /// 고른 단축키를 지켜본다. 고르는 동안에는 지켜보지 않는다. 등록한 키를 누르면 창에 오지 않는다.
+    fn follow_keys(&mut self) {
+        let wanted = controller().view.read(State::shortcut);
+        if self.picking || (self.watch.is_some() && wanted == self.keys) {
+            return;
+        }
+        self.watch = None;
+        // 글쇠를 받는 스레드는 알리기만 한다. 늦으면 모든 앱의 입력이 늦어진다.
+        let to = self.tell.clone();
+        match Watch::start(wanted.0, wanted.1, move |seen| _ = to.send(Told::Seen(seen))) {
+            Ok(watch) => (self.watch, self.keys) = (Some(watch), wanted),
+            // 고른 키를 다른 앱이 먼저 등록했다. 단축키가 없으면 앱을 쓸 수 없으므로 쓰던 키로 돌아간다.
+            Err(_) if wanted.0 != self.keys.0 => {
+                tray::tell(&say::desk::other_keys(&wanted.0.name(), &self.keys.0.name()));
+                controller().change([Change::Shortcut(self.keys.0)]);
+            }
+            Err(e) => error!("Verbatim", "the keys cannot be watched: {e}"),
+        }
+    }
+
+    /// 창에서 키를 골랐거나 그만두었다.
+    fn picked(&mut self, keys: Option<Keys>) {
+        if let Some(keys) = keys {
+            if keys == Keys::CtrlWin {
+                // Win만 눌렀다 떼면 시작 메뉴가 열린다.
+                _ = input::cover();
+            }
+            // 누르고 있는 키를 지켜보기 시작하면 떼는 것을 단축키로 안다.
+            input::let_go(keys.code(), LET_GO);
+            if keys.toggles() {
+                // 고르면서 바뀐 켜짐을 되돌린다. 단축키로 쓰는 동안에는 켜고 끌 수 없다.
+                _ = input::tap(keys.code());
+            }
+            controller().change([Change::Shortcut(keys)]);
+        }
+        self.picking = false;
+        self.follow_keys();
+    }
+
+    /// 단축키를 고르는 창을 열거나 앞으로 가져온다.
+    fn open_window(&mut self) {
+        let window = self.window.get_or_insert_with(|| {
+            let window = Window::open("Verbatim", PageName::Shortcut, Asks(self.tell.clone()));
+            window.send(Event::State(Box::new(controller().view.read(State::clone))));
+            window
+        });
+        window.show();
+    }
+
     /// 듣지 않는다. 정리를 그만두고 온 것이면 작은 창에 정리하는 중이라고 남아 있다.
     fn stay_quiet(&self) {
-        self.watch.listen(false);
+        self.listen(false);
         self.pane.show(Show::Nothing);
     }
 
@@ -718,7 +798,9 @@ impl Desk {
         *self.last.lock().unwrap() = whole.trim().to_owned();
         self.ghost.show(None);
         // 새로 말하는 동안 손댄 것만 본다.
-        self.watch.touched().store(false, Ordering::SeqCst);
+        if let Some(watch) = &self.watch {
+            watch.touched().store(false, Ordering::SeqCst);
+        }
         info!("Verbatim", "the tidying was left for the next dictation");
         true
     }
@@ -733,7 +815,7 @@ impl Desk {
     /// 글을 버리고, 칸에 적은 것도 지운다.
     fn discard(&mut self) {
         let Some(mut talk) = self.talk.take() else { return };
-        self.watch.listen(false);
+        self.listen(false);
         tray::listen(false);
         self.taste.lock().unwrap().play(Tone::End);
         stop_asking(&mut talk);
@@ -762,6 +844,10 @@ impl Desk {
                     self.yields = Some(Instant::now() + YIELD_AFTER);
                 }
                 self.follow_models(state);
+                self.follow_keys();
+                if let Some(window) = &self.window {
+                    window.send(event.clone());
+                }
             }
             Event::Level(level) => {
                 if self.talk.is_some() {
@@ -853,7 +939,7 @@ impl Desk {
             }
             let typed = !talk.typist.is_stopped() && !talk.refused;
             self.finish(talk, &whole);
-            self.watch.listen(false);
+            self.listen(false);
             info!("Verbatim", "dictated: typed={typed} late={late}");
         } else {
             self.talk = Some(talk);

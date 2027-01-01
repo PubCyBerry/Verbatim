@@ -103,7 +103,7 @@ pub fn run() {
         return super::windows::run(None);
     }
     // 마이크 대신 시험용 음성을 넣어 앱을 켠다: `type=ko-10s`. `opens=5`면 모델을 5초 늦게 열고, `tidy=찾을 글=>바꿀 글`이면 언어 모델 대신
-    // 그렇게 답한다. `tidyMs`는 답하는 데 걸리는 시간이다.
+    // 그렇게 답한다. `tidyMs`는 답하는 데 걸리는 시간이다. `window=1`이면 단축키를 고르는 창을 연다.
     #[cfg(windows)]
     {
         let given = extras(env::args().skip(1));
@@ -118,7 +118,7 @@ pub fn run() {
         if let Some(sample) = text("type").and_then(Sample::from_key) {
             let opens = Duration::from_secs(number("opens").and_then(|sec| u64::try_from(sec).ok()).unwrap_or(0));
             let tidy = text("tidy").map(|changes| Script::new(changes, number("tidyMs").unwrap_or(500)));
-            return super::windows::run(Some(Trial { sample, opens, tidy }));
+            return super::windows::run(Some(Trial { sample, opens, tidy, window: number("window").is_some() }));
         }
     }
     let controller = controller();

@@ -26,6 +26,7 @@ libc = "0.2"
 verbatim-screen.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+verbatim-screen.workspace = true
 verbatim-win.workspace = true
 verbatim-win-screen.workspace = true
 windows.workspace = true

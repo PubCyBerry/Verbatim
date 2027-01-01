@@ -482,12 +482,18 @@ impl Stack {
         let Some(number) = rows.first().map(Row::number) else { return };
         self.space(32.0, room);
         if !title.is_empty() {
-            let (at, color) = ((self.left, self.y), room.colors.ink_2);
-            let item = text(Id("section", number), title, at, CAPTION, color, room).node(Role::Heading, title);
-            self.y += item.rect.h + room.dp(S2);
-            self.items.push(item);
+            self.section(number, title, room);
+            self.space(S2, room);
         }
         self.block(rows, living, room);
+    }
+
+    /// 묶음의 제목.
+    pub fn section(&mut self, number: u64, title: &str, room: &mut Room) {
+        let (at, color) = ((self.left, self.y), room.colors.ink_2);
+        let item = text(Id("section", number), title, at, CAPTION, color, room).node(Role::Heading, title);
+        self.y += item.rect.h;
+        self.items.push(item);
     }
 
     /// 제목과 위의 여백이 없는 묶음.

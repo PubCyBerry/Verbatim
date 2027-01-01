@@ -338,6 +338,9 @@ fn fixed(item: Item) -> Item {
 
 impl Page for Dock {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
+        if self.page == PageName::Shortcut {
+            return Plan::default();
+        }
         if self.starting.is_some_and(|until| room.now >= until) {
             self.starting = None;
         }

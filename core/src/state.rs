@@ -20,6 +20,7 @@ use crate::{
     refine::{self, Around, Edit, Next, Piece, Refined, Rules},
     say::{self, Locale, models, terms},
     settings::Settings,
+    shortcut::{Keys, Way},
     speaker::{self, Cast, SpeakerRun, SpeakerTurn, Word},
     tidy::Before,
     writer,
@@ -558,6 +559,8 @@ pub struct State {
     pub asks_end: Option<Question>,
     /// 뒷부분을 잘랐고 아직 되돌릴 수 있는 기록.
     pub trimmed: Option<u64>,
+    /// 이 PC에서 처음 값으로 쓰는 단축키. 오른쪽 Alt가 한/영 키인 PC에서는 다르다.
+    pub usual_keys: Keys,
     /// 음성 키보드의 자판이 배운 낱말이 있는지 여부.
     pub learned: bool,
     /// 이 기기의 NPU. 예: "Hexagon HTP v79". 쓸 수 있는 NPU가 없으면 `None`.
@@ -684,11 +687,18 @@ impl TidyNeed {
 }
 
 impl State {
+    /// 지금 쓰는 단축키와 듣는 방법.
+    pub fn shortcut(&self) -> (Keys, Way) {
+        let keys = self.settings.shortcut.unwrap_or(self.usual_keys);
+        (keys, if self.settings.hold && keys.can_hold() { Way::Hold } else { Way::Press })
+    }
+
     pub fn new(settings: Settings) -> Self {
         Self {
             settings,
             locale: Locale::default(),
             max_threads: 1,
+            usual_keys: Keys::RightAlt,
             engine: Engine::NoModel,
             models: catalog::every().map(ModelState::new).collect(),
             models_dir: String::new(),

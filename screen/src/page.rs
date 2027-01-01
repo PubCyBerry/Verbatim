@@ -35,6 +35,8 @@ pub enum PageName {
     Typing,
     /// 설정의 "인증번호와 비밀번호 제안".
     Autofill,
+    /// PC에서 단축키를 고르는 창. 이 페이지만 보이고 아래 막대가 없다.
+    Shortcut,
     /// 받아쓰고 있거나 방금 받아쓴 글.
     Dictation,
     /// 목록에서 연 기록.
@@ -155,6 +157,11 @@ pub trait Page {
     /// 기기의 뒤로 가기를 눌렀다. 찾기를 닫는 것처럼 여기에서 처리했으면 `true`.
     fn back(&mut self) -> bool {
         false
+    }
+
+    /// PC의 글쇠를 눌렀다. `code`는 Windows의 가상 키 번호이고 `ctrl`은 Ctrl이 눌려 있는지 여부다. 이 페이지가 쓰지 않는 글쇠이면 `None`.
+    fn key(&mut self, _code: u16, _ctrl: bool, _data: &Data) -> Option<Vec<Act>> {
+        None
     }
 
     /// 창이 닫힌다. 어떻게 닫든 앱에 시킬 일을 돌려준다.
