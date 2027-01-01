@@ -203,26 +203,26 @@ pub fn run(trial: Option<Trial>) {
         let (keys, way) = controller.view.read(State::shortcut);
         let mut rows = vec![
             match hears {
-                true => row(&format!("받아쓰기 끝내기\t{}", keys.name()), true, Choice::Finish),
-                false => row(&format!("받아쓰기 시작\t{}", keys.name()), false, Choice::None),
+                true => row(&format!("{}\t{}", say::desk::stop_dictation(), keys.name()), true, Choice::Finish),
+                false => row(&format!("{}\t{}", say::home::start_dictation(), keys.name()), false, Choice::None),
             },
             row(say::desk::shortcut(), true, Choice::Shortcut),
             Item::Gap,
-            row("마지막 글 복사", said, Choice::Copy),
+            row(say::desk::copy_last(), said, Choice::Copy),
             Item::Gap,
-            check("시작과 끝의 소리", sounds, Choice::Sounds),
-            check("커서 뒤에 회색 글", ghost, Choice::Ghost),
-            check("자동 포맷", controller.view.settings().clean, Choice::Clean),
+            check(say::desk::sounds(), sounds, Choice::Sounds),
+            check(say::desk::ghost(), ghost, Choice::Ghost),
+            check(say::terms::auto_format(), controller.view.settings().clean, Choice::Clean),
             check("로그인할 때 켜기", startup::is_on(), Choice::Startup),
             Item::Gap,
-            Item::Group("음성 모델".into(), controller.view.read(model_rows)),
-            Item::Group("언어 모델".into(), controller.view.read(|s| writer_rows(s, readying))),
-            Item::Group("실행 장치".into(), device_rows(&controller.devices())),
+            Item::Group(say::terms::speech_recognition().into(), controller.view.read(model_rows)),
+            Item::Group(say::home::language_models().into(), controller.view.read(|s| writer_rows(s, readying))),
+            Item::Group(say::terms::device().into(), device_rows(&controller.devices())),
             Item::Gap,
-            row("끝내기", true, Choice::Quit),
+            row(say::desk::exit(), true, Choice::Quit),
         ];
         if way == Way::Press {
-            rows.insert(3, row(&format!("마지막 글 다시 적기\t{}+V", keys.name()), false, Choice::None));
+            rows.insert(3, row(&format!("{}\t{}+V", say::desk::type_again(), keys.name()), false, Choice::None));
         }
         if let Some(get) = get_model(controller) {
             rows.insert(0, Item::Row(get));
@@ -355,7 +355,8 @@ fn writer_rows(state: &State, readying: bool) -> Vec<Row<Choice>> {
     let shown = catalog::WRITERS.into_iter().filter(offered);
     let row = |model| {
         let row = model_row(state, model, state.settings.writer);
-        let text = if row.checked && readying { format!("{}\t준비하는 중", row.text) } else { row.text };
+        let text =
+            if row.checked && readying { format!("{}\t{}", row.text, say::desk::getting_ready()) } else { row.text };
         Row { text, ..row }
     };
     shown.map(row).collect()
@@ -365,20 +366,27 @@ fn writer_rows(state: &State, readying: bool) -> Vec<Row<Choice>> {
 fn model_row(state: &State, model: Model, chosen: Model) -> Row<Choice> {
     let (file, name) = (state.model(model).file, model.title());
     match file.transfer {
-        Some(transfer) => Row::new(&format!("{name}\t{}%, 눌러서 멈추기", transfer.percent()), Choice::Stop(model)),
+        Some(transfer) => Row::new(
+            &format!("{name}\t{}", say::desk::click_to_stop(&transfer.percent().to_string())),
+            Choice::Stop(model),
+        ),
         None if file.installed => Row { checked: model == chosen, ..Row::new(&name, Choice::Model(model)) },
-        None => Row::new(&format!("{name}\t받기, {}", fmt::bytes(model.size_bytes)), Choice::Get(model)),
+        None => Row::new(
+            &format!("{name}\t{}", say::desk::click_to_download(&fmt::bytes(model.size_bytes))),
+            Choice::Get(model),
+        ),
     }
 }
 
 /// 실행 장치를 고르는 줄. 고른 줄의 옆에는, 그것과 다른 장치로 실행하고 있으면 그 이름을 적는다.
 fn device_rows(devices: &Devices) -> Vec<Row<Choice>> {
-    let known = [("auto", "자동"), ("cpu", "CPU")].map(|(key, name)| (key.to_owned(), name.to_owned()));
+    let known =
+        [("auto", say::desk::any_device()), ("cpu", "CPU")].map(|(key, name)| (key.to_owned(), name.to_owned()));
     let mut all: Vec<(String, String)> = known.into_iter().collect();
     all.extend(devices.gpus.iter().map(|gpu| (gpu.id.clone(), gpu.name.clone())));
     if all.iter().all(|(key, _)| *key != devices.chosen) {
         // 외장 GPU를 뽑았을 수 있다. 다시 꽂으면 쓰도록 고른 값은 그대로 둔다.
-        all.push((devices.chosen.clone(), "고른 GPU (연결되지 않음)".to_owned()));
+        all.push((devices.chosen.clone(), say::desk::lost_gpu().to_owned()));
     }
     let rows = all.into_iter().map(|(key, name)| {
         let checked = key == devices.chosen;
@@ -435,8 +443,8 @@ fn get_model(controller: &Controller) -> Option<Row<Choice>> {
         none.then(|| s.model(catalog::DEFAULT).file)
     })?;
     let (text, enabled) = match file.transfer {
-        Some(transfer) => (format!("음성 모델 받는 중\t{}%", transfer.percent()), false),
-        None => (format!("음성 모델 받기\t{}", fmt::bytes(catalog::DEFAULT.size_bytes)), true),
+        Some(transfer) => (format!("{}\t{}%", say::desk::downloading_model(), transfer.percent()), false),
+        None => (format!("{}\t{}", say::desk::download_model(), fmt::bytes(catalog::DEFAULT.size_bytes)), true),
     };
     Some(Row { text, enabled, checked: false, choice: Choice::Get(catalog::DEFAULT) })
 }
@@ -832,7 +840,7 @@ impl Desk {
         match self.models.follow(state) {
             Some(Turn::To(model)) => controller().change([Change::Model(model)]),
             Some(Turn::Back(model)) => {
-                tray::tell("음성 모델을 열지 못해 앞의 모델로 돌아갑니다");
+                tray::tell(say::desk::model_went_back());
                 controller().change([Change::Model(model)]);
             }
             None => {}
@@ -1032,10 +1040,10 @@ impl Desk {
         // 말한 글은 모두 적었는데, 정리한 글로 바꾸기 전에 사용자가 손댔다.
         let arranged = talk.page.untidied().is_some_and(|said| talk.typist.typed() == said);
         let why = match (talk.refused, talk.typist.is_stopped()) {
-            (true, _) => "이 앱에는 글을 적을 수 없습니다",
-            (_, true) if arranged => "글이 바뀌어 정리한 글로 바꾸지 않았습니다",
-            (_, true) => "커서가 옮겨져 나머지를 적지 않았습니다",
-            _ if talk.typist.typed() != whole => "앱이 답하지 않아 글을 마무리하지 못했습니다",
+            (true, _) => say::desk::app_refuses(),
+            (_, true) if arranged => say::desk::not_cleaned_up(),
+            (_, true) => say::desk::cursor_moved(),
+            _ if talk.typist.typed() != whole => say::desk::app_silent(),
             _ => "",
         };
         let text = if talk.refused { whole.trim() } else { talk.typist.rest(whole).trim() };
@@ -1102,7 +1110,7 @@ impl Desk {
                     || self.reader.is_password()
                     || input::write(&left, Break::of_front()).is_err()
                 {
-                    return self.notify("여기에는 글을 적을 수 없습니다. 메뉴에서 마지막 글을 복사할 수 있습니다");
+                    return self.notify(say::desk::cannot_type_here());
                 }
             }
             Press::Copy => {
@@ -1160,11 +1168,11 @@ impl AudioSource for Microphone {
 
 fn tell(trouble: &mic::Trouble) -> String {
     match trouble {
-        mic::Trouble::Missing => "연결된 마이크가 없습니다".into(),
-        mic::Trouble::Forbidden => "Windows 설정에서 마이크를 쓸 수 있게 허용해야 합니다".into(),
-        mic::Trouble::Busy => "다른 앱이 마이크를 쓰고 있습니다".into(),
-        mic::Trouble::Stopped => "마이크에서 소리가 들어오지 않습니다".into(),
-        mic::Trouble::Other(code) => format!("마이크를 켜지 못했습니다({code})"),
+        mic::Trouble::Missing => say::desk::no_microphone().into(),
+        mic::Trouble::Forbidden => say::desk::microphone_forbidden().into(),
+        mic::Trouble::Busy => say::desk::microphone_busy().into(),
+        mic::Trouble::Stopped => say::desk::microphone_quiet().into(),
+        mic::Trouble::Other(code) => say::desk::microphone_failed(&code.to_string()),
     }
 }
 

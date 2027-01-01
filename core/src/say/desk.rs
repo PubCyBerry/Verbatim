@@ -24,7 +24,7 @@ words! {
     right_ctrl { ko: "오른쪽 Ctrl", en: "Right Ctrl", ja: "右Ctrl", zh: "右 Ctrl" }
 
     // 메뉴. 오른쪽에 단축키나 크기가 함께 나온다.
-    stop_dictation { ko: "받아쓰기 끝내기", en: "Stop dictation", ja: "音声入力を終了", zh: "结束听写" }
+    stop_dictation { ko: "받아쓰기 끝내기", en: "Finish dictation", ja: "音声入力を完了", zh: "完成听写" }
     type_again { ko: "마지막 글 다시 적기", en: "Type last text again", ja: "最後の文章をもう一度入力", zh: "重新输入上一段文字" }
     copy_last { ko: "마지막 글 복사", en: "Copy last text", ja: "最後の文章をコピー", zh: "复制上一段文字" }
     sounds { ko: "시작과 끝의 소리", en: "Start and stop sounds", ja: "開始と終了の音", zh: "开始和结束提示音" }
@@ -52,11 +52,32 @@ words! {
         ja: "音声モデルをダウンロード中",
         zh: "正在下载语音模型",
     }
+    /// 모델의 이름 오른쪽에 적는 글. 받는 중에 누르면 멈춘다.
+    click_to_stop(percent: &str) {
+        ko: format!("{percent}%, 눌러서 멈추기"),
+        en: format!("{percent}%, click to stop"),
+        ja: format!("{percent}%、クリックして停止"),
+        zh: format!("{percent}%，点击停止"),
+    }
+    click_to_download(size: &str) {
+        ko: format!("받기, {size}"),
+        en: format!("Download, {size}"),
+        ja: format!("ダウンロード、{size}"),
+        zh: format!("下载，{size}"),
+    }
+    /// 언어 모델을 처음 쓰기 전에 준비하고 있다.
+    getting_ready { ko: "준비하는 중", en: "Getting ready", ja: "準備中", zh: "正在准备" }
+    model_went_back {
+        ko: "음성 모델을 열지 못해 앞의 모델로 돌아갑니다",
+        en: "Couldn't load the speech model, so the app will use the previous one",
+        ja: "音声モデルを開けないため、前のモデルに戻します",
+        zh: "无法打开语音模型，将改回之前的模型",
+    }
 
     // 단축키를 고르는 창
     shortcut { ko: "단축키", en: "Shortcut", ja: "ショートカットキー", zh: "快捷键" }
     change_key { ko: "다른 키로 바꾸기", en: "Change key", ja: "別のキーに変更", zh: "更换按键" }
-    press_key { ko: "쓸 키를 누르세요", en: "Press the key to use", ja: "使うキーを押してください", zh: "请按下要使用的键" }
+    press_key { ko: "쓸 키를 누르세요", en: "Press the key you want to use", ja: "使うキーを押してください", zh: "请按下要使用的键" }
     esc_to_cancel { ko: "그만두려면 Esc", en: "Esc to cancel", ja: "Escでキャンセル", zh: "按 Esc 取消" }
     key_unfit {
         ko: "이 키는 단축키로 쓸 수 없습니다",
@@ -72,18 +93,18 @@ words! {
     }
     right_alt_is_hangul {
         ko: "오른쪽 Alt는 한/영 키로 쓰고 있습니다",
-        en: "Right Alt is your Han/Eng key",
+        en: "Right Alt is used as the language key",
         ja: "右Altは韓/英キーとして使われています",
         zh: "右 Alt 正用作韩/英键",
     }
-    way_to_listen { ko: "듣는 방법", en: "How to listen", ja: "聞き取り方", zh: "聆听方式" }
+    way_to_listen { ko: "듣는 방법", en: "Listening mode", ja: "聞き取り方", zh: "聆听方式" }
     listen_by_pressing {
         ko: "눌러서 시작하고, 다시 눌러 끝내기",
         en: "Press to start, press again to stop",
         ja: "押して開始し、もう一度押して終了",
         zh: "按一下开始，再按一下结束",
     }
-    listen_while_held { ko: "누르고 있는 동안 듣기", en: "Listen while held", ja: "押している間だけ聞き取る", zh: "按住时聆听" }
+    listen_while_held { ko: "누르고 있는 동안 듣기", en: "Hold while you speak", ja: "押している間だけ聞き取る", zh: "按住时聆听" }
     other_shortcuts { ko: "다른 단축키", en: "Other shortcuts", ja: "その他のショートカットキー", zh: "其他快捷键" }
     erase_and_stop {
         ko: "적은 글을 지우고 그만두기",
@@ -101,12 +122,18 @@ words! {
         ja: "文章が変わったため、元に戻しませんでした",
         zh: "文字已更改，因此未撤销",
     }
-    close { ko: "닫기", en: "Close", ja: "閉じる", zh: "关闭" }
     app_refuses {
         ko: "이 앱에는 글을 적을 수 없습니다",
         en: "Can't type in this app",
         ja: "このアプリには入力できません",
         zh: "无法在此应用中输入",
+    }
+    /// 말한 글은 다 적었지만, 정리한 글로 바꾸기 전에 사용자가 손댔다.
+    not_cleaned_up {
+        ko: "글이 바뀌어 정리한 글로 바꾸지 않았습니다",
+        en: "The text changed, so it wasn't cleaned up",
+        ja: "文章が変わったため、整えた文章に置き換えませんでした",
+        zh: "文字已更改，因此未替换为整理后的文字",
     }
     cursor_moved {
         ko: "커서가 옮겨져 나머지를 적지 않았습니다",
@@ -163,17 +190,16 @@ words! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::say::{Locale, within};
+    use crate::say::every_value_is_written;
 
     #[test]
-    fn values_are_written_in_every_language() {
-        for locale in Locale::ALL {
-            within(locale, || {
-                let said = [ready("X1"), microphone_failed("X1")];
-                let keys = other_keys("X1", "Y2");
-                assert!(keys.contains("X1") && keys.contains("Y2"), "{locale:?}: {keys}");
-                assert!(said.iter().all(|text| text.contains("X1")), "{locale:?}: {said:?}");
-            });
-        }
+    fn every_value_is_written_in_every_language() {
+        every_value_is_written(&[
+            (&["X1"], || ready("X1")),
+            (&["X1", "Y2"], || other_keys("X1", "Y2")),
+            (&["37"], || click_to_stop("37")),
+            (&["X1"], || click_to_download("X1")),
+            (&["X1"], || microphone_failed("X1")),
+        ]);
     }
 }

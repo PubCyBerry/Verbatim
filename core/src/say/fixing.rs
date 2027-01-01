@@ -33,7 +33,7 @@ words! {
     // 말로 고치지 못한 까닭
     heard_nothing {
         ko: "들은 말이 없습니다",
-        en: "Didn't hear anything",
+        en: "No speech heard",
         ja: "話し声が聞こえませんでした",
         zh: "没有听到说话声",
     }
