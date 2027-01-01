@@ -139,10 +139,10 @@ impl Said {
         &self.marked_plain
     }
 
-    /// 다듬기 전의 글로 되돌렸다.
-    pub fn revert(&mut self) {
-        self.text.clone_from(&self.plain);
-        self.marked.clone_from(&self.marked_plain);
+    /// 다듬기 전의 글 `plain`으로 되돌렸다. `marked`는 입력란에 넣지 않은 문장 부호까지 있는 것이다.
+    pub fn revert(&mut self, plain: &str, marked: &str) {
+        [&mut self.text, &mut self.plain].into_iter().for_each(|text| plain.clone_into(text));
+        [&mut self.marked, &mut self.marked_plain].into_iter().for_each(|text| marked.clone_into(text));
         self.doubled.clear();
     }
 }
