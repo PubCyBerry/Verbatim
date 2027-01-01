@@ -2099,9 +2099,10 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
         let plain = plain.replace(SWAPPED, "");
         if !unread
             && let Some(back) = keyboard.untidy()
-            && !stops(plain.strip_suffix(&app.shows(around.1)).unwrap_or(&plain))
+            // 앞의 말이 목록이 됐으면 되돌린 글은 새 줄에서 시작한다.
+            && !bare(&stops(plain.strip_suffix(&app.shows(around.1)).unwrap_or(&plain)))
                 .trim_end()
-                .ends_with(stops(&app.shows(&back)).trim_end())
+                .ends_with(bare(&stops(&app.shows(&back))).trim_end())
         {
             return wrong("untidying gives another text", &back);
         }
@@ -2199,6 +2200,14 @@ fn a_returned_cursor_is_not_a_touched_text() {
         keyboard.answer(number, Answer::Tidied(listed(&tidied(&text))));
         let shown = keyboard.input.text();
         assert_eq!((keyboard.arranged, keyboard.broken), (arranged, None), "{back} {shown:?}");
+    }
+}
+
+/// 앞의 말이 목록으로 정리된 뒤에 이어 말하고 되돌린다. 되돌린 글은 목록 다음의 새 줄에서 시작한다.
+#[test]
+fn undoing_after_a_list_gives_the_text_on_its_new_line() {
+    for app in [App::Plain, App::Restless, App::Messenger, App::Paragraphs] {
+        assert_eq!(play(3_293_296_131, app, FIELD, Mix::Speech), Ok(()));
     }
 }
 
