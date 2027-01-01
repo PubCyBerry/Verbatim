@@ -6,7 +6,7 @@ use super::{
     mark::{Mark, record},
     stage::{Next, Time},
 };
-use crate::paint::{Face, Painter, Rect};
+use crate::paint::{Color, Face, Painter, Rect};
 
 /// 항목의 이름. 한 페이지 안에서 겹치지 않아야 한다.
 ///
@@ -28,6 +28,8 @@ pub struct Item<A> {
     /// 누를 수 있는 곳이자, 화면 낭독기가 읽는 자리. 스크롤되는 것은 내용의 맨 위에서, [`Self::pinned`]인 것은 화면에서 잰다.
     pub rect: Rect,
     pub look: Look,
+    /// `look`의 뒤에 까는 면의 모서리와 색. 이것이 있으면 `rect`의 폭과 높이가 바뀌는 것도 움직인다.
+    pub back: Option<(f32, Color)>,
     /// 놓인 면. 카드 위의 줄, 줄 위의 스위치, 창 위의 내용처럼, 면이 움직이고 나타나고 눌리고 사라지는 대로 따라간다. `rect`는 면이
     /// 있어도 내용이나 화면에서 잰다. 면은 이 항목보다 앞에 적는다.
     pub on: Option<Id>,
@@ -63,6 +65,7 @@ impl<A> Item<A> {
             id,
             rect,
             look: look.into(),
+            back: None,
             on: None,
             pinned: false,
             bleed: 0.0,
@@ -95,6 +98,19 @@ impl<A> Item<A> {
 
     pub fn pinned(self) -> Self {
         Self { pinned: true, ..self }
+    }
+
+    /// 아무것도 그리지 않는지 여부.
+    pub fn is_empty(&self) -> bool {
+        self.back.is_none() && self.look.is_empty()
+    }
+
+    /// `w`와 `h`는 지금의 폭과 높이다.
+    pub fn draw(&self, (w, h): (f32, f32), now: Time, painter: &mut dyn Painter) {
+        if let Some((radius, color)) = self.back {
+            painter.fill(Rect::new(0.0, 0.0, w, h), radius, color);
+        }
+        self.look.draw(now, painter);
     }
 }
 
@@ -175,6 +191,8 @@ pub enum Enter {
     Slide(f32, f32),
     /// 화면의 이 점을 중심으로 커지며 나타난다. 대화 상자의 항목은 모두 같은 점을 쓴다.
     Pop((f32, f32)),
+    /// [`Item::back`]이 이 모양에서 펼쳐진다. [`Item::rect`]의 왼쪽 위에서 잰다.
+    Spread(Rect),
 }
 
 /// 누르고 있는 동안의 모습.

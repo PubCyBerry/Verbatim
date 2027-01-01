@@ -10,6 +10,7 @@ use crate::{
     Calendar, Gesture, Screen, Shape, Stage, Touch, TouchKind,
     fake::{FakeCalendar, FakeStage},
     mark::Mark,
+    stage::Next,
 };
 
 const SHAPE: Shape = Shape {
@@ -485,7 +486,7 @@ fn one_of_the_two_pages_can_always_be_seen() {
 fn the_cursor_waits_until_the_search_is_spread_under_it() {
     let mut rig = Rig::new(records(12));
     rig.tap("찾기");
-    let start = rig.now - 20;
+    let start = rig.now;
     rig.screen.frame(ms(rig.now), &mut rig.stage);
     let orders = rig.screen.take_orders();
     let field = orders.iter().find_map(|order| if let Order::Edit(field) = order { field.clone() } else { None });
@@ -501,6 +502,29 @@ fn the_cursor_waits_until_the_search_is_spread_under_it() {
     });
     let left = left.fold(f32::MAX, f32::min);
     assert!(left <= field.rect.x, "{left} is right of {}", field.rect.x);
+}
+
+#[test]
+fn the_search_hides_the_title_while_it_folds() {
+    let mut rig = Rig::new(records(3));
+    rig.tap("찾기");
+    rig.settle();
+    rig.tap("찾기 닫기");
+    rig.screen.frame(ms(rig.now), &mut rig.stage);
+    rig.now += 16;
+    rig.screen.frame(ms(rig.now), &mut rig.stage);
+    let surface = rig.screen.colors().surface;
+    let (mut title, mut field) = (None, None);
+    for (index, mark) in rig.stage.placed().into_iter().flat_map(|(_, marks)| marks).enumerate() {
+        match mark {
+            Mark::Glyphs { text, .. } if text.units() == "기록".encode_utf16().collect::<Vec<_>>() => {
+                title = title.or(Some(index));
+            }
+            Mark::Fill { rect, color, .. } if color == surface && rect.w > 200.0 => field = Some(index),
+            _ => {}
+        }
+    }
+    assert!(title.expect("the title comes back") < field.expect("the field is still there"));
 }
 
 #[test]

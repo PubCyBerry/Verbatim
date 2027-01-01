@@ -8,22 +8,20 @@ use std::{
 use verbatim_core::tokens::{HAIR, ICON_L, REACH, S1, S2, S3, S4, S8};
 
 use verbatim_core::{
-    flow::{Track, Way},
     fmt,
     haptic::Haptic,
     ipc::{Command, Event},
-    paint::{Color, Face, Icon, Letters, Metrics, Painter, Pose, Rect, Style},
+    paint::{Color, Face, Icon, Letters, Metrics, Painter, Rect, Style},
     record::{Source, Summary},
     say::{self, terms},
-    spring::{FADE_IN, FADE_OUT, MORPH},
     wrap::wrap,
 };
 
 use crate::{
     data::Data,
-    item::{Act, Enter, Field, Id, Item, Keys, Live, Look, Order, Press, Role},
+    item::{Act, Enter, Field, Id, Item, Keys, Look, Order, Press, Role},
     page::{Page, PageName, Plan, Room, Window},
-    stage::{Next, Time},
+    stage::Time,
     widgets::{BODY, Side, Stack, Words, icon_button, text},
 };
 
@@ -76,29 +74,12 @@ pub struct History {
 }
 
 /// 찾기.
+#[derive(Default)]
 struct Search {
     open: bool,
     query: String,
     /// 찾은 기록의 번호. 찾는 말이 없으면 `None`.
     found: Option<Vec<u64>>,
-    /// 입력란이 펼쳐진 정도.
-    spread: Track,
-    count: u64,
-}
-
-impl Default for Search {
-    fn default() -> Self {
-        Self { open: false, query: String::new(), found: None, spread: Track::rest(0.0), count: 0 }
-    }
-}
-
-impl Search {
-    fn turn(&mut self, on: bool, now: Time) {
-        (self.open, self.found) = (on, None);
-        self.query.clear();
-        self.spread.go(f32::from(u8::from(on)), Way::Spring(MORPH), now, now);
-        self.count += 1;
-    }
 }
 
 impl Page for History {
@@ -125,11 +106,11 @@ impl Page for History {
         Plan { name: terms::records().to_owned(), ..stack.finish(room) }
     }
 
-    fn act(&mut self, name: &'static str, number: u64, data: &Data, now: Time) -> Vec<Act> {
+    fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
         match name {
             "search" => {
                 self.stale = self.search.found.is_some();
-                self.search.turn(!self.search.open, now);
+                self.search = Search { open: !self.search.open, ..Search::default() };
                 Vec::new()
             }
             "record" => open_record(number, data),
@@ -139,8 +120,7 @@ impl Page for History {
     }
 
     fn back(&mut self) -> bool {
-        // 뒤로 가기에는 시각이 없다. 다음에 배치할 때 움직이기 시작하게 표시만 한다.
-        let open = std::mem::take(&mut self.search.open);
+        let open = std::mem::take(&mut self.search).open;
         self.stale |= open;
         open
     }
@@ -183,14 +163,7 @@ impl History {
 
     /// 제목과 찾기 버튼. 버튼을 누르면 입력란이 제목 위로 펼쳐진다.
     fn head(&mut self, stack: &mut Stack, room: &mut Room) {
-        let search = &mut self.search;
-        if !search.open && search.spread.target() != 0.0 {
-            // 뒤로 가기로 닫혔다.
-            search.turn(false, room.now);
-        }
-        if room.reduced {
-            search.spread = Track::rest(search.spread.target());
-        }
+        let search = &self.search;
         let (left, width, top) = (stack.left, stack.width, stack.y);
         let button = room.dp(REACH);
         stack.title(terms::records(), room);
@@ -201,26 +174,8 @@ impl History {
         } else if let Some(title) = stack.items.last_mut() {
             title.enter = Enter::Fade;
         }
-        let wide = width - room.dp(REACH + S2);
-        if search.open || room.now < search.spread.end() {
-            let look = Capsule {
-                spread: search.spread,
-                count: search.count,
-                size: (wide, height),
-                icon: room.dp(ICON_L),
-                pad: room.dp(S4),
-                back: room.colors.surface,
-                ink: room.colors.ink,
-                hint: search.query.is_empty().then(|| Words::single(say::records::search_records(), BODY, room)),
-                faint: room.colors.ink_3,
-            };
-            let rect = Rect::new(left, top, wide, height);
-            let mut item = Item::new(Id::one("capsule"), rect, Look::Live(std::rc::Rc::new(look)));
-            (item.enter, item.glides) = (Enter::None, false);
-            stack.items.push(item);
-        }
+        let (wide, start) = (width - room.dp(REACH + S2), room.dp(S4 + ICON_L + S2));
         if search.open {
-            let start = room.dp(S4 + ICON_L + S2);
             let rect = Rect::new(left + start, top, wide - start - room.dp(S4), height);
             let mut field = Item::new(Id::one("query"), rect, Look::none());
             field.enter = Enter::Fade;
@@ -244,6 +199,22 @@ impl History {
         };
         let at = (left + width - button, top + ((height - button) / 2.0).round());
         stack.items.push(icon_button(Id::one("search"), icon, name, at, true, Act::Own("search", 0), room));
+        if search.open {
+            // 오른쪽의 버튼에서 왼쪽으로 펼쳐진다. 버튼의 뒤에 적어야 접히는 동안에도 제목을 가린다.
+            let rect = Rect::new(left, top, wide, height);
+            let (pad, icon, ink, faint) = (room.dp(S4), room.dp(ICON_L), room.colors.ink, room.colors.ink_3);
+            let hint = search.query.is_empty().then(|| Words::single(say::records::search_records(), BODY, room));
+            let look = Look::paint(|painter| {
+                painter.icon(Icon::Search, (pad + icon / 2.0, height / 2.0), icon, 0.0, ink);
+                if let Some(hint) = &hint {
+                    hint.draw(painter, (start, (height - hint.height()) / 2.0), hint.width(), Side::Start, faint);
+                }
+            });
+            let mut capsule = Item::new(Id::one("capsule"), rect, look);
+            capsule.back = Some((height / 2.0, room.colors.surface));
+            capsule.enter = Enter::Spread(Rect::new(wide - height, 0.0, height, height));
+            stack.items.push(capsule);
+        }
     }
 }
 
@@ -470,48 +441,6 @@ impl Preview {
             if let Some((dots, left)) = self.more.as_ref().filter(|_| i + 1 == self.lines.len()) {
                 painter.glyphs(dots, 0..dots.units().len(), at.0 + left, baseline, BODY, color);
             }
-        }
-    }
-}
-
-/// 오른쪽의 버튼에서 왼쪽으로 펼쳐지는 입력란의 바탕.
-struct Capsule {
-    spread: Track,
-    count: u64,
-    size: (f32, f32),
-    icon: f32,
-    pad: f32,
-    back: Color,
-    ink: Color,
-    /// 찾는 말이 없을 때의 안내. 돋보기와 한 덩어리로 움직여 서로 지나가지 않는다.
-    hint: Option<Words>,
-    faint: Color,
-}
-
-impl Live for Capsule {
-    fn version(&self) -> u64 {
-        self.count << 33 | u64::from(self.hint.is_some()) << 32 | u64::from(self.back.0)
-    }
-
-    fn next(&self, now: Time) -> Next {
-        if now < self.spread.end() { Next::Vsync } else { Next::Rest }
-    }
-
-    fn draw(&self, now: Time, painter: &mut dyn Painter) {
-        let (spread, (width, height)) = (self.spread.at(now).at.clamp(0.0, 1.0), self.size);
-        let shown = height + (width - height) * spread;
-        // 펼쳐질 때는 먼저 나타나고, 접힐 때는 먼저 사라진다.
-        let ease = if self.spread.target() > 0.5 { FADE_IN } else { FADE_OUT };
-        let alpha = (spread * 340.0 / ease.as_millis() as f32).min(1.0);
-        painter.fill(Rect::new(width - shown, 0.0, shown, height), height / 2.0, self.back.fade(alpha));
-        let center = (width - shown + self.pad + self.icon / 2.0, height / 2.0);
-        painter.icon(Icon::Search, center, self.icon, 0.0, self.ink.fade(spread * spread));
-        if let Some(hint) = &self.hint {
-            let (left, color) = (width - shown + self.pad + self.icon * 4.0 / 3.0, self.faint.fade(spread * spread));
-            let inside = Rect::new(width - shown, 0.0, (shown - self.pad).max(0.0), height);
-            painter.posed(Pose::default(), Some(inside), &mut |painter| {
-                hint.draw(painter, (left, (height - hint.height()) / 2.0), hint.width(), Side::Start, color);
-            });
         }
     }
 }
