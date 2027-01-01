@@ -122,7 +122,7 @@ words! {
         ja: "削除すると、次は最初からダウンロードします",
         zh: "删除后，下次将从头下载",
     }
-    packed_name { ko: "빨리 열기 위한 파일", en: "Fast loading file", ja: "すばやく開くためのファイル", zh: "用于快速加载的文件" }
+    packed_name { ko: "빨리 열기 위한 파일", en: "File for faster loading", ja: "すばやく開くためのファイル", zh: "用于快速加载的文件" }
     packed_note {
         ko: "지워도 다음에 모델을 열 때 다시 만들어집니다. 저장 공간이 모자랄 때만 지우세요",
         en: "It's made again the next time the model loads. Delete it only if you're low on storage",
@@ -152,7 +152,7 @@ words! {
     }
     delete_encoder(size: &str) {
         ko: format!("파일 {size}를 지웁니다."),
-        en: format!("This deletes {size}."),
+        en: format!("This deletes the {size} file."),
         ja: format!("{size}のファイルを削除します。"),
         zh: format!("将删除 {size} 的文件。"),
     }
