@@ -312,6 +312,10 @@ pub struct Screen {
     reveals: bool,
     field: Option<Field>,
     orders: Vec<Order>,
+    /// 마지막으로 알린 [`Command::Busy`].
+    busy: bool,
+    /// 손가락이 닿아 있거나 스크롤하고 있는지 여부. 손을 떼면 다음 프레임에서 정한다.
+    handled: bool,
     lines: Lines,
     measured: Measured,
     /// [`Self::set_heard`]
@@ -379,6 +383,8 @@ impl Screen {
             carried: (0.0, 0.0),
             touched: Time::ZERO,
             offered: None,
+            busy: false,
+            handled: false,
             order: None,
         }
     }
@@ -506,6 +512,7 @@ impl Screen {
     }
 
     pub fn touch(&mut self, touch: Touch) {
+        self.handled = true;
         let Touch { kind, pointer, x, y, at } = touch;
         self.touched = at;
         let known = self.finger.as_ref().map(|finger| finger.pointer);
@@ -1073,6 +1080,7 @@ impl Screen {
             self.edit(now);
             self.read(now);
         }
+        self.handled = self.finger.is_some() || self.pages.last().expect(HOME).board.scroll.moves(now);
         self.carry(now);
         // 고르기는 배치하면서 시작하고, 그때의 자리는 스크롤한 만큼을 이미 넣은 것이다.
         for order in &self.orders {
@@ -1269,6 +1277,12 @@ impl Screen {
 
     /// 앱이 할 일을 가져간다. 화면의 함수를 부를 때마다 이어서 부른다.
     pub fn take_orders(&mut self) -> Vec<Order> {
+        // 창을 닫으며 시킨 일보다 나중에 알린다. 적은 이름을 먼저 붙여야 한다.
+        let busy = self.handled || !self.windows.is_empty() || self.editing.is_some();
+        let busy = busy && self.data.state.redividing.is_some();
+        if std::mem::replace(&mut self.busy, busy) != busy {
+            self.orders.push(Order::Ask(Command::Busy(busy)));
+        }
         std::mem::take(&mut self.orders)
     }
 

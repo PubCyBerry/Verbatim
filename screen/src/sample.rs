@@ -219,13 +219,15 @@ pub enum Case {
     Again,
     /// 기록의 화자를 녹음에서 다시 나누고 있다.
     Dividing,
+    /// 말을 마친 기록의 화자를 앱이 저절로 다시 나누고 있다.
+    Redividing,
     /// 모델을 열지 못했고 NPU를 막아 두었다. 화자 구분 모델은 받지 않았다.
     Failed,
 }
 
 impl Case {
     /// 이름과 제목.
-    pub const ALL: [(&'static str, &'static str, Self); 12] = [
+    pub const ALL: [(&'static str, &'static str, Self); 13] = [
         ("usual", "보통", Self::Usual),
         ("crowded", "기록과 화자가 많음", Self::Crowded),
         ("fresh", "처음 엶", Self::Fresh),
@@ -237,6 +239,7 @@ impl Case {
         ("importing", "음성 파일을 받아쓰는 중", Self::Importing),
         ("again", "녹음을 다시 받아씀", Self::Again),
         ("dividing", "화자를 다시 나눔", Self::Dividing),
+        ("redividing", "저절로 화자를 다시 나눔", Self::Redividing),
         ("failed", "모델을 열지 못함", Self::Failed),
     ];
 }
@@ -369,6 +372,10 @@ impl App {
                     dividing: true,
                     ..Importing::default()
                 });
+            }
+            Case::Redividing => {
+                app.records[0].tape_ms = 1_500_000;
+                app.state.redividing = Some(app.records[0].id);
             }
             Case::Failed => {
                 let reason =

@@ -583,6 +583,8 @@ pub struct State {
     pub playing: Option<Playing>,
     /// 받아쓰고 있는 음성 파일.
     pub importing: Option<Importing>,
+    /// 말을 마친 뒤 앱이 저절로 화자를 다시 나누고 있는 기록. 사용자가 시킨 것이 아니므로 알림에는 나오지 않는다.
+    pub redividing: Option<u64>,
     /// 두는 기간이 "남기지 않음"일 때 다 받아쓴 음성 파일의 기록. 목록에 없으므로 이 번호로 다시 연다. 다음 파일을 고르면 없어진다.
     pub unkept: Option<u64>,
     /// 마이크 대신 샘플 음성을 넣는 중인지 여부.
@@ -711,6 +713,7 @@ impl State {
             taping: false,
             playing: None,
             importing: None,
+            redividing: None,
             unkept: None,
             replaying: false,
             comparison: None,

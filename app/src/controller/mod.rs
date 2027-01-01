@@ -13,6 +13,7 @@ mod import;
 mod picked;
 mod playing;
 mod recording;
+mod redivide;
 mod rehear;
 mod second;
 mod sending;
@@ -162,6 +163,8 @@ pub struct Controller {
     writer: Desk,
     /// 음성 파일 받아쓰기.
     importer: Importer,
+    /// 말을 마친 기록의 화자를 저절로 다시 나누는 스레드가 있는지 여부.
+    redividing: Mutex<bool>,
     /// 소리를 듣는 스레드에 하는 부탁.
     player: Sender<playing::Ask>,
     /// 자동 시험.
@@ -275,6 +278,7 @@ impl Controller {
             transfers: Mutex::default(),
             writer,
             importer: Importer::default(),
+            redividing: Mutex::default(),
             player,
             autotests: Runner::default(),
         }));
@@ -290,7 +294,7 @@ impl Controller {
         let reading = spawn("verbatim-records", move || {
             controller.read_records();
             controller.begin_guide();
-            controller.fill_sounds();
+            controller.look_for_work();
         });
         if cfg!(test) {
             reading.join().expect("the records can be read");
@@ -376,12 +380,13 @@ impl Controller {
     }
 
     /// 화면이 보이거나 가려졌다.
-    pub fn set_visible(&self, visible: bool) {
+    pub fn set_visible(&'static self, visible: bool) {
         self.view.set_visible(visible);
         self.follow_user();
         if visible {
             self.follow_locale();
             self.tidy_records();
+            self.look_for_work();
         } else {
             if !self.view.read(|s| Work::of(s).idle()) {
                 self.owes_notifications.store(true, Ordering::SeqCst);
@@ -417,6 +422,7 @@ impl Controller {
             || self.engine.is_poisoned()
             || self.second.is_broken()
             || self.importer.chosen.is_broken()
+            || self.redividing.is_poisoned()
             || self.labeler.is_poisoned()
             || self.recording.is_poisoned()
             || self.released.is_poisoned()
@@ -432,13 +438,15 @@ impl Controller {
     }
 
     /// 음성 키보드가 열렸거나 닫혔다.
-    pub fn set_keyboard(&self, listener: Option<Listener>) {
+    pub fn set_keyboard(&'static self, listener: Option<Listener>) {
         let open = listener.is_some();
         self.view.set_keyboard(listener);
         self.follow_user();
         if open {
             self.follow_locale();
             self.tidy_records();
+        } else {
+            self.look_for_work();
         }
     }
 
@@ -601,6 +609,7 @@ impl Controller {
                 self.refresh_images();
             }
             Command::Compare(request) => self.compare(request),
+            Command::Busy(busy) => self.view.set_busy(busy),
             Command::OpenRecord(id) => {
                 let open = self.imported(id).or_else(|| self.copying_record(id));
                 if let Some(record) = open.or_else(|| self.records.lock().unwrap().load(id)) {
