@@ -308,6 +308,12 @@ Stage, Painter   층을 갖고 있고 그리는 곳. Android, Windows(win-screen
 | 알림 | 440 dp |
 | 대화 상자 | 400 dp |
 
+폭이 800 dp 이상이고 가로가 세로보다 길면 아래의 막대 대신 왼쪽에 폭 88 dp의 막대를 붙인다. 태블릿과 Windows의 창이 같다.
+세로로 든 태블릿에서는 어느 손에도 치우치지 않게 아래의 가운데에 그대로 둔다.
+
+- 왼쪽의 막대는 `surface`로 칠해 바탕과 나누고 선을 긋지 않는다. 마이크 버튼은 그 맨 아래에 있고 탭은 바로 위에 모은다. 태블릿을 두 손에 쥔 엄지가 닿는 곳이다. 듣는 동안에는 마이크 버튼이 아래의 파형으로 옮겨 갔다가 돌아온다. 마이크를 두 곳에 두지 않는다.
+- 화면 키보드가 열려도 왼쪽의 막대는 자리를 옮기지 않고 키보드가 그 위를 덮는다.
+- 막대가 놓이는 자리는 `screen/src/dock.rs`의 `Spots`에서만 정한다. 페이지는 막대가 어디에 있는지 묻지 않고 `Room::insets`만큼 비운다.
 - 페이지의 내용은 `Room::column`이 돌려주는 자리에 놓는다. 화면의 폭에서 직접 구하지 않는다.
 - 전화기는 가로로 들어도 짧은 변이 600 dp보다 짧아 화면의 폭을 다 쓴다. 높이가 낮아 한 줄이라도 더 보이는 편이 낫다.
 - 배치 시험(`screen/tests/layout.rs`)이 전화기와 태블릿, 태블릿을 나눈 화면을 모두 본다. 미리 보기에서는 "기기"로 고른다.
@@ -317,7 +323,7 @@ Stage, Painter   층을 갖고 있고 그리는 곳. Android, Windows(win-screen
 | 파일 | 설명 |
 | --- | --- |
 | `core/src/tokens.rs` | 색, 글자, 간격, 모서리, 크기의 값. 앱의 `canvas`와 `accent`를 바꾸면 `app/android/res/`의 `colors.xml`도 함께 바꾼다 |
-| `screen/src/page.rs` | 넓은 화면의 기준과 폭(`LARGE`, `MEASURE`) |
+| `screen/src/page.rs`, `screen/src/dock.rs` | 넓은 화면의 기준과 폭(`LARGE`, `MEASURE`), 막대를 왼쪽에 붙이는 폭(`WIDE`) |
 | `core/src/spring.rs` | 움직임의 값 |
 | `core/src/download.rs` | 받은 크기를 알리는 간격(`REPORT_EVERY`). 진행 막대가 움직이는 시간(`screen/src/widgets/live.rs`의 `REPORT`)과 같음 |
 | `core/src/flow/mod.rs` | 받아쓴 글이 바뀌는 움직임의 거리와 시간 |

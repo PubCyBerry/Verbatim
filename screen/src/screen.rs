@@ -15,7 +15,7 @@ use verbatim_core::{
 use crate::{
     cover::At,
     data::{Calendar, Data},
-    dock::Dock,
+    dock::{self, Dock},
     guide::Guide,
     item::{Act, Drag, Field, Grab, Id, Item, Node, Order},
     nav::Turn,
@@ -1186,7 +1186,10 @@ impl Screen {
 
     /// 다시 배치해야 하면 배치한다.
     fn lay(&mut self, place: Place, now: Time, stage: &mut dyn Stage) -> bool {
-        let Shape { width, height, density, insets, typing, reduced, .. } = self.shape;
+        let Shape { width, height, density, mut insets, typing, reduced, .. } = self.shape;
+        // 페이지는 가려지는 폭만 비우면 되고, 막대가 어디에 있는지 모른다.
+        let rail = dock::beside(&self.shape, self.page_name());
+        insets[3] += rail;
         let colors = self.colors();
         let (page, board): (&mut dyn Page, &mut Board) = if place == DOCK {
             (&mut self.dock, &mut self.dock_board)
@@ -1211,6 +1214,7 @@ impl Screen {
             top,
             at_end,
             insets,
+            rail,
             typing,
             editing,
             density,

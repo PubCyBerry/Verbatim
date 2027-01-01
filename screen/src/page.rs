@@ -240,6 +240,8 @@ pub struct Room<'a> {
     pub at_end: bool,
     /// 상태 표시줄, 화면 모서리, 내비게이션 막대나 화면 키보드가 가리는 폭. 위, 오른쪽, 아래, 왼쪽 순서.
     pub insets: [f32; 4],
+    /// 왼쪽에 붙은 막대의 폭. `insets`의 왼쪽에 이미 들어 있고, 막대가 아래에 있으면 0이다.
+    pub rail: f32,
     /// 화면 키보드가 열려 있는지 여부.
     pub typing: bool,
     /// 이 페이지나 창에서 글을 적고 있는 칸. 그 칸의 글은 시스템의 입력란이 그린다.
@@ -261,7 +263,7 @@ pub struct Room<'a> {
 pub const MARGIN: f32 = S5;
 
 /// 화면의 짧은 변이 이보다 길면 큰 화면으로 본다(dp). Android가 태블릿을 나누는 기준과 같다.
-const LARGE: f32 = 600.0;
+pub(crate) const LARGE: f32 = 600.0;
 
 /// 큰 화면에서 내용의 가장 넓은 폭. 받아쓴 글의 글자 크기에 대한 비율이고, 한 줄에 한글이 40자쯤 들어간다.
 const MEASURE: f32 = 31.0;

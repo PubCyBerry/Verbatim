@@ -25,13 +25,6 @@ use crate::{
 pub const TALL: f32 = 64.0;
 pub const OVER: f32 = S1;
 
-/// 탭의 양옆에 비워 두는 폭과 마이크 버튼의 자리(dp).
-pub const PAD: f32 = 8.0;
-pub const GAP: f32 = 76.0;
-
-/// 탭 사이에 있을 때 마이크 버튼의 폭과 높이(dp).
-pub const NARROW: (f32, f32) = (68.0, 48.0);
-
 /// 버리기와 완료 버튼의 지름과, 막대의 끝에서 버튼까지의 폭(dp).
 pub const ROUND: f32 = TALL_BUTTON;
 pub const EDGE: f32 = S3;
@@ -129,11 +122,25 @@ pub struct Aim {
     pub pressed: bool,
 }
 
-/// 막대가 놓이는 크기와 색.
+/// 막대의 부분마다 놓이는 자리(px). 화면의 왼쪽 위에서 잰다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spots {
+    /// 탭이 놓이는 면.
+    pub ground: Rect,
+    /// 면이 화면의 옆에 붙어 있는지 여부. 떠 있지 않으므로 그림자가 없고, 받아쓰는 동안에도 그대로 있다.
+    pub beside: bool,
+    pub tabs: [Rect; 4],
+    /// 고른 탭에 까는 면의 모서리.
+    pub round: f32,
+    /// 마이크 버튼과, 그것이 다 늘어난 막대.
+    pub mic: Rect,
+    pub pill: Rect,
+}
+
+/// 막대가 놓이는 자리와 색.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
-    /// px.
-    pub width: f32,
+    pub spots: Spots,
     pub density: f32,
     pub colors: Colors,
     pub still: bool,
@@ -151,8 +158,8 @@ pub struct Bar {
     /// 탭의 불투명도와 크기.
     tabs: Track,
     size: Track,
-    /// 고른 탭의 바탕이 놓인 자리(dp).
-    here: Track,
+    /// 고른 탭의 바탕이 놓인 자리(px).
+    here: [Track; 2],
     tints: [Track; 4],
     /// 마이크 버튼이 듣는 막대의 색으로 바뀐 정도.
     back: Track,
@@ -187,10 +194,9 @@ fn mix(from: f32, to: f32, part: f32) -> f32 {
 }
 
 impl Frame {
-    /// 탭 하나의 폭과 `index`번째 탭의 왼쪽(dp).
-    pub fn tab(&self, index: usize) -> (f32, f32) {
-        let width = (self.width / self.density - 2.0 * PAD - GAP) / 4.0;
-        (width, PAD + width * index as f32 + if index > 1 { GAP } else { 0.0 })
+    /// 마이크 버튼이 늘어나 있는 동안 탭을 보이는지 여부.
+    fn keeps_tabs(&self, wide: bool) -> bool {
+        self.spots.beside || !wide
     }
 
     /// 듣는 막대에서 시간에 주는 폭.
@@ -200,7 +206,7 @@ impl Frame {
 
     /// 다 늘어난 막대에서 버리기와 시간 사이의 폭.
     pub fn middle(&self, elapsed: &Words) -> f32 {
-        self.width - 2.0 * (2.0 * EDGE + ROUND) * self.density - self.clock(elapsed)
+        self.spots.pill.w - 2.0 * (2.0 * EDGE + ROUND) * self.density - self.clock(elapsed)
     }
 }
 
@@ -213,9 +219,9 @@ impl Bar {
             sound: Sound::default(),
             texts,
             spread: rest(aim.wide),
-            tabs: rest(!aim.wide),
-            size: Track::rest(if aim.wide { SHRUNK } else { 1.0 }),
-            here: Track::rest(frame.tab(aim.tab).1),
+            tabs: rest(frame.keeps_tabs(aim.wide)),
+            size: Track::rest(if frame.keeps_tabs(aim.wide) { 1.0 } else { SHRUNK }),
+            here: corner(frame.spots.tabs[aim.tab]).map(Track::rest),
             tints: std::array::from_fn(|i| rest(i == aim.tab)),
             back: rest(aim.face == Face::Live),
             faces: FACES.map(|face| rest(face == aim.face)),
@@ -247,9 +253,12 @@ impl Bar {
         let fade = |on| Way::Ease(if on { FADE_IN } else { FADE_OUT });
         send(&mut self.spread, part(aim.wide), Way::Spring(MORPH), now);
         // 탭은 마이크 버튼이 줄어들기 시작한 뒤에 나타난다.
-        send(&mut self.tabs, part(!aim.wide), fade(!aim.wide), if aim.wide { now } else { now + AFTER });
-        send(&mut self.size, if aim.wide { SHRUNK } else { 1.0 }, Way::Spring(GLIDE), now);
-        send(&mut self.here, frame.tab(aim.tab).1, Way::Spring(GLIDE), now);
+        let keeps = frame.keeps_tabs(aim.wide);
+        send(&mut self.tabs, part(keeps), fade(keeps), if aim.wide { now } else { now + AFTER });
+        send(&mut self.size, if keeps { 1.0 } else { SHRUNK }, Way::Spring(GLIDE), now);
+        for (track, to) in self.here.iter_mut().zip(corner(frame.spots.tabs[aim.tab])) {
+            send(track, to, Way::Spring(GLIDE), now);
+        }
         for (i, tint) in self.tints.iter_mut().enumerate() {
             send(tint, part(i == aim.tab), Way::Ease(FADE_IN), now);
         }
@@ -290,42 +299,45 @@ impl Bar {
     }
 
     fn moves(&self, now: Time) -> bool {
-        let one = [&self.spread, &self.tabs, &self.size, &self.here, &self.back, &self.squeeze, &self.mic, &self.lean];
-        one.into_iter().chain(&self.tints).chain(&self.faces).any(|track| now < track.end())
+        let one = [&self.spread, &self.tabs, &self.size, &self.back, &self.squeeze, &self.mic, &self.lean];
+        one.into_iter().chain(&self.here).chain(&self.tints).chain(&self.faces).any(|track| now < track.end())
     }
 
-    /// 탭을 흐리고 줄이는 것. `corner`는 막대에서 잰 그림의 왼쪽 위다.
-    fn behind(&self, now: Time, corner: f32) -> Pose {
-        let pivot = (self.frame.width / 2.0 - corner, self.dp(TALL) / 2.0);
-        Pose { scale: self.size.at(now).at, pivot, alpha: self.tabs.at(now).at, ..Pose::default() }
+    /// 탭을 흐리고 줄이는 것. `at`은 그리는 것의 왼쪽 위다.
+    fn behind(&self, now: Time, at: Rect) -> Pose {
+        let (x, y) = self.frame.spots.ground.shifted(-at.x, -at.y).center();
+        Pose { scale: self.size.at(now).at, pivot: (x, y), alpha: self.tabs.at(now).at, ..Pose::default() }
     }
 
     fn draw_tabs(&self, now: Time, painter: &mut dyn Painter) {
-        let (tall, colors) = (self.dp(TALL), &self.frame.colors);
-        let pose = self.behind(now, 0.0);
+        let (Spots { ground, beside, tabs, round, .. }, colors) = (self.frame.spots, &self.frame.colors);
+        let pose = self.behind(now, ground);
         if pose.alpha <= 0.0 {
             return;
         }
         painter.posed(pose, None, &mut |painter| {
-            painter.raised(Rect::new(0.0, 0.0, self.frame.width, tall), tall / 2.0, colors.raised, colors.shadow);
-            let (left, width, height) =
-                (self.dp(self.here.at(now).at), self.dp(self.frame.tab(0).0), tall - self.dp(S3));
-            let top = (tall - height) / 2.0;
-            painter.fill(Rect::new(left, top, width, height), height / 2.0, colors.fill.fade(0.6));
+            let whole = Rect::new(0.0, 0.0, ground.w, ground.h);
+            if beside {
+                painter.fill(whole, 0.0, colors.surface);
+            } else {
+                painter.raised(whole, ground.h / 2.0, colors.raised, colors.shadow);
+            }
+            let [x, y] = [0, 1].map(|i| self.here[i].at(now).at);
+            let face = Rect { x, y, ..tabs[0] }.shifted(-ground.x, -ground.y).inset_by(0.0, self.dp(S3) / 2.0);
+            painter.fill(face, round, colors.fill.fade(0.6));
         });
     }
 
     fn draw_tab(&self, index: usize, icon: Icon, now: Time, painter: &mut dyn Painter) {
-        let (width, left) = self.frame.tab(index);
-        let (width, left, colors) = (self.dp(width), self.dp(left), &self.frame.colors);
-        let pose = self.behind(now, left);
+        let (tab, colors) = (self.frame.spots.tabs[index], &self.frame.colors);
+        let (width, pose) = (tab.w, self.behind(now, tab));
         if pose.alpha <= 0.0 {
             return;
         }
         let color = colors.ink_3.mix(colors.ink, self.tints[index].at(now).at);
         let (size, words) = (self.dp(ICON), &self.texts.tabs[index]);
         let fit = self.names_fit();
-        let top = (self.dp(TALL) - size - self.dp(TIGHT) - words.height() * fit) / 2.0;
+        let top = (tab.h - size - self.dp(TIGHT) - words.height() * fit) / 2.0;
         painter.posed(pose, None, &mut |painter| {
             painter.icon(icon, (width / 2.0, top + size / 2.0), size, 0.0, color);
             let below = top + size + self.dp(TIGHT);
@@ -339,21 +351,26 @@ impl Bar {
     /// 탭의 이름을 줄이는 비율. 옆의 이름과 닿지 않게 가장 긴 이름을 탭의 폭에 맞추고, 넷의 크기를 같게 한다.
     fn names_fit(&self) -> f32 {
         let widest = self.texts.tabs.iter().map(Words::width).fold(0.0, f32::max);
-        ((self.dp(self.frame.tab(0).0) - self.dp(S1)) / widest.max(1.0)).min(1.0)
+        ((self.frame.spots.tabs[0].w - self.dp(S1)) / widest.max(1.0)).min(1.0)
+    }
+
+    /// 다 늘어난 막대의 왼쪽 위에서 잰 자리.
+    fn inside(&self, rect: Rect) -> Rect {
+        rect.shifted(-self.frame.spots.pill.x, -self.frame.spots.pill.y)
     }
 
     /// 마이크 버튼의 면과 그 안에 있는 것. 버리기와 완료는 [`Self::draw_round`]가 그린다.
     fn draw_pill(&self, now: Time, painter: &mut dyn Painter) {
         let (spread, colors) = (self.spread.at(now).at, &self.frame.colors);
-        let (whole, tall) = (self.frame.width, self.dp(TALL + 2.0 * OVER));
-        let (cx, cy) = (whole / 2.0, tall / 2.0);
-        let (w, h) = (mix(self.dp(NARROW.0), whole, spread), mix(self.dp(NARROW.1), tall, spread));
+        let [from, to] = [self.frame.spots.mic, self.frame.spots.pill].map(|rect| self.inside(rect));
+        let pill = Rect::new(0.0, 0.0, mix(from.w, to.w, spread), mix(from.h, to.h, spread));
+        let center = (mix(from.center().0, to.center().0, spread), mix(from.center().1, to.center().1, spread));
+        let pill = pill.shifted(center.0 - pill.w / 2.0, center.1 - pill.h / 2.0);
         let back = self.back.at(now).at;
         let (ground, ink) = (colors.ink.mix(colors.pill, back), colors.on_ink.mix(colors.on_pill, back));
-        let pose = Pose { scale: self.squeeze.at(now).at, pivot: (cx, cy), ..Pose::default() };
-        let pill = Rect::new(cx - w / 2.0, cy - h / 2.0, w, h);
+        let pose = Pose { scale: self.squeeze.at(now).at, pivot: center, ..Pose::default() };
         painter.posed(pose, None, &mut |painter| {
-            painter.fill(pill, h / 2.0, ground);
+            painter.fill(pill, pill.h / 2.0, ground);
             // 글이 면보다 넓은 동안에는 면의 끝에서 자른다.
             painter
                 .posed(Pose::default(), Some(pill), &mut |painter| self.draw_inside(pill, ground, ink, now, painter));
@@ -362,10 +379,9 @@ impl Bar {
 
     /// 마이크 버튼의 면 위에 있는 것. 면이 늘어나는 만큼 함께 벌어진다.
     fn draw_inside(&self, pill: Rect, ground: Color, ink: Color, now: Time, painter: &mut dyn Painter) {
-        let tall = self.dp(TALL + 2.0 * OVER);
-        let (cx, cy) = (self.frame.width / 2.0, tall / 2.0);
-        let wave = self.dp(NARROW.0 - S8);
-        let away = Rect::new(cx - wave / 2.0, 0.0, wave, tall);
+        let (cx, cy) = pill.center();
+        let wave = self.frame.spots.mic.w - self.dp(S8);
+        let away = Rect::new(cx - wave / 2.0, pill.y, wave, pill.h);
         self.draw_wave(away, self.face(Face::Away, now), ground, ink, now, painter);
 
         // 글자를 키우거나 오래 들으면 시간이 넓어지고, 그만큼 파형이 좁아진다.
@@ -376,7 +392,7 @@ impl Bar {
             Some(why) => {
                 why.draw(painter, (left, cy - why.height() / 2.0), right - left, Side::Start, ink.fade(live));
             }
-            None => self.draw_wave(Rect::new(left, 0.0, right - left, tall), live, ground, ink, now, painter),
+            None => self.draw_wave(Rect::new(left, pill.y, right - left, pill.h), live, ground, ink, now, painter),
         }
         if right >= left {
             let words = &self.texts.elapsed;
@@ -387,24 +403,33 @@ impl Bar {
         let turn = if self.frame.still { 0.0 } else { (now.as_secs_f64() / SPIN.as_secs_f64()).fract() as f32 };
         let (words, ring) = (&self.texts.transcribing, self.dp(RING));
         let transcribing = ink.fade(self.face(Face::Transcribing, now));
-        let at = self.draw_line(RING, words, 1.0, transcribing, painter);
+        let at = self.draw_line((cx, cy), RING, words, 1.0, transcribing, painter);
         if transcribing.0 >> 24 != 0 {
             painter.icon(Icon::Ring, (at, cy), ring, 360.0 * turn, transcribing);
         }
         // 글은 마이크와 한 덩어리로 움직여 서로 지나가지 않는다.
         let lean = self.lean.at(now).at;
-        let at = self.draw_line(ICON, &self.texts.resume, lean, ink.fade(self.face(Face::Resume, now)), painter);
+        let resume = ink.fade(self.face(Face::Resume, now));
+        let at = self.draw_line((cx, cy), ICON, &self.texts.resume, lean, resume, painter);
         let mic = ink.fade(self.mic.at(now).at);
         if mic.0 >> 24 != 0 {
             painter.icon(Icon::Mic, (at, cy), self.dp(ICON), 0.0, mic);
         }
     }
 
-    /// 크기가 `size`(dp)인 아이콘과 그 오른쪽의 글. `lean`이 1이면 둘을 함께 가운데에, 0이면 아이콘만 가운데에 맞춘다. 아이콘이
-    /// 놓일 가운데의 자리를 돌려준다.
-    fn draw_line(&self, size: f32, words: &Words, lean: f32, color: Color, painter: &mut dyn Painter) -> f32 {
-        let (size, gap, cy) = (self.dp(size), self.dp(S2), self.dp(TALL + 2.0 * OVER) / 2.0);
-        let left = (self.frame.width - size - (gap + words.width()) * lean) / 2.0;
+    /// 크기가 `size`(dp)인 아이콘과 그 오른쪽의 글. `lean`이 1이면 둘을 함께 `middle`에, 0이면 아이콘만 맞춘다. 아이콘이 놓일
+    /// 가운데의 자리를 돌려준다.
+    fn draw_line(
+        &self,
+        middle: (f32, f32),
+        size: f32,
+        words: &Words,
+        lean: f32,
+        color: Color,
+        painter: &mut dyn Painter,
+    ) -> f32 {
+        let (size, gap, cy) = (self.dp(size), self.dp(S2), middle.1);
+        let left = middle.0 - (size + (gap + words.width()) * lean) / 2.0;
         if color.0 >> 24 != 0 {
             let at = (left + size + gap, cy - words.height() / 2.0);
             words.draw(painter, at, words.width(), Side::Start, color);
@@ -457,11 +482,17 @@ impl Bar {
     }
 
     /// 버리기나 완료가 다 늘어난 자리에서 떨어져 있는 거리.
-    fn round_shift(&self, done: bool, now: Time) -> f32 {
-        let reach = (self.frame.width / 2.0 - self.dp(EDGE + ROUND / 2.0 + S2)).max(0.0);
-        let away = reach * (1.0 - self.spread.at(now).at);
-        if done { -away } else { away }
+    fn round_shift(&self, done: bool, now: Time) -> (f32, f32) {
+        let Spots { mic, pill, .. } = self.frame.spots;
+        let reach = (pill.w / 2.0 - self.dp(EDGE + ROUND / 2.0 + S2)).max(0.0);
+        let (from, to) = (mic.center(), pill.center());
+        let left = 1.0 - self.spread.at(now).at;
+        ((from.0 - to.0 + if done { -reach } else { reach }) * left, (from.1 - to.1) * left)
     }
+}
+
+fn corner(rect: Rect) -> [f32; 2] {
+    [rect.x, rect.y]
 }
 
 /// 마이크 버튼에 자리를 내준 탭의 크기.
@@ -523,6 +554,6 @@ impl Live for Piece {
             Part::Done => self.bar.round_shift(true, now),
             _ => return ((0.0, 0.0), Time::ZERO),
         };
-        ((shift, 0.0), self.bar.spread.end())
+        (shift, self.bar.spread.end())
     }
 }

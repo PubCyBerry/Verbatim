@@ -7,7 +7,7 @@ mod bar;
 mod tests;
 
 use std::{rc::Rc, time::Duration};
-use verbatim_core::tokens::{S3, S4, S8, TALL_BUTTON};
+use verbatim_core::tokens::{S2, S3, S4, S5, S8, TALL_BUTTON};
 
 use verbatim_core::{
     compare::{Compare, Comparison},
@@ -22,12 +22,13 @@ use verbatim_core::{
 };
 
 pub use self::bar::TALL;
-use self::bar::{Aim, Bar, EDGE, Face, Frame, NARROW, OVER, Part, Piece, ROUND, Texts};
+use self::bar::{Aim, Bar, EDGE, Face, Frame, OVER, Part, Piece, ROUND, Spots, Texts};
 use crate::{
     data::Data,
     item::{Act, Enter, Id, Item, Look, Node, Order, Press, Role},
-    page::{Page, PageName, Plan, Room, Window},
+    page::{LARGE, Page, PageName, Plan, Room, Window},
     pages::home::open_file,
+    screen::Shape,
     stage::Time,
     widgets::{CAPTION, Words},
 };
@@ -55,6 +56,18 @@ const TABS: [(PageName, Icon, Name); 4] = [
 const BESIDE: f32 = S4;
 const BELOW: f32 = S3;
 const WIDEST: f32 = 480.0;
+
+/// 탭 사이에 마이크 버튼이 놓이는 폭과, 그 버튼의 폭과 높이(dp).
+const GAP: f32 = 76.0;
+const MIC_WIDE: f32 = 68.0;
+const MIC_TALL: f32 = 48.0;
+
+/// 왼쪽에 붙는 막대의 폭과, 그 마이크 버튼의 지름과 탭의 높이(dp).
+const RAIL: f32 = 88.0;
+const RAIL_MIC: f32 = 56.0;
+const RAIL_TAB: f32 = 72.0;
+/// 화면의 폭이 이보다 넓으면 막대를 왼쪽에 붙인다(dp).
+const WIDE: f32 = 800.0;
 
 /// 막대 위로 지나가는 글을 흐리는 높이(dp)와, 그 가운데 색이 다 찰 때까지의 비율.
 const VEIL: f32 = S8;
@@ -213,21 +226,23 @@ impl Dock {
         fixed(Item::new(Id::one("brim"), Rect::new(0.0, 0.0, width, top + height), look))
     }
 
-    fn lay_bar(&mut self, data: &Data, room: &mut Room, items: &mut Vec<Item>) {
+    fn lay_bar(&mut self, data: &Data, spots: Spots, room: &mut Room, items: &mut Vec<Item>) {
         let (wide, face) = (self.wide(), self.face(data));
-        let Rect { x, y, w: width, h: tall } = place(room);
+        let Spots { ground, beside, mic, pill: whole, .. } = spots;
 
-        let top = y - room.dp(VEIL);
+        let top = whole.y + room.dp(OVER) - room.dp(VEIL);
         let (veil, below, canvas) = (room.width, room.height - top, room.colors.canvas);
         let look = Look::paint(|painter| {
             let filled = (below * FILLED).round();
             painter.shade(Rect::new(0.0, 0.0, veil, filled), false, canvas.fade(0.0), canvas);
             painter.fill(Rect::new(0.0, filled, veil, below - filled), 0.0, canvas);
         });
-        items.push(fixed(Item::new(Id::one("veil"), Rect::new(0.0, top, veil, below), look)));
+        if wide || !beside {
+            items.push(fixed(Item::new(Id::one("veil"), Rect::new(0.0, top, veil, below), look)));
+        }
 
         let aim = Aim { face, wide, tab: self.page.index(), pressed: self.touched };
-        let frame = Frame { width, density: room.density, colors: room.colors, still: room.reduced };
+        let frame = Frame { spots, density: room.density, colors: room.colors, still: room.reduced };
         let elapsed = Words::single(&self.elapsed, DIGITS, room);
         let unheard = match &data.state.comparison {
             Some(comparison) if self.compares() => comparison.unheard.filter(|_| comparison.listening),
@@ -254,23 +269,22 @@ impl Dock {
         };
         let live = |part| Look::Live(Rc::new(Piece { bar: Rc::clone(&bar), part }));
 
-        let mut tabs = fixed(Item::new(Id::one("tabs"), Rect::new(x, y, width, tall), live(Part::Tabs)));
+        let mut tabs = fixed(Item::new(Id::one("tabs"), ground, live(Part::Tabs)));
         (tabs.solid, tabs.bleed) = (true, room.dp(TALL_BUTTON));
         items.push(tabs);
         for (i, (page, icon, name)) in TABS.into_iter().enumerate() {
-            let (each, at) = frame.tab(i);
-            let rect = Rect::new(x + at * room.density, y, each * room.density, tall);
-            let mut tab = fixed(Item::new(Id("tab", i as u64), rect, live(Part::Tab(i, icon))));
-            if !wide {
+            let mut tab = fixed(Item::new(Id("tab", i as u64), spots.tabs[i], live(Part::Tab(i, icon))));
+            if beside || !wide {
                 tab = tab.act(Act::Open(page), Press::Small);
                 tab.node = Some(Node { on: Some(i == aim.tab), ..Node::new(Role::Tab, name()) });
             }
             items.push(tab);
         }
 
-        let whole = Rect::new(x, y - room.dp(OVER), width, tall + 2.0 * room.dp(OVER));
         let mut pill = fixed(Item::new(Id::one("pill"), whole, live(Part::Pill)));
         pill.solid = wide;
+        // 면은 마이크 버튼의 자리에서 시작해 옮겨 온다.
+        pill.bleed = (whole.x - mic.x).max(whole.y - mic.y).max(0.0);
         if face == Face::Transcribing {
             pill = pill.node(Role::Text, say::common::transcribing());
         } else if let Some(why) = unheard.filter(|why| face == Face::Live && !why.text().is_empty()) {
@@ -290,12 +304,10 @@ impl Dock {
             items.push(button);
         }
 
-        let (w, h) = (room.dp(NARROW.0), room.dp(NARROW.1));
-        let narrow = Rect::new(x + (width - w) / 2.0, y + (tall - h) / 2.0, w, h);
         let (id, name, rect) = match face {
-            Face::Mic if !wide => (MIC, say::home::start_dictation(), narrow),
+            Face::Mic if !wide => (MIC, say::home::start_dictation(), mic),
             Face::Resume => (MIC, resume, whole),
-            Face::Away => (Id::one("away"), say::home::open_dictation(), narrow),
+            Face::Away => (Id::one("away"), say::home::open_dictation(), mic),
             _ => return,
         };
         let act = if face == Face::Away { Act::Open(PageName::Dictation) } else { Act::Own("mic", 0) };
@@ -320,10 +332,60 @@ pub(crate) fn place(room: &Room) -> Rect {
     Rect::new(left + ((between - width) / 2.0).round(), room.height - bottom - room.dp(BELOW) - tall, width, tall)
 }
 
+/// 화면의 왼쪽에 세로로 붙은 막대의 폭(px). 폭이 좁거나 키가 작은 화면, 세로로 든 태블릿에서는 아래에 떠 있으므로 0이다.
+pub(crate) fn beside(shape: &Shape, page: PageName) -> f32 {
+    let Shape { width, height, density, insets, .. } = *shape;
+    let room = width - insets[1] - insets[3] >= WIDE * density && height >= LARGE * density;
+    let wide = room && width > height;
+    if wide && page != PageName::Shortcut { (RAIL * density).round() } else { 0.0 }
+}
+
+impl Spots {
+    /// 화면의 아래에 떠 있는 막대. 탭 사이에 마이크 버튼이 있다.
+    fn below(room: &Room) -> Self {
+        let ground = place(room);
+        let (pad, gap) = (room.dp(S2), room.dp(GAP));
+        let each = (ground.w - 2.0 * pad - gap) / 4.0;
+        let tab = |i: usize| {
+            let left = ground.x + pad + each * i as f32 + if i > 1 { gap } else { 0.0 };
+            Rect { x: left, w: each, ..ground }
+        };
+        let (w, h) = (room.dp(MIC_WIDE), room.dp(MIC_TALL));
+        let (x, y) = ground.center();
+        Self {
+            ground,
+            beside: false,
+            tabs: [0, 1, 2, 3].map(tab),
+            round: (ground.h - room.dp(S3)) / 2.0,
+            mic: Rect::new(x - w / 2.0, y - h / 2.0, w, h),
+            pill: ground.inset_by(0.0, -room.dp(OVER)),
+        }
+    }
+
+    /// 화면의 왼쪽에 붙은 막대. 마이크 버튼은 태블릿을 쥔 엄지가 닿게 맨 아래에 있고, 듣는 동안에는 아래의 막대로 옮겨 간다.
+    fn beside(room: &Room) -> Self {
+        let (wide, size, tall) = (room.rail, room.dp(RAIL_MIC), room.dp(RAIL_TAB));
+        let (left, pad) = (room.insets[3] - wide, room.dp(S3));
+        // 화면 키보드가 열려도 자리를 옮기지 않는다. 키보드가 그 위를 덮는다.
+        let covered = if room.typing { 0.0 } else { room.insets[2] };
+        let mic = room.height - covered - room.dp(S5) - size;
+        let first = mic - room.dp(S3) - tall * 4.0;
+        let tab = |i: usize| Rect::new(left + pad, first + tall * i as f32, wide - 2.0 * pad, tall);
+        Self {
+            ground: Rect::new(0.0, 0.0, room.insets[3], room.height),
+            beside: true,
+            tabs: [0, 1, 2, 3].map(tab),
+            round: room.dp(S5),
+            mic: Rect::new(left + (wide - size) / 2.0, mic, size, size),
+            ..Self::below(room)
+        }
+    }
+}
+
 /// 마이크만 눌리는 막대. 막대의 면은 부르는 쪽이 그린다.
 pub(crate) fn only_microphone(data: &Data, room: &mut Room) -> Vec<Item> {
     let mut items = Vec::new();
-    Dock::new().lay_bar(data, room, &mut items);
+    Dock::new().lay_bar(data, Spots::below(room), room, &mut items);
     items.retain(|item| item.id == MIC || item.id == Id::one("pill") || item.id.0 == "tab");
     for item in items.iter_mut().filter(|item| item.id.0 == "tab") {
         (item.act, item.node) = (None, None);
@@ -357,8 +419,10 @@ impl Page for Dock {
         let second = self.tick(data, room.now);
         let mut items = vec![Self::brim(room)];
         // 화면 키보드가 열려 있으면 글을 적는 칸을 가리지 않게 비켜 준다.
-        if !room.typing {
-            self.lay_bar(data, room, &mut items);
+        let beside = room.rail > 0.0;
+        if beside || !room.typing {
+            let spots = if beside { Spots::beside(room) } else { Spots::below(room) };
+            self.lay_bar(data, spots, room, &mut items);
         }
         let wake = [second.filter(|_| !room.typing), self.starting].into_iter().flatten().min();
         Plan { items, wake, ..Plan::default() }

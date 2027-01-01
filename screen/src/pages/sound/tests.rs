@@ -24,6 +24,7 @@ fn lay_with(sound: &Sound, again: Again, (width, text): (f32, f32), now: Time) -
         top: 0.0,
         at_end: false,
         insets: [24.0, 0.0, 16.0, 0.0],
+        rail: 0.0,
         typing: false,
         editing: None,
         density: 1.0,
