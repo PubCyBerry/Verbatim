@@ -388,6 +388,17 @@ impl Work {
         AsrOptions { split, words: true, retry: true, affordable: usize::MAX, ..options }
     }
 
+    /// 확정하는 모델을 더 쓸 수 없으면 닫고 전사 모델로 이어 받아쓴다. 사용자가 고른 모델이면 다른 모델의 글을 섞지 않으므로 `false`를
+    /// 돌려준다.
+    fn go_on_without(&mut self) -> bool {
+        if self.picked || self.chosen.is_none() {
+            return false;
+        }
+        self.controller.close_chosen();
+        (self.chosen, self.short) = (None, None);
+        true
+    }
+
     fn halt(&mut self, halt: &Halt) {
         error!("Verbatim", "the sound of the file is not kept: {halt}");
         self.controller.view.notice(match halt {
@@ -440,7 +451,7 @@ impl Desk for Work {
             controller.wake();
             let spoke = *controller.released.lock().unwrap();
             let short = controller.is_chosen_short();
-            if stays_short(&mut self.short, short, Instant::now()) {
+            if stays_short(&mut self.short, short, Instant::now()) && !self.go_on_without() {
                 controller.view.notice(say::app::again_cut());
                 return false;
             }
@@ -459,13 +470,11 @@ impl Desk for Work {
             let Some(free) = free else { return false };
             if let Some(model) = self.chosen.filter(|&model| free && controller.needs_chosen(model)) {
                 // 말하는 글과 저장소와 CPU를 다투지 않게 쉴 때만 연다. 오래 걸릴 수 있어, 연 뒤에 처음부터 다시 본다.
-                if let Err(why) = controller.open_chosen(model) {
-                    controller.close_chosen();
-                    if self.picked {
-                        controller.view.notice(why);
-                        return false;
-                    }
-                    self.chosen = None;
+                if let Err(why) = controller.open_chosen(model)
+                    && !self.go_on_without()
+                {
+                    controller.view.notice(why);
+                    return false;
                 }
                 continue;
             }
@@ -918,6 +927,39 @@ mod tests {
         assert_eq!(read(&mut cut, &mut desk), (Finish::Ended(Ended::Cut), 12 * SAMPLE_RATE as u64));
         // 말하는 도중에 끊겨도 거기까지의 말을 쓴다.
         assert!(desk.written.last().is_some_and(|&(_, end)| end <= 12 * SAMPLE_RATE as u64), "{:?}", desk.written);
+    }
+
+    /// 확정하는 모델을 쓸 수 없게 되면 전사 모델로 끝까지 받아쓴다. 사용자가 고른 모델이면 그만둔다.
+    #[test]
+    fn a_file_goes_on_without_the_model_that_was_not_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        let (files, external) = (folder("files"), folder("external"));
+        let dirs = platform::Dirs { files, external, models: folder("models"), native_libs: folder("libs") };
+        let controller = Controller::start(dirs, "1.0.0");
+        controller.settle();
+        let goes_on = |chosen: Option<Model>, picked: bool| {
+            // 기기에 없는 모델이라 열지 못한다.
+            assert!(controller.open_chosen(catalog::DEFAULT).is_err() && !controller.chosen_is_closed());
+            let mut work = Work {
+                controller,
+                record: 1,
+                chosen,
+                picked,
+                listener: None,
+                unheard: Vec::new(),
+                tape: None,
+                told: false,
+                short: Some(Instant::now()),
+            };
+            let goes_on = work.go_on_without();
+            (goes_on, work.chosen, work.short.is_some(), controller.chosen_is_closed())
+        };
+        let model = Some(catalog::DEFAULT);
+        assert_eq!(goes_on(model, false), (true, None, false, true));
+        assert_eq!(goes_on(model, true), (false, model, true, false));
+        // 전사 모델까지 쓸 수 없으면 더 바꿀 것이 없다.
+        assert_eq!(goes_on(None, false), (false, None, true, false));
     }
 
     #[test]
