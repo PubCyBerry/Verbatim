@@ -3,9 +3,8 @@
 //! 제안은 시스템이 그린 것이라 키보드는 무엇인지 모르고, 자리만 비워 준다. 자리는 복사한 것을 보여 주는 알약과 같고 그것보다 먼저다.
 
 use super::{
-    Face,
     paint::{Rect, Theme},
-    scene::Scene,
+    scene::{Row, Scene},
 };
 
 /// 제안의 바탕, 글, 옅은 글의 색(ARGB).
@@ -27,10 +26,7 @@ impl Scene {
 
     /// 제안에 자리를 내주는지 여부. 글을 치기 시작하면 낱말의 제안이 나올 자리이므로 치운다.
     pub(super) fn offered(&self) -> bool {
-        self.has_offers
-            && !matches!(self.face, Face::Listening { .. } | Face::Transcribing)
-            && self.is_plain()
-            && (self.voice() || self.is_untouched())
+        self.strip_row() == Row::Offers
     }
 
     /// 지금 움직이고 있는 자리. 고리를 끄는 동안 제안이 함께 간다.

@@ -10,7 +10,7 @@ use super::{
     fading::Part,
     moving::Moving,
     paint::{Align, Canvas, Color, Icon, Rect},
-    scene::{SHADE, Scene, Target},
+    scene::{Row, SHADE, Scene, Target},
 };
 use crate::tokens::{ICON_S, S1, S2, S4, S5, S10};
 use crate::{
@@ -195,7 +195,7 @@ impl Scene {
         let (clip, row) = (&self.clip, !self.voice() && self.mic_above() && !self.docked() && !self.emojis_open());
         // 막대가 위의 줄에 있다가 마이크 버튼으로 돌아오는 것은 이어서 움직인다.
         let there = row || !self.voice() && self.docked();
-        let shown = self.previewed().is_some() && self.paste_shown();
+        let shown = self.strip_row() == Row::Clip;
         let flips = match () {
             // 나눈 판에는 마이크 버튼이 양쪽에 있다.
             () if !row || self.paired() => false,
@@ -278,7 +278,7 @@ impl Scene {
     /// 알약을 그린다. `backs`는 바탕과 눌린 바탕, `shade`는 그림자의 진하기다.
     pub(super) fn draw_clip(&self, canvas: &mut dyn Canvas, backs: [Color; 2], (fade, shade): (f32, f32), now: u64) {
         let (mut last, voice) = (self.clip.last.borrow_mut(), self.voice());
-        if let Some(preview) = self.previewed().filter(|_| self.paste_shown()) {
+        if let Some(preview) = self.previewed() {
             if last.as_ref().is_none_or(|(known, ..)| known != preview) {
                 self.clip.count.set(self.clip.count.get().wrapping_add(1));
             }
