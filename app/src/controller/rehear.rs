@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use verbatim_core::{
     audio::SAMPLE_RATE,
-    language,
+    fix, language,
     pack::Piece,
     record::Source,
     say,
@@ -162,7 +162,7 @@ impl Controller {
         let note = result.truncated().then(|| say::app::cut_short().to_owned());
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let (heard, swaps) = (result.text.clone(), self.wanted_english(&result.text, result.swaps));
-        let (said, words) = self.correct(result.text, result.words);
+        let (said, words, fixes) = self.correct_listed(result.text, result.words, result.listed);
         let language = language::of_segment(asked, result.language, &said);
         let owner = Owner { record: 0, source: Source::Keyboard, speakers: 0, language };
         let refined = self.refine(&said, &words, &owner);
@@ -181,6 +181,7 @@ impl Controller {
             words,
             ..Segment::default()
         };
+        fix::mark(&mut segment, fixes);
         super::recording::swap_english(&mut segment, &heard, &swaps);
         segment.set_refined(refined);
         segment

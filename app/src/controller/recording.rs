@@ -15,7 +15,7 @@ use verbatim_core::{
     audio::{CHUNK_SAMPLES, SAMPLE_RATE, level, samples_to_ms},
     dictionary,
     english::Swap,
-    fix::{self, By},
+    fix::{self, By, Fix, Listed},
     fmt,
     ipc::Level,
     keyboard::Field,
@@ -691,14 +691,19 @@ impl Controller {
     fn on_first(&self, id: i32, result: Transcript) {
         self.rewriting.store(id, Ordering::SeqCst);
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
-        let (said, words) = self.correct(result.text, result.words);
+        let (said, words, fixes) = self.correct_listed(result.text, result.words, result.listed);
         let Some(mut owner) = self.owner(id) else { return };
         owner.language = language::of_segment(owner.language, result.language, &said);
         let refined = self.refine(&said, &words, &owner);
         // 입력란에서는 이대로 보낼 수 있으므로 다듬은 글을 보인다. 앱의 화면은 빠지는 말을 확정할 때 보여 준다.
+        let mut first = Segment { text: said.clone(), ..Segment::default() };
+        fix::mark(&mut first, fixes.clone());
         let shown = match owner.source {
-            Source::Keyboard => &refined.text,
-            Source::App => &said,
+            Source::Keyboard => {
+                first.set_refined(refined.clone());
+                &first.text
+            }
+            Source::App => &first.text,
         };
         let shown = shown.trim_end_matches(['.', '。']).to_owned();
         if owner.source == Source::Keyboard {
@@ -715,6 +720,7 @@ impl Controller {
         self.keep_first(id, |s| {
             s.state = SegmentState::Done;
             (s.text, s.words, s.language) = (said, words, owner.language);
+            fix::mark(s, fixes);
             s.set_refined(refined);
             (s.audio_ms, s.wall_ms) = (audio_ms, wall_ms);
         });
@@ -738,7 +744,7 @@ impl Controller {
         let (audio_ms, wall_ms) = (result.audio_ms, result.wall_ms);
         let has_words = !result.words.is_empty();
         let (heard, swaps) = (result.text.clone(), self.wanted_english(&result.text, result.swaps));
-        let (said, words) = self.correct(result.text, result.words);
+        let (said, words, fixes) = self.correct_listed(result.text, result.words, result.listed);
         // 그 사이에 버리거나 지운 구간이면 결과를 쓰지 않는다.
         let Some(mut owner) = self.owner(id) else { return };
         owner.language = language::of_segment(owner.language, result.language, &said);
@@ -778,6 +784,7 @@ impl Controller {
             s.state = state;
             s.note = note.map(str::to_owned);
             (s.text, s.words) = (said.clone(), words);
+            fix::mark(s, fixes);
             swap_english(s, &heard, &swaps);
             s.set_refined(refined);
             (s.audio_ms, s.wall_ms) = (audio_ms, wall_ms);
@@ -857,6 +864,18 @@ impl Controller {
             swaps.retain(|swap| !rejected(swap));
         }
         swaps
+    }
+
+    /// 전사한 글을 사전으로 고친다. 되물어 바꾼 낱말은 음성 모델이 적은 말로 돌려놓고, 그것을 다시 바꾸는 [`Fix`]를 함께 돌려준다. 구간의 글로
+    /// 적은 뒤 [`fix::mark`]에 넘겨야 기록에서 알아보고 되돌릴 수 있다.
+    pub(super) fn correct_listed(
+        &self,
+        text: String,
+        words: Vec<Word>,
+        listed: Option<Listed>,
+    ) -> (String, Vec<Word>, Vec<Fix>) {
+        let (text, words) = self.correct(text, words);
+        listed.map_or_else(|| (text.clone(), words.clone(), Vec::new()), |listed| listed.take_back(&text, &words))
     }
 
     /// 사전의 단어와, 사용자가 고친 낱말에서 배운 말로 고친다.
@@ -989,6 +1008,30 @@ mod tests {
             assert_eq!(controller.saved_records().len(), 2, "{source:?}");
             assert!(learned().contains("제비"), "{source:?}: {}", learned());
         }
+    }
+
+    #[test]
+    fn a_word_swapped_for_a_listed_one_is_shown_and_can_be_put_back() {
+        let text = "음 꽈리고추 볶음이 맛있어요.";
+        let at = text.find("꽈리고추").map(|at| at..at + "꽈리고추".len()).unwrap();
+        let (controller, _dir) = controller();
+        dictate(controller, Source::App, 0, &["장을 봤어요."]);
+        controller.start_segment(1, 0);
+        let mut result = Transcript::written(text, 2_000, 100);
+        result.listed = Some(Listed { text: text.to_owned(), swaps: vec![(at, "과리고추".to_owned())] });
+        controller.on_final(1, result, Vec::new());
+        controller.recording.lock().unwrap().take().unwrap().finish();
+        let id = controller.saved_records()[0].id;
+        let saved = || controller.saved_records()[0].segments[1].clone();
+        let segment = saved();
+        assert_eq!(segment.text, "꽈리고추 볶음이 맛있어요.");
+        let said = segment.said.as_ref().unwrap();
+        assert_eq!((said.text.as_str(), &said.fixes[0].by), ("음 과리고추 볶음이 맛있어요.", &fix::By::Listed));
+        let guess = fix::guesses(&segment).remove(0);
+        let (start, end, old) = (guess.range.start, guess.range.end, segment.text[guess.range].to_owned());
+        controller.act(verbatim_core::ipc::Command::RejectGuess { record: id, segment: 1, start, end, old });
+        assert_eq!(saved().text, "과리고추 볶음이 맛있어요.");
+        assert!(controller.learned.lessons(|all| all.is_rejected("과리고추", "꽈리고추", &controller.learned.key)));
     }
 
     #[test]
