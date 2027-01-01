@@ -121,3 +121,9 @@ extern "system" fn on_back(mut env: JNIEnv, activity: JObject) {
         check(&mut env, "onBackInvoked", left);
     }
 }
+
+/// 예전 방식의 뒤로 가기. 삼성의 Android 13처럼 [`on_back`]을 부르지 않는 기기에서만 온다.
+#[unsafe(export_name = "Java_dev_verbatim_demo_MainActivity_onBackPressed")]
+extern "system" fn on_back_pressed(env: JNIEnv, activity: JObject) {
+    on_back(env, activity);
+}

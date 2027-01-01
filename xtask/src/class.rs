@@ -202,7 +202,46 @@ pub const CLASSES: [Class; 14] = [
             ("onActivityResult", "(IILandroid/content/Intent;)V"),
             ("onWindowFocusChanged", "(Z)V"),
             ("onBackInvoked", "()V"),
+            ("onBackPressed", "()V"),
         ],
         ..Class::PLAIN
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    use super::*;
+
+    /// 새 방식의 뒤로 가기를 부르지 않는 기기(삼성의 Android 13)에서는 예전 방식만 온다. 하나만 받으면 거기에서 앱 밖으로 나간다.
+    #[test]
+    fn an_activity_hears_both_ways_to_go_back() {
+        for class in CLASSES.iter().filter(|class| class.parent == "android/app/Activity") {
+            let hears = |name: &str| class.methods.iter().any(|(method, _)| *method == name);
+            assert_eq!(hears("onBackInvoked"), hears("onBackPressed"), "{}", class.name);
+        }
+    }
+
+    /// Java가 부르는 메서드가 Rust에 없으면 부르는 순간에 앱이 끝난다.
+    #[test]
+    fn every_method_java_calls_is_written_in_rust() {
+        fn read(folder: &Path, code: &mut String) {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                match path.is_dir() {
+                    true => read(&path, code),
+                    false => code.push_str(&fs::read_to_string(&path).unwrap()),
+                }
+            }
+        }
+        let mut code = String::new();
+        read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/platform/android"), &mut code);
+        for class in &CLASSES {
+            for (method, _) in class.methods {
+                let name = format!("\"Java_{}_{method}\"", class.name.replace('/', "_"));
+                assert!(code.contains(&name), "{name}");
+            }
+        }
+    }
+}
