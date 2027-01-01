@@ -159,7 +159,7 @@ fn a_dictation_can_be_made_and_read_without_seeing() {
     assert!(!spoken.is_empty() && spoken.iter().all(|node| node.role == Role::Text), "{spoken:?}");
     let at = |name: &str| rig.names().iter().position(|other| *other == name).unwrap_or_else(|| panic!("{name}"));
     let text = nodes.iter().position(|placed| placed.node.live).unwrap();
-    assert!(at("접기") < at("언어") && at("언어") < text, "{:?}", rig.names());
+    assert!(at("접기") < at("말하는 언어") && at("말하는 언어") < text, "{:?}", rig.names());
 }
 
 #[test]
