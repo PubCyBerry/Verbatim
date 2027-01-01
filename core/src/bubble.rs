@@ -9,7 +9,7 @@ use crate::{
     ipc::Level,
     keyboard::moving::Wave,
     paint::{Color, Colors, Face, Icon, Letters, Painter, Pose, Rect, Ruler, Style},
-    say::{desk, keyboard},
+    say::{desk, keyboard, terms},
     spring::{COME, FADE_IN, FADE_OUT, LEAVE, MORPH, SNAP, TOUCH},
     wrap::{Line, wrap},
 };
@@ -47,10 +47,15 @@ pub enum Show {
     Listening(String),
     Busy,
     /// 칸에 적지 못하고 남은 글과 그 까닭.
+    ///
+    /// `puts`면 지금 칸에 적는 버튼도 둔다. 말한 글이 이미 칸에 있으면 두 번 적히므로 두지 않는다.
     Left {
         why: String,
         text: String,
+        puts: bool,
     },
+    /// 정리한 글로 바꾼 뒤 잠깐 보이는, 되돌리는 버튼.
+    Undo,
     /// 할 일이 없는 알림.
     Told(String),
 }
@@ -62,6 +67,8 @@ pub enum Press {
     Finish,
     /// 남은 글을 지금 칸에 적는다.
     Put,
+    /// 정리하기 전의 글로 바꾼다.
+    Undo,
     Copy,
     Close,
 }
@@ -291,12 +298,20 @@ impl Bubble {
                 text = Some(words);
                 (size.0.max(dp(LOW)), size.1)
             }
-            Show::Left { why, text: left } => {
+            Show::Undo => {
+                let words = Words::new(terms::undo(), label, f32::INFINITY, 1, ruler);
+                let (width, edge) = (even(words.width() + dp(36.0)), dp((LOW - ROUND) / 2.0));
+                let rect = Rect::new(-width / 2.0, -dp(LOW) + edge, width, dp(ROUND));
+                buttons.push(Button { press: Press::Undo, words: Some(words), rect });
+                (width + 2.0 * edge, dp(LOW))
+            }
+            Show::Left { why, text: left, puts } => {
                 let why = Words::new(why, Face::new(Style::Label), room, 2, ruler);
                 let left = Words::new(left, Face::new(Style::Body), room, LINES, ruler);
                 let mut x = dp(PAD - WIDE / 2.0);
+                let puts = puts.then(|| (Press::Put, desk::type_here()));
                 for (press, name) in
-                    [(Press::Put, desk::type_here()), (Press::Copy, desk::copy()), (Press::Close, desk::close())]
+                    puts.into_iter().chain([(Press::Copy, desk::copy()), (Press::Close, desk::close())])
                 {
                     let words = Words::new(name, label, f32::INFINITY, 1, ruler);
                     let width = words.width() + dp(36.0);
@@ -428,7 +443,8 @@ impl Bubble {
 
     fn draw_button(&self, button: &Button, now: Duration, at: (f32, f32), painter: &mut dyn Painter) {
         let rect = button.rect.shifted(at.0, at.1);
-        let main = matches!(button.press, Press::Finish | Press::Put);
+        let alone = matches!(self.page.show, Show::Left { puts: false, .. }) && button.press == Press::Copy;
+        let main = alone || matches!(button.press, Press::Finish | Press::Put);
         let (ground, ink) = match main {
             true => (self.colors.on_pill, self.colors.pill),
             false => (self.colors.pill_fill, self.colors.on_pill),
@@ -531,7 +547,9 @@ mod tests {
     }
 
     fn left() -> Show {
-        Show::Left { why: "커서가 옮겨졌습니다".into(), text: "가나다 라마바 사아자 ".repeat(30) }
+        Show::Left {
+            why: "커서가 옮겨졌습니다".into(), text: "가나다 라마바 사아자 ".repeat(30), puts: true
+        }
     }
 
     fn settled(show: Show) -> (Bubble, Duration, (u32, u32)) {
@@ -610,6 +628,15 @@ mod tests {
         found.dedup();
         assert_eq!(found, [Press::Put, Press::Copy, Press::Close]);
         assert!(bubble.page.buttons.iter().all(|button| button.rect.x + button.rect.w <= (WIDE / 2.0) - 8.0));
+
+        // 말한 글이 이미 칸에 있으면 또 적게 하지 않는다.
+        let (bubble, ..) = settled(Show::Left { why: "까닭".into(), text: "글".into(), puts: false });
+        let presses: Vec<_> = bubble.page.buttons.iter().map(|button| button.press).collect();
+        assert_eq!(presses, [Press::Copy, Press::Close]);
+        let (bubble, _, bounds) = settled(Show::Undo);
+        let y = bounds.1 as f32 - BELOW - LOW / 2.0;
+        assert_eq!(bubble.hit(bounds.0 as f32 / 2.0, y, bounds), Some(Press::Undo));
+        assert!(bounds.0 as f32 <= NARROW);
     }
 
     #[test]
@@ -707,7 +734,7 @@ mod tests {
     /// 정리하며 나눈 줄이 한 줄로 이어지면 무엇을 복사하는지 알 수 없다.
     #[test]
     fn lines_of_the_text_that_is_left_stay_apart() {
-        let height = |text: &str| settled(Show::Left { why: "까닭".into(), text: text.into() }).2.1;
+        let height = |text: &str| settled(Show::Left { why: "까닭".into(), text: text.into(), puts: false }).2.1;
         let line = height("가 나") - height("가");
         assert_eq!(line, 0);
         assert!(height("가\n나") > height("가"));

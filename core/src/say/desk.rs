@@ -62,6 +62,12 @@ words! {
     // 작은 창
     type_here { ko: "여기에 적기", en: "Type here", ja: "ここに入力", zh: "输入到此处" }
     copy { ko: "복사", en: "Copy", ja: "コピー", zh: "复制" }
+    undo_missed {
+        ko: "글이 바뀌어 되돌리지 않았습니다",
+        en: "The text changed, so it wasn't undone",
+        ja: "文章が変わったため、元に戻しませんでした",
+        zh: "文字已更改，因此未撤销",
+    }
     close { ko: "닫기", en: "Close", ja: "閉じる", zh: "关闭" }
     app_refuses {
         ko: "이 앱에는 글을 적을 수 없습니다",

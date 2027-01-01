@@ -25,6 +25,12 @@ fn main() -> windows::core::Result<()> {
     let left = Show::Left {
         why: "커서가 옮겨져 나머지를 적지 않았습니다".into(),
         text: "장소는 도서관 2층 회의실이고, 올 때 자료를 가져오면 돼요.".into(),
+        puts: true,
+    };
+    let kept = Show::Left {
+        why: "글이 바뀌어 되돌리지 않았습니다".into(),
+        text: "내일 가져갈 것은 물이랑 이름표랑 충전기예요. 모임은 세 시예요".into(),
+        puts: false,
     };
     let listening = |tail: &str| Show::Listening(tail.into());
     // 이름, 앞에 보이던 것, 보일 것, 바꾼 뒤 흐른 시간(ms).
@@ -34,6 +40,9 @@ fn main() -> windows::core::Result<()> {
         ("3-busy", listening("회의실이고"), Show::Busy, 2000),
         ("4-left", Show::Busy, left.clone(), 2000),
         ("5-told", Show::Nothing, Show::Told("연결된 마이크가 없습니다".into()), 2000),
+        ("5-undo", Show::Busy, Show::Undo, 2000),
+        ("5-undo-80", Show::Busy, Show::Undo, 80),
+        ("5-kept", Show::Undo, kept, 2000),
         ("6-appears-60", Show::Nothing, listening(""), 60),
         ("6-appears-140", Show::Nothing, listening(""), 140),
         ("7-grows-60", listening(""), listening("회의실이고"), 60),

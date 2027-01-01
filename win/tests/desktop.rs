@@ -30,16 +30,18 @@ use windows::{
         System::{DataExchange::GetClipboardSequenceNumber, LibraryLoader::LoadLibraryW},
         UI::{
             Input::KeyboardAndMouse::{
-                GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-                KEYEVENTF_KEYUP, SendInput, SetFocus, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_F9, VK_LEFT, VK_MENU, VK_RMENU,
-                VK_SHIFT, VK_TAB, VK_V,
+                GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+                SendInput, SetFocus, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_F9, VK_LEFT, VK_MENU, VK_RMENU, VK_SHIFT,
+                VK_TAB, VK_V,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD,
                 FindWindowW, GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowRect,
-                GetWindowThreadProcessId, IsWindowVisible, MSG, PostMessageW, SendMessageW, SetForegroundWindow,
-                TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH,
-                WM_KEYDOWN, WM_SETTEXT, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WindowFromPoint,
+                GetWindowThreadProcessId, IsWindowVisible, MSG, PostMessageW, SendMessageW, SetCursorPos,
+                SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_GETTEXT,
+                WM_GETTEXTLENGTH, WM_KEYDOWN, WM_SETTEXT, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+                WindowFromPoint,
             },
         },
     },
@@ -830,4 +832,58 @@ fn a_password_box_ends_the_tidying_without_listening() {
     until("the small window to go", || pane().is_none());
     thread::sleep(Duration::from_secs(4));
     assert_eq!((page.text().as_str(), secret.text().as_str()), (SAID.trim_start(), ""));
+}
+
+/// 작은 창의 아래 가운데에 있는 버튼을 누른다. 배율은 100%다.
+fn press_middle_button() {
+    let rect = pane().expect("the small window is shown");
+    let (x, y) = ((rect.left + rect.right) / 2, rect.bottom - 32 - 26);
+    // SAFETY: 커서를 옮겨 누른다.
+    unsafe {
+        SetCursorPos(x, y).unwrap();
+        for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+            let input = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } },
+            };
+            assert_eq!(SendInput(&[input], size_of::<INPUT>() as i32), 1);
+            thread::sleep(Duration::from_millis(60));
+        }
+    }
+}
+
+/// 정리한 글을 되돌리면 말한 글로 한 번에 돌아간다. 그사이 글을 쳤으면 칸을 건드리지 않는다.
+#[test]
+#[ignore = "types into the window in front"]
+fn tidied_text_can_be_undone() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    for types in [false, true] {
+        let page = Page::open("RICHEDIT50W");
+        let Some(mut app) = App::start(&[TIDY, "tidyMs=1500"]) else { return };
+        page.set("");
+        input::write("앞의 글.", Break::ShiftEnter).unwrap();
+        app.talk();
+        let tidied = format!("앞의 글.\n{TIDIED}");
+        wait_for(&page, &tidied, "앞의 글.");
+        // 버튼이 다 나타난 뒤에 누른다.
+        thread::sleep(Duration::from_millis(1200));
+        if let Some(rect) = pane() {
+            shoot("7-undo", rect);
+        }
+        if types {
+            tap(VK_A);
+            page.shows(&format!("{tidied}a"));
+        }
+        press_middle_button();
+        if types {
+            stays(&page, &format!("{tidied}a"), Duration::from_secs(2));
+            shoot("7-kept", pane().expect("the text before tidying is left"));
+        } else {
+            page.shows(&format!("앞의 글.{SAID}"));
+            until("the small window to go", || pane().is_none());
+            // 이어서 치는 글은 그 뒤에 온다. 버튼을 눌러도 커서는 쓰던 칸에 있다.
+            tap(VK_A);
+            page.shows(&format!("앞의 글.{SAID}a"));
+        }
+    }
 }
