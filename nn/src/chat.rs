@@ -246,6 +246,7 @@ impl Chat {
         let mut pools = Pools::with_few(threads, SINGLE.min(cores()));
         gguf.check(&mut pools.many)?;
         let opened = gemma4::open_on_gpu(gpu, &gguf, path, &mut pools.many)?;
+        gguf.give_back();
         Ok(Self::new(gguf, pools, opened))
     }
 
