@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     choose::{Doubt, carry},
+    dictionary,
     refine::{self, Edit, Kind},
     speaker::Word,
     state::{Said, Segment},
@@ -138,7 +139,8 @@ pub fn swap<'a>(segment: &mut Segment, heard: &str, swaps: impl IntoIterator<Ite
         Some(Doubt { range: at(first)..at(last) + last.len(), others: vec![(text.to_owned(), 0.0)] })
     };
     let swaps: Vec<Doubt> = swaps.into_iter().filter_map(place).collect();
-    let mut fixes: Vec<Fix> = carry(&[(heard.to_owned(), swaps)], &segment.text)
+    let text = segment.said.as_ref().map_or(&segment.text, |said| &said.text);
+    let mut fixes: Vec<Fix> = carry(&[(heard.to_owned(), swaps)], text)
         .into_iter()
         .filter_map(|Doubt { range, mut others }| {
             let (text, _) = others.pop()?;
@@ -147,11 +149,74 @@ pub fn swap<'a>(segment: &mut Segment, heard: &str, swaps: impl IntoIterator<Ite
         .collect();
     fixes.sort_by_key(|fix| fix.start);
     fixes.dedup_by(|next, before| next.start < before.end);
-    if !fixes.is_empty() {
-        let (text, words) = (segment.text.clone(), std::mem::take(&mut segment.words));
-        segment.said = Some(Said { text, words, fixes, ..Said::default() });
-        segment.show_said();
+    mark(segment, fixes);
+}
+
+/// 글을 확정하기 전에 사전의 단어로 바꾼 낱말.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listed {
+    /// 바꾼 글.
+    pub text: String,
+    /// `text`에서 바꾼 낱말의 자리와, 음성 모델이 적은 말. 글의 차례대로 있다.
+    pub swaps: Vec<(Range<usize>, String)>,
+}
+
+impl Listed {
+    /// 글의 `at`만 떼어 낸 것. 바꾼 낱말이 없으면 `None`.
+    pub fn part(&self, at: Range<usize>) -> Option<Self> {
+        let inside = |(range, _): &&(Range<usize>, String)| at.start <= range.start && range.end <= at.end;
+        let moved =
+            |(range, said): &(Range<usize>, String)| (range.start - at.start..range.end - at.start, said.clone());
+        let swaps: Vec<_> = self.swaps.iter().filter(inside).map(moved).collect();
+        (!swaps.is_empty()).then(|| Self { text: self.text[at.clone()].to_owned(), swaps })
     }
+
+    /// 확정한 글 `text`에서 바꾼 낱말을 음성 모델이 적은 말로 돌려놓은 것과, 그것을 다시 사전의 단어로 바꾸는 [`Fix`]. 글을 기록에 적은 뒤
+    /// [`mark`]에 넘긴다.
+    ///
+    /// 그사이에 말이 더해지거나 빠졌어도 낱말끼리 맞춰 찾는다. 어느 낱말인지 알 수 없으면 바꾼 채로 둔다.
+    pub fn take_back(&self, text: &str, words: &[Word]) -> (String, Vec<Word>, Vec<Fix>) {
+        let doubt = |(range, said): &(Range<usize>, String)| Doubt {
+            range: range.clone(),
+            others: vec![(self.text[range.clone()].to_owned(), 0.0), (said.clone(), 0.0)],
+        };
+        // 찾은 자리는 띄어쓰기로 나눈 낱말이어서 앞뒤의 부호도 품는다.
+        let placed = |mut found: Doubt| {
+            let ((said, _), (word, _)) = (found.others.pop()?, found.others.pop()?);
+            let start = found.range.start + text[found.range.clone()].find(&word)?;
+            Some((start..start + word.len(), said))
+        };
+        let mut found = carry(&[(self.text.clone(), self.swaps.iter().map(doubt).collect())], text);
+        found.sort_by_key(|found| found.range.start);
+        found.dedup_by(|next, before| next.range.start < before.range.end);
+        let back: Vec<(Range<usize>, String)> = found.into_iter().filter_map(placed).collect();
+        let mut shift = 0isize;
+        let fix = |(range, said): &(Range<usize>, String)| {
+            let start = range.start.saturating_add_signed(shift);
+            shift += said.len() as isize - range.len() as isize;
+            let text = text[range.clone()].to_owned();
+            Fix { start, end: start + said.len(), text, head: false, tail: false, by: By::Listed }
+        };
+        let fixes = back.iter().map(fix).collect();
+        let (text, words) = dictionary::put(text, words, &back);
+        (text, words, fixes)
+    }
+}
+
+/// 아직 다듬지 않은 `segment`의 글을 `fixes`로 고친 것으로 적는다. 이미 고친 것과 겹치면 먼저 적은 것을 따른다. 이 뒤에
+/// [`Segment::set_refined`]를 부른다.
+pub fn mark(segment: &mut Segment, mut fixes: Vec<Fix>) {
+    let old = segment.said.as_ref().map_or(&[][..], |said| &said.fixes);
+    fixes.retain(|fix| !old.iter().any(|old| old.meets(fix.start, fix.end)));
+    if fixes.is_empty() {
+        return;
+    }
+    let (text, words) = (&segment.text, &mut segment.words);
+    let said = || Said { text: text.clone(), words: std::mem::take(words), ..Said::default() };
+    let said = segment.said.get_or_insert_with(said);
+    said.fixes.extend(fixes);
+    said.fixes.sort_by_key(|fix| fix.start);
+    segment.show_said();
 }
 
 /// 앱이 바로잡아 지금 보이는 낱말들. 사용자가 그 뒤에 고친 것은 빠진다.
@@ -444,6 +509,44 @@ mod tests {
             let name = serde_json::to_string(&known).unwrap();
             assert_eq!(serde_json::from_str::<By>(&name).unwrap(), known, "{name}");
         }
+    }
+
+    #[test]
+    fn listed_words_are_taken_back_from_a_text_that_was_changed_since() {
+        let put = "꽈리고추 말고 \"꽈리고추,\" 볶음을 턱받이에 흘렸어요.";
+        let at = |word: &str| put.rfind(word).map(|start| start..start + word.len()).unwrap();
+        let swaps = vec![(at("꽈리고추"), "과리고추".to_owned()), (at("턱받이에"), "턱 바지에".to_owned())];
+        let listed = Listed { text: put.to_owned(), swaps };
+        // 빠진 말을 더 들어 넣고, 사전이 띄어쓰기를 고쳤다.
+        let text = "음 꽈리고추 말고 \"꽈리고추,\" 볶음을 so 턱받이에 흘렸어요.";
+        let words: Vec<Word> = text
+            .split(' ')
+            .zip(0..)
+            .map(|(word, at)| Word { text: word.to_owned(), start_ms: at * 100, end_ms: at * 100 + 50 })
+            .collect();
+        let (said, heard, fixes) = listed.take_back(text, &words);
+        assert_eq!(said, "음 꽈리고추 말고 \"과리고추,\" 볶음을 so 턱 바지에 흘렸어요.");
+        let mut one = Segment { text: said.clone(), words: heard, ..Segment::default() };
+        mark(&mut one, fixes);
+        one.set_refined(refine(&said, &[], Some("ko"), Rules::ALL));
+        let found: Vec<_> =
+            guesses(&one).into_iter().map(|guess| (one.text[guess.range].to_owned(), guess.said)).collect();
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(found, [pair("꽈리고추", "과리고추"), pair("턱받이에", "턱 바지에")]);
+        assert!(one.said.as_ref().unwrap().fixes.iter().all(|fix| fix.by == By::Listed));
+        let range = guesses(&one).remove(0).range;
+        assert!(reject(&mut one, &range));
+        assert!(one.text.contains("말고 \"과리고추,\" 볶음을") && one.text.contains("턱받이에"), "{}", one.text);
+        // 같은 구간의 영어도 따로 표시한다. 이미 바꾼 낱말은 그대로 둔다.
+        let (text, _, fixes) = listed.take_back(put, &[]);
+        let mut one = Segment { text, ..Segment::default() };
+        mark(&mut one, fixes);
+        swap(&mut one, put, [(3..4, "topping을"), (4..5, "bib에")], By::English);
+        assert_eq!(one.text, "꽈리고추 말고 \"꽈리고추,\" topping을 턱받이에 흘렸어요.");
+        let by: Vec<_> = one.said.as_ref().unwrap().fixes.iter().map(|fix| fix.by.clone()).collect();
+        assert_eq!(by, [By::Listed, By::English, By::Listed]);
+        // 바꾼 낱말이 없어졌으면 그대로 둔다.
+        assert_eq!(listed.take_back("다른 글이에요.", &[]), ("다른 글이에요.".to_owned(), Vec::new(), Vec::new()));
     }
 
     #[test]

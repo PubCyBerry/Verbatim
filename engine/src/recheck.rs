@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use verbatim_core::mishear::Guess;
+use verbatim_core::{fix::Listed, mishear::Guess};
 
 use crate::asr::Doubt;
 
@@ -20,6 +20,17 @@ pub(crate) struct Swapped {
 }
 
 impl Swapped {
+    /// 바꾼 글에서 바꾼 낱말의 자리와 음성 모델이 적은 말.
+    pub fn listed(&self) -> Listed {
+        let mut shift = 0isize;
+        let back = |(at, new): &Swap| {
+            let start = at.start.saturating_add_signed(shift);
+            shift += new.len() as isize - at.len() as isize;
+            (start..start + new.len(), self.heard[at.clone()].to_owned())
+        };
+        Listed { swaps: self.swaps.iter().map(back).collect(), text: self.text.clone() }
+    }
+
     /// 음성 모델이 적은 글에서 찾은 `doubts`를 바꾼 글의 자리로 옮긴다. 바꾼 단어는 뺀다.
     pub fn carry(&self, doubts: Vec<Doubt>) -> Vec<Doubt> {
         let carried = |doubt: Doubt| {
@@ -89,5 +100,8 @@ mod tests {
         let others = [("다른", 1.0, false)];
         let doubts = ["크로상이", "크로상이 로하랑", "상추를"].map(|word| doubt(heard, word, &others));
         assert_eq!(swapped.carry(doubts.to_vec()), [doubt(&text, "상추를", &others)]);
+        let listed = swapped.listed();
+        assert_eq!(listed.swaps, [(0.."크루아상이".len(), "크로상이".to_owned())]);
+        assert_eq!(listed.take_back(&text, &[]).0, heard);
     }
 }

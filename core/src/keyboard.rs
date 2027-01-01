@@ -2784,6 +2784,27 @@ mod tests {
     }
 
     #[test]
+    fn a_word_swapped_for_a_listed_one_goes_back_with_the_undo() {
+        let text = "음 꽈리고추 볶음이 맛있어요.";
+        let at = text.find("꽈리고추").map(|at| at..at + "꽈리고추".len()).unwrap();
+        let listed = fix::Listed { text: text.to_owned(), swaps: vec![(at, "과리고추".to_owned())] };
+        let (said, _, fixes) = listed.take_back(text, &[]);
+        let mut segment = Segment { id: 0, state: Done, text: said, ..Segment::default() };
+        fix::mark(&mut segment, fixes);
+        let mut typing = Typing::new("", SENTENCE, 0).tidy(true);
+        typing.update(&segment);
+        typing.confirm();
+        // 입력란에는 바꾼 글이 들어가고, 정리하지 않았어도 들은 말로 돌아간다.
+        assert_eq!(typing.typed(), text);
+        let heard = "음 과리고추 볶음이 맛있어요.";
+        assert_eq!(typing.untidy().unwrap().to, heard);
+        typing.retell("꽈리고추 볶음이 맛있어요.", None);
+        assert_eq!(typing.untidy().unwrap().to, heard);
+        typing.revert();
+        assert_eq!((typing.typed(), typing.untidy()), (heard, None));
+    }
+
+    #[test]
     fn a_segment_is_composed_until_it_is_final() {
         let mut typing = Typing::new("", SENTENCE, 0);
         assert_eq!(typing.update(&segment(3, Listening, "")), []);

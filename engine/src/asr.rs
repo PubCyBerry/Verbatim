@@ -17,6 +17,7 @@ use verbatim_core::{
     catalog::Model,
     dictionary,
     english::{self, Swap},
+    fix::Listed,
     fmt, inflate, language, mishear, say,
     speaker::Word,
 };
@@ -103,6 +104,8 @@ pub struct Transcript {
     pub decode_ms: f32,
     /// 단어 타임스탬프. 요청하지 않았거나 모델이 지원하지 않으면 비어 있다.
     pub words: Vec<Word>,
+    /// 글에서 사전의 단어로 바꾼 낱말. 바꾼 것이 없으면 `None`. 글이 그 뒤에 달라졌을 수 있다.
+    pub listed: Option<Listed>,
     /// 전사한 언어의 코드. 모델이 정한 언어를 그대로 썼으면 `None`.
     pub language: Option<String>,
     /// 한글로 적힌 영어를 바꿀 낱말. `text`는 모델이 적은 글 그대로이고, 앱이 구간에 적을 때 바꾼다.
@@ -137,6 +140,7 @@ impl Transcript {
         encode_ms: 0.0,
         decode_ms: 0.0,
         words: Vec::new(),
+        listed: None,
         language: None,
         swaps: Vec::new(),
         keep_language: false,
@@ -169,6 +173,7 @@ impl Transcript {
             language,
             mixed,
             unwritten: false,
+            listed: None,
             languages: Vec::new(),
             swaps: Vec::new(),
             stop: self.stop,
@@ -220,7 +225,8 @@ impl Transcript {
         // 언어는 바꾸지 않는다. 같은 구간과 다음 구간의 언어를 이 값으로 정한다.
         let written = if better {
             let mixed = times.mixed || again.mixed;
-            Self { text: again.text, stop: again.stop, words: again.words, model: again.model, mixed, ..times }
+            let Self { text, stop, words, listed, model, .. } = again;
+            Self { text, stop, words, listed, model, mixed, ..times }
         } else {
             times
         };
@@ -664,7 +670,9 @@ impl Asr {
             let (text, words) = dictionary::put(&transcript.text, &transcript.words, &swaps);
             let heard = std::mem::replace(&mut transcript.text, text.clone());
             transcript.words = words;
-            self.swapped = Some(Swapped { heard, swaps, text });
+            let swapped = Swapped { heard, swaps, text };
+            transcript.listed = Some(swapped.listed());
+            self.swapped = Some(swapped);
         }
         let took = started.elapsed().as_millis() as u64;
         transcript.retry_ms += took;
