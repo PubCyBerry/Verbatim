@@ -6,6 +6,8 @@ use crate::checks::Screen;
 
 pub const PACKAGE: &str = "dev.verbatim.demo";
 
+const START: &str = "am start -W -n dev.verbatim.demo/.MainActivity";
+
 /// 화면에서 `[왼쪽, 위, 오른쪽, 아래]`.
 pub type Area = [i32; 4];
 
@@ -24,6 +26,8 @@ pub struct Seen {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Entry {
     pub button: bool,
+    /// 글을 넣는 칸인지 여부.
+    pub field: bool,
     pub name: String,
     pub area: Area,
 }
@@ -40,6 +44,34 @@ pub struct Device {
     keyboard: String,
     /// 상태를 바꾸기 전에 비행기 모드였는지 여부.
     offline: bool,
+    /// 상태를 바꾸기 전에 켜져 있던 내비게이션 방식.
+    bars: Option<Bars>,
+}
+
+/// 내비게이션 방식을 정하는 시스템의 꾸러미.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bars {
+    Gestures,
+    Buttons,
+}
+
+impl Bars {
+    fn package(self) -> &'static str {
+        match self {
+            Self::Gestures => "com.android.internal.systemui.navbar.gestural",
+            Self::Buttons => "com.android.internal.systemui.navbar.threebutton",
+        }
+    }
+
+    /// 지금 쓰는 방식. 아는 방식이 아니면 `None`이다.
+    fn now(reader: &Reader) -> Result<Option<Self>> {
+        // config_navBarInteractionMode
+        Ok(match reader.say("settings get secure navigation_mode")?.trim() {
+            "0" => Some(Self::Buttons),
+            "2" => Some(Self::Gestures),
+            _ => None,
+        })
+    }
 }
 
 impl Deref for Device {
@@ -53,9 +85,10 @@ impl Deref for Device {
 /// 오류로 끝나도 처음의 키보드와 화면으로 되돌린다.
 impl Drop for Device {
     fn drop(&mut self) {
-        let screen = "wm size reset; wm density reset; settings put system user_rotation 0; settings put system accelerometer_rotation 1";
+        let screen = "wm size reset; wm density reset; settings put system user_rotation 0; settings put system accelerometer_rotation 1; settings delete global hide_error_dialogs";
         let network = if self.offline { "true" } else { "cmd connectivity airplane-mode disable" };
-        if let Err(e) = self.shell(&format!("{screen}; {network}; ime set {}", self.keyboard)) {
+        let bars = self.restore_bars();
+        if let Err(e) = bars.and_then(|()| self.shell(&format!("{screen}; {network}; ime set {}", self.keyboard))) {
             eprintln!("could not restore {}: {e:#}", self.reader.serial);
         }
     }
@@ -153,8 +186,11 @@ impl Device {
         ensure!(reader.say("su 0 id -u")?.trim() == "0", "{serial} has no root");
         let keyboard = current_keyboard(&reader)?;
         let offline = reader.say("cmd connectivity airplane-mode")?.trim() == "enabled";
-        let device = Self { reader, keyboard, offline };
+        let bars = Bars::now(&reader)?;
+        let device = Self { reader, keyboard, offline, bars };
         device.go_offline()?;
+        // 에뮬레이터가 느리면 시스템의 다른 앱이 응답하지 않는다는 창이 입력란을 덮는다.
+        device.shell("settings put global hide_error_dialogs 1")?;
         Ok(device)
     }
 
@@ -198,7 +234,8 @@ impl Device {
         let (width, height) = screen.turned(rotation);
         let mut now = [0; 3];
         for _ in 0..20 {
-            now = self.screen()?;
+            // 시스템이 바쁘면 답이 비어 있을 때가 있다.
+            now = self.screen().unwrap_or_default();
             if now == [width, height, screen.density] {
                 return Ok(());
             }
@@ -209,19 +246,31 @@ impl Device {
 
     /// 화면의 크기를 기기의 것으로 되돌리고 앱을 처음부터 연다.
     pub fn open_app(&self) -> Result<()> {
-        self.shell(&format!(
-            "wm size reset; wm density reset; settings put system user_rotation 0; am force-stop {PACKAGE}; \
-             am start -W -n {PACKAGE}/.MainActivity"
-        ))?;
-        Ok(())
+        self.reset_screen()?;
+        self.shell(&format!("am force-stop {PACKAGE}; {START}")).map(drop)
+    }
+
+    /// 지금의 크기로 앱을 처음부터 연다. 입력란을 누르면 글자 자판이 나온다.
+    pub fn open_app_to_type(&self) -> Result<()> {
+        self.prepare_keyboard(false)?;
+        self.shell(START).map(drop)
     }
 
     /// 다 그려진 앱의 화면. 이어서 두 번 같으면 다 그려진 것으로 본다.
     pub fn page(&self) -> Result<Vec<Entry>> {
+        self.settled(|| self.entries("dump"))
+    }
+
+    /// 앱의 화면과 그 위의 키보드.
+    pub fn page_and_keys(&self) -> Result<Vec<Entry>> {
+        self.settled(|| self.entries("dump --windows"))
+    }
+
+    fn settled(&self, read: impl Fn() -> Result<Vec<Entry>>) -> Result<Vec<Entry>> {
         let mut last = Vec::new();
         for _ in 0..15 {
             wait(1);
-            let now = self.entries().unwrap_or_default();
+            let now = read().unwrap_or_default();
             if now == last && now.iter().any(|entry| entry.button) {
                 return Ok(now);
             }
@@ -231,8 +280,8 @@ impl Device {
     }
 
     /// 앱이 화면 낭독기에 알리는 것의 종류와 이름, 자리. 에뮬레이터에서 우리 앱의 화면을 볼 때만 쓴다.
-    fn entries(&self) -> Result<Vec<Entry>> {
-        let tree = self.adb(&["exec-out", "timeout", "30", "uiautomator", "dump", "/dev/tty"])?;
+    fn entries(&self, dump: &str) -> Result<Vec<Entry>> {
+        let tree = self.adb(&["exec-out", &format!("timeout 30 uiautomator {dump} /dev/tty")])?;
         let tree = String::from_utf8_lossy(&tree);
         let value = |node: &str, name: &str| {
             let rest = node.split_once(&format!(" {name}=\""))?.1;
@@ -243,6 +292,7 @@ impl Device {
             let name = value(&node, "text")? + &value(&node, "content-desc")?;
             Some(Entry {
                 button: value(&node, "class")?.ends_with(".Button"),
+                field: value(&node, "class")?.ends_with(".EditText"),
                 name,
                 area: area_after(&node, " bounds=\"")?,
             })
@@ -282,20 +332,17 @@ impl Device {
 
     /// 앱과 메신저를 처음부터 켜고, 새 메시지의 입력란에서 키보드를 연다.
     pub fn open_keyboard(&self, voice: bool) -> Result<()> {
-        let file = format!("/data/data/{PACKAGE}/files/keyboard-voice.json");
-        self.shell(&format!(
-            "am force-stop com.android.messaging; am force-stop {PACKAGE}; \
-             owner=$(su 0 stat -c %u /data/data/{PACKAGE}); su 0 mkdir -p /data/data/{PACKAGE}/files; \
-             su 0 sh -c 'echo {voice} > {file}'; su 0 chown -R $owner:$owner /data/data/{PACKAGE}/files"
-        ))?;
-        self.use_our_keyboard()?;
+        self.shell("am force-stop com.android.messaging")?;
+        self.prepare_keyboard(voice)?;
         self.shell("am start -a android.intent.action.SENDTO -d sms:5550100")?;
         for _ in 0..20 {
             wait(2);
             if self.keyboard_shown()? {
                 return Ok(());
             }
-            if self.focus()?.contains("DeprecatedTargetSdkVersionDialog") {
+            // 화면이 바뀌는 사이에는 앞에 있는 창이 없다.
+            let Ok(front) = self.focus() else { continue };
+            if front.contains("DeprecatedTargetSdkVersionDialog") {
                 // Android 15부터 메시지 앱이 오래된 판용이라고 알리는 창이 입력란을 덮는다.
                 self.shell("input keyevent 4")?;
             } else if let Ok(field) = self.field() {
@@ -303,6 +350,41 @@ impl Device {
             }
         }
         bail!("the keyboard did not open")
+    }
+
+    pub fn use_bars(&self, bars: Bars) -> Result<()> {
+        self.shell(&format!("cmd overlay enable-exclusive --category {}", bars.package()))?;
+        for _ in 0..60 {
+            wait(1);
+            if Bars::now(self)? == Some(bars) {
+                // 바뀐 막대가 놓이고 앱이 다시 배치될 때까지 둔다.
+                wait(4);
+                return Ok(());
+            }
+        }
+        bail!("the navigation did not change to {bars:?}")
+    }
+
+    pub fn restore_bars(&self) -> Result<()> {
+        self.bars.map_or(Ok(()), |bars| self.use_bars(bars))
+    }
+
+    /// 화면의 크기를 기기의 것으로 되돌린다.
+    pub fn reset_screen(&self) -> Result<()> {
+        self.shell("wm size reset; wm density reset; settings put system user_rotation 0")?;
+        wait(3);
+        Ok(())
+    }
+
+    /// 앱을 멈추고, 다음에 키보드를 열면 음성 키보드(`voice`)나 글자 자판이 나오게 한다.
+    fn prepare_keyboard(&self, voice: bool) -> Result<()> {
+        let file = format!("/data/data/{PACKAGE}/files/keyboard-voice.json");
+        self.shell(&format!(
+            "am force-stop {PACKAGE}; \
+             owner=$(su 0 stat -c %u /data/data/{PACKAGE}); su 0 mkdir -p /data/data/{PACKAGE}/files; \
+             su 0 sh -c 'echo {voice} > {file}'; su 0 chown -R $owner:$owner /data/data/{PACKAGE}/files"
+        ))?;
+        self.use_our_keyboard()
     }
 
     /// 기본 키보드를 우리 것으로 정한다. 앱을 멈추면 시스템이 조금 뒤에 다른 키보드로 되돌리므로, 그대로 있을 때까지 다시 정한다.
