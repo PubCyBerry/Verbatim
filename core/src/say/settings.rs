@@ -36,12 +36,6 @@ words! {
         zh: "应用曾在查找 NPU 时退出",
     }
     look_again { ko: "다시 찾기", en: "Try again", ja: "もう一度探す", zh: "重新查找" }
-    no_npu {
-        ko: "지원하는 NPU가 없어 CPU로 실행합니다",
-        en: "No supported NPU, so models run on the CPU",
-        ja: "対応するNPUがないため、CPUで実行します",
-        zh: "没有支持的 NPU，因此用 CPU 运行",
-    }
     full_license { ko: "라이선스 전문", en: "Full license text", ja: "ライセンス全文", zh: "许可证全文" }
 
     // 자판 및 입력 옵션
