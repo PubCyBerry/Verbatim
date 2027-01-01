@@ -9,6 +9,7 @@ use crate::{
     ipc::Level,
     keyboard::moving::Wave,
     paint::{Color, Colors, Face, Icon, Letters, Painter, Pose, Rect, Ruler, Style},
+    say::{desk, keyboard},
     spring::{COME, FADE_IN, FADE_OUT, LEAVE, MORPH, SNAP, TOUCH},
     wrap::{Line, wrap},
 };
@@ -273,7 +274,7 @@ impl Bubble {
                 (width, dp(LOW + TAIL))
             }
             Show::Busy => {
-                text = Some(Words::new("정리하는 중", Face::new(Style::Label), room, 1, ruler));
+                text = Some(Words::new(keyboard::arranging(), Face::new(Style::Label), room, 1, ruler));
                 (dp(NARROW), dp(LOW))
             }
             Show::Told(why) => {
@@ -286,7 +287,8 @@ impl Bubble {
                 let why = Words::new(why, Face::new(Style::Label), room, 2, ruler);
                 let left = Words::new(left, Face::new(Style::Body), room, LINES, ruler);
                 let mut x = dp(PAD - WIDE / 2.0);
-                for (press, name) in [(Press::Put, "여기에 적기"), (Press::Copy, "복사"), (Press::Close, "닫기")]
+                for (press, name) in
+                    [(Press::Put, desk::type_here()), (Press::Copy, desk::copy()), (Press::Close, desk::close())]
                 {
                     let words = Words::new(name, label, f32::INFINITY, 1, ruler);
                     let width = words.width() + dp(36.0);
