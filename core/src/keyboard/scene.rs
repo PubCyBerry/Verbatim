@@ -614,8 +614,8 @@ pub struct Scene {
     centered: bool,
     /// 사용자가 버튼을 둔 쪽.
     side: Option<Side>,
-    /// 위의 줄의 빈 곳을 한 번 두드린 쪽과 시각.
-    tapped: Option<(Side, u64)>,
+    /// 위의 줄의 빈 곳을 한 번 두드려 고른 자리와 시각. 자리가 `None`이면 가운데다.
+    tapped: Option<(Option<Side>, u64)>,
     /// 두 번 두드려 버튼을 옮긴 시각.
     moved_at: Option<u64>,
     /// 빈 곳이 아닌 것을 마지막으로 누른 시각.
@@ -1422,8 +1422,8 @@ impl Scene {
         (self.dirty, self.renamed) = (true, true);
     }
 
-    /// 위의 줄의 빈 곳이면 그쪽. 낱말의 제안이나 알릴 것이 나와 있거나, 버튼을 옮길 수 없는 판이면 없다.
-    pub(super) fn vacant(&self, x: f32, y: f32, now: u64) -> Option<Side> {
+    /// 위의 줄의 빈 곳이면 버튼이 그리로 올 자리. 안의 `None`은 가운데다. 낱말의 제안이나 알릴 것이 나와 있거나, 버튼을 옮길 수 없는 판이면 없다.
+    pub(super) fn vacant(&self, x: f32, y: f32, now: u64) -> Option<Option<Side>> {
         let empty = match self.strip_row() {
             Row::Calm => true,
             Row::Words => self.suggested.is_empty(),
@@ -1433,16 +1433,23 @@ impl Scene {
         // 버튼이 곧 나오거나 방금 없어진 자리를 거듭 누르는 것은 두드린 것이 아니다.
         let held = self.landing || self.held.iter().any(|(_, until)| now < *until);
         let free = empty && moves && !held && self.strip().contains(x, y) && self.under(x, y, now).is_none();
-        free.then(|| if x < self.strip().center().0 { Side::Left } else { Side::Right })
+        let strip = self.strip();
+        // 버튼이 한쪽에 모여 있으면 빈 곳의 바깥쪽 절반은 반대쪽 끝이고, 버튼에 가까운 절반은 가운데다.
+        let near = (strip.w - self.taken_width()) / 2.0;
+        free.then(|| match self.side {
+            None => Some(if x < strip.center().0 { Side::Left } else { Side::Right }),
+            Some(Side::Left) => (x > strip.x + strip.w - near).then_some(Side::Right),
+            Some(Side::Right) => (x < strip.x + near).then_some(Side::Left),
+        })
     }
 
-    /// 위의 줄의 빈 곳을 두 번 두드리면 버튼을 그쪽으로 옮긴다. 옮겼는지를 돌려준다.
-    fn tap_vacant(&mut self, side: Option<Side>, now: u64) -> bool {
+    /// 위의 줄의 빈 곳을 두 번 두드리면 버튼을 그 자리로 옮긴다. 옮겼는지를 돌려준다.
+    fn tap_vacant(&mut self, place: Option<Option<Side>>, now: u64) -> bool {
         let last = self.tapped.take();
-        let Some(side) = side.filter(|side| self.side != Some(*side)) else { return false };
+        let Some(side) = place.filter(|side| self.side != *side) else { return false };
         let twice = last.is_some_and(|(other, at)| other == side && now < at + TWICE);
         if twice {
-            self.move_to(Some(side));
+            self.move_to(side);
             self.moved_at = Some(now);
             self.orders.push(Order::Feel(Haptic::Tick));
         } else {
