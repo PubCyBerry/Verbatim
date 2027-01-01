@@ -117,6 +117,9 @@ const LIFTS: [f32; 2] = [12.0, 76.0];
 /// 고리를 가장 높이 올렸을 때 화면의 위 끝과의 사이(dp). 상태 막대를 가리지 않는다.
 const CEILING: f32 = 40.0;
 
+/// 창을 필요한 만큼만 두는 기기에서 고리를 띄운 창의 가장 큰 높이. 화면의 높이에 대한 비율이다.
+const SNUG: f32 = 0.4;
+
 /// 시스템이 뒤로 가기 손짓을 받지 않게 해 주는 가장 큰 높이(dp).
 const CLAIMED: f32 = 200.0;
 
@@ -667,6 +670,9 @@ pub struct Scene {
     heard: bool,
     /// 잠시 내놓지 않는 것과 다시 내놓을 시각. 그 자리에 있던 것을 거듭 누르는 손가락이 누르지 않게 한다.
     held: Vec<(Target, u64)>,
+    /// 키보드의 창을 화면 전체가 아니라 필요한 만큼만 두는지 여부와, 그때 마지막으로 배치한 [`Self::headroom`].
+    snug: bool,
+    laid: f32,
     /// 지시를 다 말한 것으로 보고 듣기를 끝낼 시각.
     quiet: Option<u64>,
     /// 지우기를 누르고 있는 동안 다음에 울릴 시각.
@@ -818,6 +824,8 @@ impl Scene {
             known: Vec::new(),
             heard: false,
             held: Vec::new(),
+            snug: false,
+            laid: 0.0,
             quiet: None,
             ordered: false,
             rewriting: false,
@@ -1000,13 +1008,17 @@ impl Scene {
             return self.dp(LIFTS[1]);
         }
         let ring = 2.0 * (self.ring_room().h / 2.0).min(self.dp(RING));
-        let most = self.screen() - self.shape.insets[2] - self.dp(CEILING) - ring;
-        most.max(self.dp(LIFT))
+        let most = match self.snug {
+            true => self.screen() * SNUG - self.dp(SHADE),
+            false => self.screen() - self.dp(CEILING),
+        };
+        (most - self.shape.insets[2] - ring).max(self.dp(LIFT))
     }
 
-    /// 쓸 수 있는 화면의 높이. 시스템이 키보드의 창에 내주는 높이가 더 작으면 그만큼이다.
+    /// 쓸 수 있는 화면의 높이. 시스템이 키보드의 창에 내주는 높이가 더 작으면 그만큼이다. 창을 필요한 만큼만 두면 그 높이는 이 값으로 정한 것이므로
+    /// 다시 줄이지 않는다.
     fn screen(&self) -> f32 {
-        self.shape.screen.min(self.room)
+        if self.snug { self.shape.screen } else { self.shape.screen.min(self.room) }
     }
 
     /// 시스템이 키보드의 창에 내주는 높이(px)를 정한다. 정해 주지 않았으면 화면의 높이를 쓴다.
@@ -1074,10 +1086,32 @@ impl Scene {
 
     /// 키보드의 위에 비워 두는 높이(px). 여기에는 띄운 고리와 그 둘레의 알림만 그리고, 나머지는 뒤의 앱이 보인다.
     pub fn headroom(&self) -> f32 {
+        if self.snug { self.laid } else { self.wanted_headroom() }
+    }
+
+    /// 창을 필요한 만큼만 둔다. 그러면 [`Self::headroom`]은 [`Self::lay`]로 배치할 때만 바뀐다.
+    pub fn set_snug(&mut self, snug: bool) {
+        self.snug = snug;
+    }
+
+    /// 지금 필요한 만큼 위를 비우고 배치한다.
+    pub fn lay(&mut self) {
+        self.laid = self.wanted_headroom();
+    }
+
+    /// 배치한 뒤에 고리를 띄우거나 다 내려, 다시 배치해야 하는지 여부.
+    pub fn is_misfit(&self) -> bool {
+        self.snug && self.laid != self.wanted_headroom()
+    }
+
+    fn wanted_headroom(&self) -> f32 {
+        if self.snug && !self.is_raised() {
+            return 0.0;
+        }
         let room = self.ring_room();
         let top = room.center().1 - (room.h / 2.0).min(self.dp(RING)) - self.rise(self.most_clearance());
-        // 낮은 화면에서는 알림을 고리의 위에 적을 자리도 둔다.
-        let above = if self.low() { SHADE + BUBBLE + 8.0 } else { SHADE };
+        // 고리를 조금만 띄우는 화면에서는 알림을 고리의 위에 적을 자리도 둔다.
+        let above = if self.low() || self.snug { SHADE + BUBBLE + 8.0 } else { SHADE };
         (self.dp(above) - top).max(0.0).ceil()
     }
 

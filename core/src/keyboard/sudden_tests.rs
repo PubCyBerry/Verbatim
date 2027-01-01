@@ -733,3 +733,49 @@ fn the_buttons_do_not_slide_when_motion_is_off() {
     let seat = nodes.into_iter().find(|node| node.target == Target::Mic).unwrap().rect.center().0;
     assert!((mic - seat).abs() < 0.1, "{mic} {seat}");
 }
+
+/// 창을 필요한 만큼만 두는 기기에서는 자판의 위를 비우지 않고, 고리를 띄운 동안에만 비운다. 어느 때나 창의 밖에 그려 잘리는 것이 없다.
+#[test]
+fn a_snug_window_is_only_as_tall_as_what_is_drawn() {
+    for (width, screen) in [(800.0, 1280.0), (1280.0, 800.0), (673.0, 841.0)] {
+        for side in [None, Some(Side::Left), Some(Side::Right)] {
+            let case = format!("{width}x{screen} {side:?}");
+            let mut phone = Phone::new(false, true, false);
+            phone.scene.set_snug(true);
+            phone.scene.move_to(side);
+            phone.scene.resize(Shape { width, screen, insets: [0.0, 0.0, 48.0], ..SHAPE });
+            phone.scene.lay();
+            assert_eq!(phone.scene.headroom(), 0.0, "{case}");
+            let mut tallest = 0.0_f32;
+            for act in 0..5 {
+                match act {
+                    1 | 3 => click(&mut phone.scene, Target::Board, phone.now),
+                    2 => phone.scene.tell("마이크를 쓸 수 없습니다".to_owned(), phone.now),
+                    _ => {}
+                }
+                for frame in 0..90 {
+                    // 앱은 바뀐 것을 그리기 전에 다시 배치한다.
+                    if phone.scene.is_misfit() {
+                        phone.scene.lay();
+                        // 시스템은 정한 높이를 내주며 한 번 더 잰다.
+                        phone.scene.set_room(Some(phone.scene.height() + phone.scene.headroom()));
+                        assert!(!phone.scene.is_misfit(), "{case} {act}");
+                    }
+                    drop(phone.frame());
+                    let (top, height) = (-phone.scene.headroom(), phone.scene.height());
+                    for mark in phone.last.iter().filter(|mark| mark.alpha > 0.05) {
+                        let (y, bottom) = (mark.rect.y + height, mark.rect.y + mark.rect.h + height);
+                        assert!(
+                            y >= top - 0.5 && bottom <= height + 0.5,
+                            "{case} {act} {frame}: {mark:?} {top} {height}"
+                        );
+                    }
+                    tallest = tallest.max(height - top);
+                }
+                assert_eq!(phone.scene.headroom() > 0.0, phone.scene.voice(), "{case} {act}");
+            }
+            assert!(tallest < screen * 0.6, "{case}: {tallest}");
+            println!("{case}: {tallest} of {screen}");
+        }
+    }
+}

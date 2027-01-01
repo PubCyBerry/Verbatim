@@ -737,6 +737,7 @@ impl Keyboard {
         let (shape, dark) = view::read_shape(env, service)?;
         let mut scene = Scene::new(controller().learned());
         scene.resize(shape);
+        scene.set_snug(view::is_snug(env, service)?);
         scene.set_theme(dark);
         // 상태는 입력란이 열린 뒤에 온다. 그때 줄의 수가 바뀌면 앱의 화면이 움직인다.
         let settings = controller().view.settings();
@@ -2979,7 +2980,7 @@ impl Keyboard {
         if self.scene.take_dirty() {
             self.view.invalidate(env)?;
         }
-        if self.scene.take_resized() {
+        if self.scene.take_resized() || self.scene.is_misfit() {
             self.view.request_layout(env)?;
         }
         if self.scene.take_renamed(uptime()) {
@@ -3802,16 +3803,23 @@ extern "system" fn on_evaluate_fullscreen_mode(_: JNIEnv, _: JObject) -> jboolea
 /// 창을 화면 전체의 높이로 두고 키보드를 아래에 붙인다.
 ///
 /// 화면을 돌린 직후에는 앱이 키보드의 앞의 높이를 받는다. 창이 키보드의 높이만큼이면 세로의 높이가 가로 화면을 거의 다 덮어, 높이가 0이 된
-/// 입력란이 초점을 잃고 키보드가 닫힌다. 창의 나머지는 비어 있어, 누르면 뒤의 앱에 닿는다.
+/// 입력란이 초점을 잃고 키보드가 닫힌다. 창의 나머지는 비어 있어, 누르면 뒤의 앱에 닿는다. 그러면 앱이 밀려나는 기기([`view::is_snug`])는 화면이 넓어
+/// 세로의 높이가 가로 화면을 덮지 않으므로, 창을 키보드의 높이만큼만 둔다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_VoiceKeyboard_onConfigureWindow")]
 extern "system" fn on_configure_window(
     mut env: JNIEnv,
-    _: JObject,
+    service: JObject,
     window: JObject,
     _fullscreen: jboolean,
     _candidates: jboolean,
 ) {
-    if let Err(e) = fill_screen(&mut env, &window) {
+    // LayoutParams.MATCH_PARENT, WRAP_CONTENT
+    let size = [-1, -2].map(JValue::Int);
+    let done = view::is_snug(&mut env, &service).and_then(|snug| match snug {
+        true => call(&mut env, &window, "setLayout", "(II)V", &size),
+        false => fill_screen(&mut env, &window),
+    });
+    if let Err(e) = done {
         error!("Verbatim", "keyboard: {}", describe(&mut env, e));
     }
 }
