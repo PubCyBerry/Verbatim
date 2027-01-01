@@ -44,6 +44,11 @@ pub trait Line {
     fn compose(&mut self, text: &str) -> Result<(), Self::Error>;
     /// 글은 두고 밑줄만 없앤다.
     fn finish(&mut self) -> Result<(), Self::Error>;
+    /// 다시 열린 입력란의 밑줄을 푼다. 묶지 않고 바로 보낸다. 웹의 입력란은 다시 열 일을 미뤄 두었다가 묶은 일이 끝나면 다시 열므로, 묶어 보내면
+    /// 바로 뒤에 보낸 글자가 옛 연결로 가서 없어진다.
+    fn loosen(&mut self) -> Result<(), Self::Error> {
+        self.finish()
+    }
     /// 커서 앞의 글을 지운다. 밑줄 친 글이 있으면 그 앞을 지운다.
     fn delete(&mut self, units: usize) -> Result<(), Self::Error>;
     /// 방금 확정한 `text`의 끝보다 커서가 앞에 있으면 그 끝으로 옮긴다. [`reach_end`](super::swap::reach_end)를 부른다.

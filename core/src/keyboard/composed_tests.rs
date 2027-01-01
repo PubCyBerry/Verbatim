@@ -1,6 +1,6 @@
 //! 글자를 조합하는 중에 앱이 입력란을 다시 열어도 이어서 조합하는지 본다. 자판은 앱과 같은 [`Keys`]를 쓴다.
 
-use super::*;
+use super::{super::resuming::Resuming, *};
 use crate::keys::{Action, Code, Language, Memory};
 
 /// 두벌식의 글쇠와, 다시 열리지 않으면 적히는 글.
@@ -181,7 +181,7 @@ fn an_endless_reopening_ends() {
     for _ in 0..10 {
         keyboard.reopen();
     }
-    assert!(keyboard.composing.is_empty() && keyboard.input.underlined.is_none());
+    assert!(keyboard.session.composing.is_empty() && keyboard.input.underlined.is_none());
     press(&mut keyboard, 'ㅏ');
     assert_eq!(keyboard.input.text(), "ㄱㅏ");
 }
@@ -404,15 +404,15 @@ fn fold(keyboard: &mut Keyboard, renews: bool, reaches: bool) {
         let mut keys = Keys::new(Memory::default());
         keys.set_cheonjiin(keyboard.keys.as_ref().unwrap().board().narrow);
         keyboard.keys = Some(keys);
-        keyboard.resuming = Resuming::default();
+        keyboard.session.resuming = Resuming::default();
     }
     let before = keyboard.input.near();
     let keys = keyboard.keys.as_mut().unwrap();
     if let Some(carried) = carried {
         keys.take_over(carried);
     }
-    let resumed = done(keyboard.resuming.resume(&mut keyboard.input, keys, before.as_deref()));
-    keyboard.composing = if resumed { keys.composed().to_string() } else { String::new() };
+    let resumed = done(keyboard.session.resuming.resume(&mut keyboard.input, keys, before.as_deref()));
+    keyboard.session.composing = if resumed { keys.composed().to_string() } else { String::new() };
     let at = keyboard.input.place(keyboard.input.cursor);
     if resumed {
         keys.hold_on();
@@ -617,6 +617,22 @@ fn letters_lost_while_the_field_is_reopened_are_put_again() {
     }
 }
 
+/// 웹의 입력란은 다시 열 일을 미뤄 두었다가 묶은 일이 끝나면 다시 연다. 밑줄을 푸는 일을 묶어 보내면 바로 뒤에 보낸 첫소리가 옛 연결로 가서
+/// 없어진다.
+#[test]
+fn a_letter_is_kept_when_the_app_puts_off_reopening() {
+    for (keys, word) in WORDS {
+        for before in ["", "앞말 ", "앞"] {
+            let mut keyboard = typist(App::Plain, (before, "뒤"), false);
+            for key in keys.chars() {
+                press(&mut keyboard, key);
+                keyboard.input.due = true;
+            }
+            assert_eq!(keyboard.input.text(), format!("{before}{word}뒤"), "{keys}");
+        }
+    }
+}
+
 /// 앱이 글을 바꿨으면 되살리지 않는다. 친 글자를 막는 칸에서는 한 번만 다시 넣는다.
 #[test]
 fn a_field_that_takes_the_letter_back_is_left_alone() {
@@ -694,7 +710,7 @@ fn forgetting_the_text_while_closed_changes_nothing_after_opening() {
                     act(&mut keyboard, |keys| keys.finish().to_vec());
                     let near = keyboard.input.near().unwrap_or_default();
                     let at = keyboard.input.place(keyboard.input.cursor);
-                    keyboard.resuming = Resuming::default();
+                    keyboard.session.resuming = Resuming::default();
                     let keys = keyboard.keys.as_mut().unwrap();
                     keys.leave();
                     keys.leave_aside();

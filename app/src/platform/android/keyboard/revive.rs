@@ -49,7 +49,7 @@ impl Doing {
     pub fn of(keyboard: &Keyboard) -> Self {
         Self {
             secret: keyboard.field.secret,
-            dictates: keyboard.typing.is_some() || keyboard.fixing.is_some() || keyboard.asking.is_some(),
+            dictates: keyboard.session.typing.is_some() || keyboard.fixing.is_some() || keyboard.asking.is_some(),
             questions: [keyboard.question, keyboard.tidy_question.map(|(_, question)| question)],
         }
     }

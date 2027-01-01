@@ -139,7 +139,7 @@ fn sending_while_it_is_written_again_sends_the_whole_first_text() {
         keyboard.wait(1500);
         assert_eq!(keyboard.input.text(), "", "{app:?}");
         // 보낸 구간은 더 기다리지 않으므로 다시 받아쓰기를 멈춰도 된다.
-        assert!(!keyboard.typing.expects(0) && keyboard.typing.expects(1), "{app:?}");
+        assert!(!keyboard.typing().expects(0) && keyboard.typing().expects(1), "{app:?}");
     }
 }
 

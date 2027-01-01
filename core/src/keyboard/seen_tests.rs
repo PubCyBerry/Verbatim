@@ -135,15 +135,21 @@ impl Watch {
     /// 정리한 글을 넣고 아직 확인하지 못했으면, 들어간 것으로 본 받아쓰기.
     fn putting(&self) -> Option<Typing> {
         let keyboard = &self.keyboard;
-        let unsure = keyboard.unsure.as_ref().filter(|_| !keyboard.called);
-        unsure.and_then(|(swap, held)| keyboard.typing.putting(&swap.from, &swap.to, *held))
+        let unsure = keyboard.session.arranged_unsure();
+        unsure.and_then(|Unsure { from, to, held, .. }| {
+            keyboard.session.typing.as_ref().expect("it is always there").putting(from, to, *held)
+        })
     }
 
     /// 앱의 `show_undo`와 같다.
     fn show_undo(&mut self) {
-        let (now, stale) = (self.now(), self.keyboard.stale);
-        self.scene.set_undo(!self.keyboard.typing.typed().is_empty() && !stale);
-        self.scene.set_tidied(self.keyboard.typing.untidy().is_some() && !stale, now);
+        let (now, stale) = (self.now(), self.keyboard.session.stale);
+        self.scene
+            .set_undo(!self.keyboard.session.typing.as_ref().expect("it is always there").typed().is_empty() && !stale);
+        self.scene.set_tidied(
+            self.keyboard.session.typing.as_ref().expect("it is always there").untidy().is_some() && !stale,
+            now,
+        );
         self.landing = self.putting().is_some_and(|typing| typing.untidy().is_some()) && !stale;
         self.scene.set_landing(self.landing, now);
     }
@@ -151,7 +157,8 @@ impl Watch {
     /// 앱의 `tell_cut_short`와 같다.
     fn tell_cut_short(&mut self) {
         let keyboard = &self.keyboard;
-        let said = !keyboard.stale && !keyboard.typing.is_unseen();
+        let said =
+            !keyboard.session.stale && !keyboard.session.typing.as_ref().expect("it is always there").is_unseen();
         self.caution.follow(said, &self.scene);
         let settled = !keyboard.listening && keyboard.pending.is_empty() && keyboard.tidying.next().is_none();
         if !settled || keyboard.closed || !self.caution.is_open() {
@@ -167,11 +174,10 @@ impl Watch {
         self.scene.set_undo(false);
         self.caution.take_back(&mut self.scene);
         let keyboard = &mut self.keyboard;
-        keyboard.grip();
-        let edits = std::mem::take(&mut keyboard.typing).retract();
-        done(keyboard.pen.write(&mut keyboard.input, &mut keyboard.typing, edits));
-        keyboard.typing.end();
-        keyboard.stale = true;
+        done(keyboard.grip(&mut ()));
+        done(keyboard.session.take_back(&mut keyboard.input));
+        keyboard.session.typing.get_or_insert_default().end();
+        keyboard.session.stale = true;
     }
 
     /// 앱의 `keep`과 같다.

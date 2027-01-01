@@ -37,6 +37,7 @@ pub mod scene;
 #[cfg(test)]
 mod scene_tests;
 pub mod sending;
+pub mod session;
 pub mod spacing;
 #[cfg(test)]
 mod sudden_tests;
