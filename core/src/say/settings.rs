@@ -8,7 +8,7 @@ words! {
     display { ko: "화면", en: "Display", ja: "画面", zh: "显示" }
     follow_phone { ko: "휴대폰 설정 따르기", en: "Match phone", ja: "端末の設定に合わせる", zh: "跟随手机设置" }
     /// 지금 고른 음성 모델 하나. 페이지의 이름은 [`models`](super::terms::models)다.
-    model { ko: "모델", en: "Model", ja: "モデル", zh: "模型" }
+    model { ko: "음성 모델", en: "Speech model", ja: "音声モデル", zh: "语音模型" }
     drop_stop_note {
         ko: "음성 키보드로 말한 글의 끝에 마침표와 느낌표를 넣지 않습니다",
         en: "Voice keyboard text ends without a period or exclamation point",
@@ -90,7 +90,7 @@ words! {
         ja: "スクリーンショットをクリップボードに保存",
         zh: "将截图保存到剪贴板",
     }
-    delete_learned { ko: "배운 낱말 지우기", en: "Delete learned words", ja: "学習した単語を削除", zh: "删除已学词语" }
+    delete_learned { ko: "제안하는 낱말 지우기", en: "Delete suggested words", ja: "候補に出す単語を削除", zh: "删除建议的词语" }
     more_typing { ko: "기타 입력 옵션", en: "More typing options", ja: "その他の入力オプション", zh: "其他输入选项" }
 
     // 제스처 및 피드백
@@ -177,9 +177,6 @@ words! {
         ja: "変更すると、パスワードもそのサービスから取得します。",
         zh: "更改后，密码也会从该服务获取。",
     }
-
-    // 고르는 창
-    keep_records { ko: "기록을 두는 기간", en: "Keep transcripts", ja: "記録を残す期間", zh: "记录保留时间" }
 
     // 화면 모드
     follow_windows { ko: "Windows 설정 따르기", en: "Match Windows", ja: "Windowsの設定に合わせる", zh: "跟随 Windows 设置" }

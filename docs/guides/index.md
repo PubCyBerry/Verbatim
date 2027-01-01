@@ -2,7 +2,7 @@
 
 # docs/guides
 
-* [자동 포맷과 사전](formatting-and-dictionary.md) - 받아쓴 글을 다듬는 규칙과 때, 사전이 고치는 말과 고치지 않는 말, 고친 낱말 배우기, 자주 쓰는 글
+* [자동 포맷과 사전](formatting-and-dictionary.md) - 받아쓴 글을 정리하는 규칙과 때, 사전이 고치는 말과 고치지 않는 말, 고친 낱말 배우기, 자주 쓰는 글
 
 * [제한 사항](limitations.md) - 중간 결과, 긴 말과 짧은 말, 언어, 음성 키보드, NPU, 화자 구분의 알려진 한계
 

@@ -327,8 +327,8 @@ mod tests {
         );
         assert_eq!(ask(Keep::Day, false).unwrap().0, "기록 3개를 지울까요?");
         let (title, text) = ask(Keep::Never, true).unwrap();
-        assert!(title == "기록 3개를 지울까요?" && text.contains("배운 낱말"));
-        assert!(!ask(Keep::Never, false).unwrap().1.contains("배운 낱말"));
+        assert!(title == "기록 3개를 지울까요?" && text.contains("제안하는 낱말"));
+        assert!(!ask(Keep::Never, false).unwrap().1.contains("제안하는 낱말"));
         // 몇 개인지 아직 모르면 묻기부터 한다.
         assert_eq!(Keep::Forever.asking(None, true, now), None);
         let (title, text) = Keep::Week.asking(None, true, now).unwrap();
@@ -337,7 +337,7 @@ mod tests {
             ("지난 기록을 지울까요?", "7일이 지난 기록과 녹음을 지웁니다. 되돌릴 수 없습니다.")
         );
         // 기록이 없어도 배운 낱말은 지워진다.
-        assert_eq!(Keep::Never.asking(Some(&[]), true, now).unwrap().0, "배운 낱말을 지울까요?");
+        assert_eq!(Keep::Never.asking(Some(&[]), true, now).unwrap().0, "제안하는 낱말을 지울까요?");
         assert_eq!(Keep::Never.asking(Some(&[]), false, now), None);
     }
     use crate::speaker::Word;

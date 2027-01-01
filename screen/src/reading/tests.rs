@@ -367,10 +367,10 @@ fn the_dot_never_blinks_when_the_words_go_to_a_new_line() {
 fn what_was_said_can_be_seen() {
     let mut rig = Rig::dictating(vec![refined(1, "음, 내일 제가 제가 갈게요.")], false);
     assert_eq!((rig.find("음,"), rig.find("말한 그대로 보기").is_some()), (None, true));
-    let button = rig.screen.nodes().iter().find(|placed| placed.node.name.contains("다듬음 2")).unwrap().clone();
+    let button = rig.screen.nodes().iter().find(|placed| placed.node.name.contains("정리 2")).unwrap().clone();
     assert!(rig.screen.perform(button.key, Gesture::Click, ms(rig.now)));
     rig.settle();
-    assert!(rig.find("음,").is_some() && rig.find("다듬은 글 보기").is_some());
+    assert!(rig.find("음,").is_some() && rig.find("정리한 글 보기").is_some());
     // 보이는 글을 복사하고, 무엇을 복사했는지 알린다.
     rig.screen.take_orders();
     let copy = rig.screen.nodes().iter().find(|placed| placed.node.name == "모두 복사").unwrap().key;

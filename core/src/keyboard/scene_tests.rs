@@ -2195,7 +2195,7 @@ fn a_tidied_text_is_reverted_before_it_is_removed() {
         scene.set_tidied(true, 0);
         // 이름만 바뀐다. 말하는 언어의 버튼은 그대로 있다.
         let node = undo(&scene, 1000).expect("it can be reverted");
-        assert_eq!((node.rect, node.label.as_str()), (place, "다듬기 전의 글로 되돌리기"));
+        assert_eq!((node.rect, node.label.as_str()), (place, "정리하기 전으로 되돌리기"));
         assert!(scene.nodes(1000).iter().any(|node| node.target == Target::Speech));
         // 거듭 눌러도 한 번만 되돌리고, 말한 글을 지우거나 붙여넣지 않는다.
         let (orders, last) =
@@ -2227,7 +2227,7 @@ fn a_tidied_text_is_reverted_on_the_letter_board() {
             assert_eq!(find(&scene, Target::Undo, 0), None);
             scene.set_tidied(true, 0);
             let node = find(&scene, Target::Undo, 1000).expect("it can be reverted");
-            assert_eq!(node.label, "다듬기 전의 글로 되돌리기");
+            assert_eq!(node.label, "정리하기 전으로 되돌리기");
             // 이모지 버튼까지 있으면 좁은 화면에서는 붙여넣기가 가운데의 마이크 버튼과 겹치므로 두지 않는다.
             assert_eq!(find(&scene, Target::Paste, 1000).is_some(), copied && (!emojis || width > 400.0));
             let mut end = 0.0;
@@ -2277,7 +2277,7 @@ fn nothing_can_be_pressed_before_a_tidied_text_is_seen() {
             scene.set_tidied(true, 1000);
             scene.set_landing(false, 1000);
             let undo = find(&scene, Target::Undo).expect("it can be reverted");
-            assert_eq!((undo.rect.center(), undo.label.as_str()), ((x, y), "다듬기 전의 글로 되돌리기"));
+            assert_eq!((undo.rect.center(), undo.label.as_str()), ((x, y), "정리하기 전으로 되돌리기"));
         } else {
             // 들어가지 않았으면 말한 글은 잠시 뒤부터 전처럼 지울 수 있다.
             scene.set_landing(false, 1000);
@@ -2358,7 +2358,7 @@ fn a_text_tidied_while_listening_can_be_reverted_afterwards() {
             assert_eq!(undo(&scene, at).is_some(), *face != Face::Transcribing, "{face:?}");
         }
         let node = undo(&scene, 9000).expect("it can be reverted");
-        assert_eq!(node.label, "다듬기 전의 글로 되돌리기");
+        assert_eq!(node.label, "정리하기 전으로 되돌리기");
     }
 }
 

@@ -107,10 +107,10 @@ words! {
         zh: "要删除以前的记录吗？",
     }
     delete_learned_title {
-        ko: "배운 낱말을 지울까요?",
-        en: "Delete learned words?",
-        ja: "学習した単語を削除しますか？",
-        zh: "要删除已学词语吗？",
+        ko: "제안하는 낱말을 지울까요?",
+        en: "Delete suggested words?",
+        ja: "候補に出す単語を削除しますか？",
+        zh: "要删除建议的词语吗？",
     }
     /// `period`는 기록을 두는 기간이다. 예: "30일"
     delete_older(period: &str) {
@@ -126,16 +126,16 @@ words! {
         zh: "将删除至今的所有记录和录音。此操作无法撤销。",
     }
     delete_all_and_learned {
-        ko: "지금까지의 기록과 녹음, 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다.",
-        en: "This deletes all your transcripts, recordings, and learned words. It can't be undone.",
-        ja: "これまでの記録、録音、学習した単語をすべて削除します。元に戻せません。",
-        zh: "将删除至今的所有记录、录音和已学词语。此操作无法撤销。",
+        ko: "지금까지의 기록과 녹음, 제안하는 낱말을 모두 지웁니다. 되돌릴 수 없습니다.",
+        en: "This deletes all your transcripts, recordings, and suggested words. It can't be undone.",
+        ja: "これまでの記録、録音、候補に出す単語をすべて削除します。元に戻せません。",
+        zh: "将删除至今的所有记录、录音和建议的词语。此操作无法撤销。",
     }
     delete_learned {
-        ko: "키보드가 제안하려고 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다.",
-        en: "This deletes every word the keyboard learned for suggestions. It can't be undone.",
-        ja: "キーボードが候補を出すために学習した単語をすべて削除します。元に戻せません。",
-        zh: "将删除键盘为提供建议而学习的所有词语。此操作无法撤销。",
+        ko: "쓴 글에서 배워 제안하는 낱말을 모두 지웁니다. 되돌릴 수 없습니다.",
+        en: "This deletes all suggested words learned from your writing. It can't be undone.",
+        ja: "入力した文章から学習し、候補に出す単語をすべて削除します。元に戻せません。",
+        zh: "将删除从您输入的文字中学习并用于建议的所有词语。此操作无法撤销。",
     }
 
     // 녹음 자동 종료

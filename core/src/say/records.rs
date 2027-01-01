@@ -87,10 +87,10 @@ words! {
     /// 받아쓰기를 멈추지 않고 화면만 닫는다.
     minimize { ko: "접기", en: "Minimize", ja: "たたむ", zh: "收起" }
     more { ko: "더 보기", en: "More options", ja: "その他", zh: "更多" }
-    show_tidied { ko: "다듬은 글 보기", en: "Show cleaned-up text", ja: "整えた文章を表示", zh: "查看整理后的文字" }
+    show_tidied { ko: "정리한 글 보기", en: "Show cleaned-up text", ja: "整理した文章を表示", zh: "查看整理后的文字" }
     show_as_spoken { ko: "말한 그대로 보기", en: "Show as spoken", ja: "話したまま表示", zh: "查看原话" }
     tidied_places(count: usize) {
-        ko: format!("다듬음 {count}"),
+        ko: format!("정리 {count}"),
         en: many(count, "edit", "edits"),
         ja: format!("修正 {count}"),
         zh: format!("整理 {count} 处"),
@@ -106,9 +106,9 @@ words! {
     }
     select_again { ko: "고칠 글을 다시 골라 주세요", en: "Select the text again", ja: "直す文章を選び直してください", zh: "请重新选择要修改的文字" }
     fix_in_tidied {
-        ko: "다듬은 글로 돌아온 뒤에 고칠 수 있습니다",
+        ko: "정리한 글로 돌아온 뒤에 고칠 수 있습니다",
         en: "Switch back to the cleaned-up text to fix it",
-        ja: "整えた文章に戻すと直せます",
+        ja: "整理した文章に戻すと直せます",
         zh: "返回整理后的文字后才能修改",
     }
 
@@ -202,7 +202,7 @@ words! {
     text_to_insert { ko: "넣을 글", en: "Text to insert", ja: "入力する文章", zh: "要插入的文字" }
     phrase_removed { ko: "자주 쓰는 글을 뺐습니다", en: "Saved phrase removed", ja: "定型文を外しました", zh: "已移除常用语" }
 
-    // 배운 말
+    // 자주 고친 말
     learn_fixes { ko: "고친 낱말 배우기", en: "Learn from corrections", ja: "直した単語を学習", zh: "学习更正的词语" }
     learn_fixes_note {
         ko: "받아쓴 낱말을 자판으로 두 번 고치면 다음부터 그렇게 적습니다",
@@ -216,7 +216,7 @@ words! {
         ja: format!("{word}を忘れる"),
         zh: format!("忘记 {word}"),
     }
-    lesson_forgotten { ko: "배운 말을 잊었습니다", en: "Correction forgotten", ja: "学習した修正を忘れました", zh: "已忘记该更正" }
+    lesson_forgotten { ko: "자주 고친 말에서 뺐습니다", en: "Removed from common fixes", ja: "よく直す言葉から外しました", zh: "已从经常更正的词语中移除" }
 }
 
 #[cfg(test)]

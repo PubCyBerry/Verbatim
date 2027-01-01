@@ -1463,7 +1463,7 @@ fn a_record_with_only_its_sound_offers_what_can_be_done_with_the_sound() {
     let names = rig.names();
     let offers = |name: &str| names.iter().any(|known| known.starts_with(name));
     assert!(offers("녹음으로 다시 받아쓰기") && offers("녹음 보내기") && offers("기록 지우기"), "{names:?}");
-    for name in ["화자 다시 나누기", "다시 정리하기", "같은 말 찾기", "글 보내기"] {
+    for name in ["화자 다시 나누기", "다시 정리하기", "이름과 용어 맞추기", "글 보내기"] {
         assert!(!offers(name), "{name}");
     }
     assert!(names.iter().any(|name| name.contains("이 기록에 채웁니다")), "{names:?}");
@@ -1741,7 +1741,7 @@ fn different_words_are_kept_apart_and_the_last_one_closes_the_panel() {
 #[test]
 fn nothing_written_in_several_ways_is_told() {
     let mut rig = Rig::new(Window::More(RECORD), state(), SHAPE, 1.0);
-    rig.tap("같은 말 찾기");
+    rig.tap("이름과 용어 맞추기");
     rig.settle();
     assert_eq!(asked(&mut rig), [Command::FindSpellings(RECORD)]);
     rig.screen.apply(Event::Spellings { record: RECORD, groups: Vec::new() }, rig.now);
@@ -1759,7 +1759,7 @@ fn a_record_held_in_a_list_is_copied_or_sent_but_not_changed() {
     for name in ["글 복사", "글 보내기", "녹음 보내기", "기록 지우기"] {
         assert!(has(&rig, name), "{name}: {:?}", rig.names());
     }
-    for name in ["다시 정리하기", "같은 말 찾기", "녹음으로 다시 받아쓰기"] {
+    for name in ["다시 정리하기", "이름과 용어 맞추기", "녹음으로 다시 받아쓰기"] {
         assert!(!has(&rig, name), "{name}");
     }
     rig.tap("글 복사");

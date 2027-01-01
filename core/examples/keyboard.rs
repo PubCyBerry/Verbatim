@@ -76,7 +76,7 @@ impl Show {
         self.add("자판에서 들리지 않음", 0x1, false, late, unheard(Unheard::Blocked));
         self.add("전사 중", 0x1, true, late, |scene| scene.set_face(Face::Transcribing, 0));
         let blocked = |reason, fix| move |scene: &mut Scene| scene.set_face(Face::Blocked { reason, fix }, 0);
-        self.add("막힘", 0x1, true, late, blocked("받아쓰기 모델이 필요합니다", true));
+        self.add("막힘", 0x1, true, late, blocked("음성 모델이 필요합니다", true));
         self.add("언어", 0x1, true, late, |scene| scene.press(Target::Speech, 0));
         self.add("붙여넣기", 0x1, true, late, |scene| scene.set_copied(true));
         self.add("자판에서 붙여넣기", 0x1, false, late, |scene| {

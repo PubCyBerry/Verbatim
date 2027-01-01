@@ -26,16 +26,16 @@ words! {
     }
     clear_title { ko: "기록을 모두 지울까요?", en: "Delete all transcripts?", ja: "記録をすべて削除しますか？", zh: "要删除所有记录吗？" }
     clear_text {
-        ko: "받아쓴 글과 녹음, 사용량, 배운 낱말을 모두 지웁니다. 되돌릴 수 없습니다.",
-        en: "This deletes all transcripts, recordings, usage data, and learned words. It can't be undone.",
-        ja: "文字起こしした文章、録音、使用量、学習した単語をすべて削除します。元に戻せません。",
-        zh: "将删除所有转写的文字、录音、使用量和已学词语。此操作无法撤销。",
+        ko: "받아쓴 글과 녹음, 사용량, 제안하는 낱말을 모두 지웁니다. 되돌릴 수 없습니다.",
+        en: "This deletes all transcripts, recordings, usage data, and suggested words. It can't be undone.",
+        ja: "文字起こしした文章、録音、使用量、候補に出す単語をすべて削除します。元に戻せません。",
+        zh: "将删除所有转写的文字、录音、使用量和建议的词语。此操作无法撤销。",
     }
     forget_text {
-        ko: "키보드가 제안하려고 배운 낱말과 사전의 배운 말을 모두 지웁니다. 되돌릴 수 없습니다.",
-        en: "This deletes every word the keyboard learned for suggestions and the learned corrections in the dictionary. It can't be undone.",
-        ja: "キーボードが候補を出すために学習した単語と、辞書の学習した修正をすべて削除します。元に戻せません。",
-        zh: "将删除键盘为提供建议而学习的词语，以及词典中的已学更正。此操作无法撤销。",
+        ko: "쓴 글에서 배워 제안하는 낱말과 사전의 자주 고친 말을 모두 지웁니다. 되돌릴 수 없습니다.",
+        en: "This deletes all suggested words learned from your writing and the common fixes in the dictionary. It can't be undone.",
+        ja: "入力した文章から学習し、候補に出す単語と、辞書のよく直す言葉をすべて削除します。元に戻せません。",
+        zh: "将删除从您输入的文字中学习并用于建议的词语，以及词典中经常更正的词语。此操作无法撤销。",
     }
     images_title {
         ko: "스크린샷을 클립보드에 넣을까요?",
@@ -67,9 +67,9 @@ words! {
         zh: "使用当前词典修改。自动调整格式已关闭",
     }
     tidy_by_both {
-        ko: "지금의 사전과 자동 포맷으로 다듬습니다",
+        ko: "지금의 사전과 자동 포맷으로 정리합니다",
         en: "Uses your current dictionary and auto format",
-        ja: "現在の辞書と自動整形で整えます",
+        ja: "現在の辞書と自動整形で整理します",
         zh: "使用当前词典和自动调整格式整理",
     }
     find_same_note {
@@ -257,7 +257,7 @@ words! {
         ja: format!("聞こえた言葉: {said}"),
         zh: format!("听到的词语：{said}"),
     }
-    use_tidied { ko: "다듬은 글 쓰기", en: "Use cleaned-up text", ja: "整えた文章を使う", zh: "使用整理后的文字" }
+    use_tidied { ko: "정리한 글 쓰기", en: "Use cleaned-up text", ja: "整理した文章を使う", zh: "使用整理后的文字" }
     use_as_spoken { ko: "말한 그대로 쓰기", en: "Use as spoken", ja: "話したまま使う", zh: "使用原话" }
     audio { ko: "음성", en: "Audio", ja: "音声", zh: "语音" }
     /// 전사에 걸린 시간. 예: "0.42초"
@@ -356,7 +356,7 @@ words! {
     }
     no_variants {
         ko: "여러 가지로 적힌 말이 없습니다",
-        en: "No spelling variants found",
+        en: "No inconsistent names or terms found",
         ja: "表記ゆれは見つかりませんでした",
         zh: "没有发现不同写法",
     }

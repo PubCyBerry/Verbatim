@@ -94,7 +94,7 @@ pub fn split_label(splits: [bool; 2]) -> &'static str {
 
 pub fn keep() -> Choices<Keep> {
     Choices {
-        title: say::settings::keep_records(),
+        title: terms::keep_for(),
         options: Keep::ALL.map(|keep| (keep, keep.label().to_owned())).to_vec(),
         read: |state| state.settings.keep,
         change: |_, value| Change::Keep(value),

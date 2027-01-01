@@ -33,14 +33,13 @@ words! {
     korean_and_english_short { ko: "자동", en: "Auto", ja: "自動", zh: "自动" }
 
     // 글 정리
-    tidying { ko: "글 정리", en: "Text cleanup", ja: "文章の整理", zh: "文字整理" }
+    tidying { ko: "정리", en: "Cleanup", ja: "整理", zh: "整理" }
     auto_format { ko: "자동 포맷", en: "Auto format", ja: "自動整形", zh: "自动调整格式" }
     tidy_again { ko: "다시 정리하기", en: "Clean up again", ja: "もう一度整理", zh: "重新整理" }
-    tidied_text { ko: "다듬은 글", en: "Cleaned-up text", ja: "整えた文章", zh: "整理后的文字" }
     as_spoken { ko: "말한 그대로", en: "As spoken", ja: "話したまま", zh: "原话" }
     drop_stop { ko: "문장 끝 부호 빼기", en: "Omit final punctuation", ja: "文末の記号を省く", zh: "省略句末标点" }
     fix_by_voice { ko: "말로 고치기", en: "Edit by voice", ja: "声で修正", zh: "语音修改" }
-    find_same { ko: "같은 말 찾기", en: "Find spelling variants", ja: "表記ゆれを探す", zh: "查找不同写法" }
+    find_same { ko: "이름과 용어 맞추기", en: "Match names and terms", ja: "名前と用語をそろえる", zh: "统一名称和术语" }
 
     // 화자
     speaker { ko: "화자", en: "Speaker", ja: "話者", zh: "说话人" }
@@ -52,7 +51,7 @@ words! {
     play_recording { ko: "녹음 듣기", en: "Play recording", ja: "録音を再生", zh: "播放录音" }
     save_recording { ko: "녹음도 저장", en: "Save recordings too", ja: "録音も保存", zh: "同时保存录音" }
     auto_stop { ko: "녹음 자동 종료", en: "Stop recording automatically", ja: "録音の自動終了", zh: "自动结束录音" }
-    keep_for { ko: "이 기기에 두는 기간", en: "Keep on this device", ja: "この端末に残す期間", zh: "在本机保留的时间" }
+    keep_for { ko: "기록을 두는 기간", en: "Keep transcripts", ja: "記録を残す期間", zh: "记录保留时间" }
 
     // 음성 키보드
     voice_keyboard { ko: "음성 키보드", en: "Voice keyboard", ja: "音声キーボード", zh: "语音键盘" }
@@ -81,15 +80,14 @@ words! {
     phrases { ko: "자주 쓰는 글", en: "Saved phrases", ja: "定型文", zh: "常用语" }
     trigger { ko: "부르는 말", en: "Trigger phrase", ja: "呼び出す言葉", zh: "触发词" }
     /// 자판이 제안하려고 배운 것.
-    learned_words { ko: "배운 낱말", en: "Learned words", ja: "学習した単語", zh: "已学词语" }
+    learned_words { ko: "제안하는 낱말", en: "Suggested words", ja: "候補に出す単語", zh: "建议的词语" }
     /// 사용자가 고친 낱말에서 배워 받아쓴 글을 고치는 데 쓰는 것.
-    lessons { ko: "배운 말", en: "Learned corrections", ja: "学習した修正", zh: "已学更正" }
+    lessons { ko: "자주 고친 말", en: "Common fixes", ja: "よく直す言葉", zh: "经常更正的词语" }
 
     // 모델과 기기
-    speech_recognition { ko: "음성 인식", en: "Speech recognition", ja: "音声認識", zh: "语音识别" }
+    speech_recognition { ko: "음성 모델", en: "Speech models", ja: "音声モデル", zh: "语音模型" }
     npu_encoder { ko: "NPU용 encoder", en: "NPU encoder", ja: "NPU用encoder", zh: "NPU 用 encoder" }
     in_use { ko: "사용 중", en: "In use", ja: "使用中", zh: "使用中" }
-    language_model { ko: "언어 모델", en: "Language model", ja: "言語モデル", zh: "语言模型" }
     compare_models { ko: "음성 모델 비교", en: "Compare speech models", ja: "音声モデルの比較", zh: "比较语音模型" }
     /// 모델을 CPU, GPU, NPU 가운데 어디에서 실행하는지.
     device { ko: "실행 장치", en: "Run on", ja: "実行デバイス", zh: "运行设备" }

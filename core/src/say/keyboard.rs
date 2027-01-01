@@ -23,10 +23,10 @@ words! {
         zh: "需要麦克风权限",
     }
     needs_model {
-        ko: "받아쓰기 모델이 필요합니다",
+        ko: "음성 모델이 필요합니다",
         en: "Speech model needed",
-        ja: "音声入力のモデルが必要です",
-        zh: "需要听写模型",
+        ja: "音声モデルが必要です",
+        zh: "需要语音模型",
     }
     model_unopened {
         ko: "모델을 열지 못했습니다",
@@ -60,7 +60,7 @@ words! {
     /// 버튼 하나의 자리에만 적을 수 있을 때 [`arranging`]을 줄인 것. 본말과 같은 낱말을 쓰고 더 길지 않아야 한다. 40 dp에 들어가지 않는 언어에서는 그림으로 보인다.
     arranging_short { ko: "정리 중", en: "Cleaning up", ja: "整理中", zh: "整理中" }
     /// 말하는 언어를 바꿔 앞의 말을 다시 받아쓰는 동안 적는 글.
-    rehearing { ko: "다시 받아쓰는 중", en: "Transcribing again", ja: "もう一度文字起こし中", zh: "正在重新转写" }
+    rehearing { ko: "언어를 바꾸는 중", en: "Switching language", ja: "言語を切り替え中", zh: "正在切换语言" }
 
     // 말로 고치기
     thinking { ko: "생각하는 중", en: "Thinking", ja: "考え中", zh: "正在思考" }
@@ -132,10 +132,10 @@ words! {
     emoji { ko: "이모지", en: "Emoji", ja: "絵文字", zh: "表情" }
     undo_edit { ko: "고친 글 되돌리기", en: "Undo edit", ja: "修正を元に戻す", zh: "撤销修改" }
     undo_tidying {
-        ko: "다듬기 전의 글로 되돌리기",
-        en: "Go back to the text before cleanup",
-        ja: "整える前の文章に戻す",
-        zh: "恢复整理前的文字",
+        ko: "정리하기 전으로 되돌리기",
+        en: "Undo cleanup",
+        ja: "整理する前に戻す",
+        zh: "恢复到整理前",
     }
     delete_dictated { ko: "받아쓴 글 지우기", en: "Delete dictated text", ja: "音声入力した文章を削除", zh: "删除听写的文字" }
     spoken_language(name: &str) {
@@ -207,22 +207,22 @@ words! {
     }
     /// 말하는 도중에 언어를 바꿨다. `label`은 바꾼 언어의 이름이다.
     will_rehear(label: &str) {
-        ko: format!("말을 마치면 앞의 말도 다시 받아씁니다({label})"),
-        en: format!("Your earlier words will be redone in {label}"),
-        ja: format!("話し終わると、前の話ももう一度文字起こしします({label})"),
-        zh: format!("说完后，前面的话也会重新转写（{label}）"),
+        ko: format!("말을 마치면 앞의 말도 바꾼 언어로 다시 적습니다({label})"),
+        en: format!("Your earlier words will be redone ({label})"),
+        ja: format!("話し終わると、前の話も選んだ言語で書き直します({label})"),
+        zh: format!("说完后，前面的话也会用所选语言重写（{label}）"),
     }
     rehear_failed {
-        ko: "다시 받아쓰지 못했습니다",
-        en: "Couldn't transcribe again",
-        ja: "もう一度文字起こしできませんでした",
-        zh: "无法重新转写",
+        ko: "앞의 말은 언어를 바꾸지 못했습니다",
+        en: "Couldn't redo your earlier words",
+        ja: "前の話の言語を切り替えられませんでした",
+        zh: "前面的话未能切换语言",
     }
     rehear_same {
-        ko: "다시 받아써도 글이 같습니다",
-        en: "Transcribed again, but the text is the same",
-        ja: "もう一度文字起こししましたが、文章は同じです",
-        zh: "重新转写后文字相同",
+        ko: "언어를 바꿔도 글이 같습니다",
+        en: "Switched language, but the text is the same",
+        ja: "言語を切り替えても文章は同じです",
+        zh: "切换语言后文字相同",
     }
     /// 말하는 도중에 칸을 떠나 입력란에 넣지 못한 말이 있다.
     left_out {
