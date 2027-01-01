@@ -12,10 +12,14 @@ pub struct File {
     pub(super) version: u32,
     /// 해시에 섞은 열쇠를 확인하는 값.
     pub(super) check: u64,
-    /// 낱말과 쓴 횟수.
-    pub(super) words: Vec<(String, u16)>,
+    /// 낱말과 쓴 횟수. 오래된 것은 줄어들어 정수가 아니다.
+    pub(super) words: Vec<(String, f32)>,
+    /// `words`와 같은 차례로, 글자로 남은 뒤에 손으로 친 횟수.
+    pub(super) typed: Vec<u16>,
     /// 앞의 낱말과 뒤의 낱말의 번호, 이어 쓴 횟수.
-    pub(super) next: Vec<(u32, u32, u16)>,
+    pub(super) next: Vec<(u32, u32, f32)>,
+    /// 문장의 처음에 쓴 낱말의 번호와 횟수.
+    pub(super) first: Vec<(u32, f32)>,
     /// 아직 글자로 남기지 않은 것의 해시. 새 묶음과 앞의 묶음이다.
     pub(super) once: [Vec<u64>; 2],
     /// 묶음을 바꾼 날.
