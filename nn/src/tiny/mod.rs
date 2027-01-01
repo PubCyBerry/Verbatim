@@ -9,6 +9,8 @@ mod front;
 mod linear;
 mod search;
 mod session;
+mod zapformer;
+mod zipformer;
 
 pub use encoder::Encoder;
 pub use fbank::Fbank;
