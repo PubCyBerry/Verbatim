@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.18.1](https://github.com/PubCyBerry/Verbatim/compare/v0.18.0...v0.18.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **app:** 새 방식의 뒤로 가기를 쓰지 않는 Android 13에서도 앞 화면으로 돌아가게 함 ([21ca186](https://github.com/PubCyBerry/Verbatim/commit/21ca18676bcd6c3b6baa2ffed6187c358edb9b72))
+* **keyboard:** 태블릿에서 키보드를 열면 앱의 화면이 위로 밀려 사라지던 문제 수정 ([52060ca](https://github.com/PubCyBerry/Verbatim/commit/52060ca5a4da2e84c8df92ed092d9bb3659b7cf5))
+* **keyboard:** 태블릿에서도 고리를 화면의 맨 위까지 올릴 수 있게 함 ([3ebc476](https://github.com/PubCyBerry/Verbatim/commit/3ebc476b47d86bcffbb920c68e42213eef4f959c))
+
 ## [0.18.0](https://github.com/PubCyBerry/Verbatim/compare/v0.17.0...v0.18.0) (2027-01-01)
 
 
