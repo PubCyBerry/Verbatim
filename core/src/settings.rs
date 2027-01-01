@@ -517,7 +517,7 @@ mod tests {
             hold_ms: 250,
             erase: Pace::Slow,
             switch: Switch::Swipe,
-            height: 180,
+            rise: 180,
             space: false,
             moves: false,
             buzz: 0,
@@ -535,8 +535,8 @@ mod tests {
         }
         let newer = json.replace("swipe", "shake");
         assert_eq!(serde_json::from_str::<Settings>(&newer).unwrap().gestures.switch, Switch::Both);
-        // 한 손에 맞춰 버튼을 옮기는 설정이 있던 앱에서 올라와도 나머지는 그대로다.
-        let older = json.replace("\"slide\"", "\"grip\":\"left\",\"flick\":true,\"slide\"");
+        // 한 손에 맞춰 버튼을 옮기는 설정이 있거나 고리의 높이를 dp로 적던 앱에서 올라와도 나머지는 그대로다.
+        let older = json.replace("\"slide\"", "\"grip\":\"left\",\"flick\":true,\"height\":240,\"slide\"");
         assert!(older.contains("flick"));
         assert_eq!(serde_json::from_str::<Settings>(&older).unwrap(), settings);
         // 이 설정이 없던 앱에서 올라오면 기본값이다.

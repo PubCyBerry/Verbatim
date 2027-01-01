@@ -300,6 +300,66 @@ fn the_ring_can_be_taken_anywhere_on_any_screen() {
     found.check();
 }
 
+/// 고리를 끌어다 둔 뒤에 돌리거나 접고 편다. 쓸 수 있는 높이에서 차지하는 비율은 그대로이고, 입력란을 가리지 않는 것이 먼저다.
+#[test]
+fn the_ring_keeps_its_share_of_the_height_when_the_screen_changes() {
+    let (all, mut checked) = (sizes(), 0);
+    for round in 0..600_u64 {
+        let pick = |what: &str| all[(dice((round, what)) % all.len() as u64) as usize];
+        let before = Case::new(pick("앞"), round);
+        let Size { name, width, height } = pick("뒤");
+        // 절반은 같은 화면을 돌린다.
+        let to = if round % 2 == 0 {
+            Size { name: "돌림", width: before.size.height, height: before.size.width }
+        } else {
+            Size { name, width, height }
+        };
+        let after = Case { side: before.side, font: before.font, dp: before.dp, ..Case::new(to, round + 1) };
+        let (mut scene, mut now) = (before.scene(true, true), 1_000);
+        // 입력란은 맨 아래에 있다. 끌 수 있는 곳이 가장 넓다.
+        let bar = |case: &Case, scene: &mut Scene, tall: f32, now: u64| {
+            let foot = scene.height() - case.shape().insets[2];
+            scene.set_editor((foot - tall * case.dp, foot), None, now);
+        };
+        bar(&before, &mut scene, 20.0, now);
+        before.wait(&mut scene, &mut now, 900);
+        let share = |case: &Case, scene: &Scene| {
+            let (ring, shape) = (scene.fan().area(), case.shape());
+            let room = shape.screen - shape.top - shape.insets[2] - ring.h - 22.0 * case.dp;
+            (scene.height() - shape.insets[2] - 12.0 * case.dp - ring.y - ring.h) / room
+        };
+        let (x, y) = scene.fan().disc().center();
+        let up = before.shape().screen * (dice((round, "높이")) % 100) as f32 / 100.0;
+        scene.down(0, x, y, now);
+        for step in 1..=12_u8 {
+            scene.drag(0, x, y - up * f32::from(step) / 12.0, now + u64::from(step) * 30);
+        }
+        now += 800;
+        scene.up(0, x, y - up, now);
+        before.wait(&mut scene, &mut now, 1_500);
+        let (put, was) = (scene.keys().gestures().rise, share(&before, &scene));
+        after.fit(&mut scene);
+        bar(&after, &mut scene, 20.0, now);
+        after.wait(&mut scene, &mut now, 1_500);
+        let is = share(&after, &scene);
+        let ring = scene.fan().area();
+        let foot = scene.height() - after.shape().insets[2];
+        // 입력란의 바로 위보다 낮아지지는 않는다.
+        let held = (foot - 30.0 * after.dp - ring.y - ring.h).abs() < 2.0 * after.dp;
+        checked += usize::from(put != 0 && !held);
+        assert!(put == 0 || held || (was - is).abs() < 0.01, "{was} {is} {before:?} {after:?}");
+        // 입력란이 높아지면 비율보다 그것을 가리지 않는 것이 먼저다.
+        bar(&after, &mut scene, 100.0, now);
+        after.wait(&mut scene, &mut now, 1_500);
+        let ring = scene.fan().area();
+        let free = after.shape().screen - after.shape().top - after.shape().insets[2] - ring.h;
+        if free > 120.0 * after.dp {
+            assert!(ring.y + ring.h <= foot - 99.0 * after.dp, "{before:?} {after:?}");
+        }
+    }
+    assert!(checked > 200, "{checked}");
+}
+
 /// 쓰는 도중에 접거나 펴고, 돌리고, 나눈다. 앱이 키보드를 새로 만들지 않고 크기만 바꾸는 때와, 새로 만들어 이어받는 때를 모두 본다.
 #[test]
 fn a_screen_that_changes_midway_keeps_what_was_going_on() {

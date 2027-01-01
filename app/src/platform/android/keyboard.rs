@@ -3036,9 +3036,9 @@ impl Keyboard {
                 controller().change([Change::Language(code.map(str::to_owned))]);
                 if changed { self.want_again(env) } else { Ok(()) }
             }
-            Order::Place(height) => {
+            Order::Place(rise) => {
                 let gestures = controller().view.settings().gestures;
-                controller().change([Change::Gestures(Gestures { height, ..gestures })]);
+                controller().change([Change::Gestures(Gestures { rise, ..gestures })]);
                 Ok(())
             }
             Order::Tap(tap) => self.buzz(env, Feel::Tap(tap)),
