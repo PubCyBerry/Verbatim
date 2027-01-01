@@ -1,5 +1,90 @@
 # Changelog
 
+## [0.16.0](https://github.com/PubCyBerry/Verbatim/compare/v0.15.0...v0.16.0) (2027-01-01)
+
+
+### Features
+
+* **app:** TinyASR이 글을 내지 못한 말을 받아 둔 Nano로 다시 받아쓰기 ([732c7d7](https://github.com/PubCyBerry/Verbatim/commit/732c7d77bb05b08abb3f4c9e9db55bfdc829793e)), refs [#706](https://github.com/PubCyBerry/Verbatim/issues/706)
+* **app:** Windows에서 고른 GPU로 받아쓰고, 쓸 수 없으면 CPU로 받아쓰기 ([21c2e07](https://github.com/PubCyBerry/Verbatim/commit/21c2e07898ef355c44ed613e3170628825a765a7)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+* **app:** Windows의 메뉴에 로그인할 때 켜기 추가 ([2010e62](https://github.com/PubCyBerry/Verbatim/commit/2010e62e93a5021d4f85165c8d998e5e4a3f2b13)), refs [#712](https://github.com/PubCyBerry/Verbatim/issues/712)
+* **app:** 공유 창과 키보드 목록에 나오는 이름을 휴대폰의 언어로 적기 ([0f9af06](https://github.com/PubCyBerry/Verbatim/commit/0f9af06f1aa6099e7e3dd22e52b49bde08b9d797)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **app:** 되돌린 낱말은 다시 바꾸지 않기 ([2966a79](https://github.com/PubCyBerry/Verbatim/commit/2966a7957b28b789f7782d51cc68c30e71a9dbe9)), refs [#693](https://github.com/PubCyBerry/Verbatim/issues/693)
+* **app:** 받다 만 모델을 앱을 열 때 이어 받고, 다 받으면 알리기 ([7cdd22f](https://github.com/PubCyBerry/Verbatim/commit/7cdd22f900db215d3fba2182ceb8af719dd2b12c)), refs [#674](https://github.com/PubCyBerry/Verbatim/issues/674)
+* **app:** 받아쓴 글이 없는 녹음을 앱이 저절로 받아써 그 기록에 채우기 ([7a93600](https://github.com/PubCyBerry/Verbatim/commit/7a93600da240d9957a051484e39910e0095e5d25)), refs [#736](https://github.com/PubCyBerry/Verbatim/issues/736)
+* **app:** 사전의 단어로 바꾼 낱말을 기록에 표시 ([ae87057](https://github.com/PubCyBerry/Verbatim/commit/ae87057e272cb9889182d9199d8fddda458b0dfb)), refs [#719](https://github.com/PubCyBerry/Verbatim/issues/719)
+* **app:** 앱에서 받아쓴 기록에서도 잘못 들은 낱말을 바로잡고 보여 주기 ([72ca5aa](https://github.com/PubCyBerry/Verbatim/commit/72ca5aa5fdcc2fc608cf4f869b62c08c47943d8a)), refs [#693](https://github.com/PubCyBerry/Verbatim/issues/693)
+* **app:** 화면 모드를 밝게, 어둡게, 휴대폰 설정 따르기에서 고르기 ([d7b7577](https://github.com/PubCyBerry/Verbatim/commit/d7b757798862cb91336fcebd35e39d20aed7fa98)), refs [#755](https://github.com/PubCyBerry/Verbatim/issues/755)
+* **app:** 화면 언어를 설정에서 고르고, 고르지 않으면 휴대폰의 언어를 따르기 ([dd6b371](https://github.com/PubCyBerry/Verbatim/commit/dd6b371807a997b4028ac2253151c7f54201c013)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **core:** Windows 앱의 작은 창에 적는 글을 네 언어로 적기 ([a3b9432](https://github.com/PubCyBerry/Verbatim/commit/a3b94324476cf5efb943102e60bb838fba3e6bdd)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **core:** 모델의 상태와 파일, 언어 모델, 라이선스의 글을 네 언어로 적기 ([4024f9b](https://github.com/PubCyBerry/Verbatim/commit/4024f9bc6cc4fae4c6b28b09e74ee6d490eb8e4b)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **core:** 바꾼 낱말을 기록에 적고 하나씩 되돌리는 함수 추가 ([a9dbc56](https://github.com/PubCyBerry/Verbatim/commit/a9dbc560d4dc22b7292e2646cae1cc9c7002b114)), refs [#693](https://github.com/PubCyBerry/Verbatim/issues/693)
+* **engine:** 고른 GPU에 남은 그래픽 메모리를 읽는 기능 ([88a1cd6](https://github.com/PubCyBerry/Verbatim/commit/88a1cd6f4d1902de36ebe5144af988fa7c2e5e26)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+* **engine:** 사전의 단어로도 들리는 자리를 음성 모델에 되묻기 ([f7680d4](https://github.com/PubCyBerry/Verbatim/commit/f7680d42f8332dbefe23f5126f3e890e8eb0fea7)), refs [#719](https://github.com/PubCyBerry/Verbatim/issues/719)
+* **engine:** 언어 모델을 고른 GPU로 열고 답이 맞는지 확인하는 기능 ([9bb4120](https://github.com/PubCyBerry/Verbatim/commit/9bb412013e723584e1aa903db0e9153f3c7a8f88)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+* **keyboard:** 받아쓸 때 바꾼 낱말도 되돌리기로 돌아가게 하기 ([02bd7ee](https://github.com/PubCyBerry/Verbatim/commit/02bd7ee6e8cb5ef374cdf359a9582be5d232a632)), refs [#693](https://github.com/PubCyBerry/Verbatim/issues/693)
+* **keyboard:** 보내기 버튼으로 보낸 말까지 배우고, 쓸 확률이 높은 낱말부터 제안하기 ([be0c225](https://github.com/PubCyBerry/Verbatim/commit/be0c22533e408f61cdefd622c25d1029e414b7ad)), refs [#732](https://github.com/PubCyBerry/Verbatim/issues/732)
+* **keyboard:** 자동 완성 서비스의 인증번호와 비밀번호 제안을 키보드에 보이기 ([b613d90](https://github.com/PubCyBerry/Verbatim/commit/b613d90e09e1c5aee5d1fe75ea2b81f118005c32))
+* **keyboard:** 자동 완성 제안이 나오면 화면 낭독기로 알리기 ([af3ca6f](https://github.com/PubCyBerry/Verbatim/commit/af3ca6f307f0aee81e29bd3105ad1ee3a955e98d)), refs [#111](https://github.com/PubCyBerry/Verbatim/issues/111)
+* **keyboard:** 정리하는 동안 자리가 모자라면 짧은 말이나 그림으로 보이기 ([930f16a](https://github.com/PubCyBerry/Verbatim/commit/930f16a6be2a929a4d8c1d362bbff65dfd360699)), refs [#756](https://github.com/PubCyBerry/Verbatim/issues/756)
+* **keyboard:** 최근 기록에 있는 낱말을 저장하지 않고 제안하기 ([aab2b19](https://github.com/PubCyBerry/Verbatim/commit/aab2b190bcef17095ce81e011dae8c2444002c8e)), refs [#732](https://github.com/PubCyBerry/Verbatim/issues/732)
+* **keyboard:** 통째로 되돌린 낱말은 두 번째부터 기억하기 ([1b41092](https://github.com/PubCyBerry/Verbatim/commit/1b41092ee5450ebfed573ed4f57e83a972cc04e9)), refs [#693](https://github.com/PubCyBerry/Verbatim/issues/693)
+* **keyboard:** 한 번만 쓴 낱말과 이메일의 조각을 글자로 남기지 않는 통계로 옮기기 ([e245978](https://github.com/PubCyBerry/Verbatim/commit/e2459786c973e014e3320f8bd58791c7293c0198)), refs [#732](https://github.com/PubCyBerry/Verbatim/issues/732)
+* **keyboard:** 휴대폰을 옆으로 빠르게 돌려 음성 키보드의 고리를 그쪽 손으로 옮기기 ([cba68b4](https://github.com/PubCyBerry/Verbatim/commit/cba68b479bd13c6a73c12ffc8a2c0cab241ec392)), refs [#734](https://github.com/PubCyBerry/Verbatim/issues/734)
+* **nn:** Gemma 4 E2B를 Windows의 GPU에서 실행 ([0e503f2](https://github.com/PubCyBerry/Verbatim/commit/0e503f2a041b9df4d2bfaf189a83d8966f2e9fc5)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+* **nn:** TinyASR이 낱말의 시각을 직접 내기 ([49097f9](https://github.com/PubCyBerry/Verbatim/commit/49097f90866454507fe47051b744e1221d55a910)), refs [#706](https://github.com/PubCyBerry/Verbatim/issues/706)
+* **preview:** 디자인을 한눈에 보는 화면에 음성 키보드의 부품 추가 ([be78ce6](https://github.com/PubCyBerry/Verbatim/commit/be78ce67ff3287df3bb7362337c9ff3d1f64a598))
+* **screen:** 창과 알림의 글을 네 언어로 옮김 ([58e484f](https://github.com/PubCyBerry/Verbatim/commit/58e484fd40c22023285c683711fa4766ad9d4ca8)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* 한글로 적힌 영어를 영어로 바꾸기 ([3638534](https://github.com/PubCyBerry/Verbatim/commit/36385345c24b03e6b75f015c4d7255499ff4b718)), refs [#694](https://github.com/PubCyBerry/Verbatim/issues/694)
+
+
+### Bug Fixes
+
+* **app:** GPU를 찾다가 앱이 되풀이해 종료되면 찾지 않고 CPU로 받아씀 ([7bd6d76](https://github.com/PubCyBerry/Verbatim/commit/7bd6d76692cd7f3fc4f4268dcdf3e16fcbaef21e)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+* **app:** 같은 길이를 적는 두 방법이 다른 초를 적던 문제 수정 ([07e973c](https://github.com/PubCyBerry/Verbatim/commit/07e973ca4e53c99596003f5de1c8a58ad48f6108)), refs [#736](https://github.com/PubCyBerry/Verbatim/issues/736)
+* **app:** 글이 없는 녹음의 폴더가 둘로 나뉘었을 때 되돌린 소리를 지우지 않게 함 ([e9f20e2](https://github.com/PubCyBerry/Verbatim/commit/e9f20e2d095e56365fa7e56df9760bd32d79ae9f)), refs [#757](https://github.com/PubCyBerry/Verbatim/issues/757)
+* **app:** 녹음을 옮기는 도중에 끝나거나 빈 폴더가 남아도 기록을 잃지 않게 함 ([04a4629](https://github.com/PubCyBerry/Verbatim/commit/04a4629f580022d93832d7c8191713fdd81f419a)), refs [#757](https://github.com/PubCyBerry/Verbatim/issues/757)
+* **app:** 마이크 권한이 필요한 까닭을 시스템 설정을 열기 전에 표시 ([02fbae5](https://github.com/PubCyBerry/Verbatim/commit/02fbae54569cef119b39c03ce925eaa4759809b5)), refs [#588](https://github.com/PubCyBerry/Verbatim/issues/588)
+* **app:** 작은 창의 끝이 배율에 따라 흐려지던 것과 파형이 가운데에서 벗어난 것 수정 ([5bfc2f8](https://github.com/PubCyBerry/Verbatim/commit/5bfc2f837c827e47ad2c5a259597bdae5619e338)), refs [#756](https://github.com/PubCyBerry/Verbatim/issues/756)
+* **app:** 지우지 못한 모델 파일을 다시 지워 보고, 남으면 알림 ([483016d](https://github.com/PubCyBerry/Verbatim/commit/483016d907b0a0d9fd5ab20f30198ef40402b123)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+* **app:** 확인하는 도중에 실패한 GPU를 틀린 GPU로 저장하지 않음 ([731b85c](https://github.com/PubCyBerry/Verbatim/commit/731b85c84d8934b84e37e548fdb31a6d296f687d)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+* **core:** 기록을 모두 지울 때의 영어를 다듬기 ([879859c](https://github.com/PubCyBerry/Verbatim/commit/879859c9556d7d34a3264c6f28e44b4820ac1a6e)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **core:** 모델 파일을 지울 때의 영어를 다듬기 ([d576f31](https://github.com/PubCyBerry/Verbatim/commit/d576f31970cd9163539449a2326659fda8203862)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **core:** 모르는 쪽의 이름을 다시 저장할 때도 남기기 ([22e06b9](https://github.com/PubCyBerry/Verbatim/commit/22e06b932da3a2823488384f736b3162435f86ca)), refs [#693](https://github.com/PubCyBerry/Verbatim/issues/693)
+* **core:** 모르는 쪽이 고친 낱말이 있어도 기록을 읽기 ([c7529fa](https://github.com/PubCyBerry/Verbatim/commit/c7529fa78a2e56714bb8850ea82610b4d1d139d9)), refs [#693](https://github.com/PubCyBerry/Verbatim/issues/693)
+* **core:** 번역한 티가 나는 영어를 다듬기 ([53d4b47](https://github.com/PubCyBerry/Verbatim/commit/53d4b47669ba2a12a5d8dc9f06d7b1a2293d1d8b)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **engine:** 사전의 단어와 비슷한 다른 말을 저절로 바꾸지 않기 ([73e3c4e](https://github.com/PubCyBerry/Verbatim/commit/73e3c4ef0e97f97ce36f2f71926c423d5f238855))
+* **habits:** 기록에서 빌리는 낱말도 번호와 이메일을 거르고, 지운 낱말이 되살아나지 않게 하기 ([05a91df](https://github.com/PubCyBerry/Verbatim/commit/05a91df8213a54f26ef954f88a765cfebfdccde6)), refs [#732](https://github.com/PubCyBerry/Verbatim/issues/732)
+* **habits:** 보내기 전에 다시 말한 낱말과 배우지 않는 칸에서 적던 조각을 더 세지 않기 ([7036d47](https://github.com/PubCyBerry/Verbatim/commit/7036d47d2256010eb277ee5eaa396d733eb75f5a)), refs [#732](https://github.com/PubCyBerry/Verbatim/issues/732)
+* **habits:** 앱의 받아쓰기를 키보드로 말한 뒤에 이어 써도 되풀이한 낱말을 한 번으로 세기 ([1ad63f5](https://github.com/PubCyBerry/Verbatim/commit/1ad63f599d4d50af2615055de99d71d36d73060d)), refs [#732](https://github.com/PubCyBerry/Verbatim/issues/732)
+* **habits:** 키보드로 말한 낱말을 같은 칸에서 다시 쳐도 한 번으로 세기 ([1b213b2](https://github.com/PubCyBerry/Verbatim/commit/1b213b2cfd17660b7c55d724e65ca3bbb3f4bd7a)), refs [#732](https://github.com/PubCyBerry/Verbatim/issues/732)
+* **history:** 새 버전이 적은 값을 옛 버전이 기록을 고칠 때 지우던 문제 수정 ([426da7d](https://github.com/PubCyBerry/Verbatim/commit/426da7de375eb50ec105383a88bef31eec4eff3a)), refs [#848](https://github.com/PubCyBerry/Verbatim/issues/848)
+* **history:** 이 버전이 모르는 값에도 지운 글이 남지 않게 함 ([aabfb91](https://github.com/PubCyBerry/Verbatim/commit/aabfb9133d01ca6487630fb5a88adda88c0fe389)), refs [#848](https://github.com/PubCyBerry/Verbatim/issues/848)
+* **keyboard:** 같은 말이 여럿이어도 바꾼 낱말만 되돌리기 ([8f04e9a](https://github.com/PubCyBerry/Verbatim/commit/8f04e9ab61601f71b610ff5a279f319f7b44f267)), refs [#693](https://github.com/PubCyBerry/Verbatim/issues/693)
+* **keyboard:** 다시 열린 칸에 넣지 않은 말도 앱의 기록에 있다고 알리기 ([726e646](https://github.com/PubCyBerry/Verbatim/commit/726e6467e683131dbb41c895d887da2dd0512ccc)), refs [#757](https://github.com/PubCyBerry/Verbatim/issues/757)
+* **keyboard:** 듣기가 저절로 끝난 직후 화면 낭독기로 완료를 누르면 다시 시작하던 문제 수정 ([3e100c8](https://github.com/PubCyBerry/Verbatim/commit/3e100c8e0cbdd79cc6c48e399cf265951a841ce9)), refs [#111](https://github.com/PubCyBerry/Verbatim/issues/111)
+* **keyboard:** 말한 글의 사이로 커서를 옮긴 뒤 글이 두 번 적히던 문제 수정 ([23bbadd](https://github.com/PubCyBerry/Verbatim/commit/23bbadd9ce0b688984bfb4e8005b5940dae93fd7)), refs [#757](https://github.com/PubCyBerry/Verbatim/issues/757)
+* **keyboard:** 앞의 칸에 두고 온 말의 알림이 없어지고, 지운 글자를 다시 찾던 문제 수정 ([c57b988](https://github.com/PubCyBerry/Verbatim/commit/c57b98885a1356ed11cdfcf4c8f1f52c36c3117a))
+* **keyboard:** 입력란이 늦게 다시 열려도 누른 shift를 남기기 ([e41ef91](https://github.com/PubCyBerry/Verbatim/commit/e41ef9172793317e6aa612a96c7db4859a855371))
+* **keyboard:** 입력란이 다시 열리는 순간에 친 글자가 없어지던 문제 수정 ([3e0b257](https://github.com/PubCyBerry/Verbatim/commit/3e0b257021ab71bd1587c4151822a5e8952a10ac)), refs [#604](https://github.com/PubCyBerry/Verbatim/issues/604)
+* **keyboard:** 좁은 화면에서 끝이 잘리던 알림 셋을 줄이기 ([746a8af](https://github.com/PubCyBerry/Verbatim/commit/746a8af3e309ee3b918e3357596c17250b539803)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **keyboard:** 키보드가 닫히면 자판이 읽은 입력란의 글을 지우기 ([a8a4efe](https://github.com/PubCyBerry/Verbatim/commit/a8a4efe146e926fd239cee947f46b3450a5a34be)), refs [#733](https://github.com/PubCyBerry/Verbatim/issues/733)
+* **keyboard:** 키보드가 닫힌 뒤에 입력란과 복사한 글이 남던 두 곳 막기 ([c72cc21](https://github.com/PubCyBerry/Verbatim/commit/c72cc21dac944cd82c9715afed03e7556b789766)), refs [#733](https://github.com/PubCyBerry/Verbatim/issues/733)
+* **nn:** GPU로 연 언어 모델이 물리 메모리를 1.3 GB 더 쓰던 문제 수정 ([e2d281e](https://github.com/PubCyBerry/Verbatim/commit/e2d281e90056e31cd3bd95323daa275b8fadf58a)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+* **nn:** TinyASR이 짧은 한국어를 영어로 틀리게 적던 문제 수정 ([c95a5c2](https://github.com/PubCyBerry/Verbatim/commit/c95a5c2f4fc3facef62ce9113a3896df8cac2242)), refs [#706](https://github.com/PubCyBerry/Verbatim/issues/706)
+* **screen:** 바로잡은 말의 글을 네 언어로 옮김 ([24102a7](https://github.com/PubCyBerry/Verbatim/commit/24102a722cda1c8d3f893abcca7e73270b9b05b5)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **screen:** 화면 낭독기가 보이는 차례로 읽고, 바뀐 상태를 알리게 함 ([d33e8e9](https://github.com/PubCyBerry/Verbatim/commit/d33e8e997f022ba8b2a77856ac54b03f4ff39176)), refs [#111](https://github.com/PubCyBerry/Verbatim/issues/111)
+* **win-screen:** 글자가 줄의 가운데보다 위에 그려지던 문제 수정 ([e5e6f42](https://github.com/PubCyBerry/Verbatim/commit/e5e6f4273bd398a90820db25bbba592f2af7172f)), refs [#756](https://github.com/PubCyBerry/Verbatim/issues/756)
+* **win-screen:** 배율만 다른 모니터로 옮긴 창이 앞의 배율로 남던 문제 수정 ([995f414](https://github.com/PubCyBerry/Verbatim/commit/995f414994951cda00eaa8424fcf2925e32892b0)), refs [#713](https://github.com/PubCyBerry/Verbatim/issues/713)
+* **win:** 녹음 파일을 연 채로 기록을 지우면 실패하던 문제 수정 ([b055ec9](https://github.com/PubCyBerry/Verbatim/commit/b055ec918ec2fc3e4f8ecca8638c5a48da860cf9)), refs [#757](https://github.com/PubCyBerry/Verbatim/issues/757)
+* **win:** 작업 표시줄이 늦게 떠도 앱을 끝내지 않고 아이콘을 다시 둠 ([01874f8](https://github.com/PubCyBerry/Verbatim/commit/01874f81765c6cacac69b11a628888de21f1b7bb)), refs [#712](https://github.com/PubCyBerry/Verbatim/issues/712)
+
+
+### Performance Improvements
+
+* **history:** 끝나지 않는 긴 문단을 나눌 때 걸리던 시간을 줄임 ([9500ace](https://github.com/PubCyBerry/Verbatim/commit/9500ace10a9eaef32c97e4e7df966cf3b5db7613)), refs [#873](https://github.com/PubCyBerry/Verbatim/issues/873)
+* **nn:** GPU의 shader가 메모리를 기다리는 시간을 줄임 ([8120d01](https://github.com/PubCyBerry/Verbatim/commit/8120d01f60a7c019d44240e181dc51d55a2019b9)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+
 ## [0.15.0](https://github.com/PubCyBerry/Verbatim/compare/v0.14.0...v0.15.0) (2026-12-31)
 
 
