@@ -661,7 +661,7 @@ fn what_was_copied_is_shown_before_it_is_pasted() {
     assert_eq!(rect(&scene, Target::Mic, 1100), centered);
 }
 
-/// 손이 정해지면 글이 나오고 사라져도 버튼은 그대로다. 마이크가 그 손 쪽 끝에, 글이 반대쪽에 있다.
+/// 손이 정해지면 글이 나오고 사라져도 버튼은 그대로다. 그 손 쪽 끝에서부터 음성 키보드, 마이크, 이모지가 있고, 글이 반대쪽에 있다.
 #[test]
 fn the_buttons_stay_at_the_hand_while_words_come_and_go() {
     type Act = fn(&mut Scene);
@@ -690,15 +690,19 @@ fn the_buttons_stay_at_the_hand_while_words_come_and_go() {
         scene.set_emojis(emojis);
         scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
         scene.set_fixable(true, false);
-        let kept = [Target::Mic, Target::Board, Target::Emojis];
+        let kept = [Target::Board, Target::Mic, Target::Emojis];
         let places = |scene: &Scene| {
             let nodes = scene.nodes(1000);
             kept.map(|target| nodes.iter().find(|node| node.target == target).map(|node| node.rect))
         };
         let (first, strip) = (places(&scene), scene.strip());
-        let mic = first[0].unwrap();
-        let edge = if grip == Grip::Left { mic.x - strip.x } else { strip.x + strip.w - mic.x - mic.w };
-        assert!(edge.abs() < 0.1, "{width} {grip:?}: {mic:?}");
+        // 끝에서부터 빈틈없이 붙어 있다.
+        let mut from = 0.0;
+        for place in first.into_iter().flatten() {
+            let edge = if grip == Grip::Left { place.x - strip.x } else { strip.x + strip.w - place.x - place.w };
+            assert!((edge - from).abs() < 0.1, "{width} {grip:?}: {first:?}");
+            from += place.w;
+        }
         for (name, act) in acts {
             act(&mut scene);
             assert_eq!(places(&scene), first, "{width} 이모지={emojis} {grip:?} {name}");
@@ -712,6 +716,39 @@ fn the_buttons_stay_at_the_hand_while_words_come_and_go() {
                 |node: &Node| node.rect.x >= strip.x - 0.1 && node.rect.x + node.rect.w <= strip.x + strip.w + 0.1;
             assert!(row.iter().all(inside), "{width} {grip:?} {name}");
         }
+    }
+}
+
+/// 듣는 동안에는 시작한 자리를 다시 누르면 끝나고, 버리기는 그 안쪽에 있다. 판에 마이크 키가 있는 천지인에서도 겹치지 않는다.
+#[test]
+fn listening_ends_where_it_was_started() {
+    for (grip, cheonjiin) in [Grip::Left, Grip::Right].into_iter().flat_map(|g| [(g, false), (g, true)]) {
+        let mut scene = open(TEXT, false);
+        scene.set_cheonjiin(cheonjiin, 0);
+        scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+        let (board, mic) = (rect(&scene, Target::Board, 1000), scene.mic_button().center());
+        scene.set_face(Face::Listening { since: 1000, unheard: None }, 1000);
+        let mut ends = [Target::Done, Target::Discard, Target::Expand].map(|target| rect(&scene, target, 3000));
+        // 맨 끝까지 완료다. 버리기를 잘못 누르지 않는다.
+        let mut wanted = vec![(board.center(), true)];
+        if !cheonjiin {
+            wanted.push((mic, true));
+        }
+        wanted.push((ends[1].center(), false));
+        for ((x, y), done) in wanted {
+            scene.down(0, x, y, 3000);
+            scene.up(0, x, y, 3030);
+            let orders = scene.take_orders();
+            assert_eq!(
+                (has(&orders, &Order::Stop), has(&orders, &Order::Discard)),
+                (done, !done),
+                "{grip:?} {cheonjiin} {x}"
+            );
+        }
+        if grip == Grip::Right {
+            ends.reverse();
+        }
+        assert!(ends.windows(2).all(|pair| pair[0].x + pair[0].w <= pair[1].x + 0.1), "{grip:?} {cheonjiin}: {ends:?}");
     }
 }
 
@@ -2667,13 +2704,13 @@ fn the_buttons_gather_to_the_hand_that_types() {
     let far = |scene: &Scene, now| (rect(scene, Target::Board, now).x, rect(scene, Target::Mic, now));
     for (side, right) in [(1.0, true), (-1.0, false)] {
         let mut scene = gripped(Grip::Auto, false);
-        let first = far(&scene, 0).0;
+        let first = far(&scene, 0);
         let mut now = 1000;
         type_with(&mut scene, &mut now, side);
         scene.take_orders();
         // 치는 동안에도 그 손 쪽에 있다.
         let typing = far(&scene, now);
-        assert!(typing.0 != first && (typing.1.x > typing.0) == right, "{first} {typing:?}");
+        assert!(typing != first && (typing.1.x < typing.0) == right, "{first:?} {typing:?}");
         // 치다가 음성 판으로 넘어가면 바로 그 손 쪽에 있다.
         press(&mut scene, Target::Board, now, 30);
         assert_eq!(rect(&scene, Target::Mic, now + 1000).center().0 > 180.0, right);
