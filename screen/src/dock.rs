@@ -6,7 +6,7 @@ mod bar;
 #[cfg(test)]
 mod tests;
 
-use std::{rc::Rc, time::Duration};
+use std::{ops::Range, rc::Rc, time::Duration};
 use verbatim_core::tokens::{S2, S3, S4, S5, S8, TALL_BUTTON};
 
 use verbatim_core::{
@@ -215,30 +215,20 @@ impl Dock {
         Some(now + Duration::from_millis(1000 - past % 1000))
     }
 
-    /// 상태 표시줄의 자리를 바탕색으로 덮어, 스크롤한 글이 시계와 겹치지 않게 한다.
-    fn brim(room: &Room) -> Item {
-        let (width, top, height) = (room.width, room.insets[0], room.dp(BRIM));
-        let canvas = room.colors.canvas;
-        let look = Look::paint(|painter| {
-            painter.fill(Rect::new(0.0, 0.0, width, top), 0.0, canvas);
-            painter.shade(Rect::new(0.0, top, width, height), false, canvas, canvas.fade(0.0));
-        });
-        fixed(Item::new(Id::one("brim"), Rect::new(0.0, 0.0, width, top + height), look))
-    }
-
     fn lay_bar(&mut self, data: &Data, spots: Spots, room: &mut Room, items: &mut Vec<Item>) {
         let (wide, face) = (self.wide(), self.face(data));
         let Spots { ground, beside, mic, pill: whole, .. } = spots;
 
         let top = whole.y + room.dp(OVER) - room.dp(VEIL);
-        let (veil, below, canvas) = (room.width, room.height - top, room.colors.canvas);
+        let (left, below, canvas) = (room.insets[3], room.height - top, room.colors.canvas);
+        let veil = room.width - left;
         let look = Look::paint(|painter| {
             let filled = (below * FILLED).round();
             painter.shade(Rect::new(0.0, 0.0, veil, filled), false, canvas.fade(0.0), canvas);
             painter.fill(Rect::new(0.0, filled, veil, below - filled), 0.0, canvas);
         });
         if wide || !beside {
-            items.push(fixed(Item::new(Id::one("veil"), Rect::new(0.0, top, veil, below), look)));
+            items.push(fixed(Item::new(Id::one("veil"), Rect::new(left, top, veil, below), look)));
         }
 
         let aim = Aim { face, wide, tab: self.page.index(), pressed: self.touched };
@@ -340,6 +330,17 @@ pub(crate) fn beside(shape: &Shape, page: PageName) -> f32 {
     if wide && page != PageName::Shortcut { (RAIL * density).round() } else { 0.0 }
 }
 
+/// 상태 표시줄의 자리를 바탕색으로 덮어, `across`에서 스크롤한 글이 시계와 겹치지 않게 한다.
+pub(crate) fn brim(across: Range<f32>, room: &Room) -> Item {
+    let (left, width, top, height) = (across.start, across.end - across.start, room.insets[0], room.dp(BRIM));
+    let canvas = room.colors.canvas;
+    let look = Look::paint(|painter| {
+        painter.fill(Rect::new(0.0, 0.0, width, top), 0.0, canvas);
+        painter.shade(Rect::new(0.0, top, width, height), false, canvas, canvas.fade(0.0));
+    });
+    fixed(Item::new(Id::one("brim"), Rect::new(left, 0.0, width, top + height), look))
+}
+
 impl Spots {
     /// 화면의 아래에 떠 있는 막대. 탭 사이에 마이크 버튼이 있다.
     fn below(room: &Room) -> Self {
@@ -364,15 +365,15 @@ impl Spots {
 
     /// 화면의 왼쪽에 붙은 막대. 마이크 버튼은 태블릿을 쥔 엄지가 닿게 맨 아래에 있고, 듣는 동안에는 아래의 막대로 옮겨 간다.
     fn beside(room: &Room) -> Self {
-        let (wide, size, tall) = (room.rail, room.dp(RAIL_MIC), room.dp(RAIL_TAB));
-        let (left, pad) = (room.insets[3] - wide, room.dp(S3));
+        let (left, wide) = (room.rail.start, room.rail.end - room.rail.start);
+        let (size, tall, pad) = (room.dp(RAIL_MIC), room.dp(RAIL_TAB), room.dp(S3));
         // 화면 키보드가 열려도 자리를 옮기지 않는다. 키보드가 그 위를 덮는다.
         let covered = if room.typing { 0.0 } else { room.insets[2] };
         let mic = room.height - covered - room.dp(S5) - size;
         let first = mic - room.dp(S3) - tall * 4.0;
         let tab = |i: usize| Rect::new(left + pad, first + tall * i as f32, wide - 2.0 * pad, tall);
         Self {
-            ground: Rect::new(0.0, 0.0, room.insets[3], room.height),
+            ground: Rect::new(0.0, 0.0, room.rail.end, room.height),
             beside: true,
             tabs: [0, 1, 2, 3].map(tab),
             round: room.dp(S5),
@@ -417,9 +418,9 @@ impl Page for Dock {
             room.order(Order::Ask(Command::Play(Play::Stop)));
         }
         let second = self.tick(data, room.now);
-        let mut items = vec![Self::brim(room)];
+        let mut items = vec![brim(room.insets[3]..room.width, room)];
         // 화면 키보드가 열려 있으면 글을 적는 칸을 가리지 않게 비켜 준다.
-        let beside = room.rail > 0.0;
+        let beside = !room.rail.is_empty();
         if beside || !room.typing {
             let spots = if beside { Spots::beside(room) } else { Spots::below(room) };
             self.lay_bar(data, spots, room, &mut items);

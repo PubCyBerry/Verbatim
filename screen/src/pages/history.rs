@@ -285,7 +285,11 @@ impl List {
         let first = self
             .lines
             .partition_point(|&(_, top, height)| !room.is_near(origin + top, height) && origin + top < room.top);
-        for &(line, top, height) in &self.lines[first..] {
+        // 옆에 펼친 기록의 줄에는 면을 깔고, 그 위아래에는 선을 긋지 않는다.
+        let open = room.beside;
+        let chosen = |line: Option<&(Line, f32, f32)>| matches!(line, Some(&(Line::Record(index, _), ..)) if open == Some(PageName::Record(data.records[index].id)));
+        let (out, round) = (room.dp(OUT), room.dp(S4));
+        for (i, &(line, top, height)) in self.lines.iter().enumerate().skip(first) {
             let top = origin + top;
             if !room.is_near(top, height) {
                 break;
@@ -297,6 +301,14 @@ impl List {
                     stack.items.push(item.node(Role::Heading, name));
                 }
                 Line::Record(index, lined) => {
+                    let here = chosen(self.lines.get(i));
+                    if here {
+                        let rect = Rect::new(stack.left - out, top, stack.width + out * 2.0, height);
+                        let mut ground = Item::new(Id::one("chosen"), rect, Look::none());
+                        (ground.back, ground.enter) = (Some((round, room.colors.fill)), Enter::Fade);
+                        stack.items.insert(0, ground);
+                    }
+                    let lined = lined && !here && !chosen(self.lines.get(i + 1));
                     let item = record_row(&data.records[index], (stack.left, top, stack.width), lined, data, room);
                     stack.items.push(item);
                 }

@@ -32,6 +32,9 @@ const DENSITY: f32 = 3.0;
 
 /// 넓은 화면의 왼쪽에 붙은 막대의 폭(dp).
 const RAIL: f32 = 88.0;
+
+/// 글의 옆에 놓는 목록의 폭(dp).
+const LIST: f32 = 340.0;
 const TEXTS: [f32; 3] = [1.0, 1.3, 2.0];
 /// 상황마다 보는 크기와 글자 크기의 수.
 const SHAPES: usize = SIZES.len() * TEXTS.len();
@@ -843,6 +846,8 @@ fn large_screens_keep_the_words_in_a_column() {
             let bar =
                 if large && size.width >= 800.0 && size.width > size.height && key != "shortcut" { RAIL } else { 0.0 };
             let whole = size.width - size.insets[1] - size.insets[3] - bar - 40.0;
+            // 기록의 목록은 글의 자리를 비워 두고 막대의 옆에 붙는다.
+            let whole = if bar > 0.0 && key == "history" { LIST - 40.0 } else { whole };
             let width = if large { whole.min(620.0) } else { whole };
             let left = size.insets[3] + bar + 20.0 + (whole - width) / 2.0;
             let mut phone = Phone::new(Case::Usual, 1.0, size);

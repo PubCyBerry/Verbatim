@@ -35,7 +35,10 @@ use windows::{
                 DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice1,
                 IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
             },
-            Gdi::{GetMonitorInfoW, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ValidateRect},
+            Gdi::{
+                GetMonitorInfoW, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
+                ValidateRect,
+            },
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -470,8 +473,11 @@ impl State {
             }
             WM_MOUSEWHEEL => {
                 let notches = f32::from((first.0 >> 16) as i16) / WHEEL_DELTA as f32;
+                // 휠은 창이 아니라 모니터에서 잰 자리로 온다.
+                let mut over = POINT { x: at.0, y: at.1 };
+                let _ = unsafe { ScreenToClient(self.window, &raw mut over) };
                 let now = self.now();
-                self.screen.wheel(-notches * NOTCH * self.density, now);
+                self.screen.wheel(over.x as f32, -notches * NOTCH * self.density, now);
                 self.next = Next::Vsync;
             }
             WM_COMMAND if (first.0 >> 16) as u32 == EN_CHANGE => {
