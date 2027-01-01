@@ -28,6 +28,7 @@ use verbatim_core::{
     sample::Sample,
     settings::Change,
     shortcut::{Act, Way},
+    state::State,
     typist::{self, Step, Typist},
 };
 use verbatim_engine::{error, info, samples};
@@ -41,7 +42,7 @@ use verbatim_win::{
     process::{self, Only},
     startup,
     tone::{self, Tone},
-    tray::{self, Row},
+    tray::{self, Item, Row},
     watch::{Keys, Seen, Watch},
 };
 
@@ -118,7 +119,17 @@ pub fn run(sample: Option<Sample>) {
     };
     // 듣는 동안이 아니어도 연결해 두어, 말하기 전에 모델을 열어 둔다.
     let to = tell.clone();
+    // 메뉴에서 받으라고 한 모델. 다 받으면 그것으로 바꾼다.
+    let wanted = Arc::new(Mutex::new(None));
+    let receiving = Arc::clone(&wanted);
     controller.set_keyboard(Some(Box::new(move |event| {
+        if let Event::State(state) = &event {
+            let ready = receiving.lock().unwrap().take_if(|model: &mut Model| state.model(*model).file.installed);
+            if let Some(model) = ready {
+                // 상태를 알리는 스레드를 붙잡지 않는다.
+                thread::spawn(move || controller.change([Change::Model(model)]));
+            }
+        }
         if matches!(event, Event::State(_) | Event::Segment(_) | Event::Dropped(_) | Event::Level(_) | Event::Notice(_))
         {
             _ = to.send(Told::Event(event));
@@ -166,7 +177,8 @@ pub fn run(sample: Option<Sample>) {
     let to = tell.clone();
     let rows = move || {
         let said = !shown.lock().unwrap().is_empty();
-        let row = |text: &str, enabled, choice| Some(Row { text: text.into(), enabled, checked: false, choice });
+        let row = |text: &str, enabled, choice| Item::Row(Row { text: text.into(), enabled, checked: false, choice });
+        let check = |text: &str, checked, choice| Item::Row(Row { checked, ..Row::new(text, choice) });
         let hears = controller.is_typing();
         let (sounds, ghost) = {
             let taste = tasted.lock().unwrap();
@@ -177,20 +189,21 @@ pub fn run(sample: Option<Sample>) {
                 true => row(&format!("받아쓰기 끝내기\t{}", keys.name()), true, Choice::Finish),
                 false => row(&format!("받아쓰기 시작\t{}", keys.name()), false, Choice::None),
             },
-            None,
+            Item::Gap,
             row(&format!("마지막 글 다시 적기\t{}+V", keys.name()), false, Choice::None),
             row("마지막 글 복사", said, Choice::Copy),
-            None,
-            Some(Row { checked: sounds, ..Row::new("시작과 끝의 소리", Choice::Sounds) }),
-            Some(Row { checked: ghost, ..Row::new("커서 뒤에 회색 글", Choice::Ghost) }),
-            Some(Row { checked: startup::is_on(), ..Row::new("로그인할 때 켜기", Choice::Startup) }),
-            None,
-            row("실행 장치", false, Choice::None),
+            Item::Gap,
+            check("시작과 끝의 소리", sounds, Choice::Sounds),
+            check("커서 뒤에 회색 글", ghost, Choice::Ghost),
+            check("로그인할 때 켜기", startup::is_on(), Choice::Startup),
+            Item::Gap,
+            Item::Group("음성 모델".into(), controller.view.read(model_rows)),
+            Item::Group("실행 장치".into(), device_rows(&controller.devices())),
+            Item::Gap,
+            row("끝내기", true, Choice::Quit),
         ];
-        rows.extend(device_rows(&controller.devices()).into_iter().map(Some));
-        rows.extend([None, row("끝내기", true, Choice::Quit)]);
         if let Some(get) = get_model(controller) {
-            rows.insert(0, Some(get));
+            rows.insert(0, Item::Row(get));
         }
         rows
     };
@@ -202,7 +215,19 @@ pub fn run(sample: Option<Sample>) {
                     error!("Verbatim", "the last text cannot be copied: {e}");
                 }
             }
-            Choice::Get(model) => controller.act(Command::Download(model)),
+            Choice::Get(model) => {
+                *wanted.lock().unwrap() = Some(model);
+                controller.act(Command::Download(model));
+            }
+            Choice::Stop(model) => {
+                *wanted.lock().unwrap() = None;
+                controller.act(Command::CancelDownload(model));
+            }
+            Choice::Model(model) => {
+                *wanted.lock().unwrap() = None;
+                controller.change([Change::Model(model)]);
+                controller.yield_gpu();
+            }
             Choice::Finish => controller.stop_typing(),
             Choice::Device(device) => {
                 controller.change([Change::Device(device)]);
@@ -250,6 +275,10 @@ enum Choice {
     Copy,
     /// 음성 모델을 받는다.
     Get(Model),
+    /// 받던 것을 멈춘다. 다시 받으면 이어서 받는다.
+    Stop(Model),
+    /// 받아 둔 음성 모델로 받아쓴다.
+    Model(Model),
     Finish,
     /// 전사 모델을 실행할 장치를 고른다.
     Device(String),
@@ -258,6 +287,21 @@ enum Choice {
     /// 로그인할 때 켤지 바꾼다.
     Startup,
     Quit,
+}
+
+/// 음성 모델을 고르거나 받는 줄. 받지 않은 것은 GPU에서도 실행할 수 있는 모델만 보인다.
+fn model_rows(state: &State) -> Vec<Row<Choice>> {
+    let shown = catalog::ALL.into_iter().filter(|&model| model.fits_gpu() || state.model(model).file.installed);
+    let rows = shown.map(|model| {
+        let (file, name) = (state.model(model).file, model.title());
+        let checked = file.installed && state.settings.model == model;
+        match file.transfer {
+            Some(transfer) => Row::new(&format!("{name}\t{}%, 눌러서 멈추기", transfer.percent()), Choice::Stop(model)),
+            None if file.installed => Row { checked, ..Row::new(&name, Choice::Model(model)) },
+            None => Row::new(&format!("{name}\t받기, {}", fmt::bytes(model.size_bytes)), Choice::Get(model)),
+        }
+    });
+    rows.collect()
 }
 
 /// 실행 장치를 고르는 줄. 고른 줄의 옆에는, 그것과 다른 장치로 실행하고 있으면 그 이름을 적는다.
@@ -837,5 +881,41 @@ fn tell(trouble: &mic::Trouble) -> String {
         mic::Trouble::Busy => "다른 앱이 마이크를 쓰고 있습니다".into(),
         mic::Trouble::Stopped => "마이크에서 소리가 들어오지 않습니다".into(),
         mic::Trouble::Other(code) => format!("마이크를 켜지 못했습니다({code})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use verbatim_core::settings::Settings;
+    use verbatim_engine::gpu::Gpu;
+
+    use super::*;
+
+    #[test]
+    fn a_model_that_is_not_there_is_received_and_not_chosen() {
+        let state = State::new(Settings::default());
+        let rows = model_rows(&state);
+        assert!(rows.len() >= 2 && rows.iter().all(|row| !row.checked && matches!(row.choice, Choice::Get(_))));
+        assert!(rows.iter().any(|row| row.text.starts_with(&catalog::DEFAULT.title())));
+    }
+
+    #[test]
+    fn the_running_device_is_shown_when_it_is_not_the_chosen_one() {
+        let gpu = |id: &str, name: &str| {
+            let (id, name, driver) = (id.to_owned(), name.to_owned(), "1".to_owned());
+            Gpu { id, name, driver, integrated: true, memory: 1 << 30 }
+        };
+        let texts = |chosen: &str, running: Option<&str>| {
+            let gpus = vec![gpu("a", "내장"), gpu("b", "외장")];
+            let devices = Devices { chosen: chosen.to_owned(), gpus, running: running.map(str::to_owned) };
+            let rows = device_rows(&devices);
+            assert_eq!(rows.iter().filter(|row| row.checked).count(), 1);
+            rows.into_iter().map(|row| row.text).collect::<Vec<_>>()
+        };
+        assert_eq!(texts("auto", Some("외장")), ["자동\t외장", "CPU", "내장", "외장"]);
+        assert_eq!(texts("a", Some("CPU")), ["자동", "CPU", "내장\tCPU", "외장"]);
+        assert_eq!(texts("cpu", Some("CPU")), ["자동", "CPU", "내장", "외장"]);
+        // 뽑아 둔 GPU를 골랐다.
+        assert_eq!(texts("c", None)[4], "고른 GPU (연결되지 않음)");
     }
 }
