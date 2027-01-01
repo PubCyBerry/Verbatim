@@ -265,6 +265,21 @@ impl Show {
             row(scene);
             scene.set_copied(true);
         });
+        for (name, voice, grip) in [
+            ("자판에서 사전의 단어로 바꾸기", false, Grip::Off),
+            ("왼손 자판에서 사전의 단어로 바꾸기", false, Grip::Left),
+            ("오른손 자판에서 사전의 단어로 바꾸기", false, Grip::Right),
+            ("사전의 단어로 바꾸기", true, Grip::Off),
+            ("왼손으로 사전의 단어로 바꾸기", true, Grip::Left),
+        ] {
+            self.add(name, 0x1, voice, late, |scene| {
+                row(scene);
+                scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+                scene.set_tidied(true, 0);
+                scene.set_copied(true);
+                scene.set_hint(Some(("김민수".to_owned(), "김민서".to_owned())));
+            });
+        }
         self.add("마이크: 되돌리기", 0x1, false, late, |scene| {
             row(scene);
             scene.set_tidied(true, 0);

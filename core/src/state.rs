@@ -14,6 +14,7 @@ use crate::{
     fmt,
     import::Importing,
     keyboard::Setup,
+    mishear::Offer,
     play::Playing,
     record::Source,
     refine::{self, Around, Edit, Next, Piece, Refined, Rules},
@@ -93,6 +94,9 @@ pub struct Segment {
     /// 다듬기 전의 글. 고친 곳이 없으면 `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub said: Option<Said>,
+    /// 사전의 단어로도 들리지만 저절로 바꾸지 않은 말. 음성 키보드가 바로 물어보는 데만 쓰고 저장하지 않는다.
+    #[serde(skip)]
+    pub offers: Vec<Offer>,
     /// 이 구간을 전사한 언어의 코드. 모델이 언어를 정했거나 알 수 없으면 `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -130,9 +134,9 @@ impl Segment {
 
     /// 전사한 결과 `written`을 적는다. 번호, 시각, 화자는 그대로 둔다.
     pub fn write(&mut self, written: Self) {
-        let Self { state, note, text, words, said, language, audio_ms, wall_ms, .. } = written;
+        let Self { state, note, text, words, said, language, audio_ms, wall_ms, offers, .. } = written;
         (self.state, self.note, self.language) = (state, note, language);
-        (self.text, self.words, self.said) = (text, words, said);
+        (self.text, self.words, self.said, self.offers) = (text, words, said, offers);
         (self.audio_ms, self.wall_ms) = (audio_ms, wall_ms);
     }
 

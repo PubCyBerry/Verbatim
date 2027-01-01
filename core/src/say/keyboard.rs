@@ -55,6 +55,19 @@ words! {
         ja: "貼り付け、非表示の内容",
         zh: "粘贴，已隐藏的内容",
     }
+    /// 받아쓴 말을 사전의 단어로 바꾸는 알약을 화면 낭독기가 읽는 이름과, 누른 뒤에 알리는 글.
+    swap_word(from: &str, to: &str) {
+        ko: format!("바꾸기, {from}, {to}"),
+        en: format!("Replace {from} with {to}"),
+        ja: format!("置き換え、{from}、{to}"),
+        zh: format!("替换，{from}，{to}"),
+    }
+    word_swapped(to: &str) {
+        ko: format!("바꿨습니다. {to}"),
+        en: format!("Replaced with {to}"),
+        ja: format!("置き換えました。{to}"),
+        zh: format!("已替换为{to}"),
+    }
     /// 확정한 글을 언어 모델이 정리하는 동안 적는 글.
     arranging { ko: "정리하는 중", en: "Cleaning up", ja: "整理中", zh: "正在整理" }
     /// 말하는 언어를 바꿔 앞의 말을 다시 받아쓰는 동안 적는 글.
@@ -292,6 +305,8 @@ mod tests {
             within(locale, || {
                 let one = [
                     paste_line("X1"),
+                    swap_word("Y2", "X1"),
+                    word_swapped("X1"),
                     edited("X1"),
                     edited_with_note("Y2", "X1"),
                     done_though("Y2", "X1"),
@@ -301,7 +316,10 @@ mod tests {
                     will_rehear("X1"),
                 ];
                 assert!(one.iter().all(|text| text.contains("X1")), "{locale:?}: {one:?}");
-                assert!(one[2..4].iter().all(|text| text.contains("Y2")), "{locale:?}: {one:?}");
+                assert!(
+                    [1, 4, 5].into_iter().map(|at| &one[at]).all(|text| text.contains("Y2")),
+                    "{locale:?}: {one:?}"
+                );
             });
         }
     }

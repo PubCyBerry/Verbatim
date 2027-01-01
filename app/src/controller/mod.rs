@@ -41,6 +41,7 @@ use verbatim_core::{
     keys::Shared,
     lessons::{self, Lessons},
     manner::is_ending,
+    mishear::Offer,
     record::{Keep, Record, Source},
     say,
     settings::{Change, Settings},
@@ -640,11 +641,13 @@ impl Controller {
             Command::SaveWord { word, entry } => {
                 let saved = self.records.lock().unwrap().save_word(word.as_deref(), entry);
                 saved.unwrap_or_else(|e| self.cannot_save(say::app::the_dictionary(), say::app::then_save(), &e));
+                self.change_lessons(Lessons::forget_passed);
                 self.show_dictionary();
             }
             Command::DeleteWord(word) => {
                 let saved = self.records.lock().unwrap().delete_word(&word);
                 saved.unwrap_or_else(|e| self.cannot_save(say::app::the_dictionary(), say::app::then_delete(), &e));
+                self.change_lessons(Lessons::forget_passed);
                 self.show_dictionary();
             }
             Command::SavePhrase { call, phrase } => {
@@ -853,6 +856,22 @@ impl Controller {
         // 고친 낱말은 로그에 적지 않는다.
         info!("Verbatim", "words fixed by hand: {} noted={noted} saved={}", changes.len(), saved.is_ok());
         self.show_lessons();
+    }
+
+    /// 사전의 단어로 바꾸자는 제안을 눌렀다. 같은 짝을 두 번 누르면 다음부터 저절로 바꾼다.
+    #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
+    pub fn tap_offer(&self, offer: &Offer) {
+        if self.remembers() {
+            self.change_lessons(|lessons| lessons.tap(&offer.wrong, &offer.right, &self.learned.key));
+        }
+    }
+
+    /// 제안을 보고도 누르지 않았다. 거듭 지나치면 더 보이지 않는다.
+    #[allow(dead_code, reason = "Android의 음성 키보드만 부른다")]
+    pub fn pass_offer(&self, offer: &Offer) {
+        if self.remembers() {
+            self.change_lessons(|lessons| lessons.pass(&offer.wrong, &offer.right, &self.learned.key));
+        }
     }
 
     /// 기록을 두지 않으면 낱말도 배우지 않는다.

@@ -19,6 +19,7 @@ mod fit_tests;
 pub mod fixing;
 pub mod flick;
 pub mod hand;
+pub mod hinting;
 pub mod leaving;
 pub mod left_out;
 pub mod listing;
@@ -58,8 +59,9 @@ use self::{
 };
 use crate::state::{Engine, Segment, SegmentState, State, Unheard};
 use crate::{
-    fix,
+    dictionary, fix,
     manner::Manner,
+    mishear::Offer,
     phrases::without_edge_lines,
     polish::{self, hangs},
     refine::{self, ListItem},
@@ -692,9 +694,31 @@ struct Spoken {
     id: i32,
     text: String,
     swaps: Vec<(Range<usize>, String)>,
+    /// 눌러서 바꿀 수 있는 말.
+    offers: Vec<Offer>,
 }
 
 impl Spoken {
+    /// `offer`의 말을 바꾼다. 되돌리면 들은 말로 돌아가게 [`Self::swaps`]에도 적는다.
+    fn take(&mut self, offer: &Offer) {
+        self.offers.retain(|other| !other.is_same(offer));
+        let mut places = offer.places(&self.text);
+        places.retain(|(at, _)| self.swaps.iter().all(|(swap, _)| swap.end <= at.start || at.end <= swap.start));
+        let moved = |at: usize| {
+            let before = places.iter().filter(|(place, _)| place.end <= at);
+            before.fold(at, |at, (place, new)| at + new.len() - place.len())
+        };
+        let old = self.swaps.iter().map(|(range, said)| (moved(range.start)..moved(range.end), said.clone()));
+        let new = places.iter().map(|(range, new)| {
+            let start = moved(range.start);
+            (start..start + new.len(), self.text[range.clone()].to_owned())
+        });
+        let mut swaps: Vec<_> = old.chain(new).collect();
+        swaps.sort_by_key(|(range, _)| range.start);
+        self.text = dictionary::put(&self.text, &[], &places).0;
+        self.swaps = swaps;
+    }
+
     /// 바꾼 말과 들은 말.
     fn words(&self) -> impl Iterator<Item = (&str, &str)> {
         self.swaps.iter().map(|(range, said)| (&self.text[range.clone()], said.as_str()))
@@ -2084,9 +2108,42 @@ impl Typing {
             let said = guess.said.trim_matches(|c: char| !c.is_alphanumeric());
             (!inner.is_empty()).then(|| (start..start + inner.len(), said.to_owned()))
         });
-        let spoken = Spoken { id: segment.id, swaps: swaps.collect(), text: segment.text.clone() };
+        let (text, offers) = (segment.text.clone(), segment.offers.clone());
+        let spoken = Spoken { id: segment.id, swaps: swaps.collect(), text, offers };
         let at = self.spoken.partition_point(|other| other.id < segment.id);
         self.spoken.insert(at, spoken);
+    }
+
+    /// 입력란에 있는 말 가운데 눌러서 사전의 단어로 바꿀 수 있는 첫째 것.
+    pub fn offer(&self) -> Option<&Offer> {
+        let still = self.waiting.is_empty() && self.sealed.is_none() && !self.is_doubled();
+        let offers = self.spoken.iter().filter(|_| still).flat_map(|spoken| &spoken.offers);
+        offers.into_iter().find(|offer| !offer.places(&self.typed).is_empty())
+    }
+
+    /// `offer`의 말을 사전의 단어로 바꾸는 방법. 그 말이 없어졌으면 `None`이다. 바꾼 뒤에는 [`Self::take`]를 부른다.
+    pub fn offering(&self, offer: &Offer) -> Option<Swap> {
+        let places = offer.places(&self.typed);
+        let to = dictionary::put(&self.typed, &[], &places).0;
+        let swap = Swap { place: Place::Behind, from: self.typed.to_string(), to, end: None, before: None };
+        (!places.is_empty() && self.waiting.is_empty()).then_some(swap)
+    }
+
+    /// 입력란의 글을 [`Self::offering`]으로 바꿨다. `text`는 바꾼 글이다.
+    ///
+    /// 앱이 바꾼 낱말과 같게 다룬다. 되돌리면 들은 말이 나오고, 뒤에 글 전체를 정리할 때는 바꾼 말에서 시작한다.
+    pub fn take(&mut self, offer: &Offer, text: &str) {
+        let rest = self.around.before.strip_suffix(&*self.typed).unwrap_or_default().len();
+        self.around.before.truncate(rest);
+        self.around.push(text);
+        self.typed.change(text, &|said| dictionary::put(said, &[], &offer.places(said)).0);
+        self.spoken.iter_mut().for_each(|spoken| spoken.take(offer));
+        self.earlier.clear();
+    }
+
+    /// 누르지 않고 지나친 제안을 더 보이지 않는다.
+    pub fn forget_offers(&mut self) {
+        self.spoken.iter_mut().for_each(|spoken| spoken.offers.clear());
     }
 
     /// 이미 넣은 구간에서 바꾼 낱말을 잊는다. 그 글을 더는 되돌리지 않는다.
@@ -2770,14 +2827,18 @@ mod tests {
             for id in 0..1 + pick(5) as i32 {
                 let words: Vec<&str> = (0..1 + pick(5)).map(|_| WORDS[pick(6) as usize]).collect();
                 let said = words.join(" ") + ".";
-                let mut swaps = Vec::new();
+                let (mut swaps, mut offers) = (Vec::new(), false);
                 for (at, word) in words.iter().enumerate() {
                     if *word == "앱" && pick(3) > 0 {
                         swaps.push((at..at + 1, if at + 1 == words.len() { "app." } else { "app" }));
                     }
+                    offers |= *word == "음";
                 }
                 let mut segment = Segment { id, state: Done, text: said.clone(), ..Segment::default() };
                 fix::swap(&mut segment, &said, swaps, fix::By::Listed);
+                let [heard_as, now] = ["음", "Hmm"].map(str::to_owned);
+                let offer = Offer { heard: heard_as.clone(), text: now.clone(), wrong: heard_as, right: now };
+                segment.offers.extend(offers.then_some(offer));
                 steps.push(format!("{said} > {}", segment.text));
                 heard += &said;
                 typing.update(&segment);
@@ -2790,6 +2851,14 @@ mod tests {
                         }
                     }
                     _ => {}
+                }
+                // 제안은 글이 모두 들어간 뒤에만 있다.
+                if pick(2) == 0
+                    && let Some(offer) = typing.offer().cloned()
+                {
+                    let to = typing.offering(&offer).unwrap().to;
+                    typing.take(&offer, &to);
+                    steps.push(format!("taken > {to}"));
                 }
             }
             typing.confirm();
@@ -2851,6 +2920,73 @@ mod tests {
         assert_eq!(typing.untidy().unwrap().to, heard);
         typing.revert();
         assert_eq!((typing.typed(), typing.untidy()), (heard, None));
+    }
+
+    #[test]
+    fn a_word_taken_from_an_offer_goes_back_with_the_undo() {
+        let offer = |heard: &str, text: &str, wrong: &str, right: &str| {
+            let [heard, text, wrong, right] = [heard, text, wrong, right].map(str::to_owned);
+            Offer { heard, text, wrong, right }
+        };
+        let said = |id: i32, text: &str, offers: Vec<Offer>| Segment {
+            id,
+            state: Done,
+            text: text.to_owned(),
+            offers,
+            ..Segment::default()
+        };
+        let mut typing = Typing::new("", SENTENCE, 0).tidy(true);
+        let (word, name) =
+            (offer("헥사곤이", "Hexagon이", "헥사곤", "Hexagon"), offer("김민수가", "김민서가", "김민수", "김민서"));
+        typing.update(&said(0, "헥사곤이 빨라요.", vec![word.clone()]));
+        assert_eq!(typing.offer(), None, "the text is not confirmed yet");
+        typing.update(&said(1, "음 김민수가 헥사곤을 써요.", vec![name.clone(), word.clone()]));
+        typing.confirm();
+        assert_eq!(typing.offer(), Some(&word));
+        // 앞뒤의 구간에 있는 같은 말을 모두 바꾼다.
+        let swap = typing.offering(&word).unwrap();
+        assert_eq!(swap.to, "Hexagon이 빨라요. 음 김민수가 Hexagon을 써요.");
+        typing.take(&word, &swap.to);
+        assert_eq!((typing.typed(), typing.offer()), (&*swap.to, Some(&name)));
+        assert!(typing.told().starts_with("Hexagon이"));
+        // 다듬으면서 조사가 바뀌어도 찾는다.
+        typing.retell("Hexagon이 빨라요. 김민수는 Hexagon을 써요.", None);
+        let swap = typing.offering(&name).unwrap();
+        assert_eq!(swap.to, "Hexagon이 빨라요. 김민서는 Hexagon을 써요.");
+        typing.take(&name, &swap.to);
+        let pairs = [("Hexagon이", "헥사곤이"), ("김민서가", "김민수가"), ("Hexagon을", "헥사곤을")];
+        assert!(typing.swaps().eq(pairs), "{:?}", typing.swaps().collect::<Vec<_>>());
+        assert_eq!(typing.untidy().unwrap().to, "헥사곤이 빨라요. 음 김민수가 헥사곤을 써요.");
+        typing.revert();
+        assert_eq!((typing.typed(), typing.offer()), ("헥사곤이 빨라요. 음 김민수가 헥사곤을 써요.", None));
+    }
+
+    #[test]
+    fn an_offer_goes_away_when_the_text_does() {
+        let offer = Offer {
+            heard: "김민수가".to_owned(),
+            text: "김민서가".to_owned(),
+            wrong: "김민수".to_owned(),
+            right: "김민서".to_owned(),
+        };
+        let typing = || {
+            let mut typing = Typing::new("", SENTENCE, 0);
+            let text = "김민수가 왔어요.".to_owned();
+            typing.update(&Segment { state: Done, text, offers: vec![offer.clone()], ..Segment::default() });
+            assert_eq!(typing.offer(), Some(&offer));
+            typing
+        };
+        let ways: [fn(&mut Typing); 4] = [
+            |typing| typing.moved("다른 글"),
+            |typing| typing.follow(""),
+            |typing| typing.rewrite("손으로 고친 글", None),
+            Typing::forget_offers,
+        ];
+        for way in ways {
+            let mut typing = typing();
+            way(&mut typing);
+            assert_eq!(typing.offer(), None);
+        }
     }
 
     #[test]

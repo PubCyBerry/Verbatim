@@ -9,10 +9,10 @@ use super::{
     draw::{mix, part},
     fading::Part,
     moving::Moving,
-    paint::{Align, Canvas, Color, Icon, Rect},
+    paint::{Align, Canvas, Color, Icon, Rect, Type},
     scene::{MIC, Row, SHADE, Scene, Target},
 };
-use crate::tokens::{ICON_S, S1, S2, S4, S5, S10};
+use crate::tokens::{ICON_S, S1, S2, S3, S4, S5, S10};
 use crate::{
     clip::Preview,
     keys::Side,
@@ -76,6 +76,16 @@ impl Default for Clip {
 impl Clip {
     pub fn begin(&self) {
         self.unseen.set(true);
+    }
+
+    /// 사라지는 동안 그리려고 남긴 글을 버린다.
+    pub fn forget(&self) {
+        self.last.replace(None);
+    }
+
+    #[cfg(test)]
+    pub fn holds_text(&self) -> bool {
+        self.last.borrow().is_some()
     }
 
     /// 한 번 그렸다.
@@ -163,7 +173,7 @@ impl Scene {
         let (clip, row) = (&self.clip, !self.voice() && self.mic_above() && !self.docked() && !self.emojis_open());
         // 막대가 위의 줄에 있다가 마이크 버튼으로 돌아오는 것은 이어서 움직인다.
         let there = row || !self.voice() && self.docked();
-        let shown = self.strip_row() == Row::Clip;
+        let shown = matches!(self.strip_row(), Row::Hint | Row::Clip);
         // 음성 판이나 이모지 판에서 돌아오면 그 자리에 있던 것으로 본다.
         let still = self.is_still() || clip.unseen.get() || row && !clip.row.get();
         // 이모지 판의 위의 줄에는 마이크 버튼이 없다. 돌아가기를 기다리면 묶음의 줄이 나온 뒤에 옮겨 간다.
@@ -223,6 +233,7 @@ impl Scene {
     pub(super) fn clip_name(&self) -> String {
         match self.previewed() {
             Some(Preview::Line(line)) => say::keyboard::paste_line(line),
+            Some(Preview::Swap { from, to }) => say::keyboard::swap_word(from, to),
             Some(Preview::Hidden) => say::keyboard::paste_hidden().to_owned(),
             None => say::keyboard::paste().to_owned(),
         }
@@ -231,11 +242,11 @@ impl Scene {
     /// 알약을 그린다. `backs`는 바탕과 눌린 바탕, `shade`는 그림자의 진하기다.
     pub(super) fn draw_clip(&self, canvas: &mut dyn Canvas, backs: [Color; 2], (fade, shade): (f32, f32), now: u64) {
         let (mut last, voice) = (self.clip.last.borrow_mut(), self.voice());
-        if let Some(preview) = self.previewed() {
+        if let Some(preview) = self.hinted().or(self.previewed()) {
             if last.as_ref().is_none_or(|(known, ..)| known != preview) {
                 self.clip.count.set(self.clip.count.get().wrapping_add(1));
             }
-            *last = Some((preview.clone(), self.paste_button(), voice));
+            *last = Some((preview.clone(), self.pill_button(), voice));
         }
         let grown = self.clip.shown.get().at(now).clamp(0.0, 1.0);
         if grown <= 0.0 {
@@ -245,7 +256,8 @@ impl Scene {
         }
         let Some((preview, whole, _)) = last.as_ref().filter(|(_, _, drawn)| *drawn == voice) else { return };
         let fade = fade * part(grown, 0.0, 0.5);
-        let pressed = self.touched(Target::Paste, now);
+        let target = if matches!(preview, Preview::Swap { .. }) { Target::Hint } else { Target::Paste };
+        let pressed = self.touched(target, now);
         // 고리가 움직이면 접히는 동안에도 함께 간다.
         let whole = if voice { self.clip_of_ring() } else { whole.inset_by(0.0, self.dp(S1)) };
         // 글은 다 움직인 뒤의 폭에 맞춰 한 번만 줄인다. 움직이는 동안에는 드러난 만큼만 보인다.
@@ -267,7 +279,7 @@ impl Scene {
             }
             rect.w = end - rect.x;
         }
-        let rect = rect.scaled(mix(1.0, PRESSED_WIDE, pressed)).shifted(self.refusal(Target::Paste, now).1, 0.0);
+        let rect = rect.scaled(mix(1.0, PRESSED_WIDE, pressed)).shifted(self.refusal(target, now).1, 0.0);
         let place = if voice { "고리" } else { self.strip_name() };
         self.show(canvas, (Part::Clip, place), None, now, &mut |canvas| {
             for (grow, alpha) in super::draw::SHADOW.into_iter().filter(|_| shade > 0.0) {
@@ -286,6 +298,10 @@ impl Scene {
         let line = match preview {
             Preview::Line(line) => line,
             Preview::Hidden => HIDDEN,
+            Preview::Swap { from, to } => {
+                let inks = [self.theme.ink_2, self.theme.ink].map(|ink| ink.fade(fade * part(grown, 0.3, 0.9)));
+                return self.draw_swap(canvas, rect, [from, to], settled, inks, now);
+            }
         };
         let kind = self.label();
         let text = shorten(line, settled - self.dp(TEXT + END), &mut |text| canvas.width(text, kind));
@@ -305,6 +321,44 @@ impl Scene {
             if !narrow {
                 canvas.clipped(room, &mut |canvas| canvas.text(&text, (room.x, y), Align::Start, kind, ink));
             }
+        });
+    }
+
+    /// 바꿀 말을 보이는 알약이 펼쳐진 정도.
+    pub(super) fn hint_grown(&self, now: u64) -> f32 {
+        let swaps = matches!(&*self.clip.last.borrow(), Some((Preview::Swap { .. }, ..)));
+        if swaps { self.clip.grown(now) } else { 0.0 }
+    }
+
+    /// 알약 안에 바꿀 말과 바뀔 말을 적는다. 모자라면 바뀔 말을 먼저 남긴다. `settled`는 다 펼친 알약의 폭이다.
+    fn draw_swap(
+        &self,
+        canvas: &mut dyn Canvas,
+        rect: Rect,
+        [from, to]: [&str; 2],
+        settled: f32,
+        [faint, ink]: [Color; 2],
+        now: u64,
+    ) {
+        const ARROW: &str = " → ";
+        let (light, strong) = (Type { medium: false, ..self.label() }, Type { medium: true, ..self.label() });
+        let room = settled - 2.0 * self.dp(S3);
+        let to = shorten(to, room, &mut |text| canvas.width(text, strong));
+        let (arrow, wide) = (canvas.width(ARROW, light), canvas.width(&to, strong));
+        let from = shorten(from, room - arrow - wide, &mut |text| canvas.width(text, light));
+        let before = if from.is_empty() { String::new() } else { format!("{from}{ARROW}") };
+        let first = canvas.width(&before, light);
+        let (x, y) = (rect.center().0 - (first + wide) / 2.0, rect.center().1);
+        let inner = rect.inset_by(self.dp(END / 2.0), 0.0);
+        let place = if self.voice() { "ring" } else { self.strip_name() };
+        // 자리가 바뀌어 줄인 글이 달라지면 다른 것으로 보아 옅어지며 바뀐다.
+        let letters = [&from, &to].map(|text| text.chars().count());
+        let key = format!("swap {place} {} {letters:?}", self.clip.count.get());
+        self.show(canvas, (Part::Clipped, &key), None, now, &mut |canvas| {
+            canvas.clipped(inner, &mut |canvas| {
+                canvas.text(&before, (x, y), Align::Start, light, faint);
+                canvas.text(&to, (x + first, y), Align::Start, strong, ink);
+            });
         });
     }
 

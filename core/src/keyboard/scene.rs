@@ -219,6 +219,8 @@ pub enum Target {
     Undo,
     /// 복사한 글을 붙여넣는다.
     Paste,
+    /// 받아쓴 말을 사전의 단어로 바꾼다.
+    Hint,
     /// 앱을 열어야 하는 일을 알리는 글.
     Ask,
     /// 말로 시켜 글을 고친다.
@@ -255,6 +257,7 @@ impl Target {
             Self::Fix => (0, 7),
             Self::Emojis => (0, 12),
             Self::Paste => (0, 13),
+            Self::Hint => (0, 21),
             Self::Ask => (0, 14),
             Self::Cease => (0, 8),
             Self::Card => (0, 9),
@@ -380,6 +383,8 @@ pub enum Order {
     Unfix,
     /// 저절로 다듬은 글을 다듬기 전의 글로 되돌린다.
     Untidy,
+    /// 알약에 보인 말을 사전의 단어로 바꾼다.
+    Take,
     /// 언어 모델의 답을 기다리지 않는다.
     Cease,
     OpenApp,
@@ -460,6 +465,8 @@ pub(super) enum Row {
     Covered,
     /// 자동 완성 서비스의 제안.
     Offers,
+    /// 받아쓴 말을 사전의 단어로 바꾸는 알약.
+    Hint,
     /// 복사한 것의 내용을 보여 주는 알약.
     Clip,
     /// 글을 치는 중이다. 낱말의 제안이 나온다.
@@ -522,6 +529,9 @@ pub struct Scene {
     pastes: bool,
     /// 복사한 것을 붙여넣기 전에 보여 주는 글.
     pub(super) preview: Option<Preview>,
+    /// 누르면 바꿀 말과 바뀔 말. [`Preview::Swap`]만 있다.
+    pub(super) hint: Option<Preview>,
+    hinted: bool,
     pub(super) clip: Clip,
     /// 자동 완성 서비스의 제안이 있는지 여부.
     pub(super) has_offers: bool,
@@ -731,6 +741,8 @@ impl Scene {
             copied: false,
             pastes: false,
             preview: None,
+            hint: None,
+            hinted: false,
             clip: Clip::default(),
             has_offers: false,
             image: None,
@@ -1095,6 +1107,9 @@ impl Scene {
                 None if self.card_shown().is_some() => self.card_area(),
                 None if self.listening() => self.wave_pill(),
                 // 고리의 바깥에 있는 붙여넣기도 눌린다.
+                // 제안이 있는 동안 붙여넣기는 그 옆의 작은 버튼이다.
+                None if self.hinted().is_some() && self.paste_shown() => self.pill_button().union(self.paste_button()),
+                None if self.hinted().is_some() => self.pill_button(),
                 None if self.paste_shown() => self.paste_button(),
                 None if self.offered() => self.clip_of_ring(),
                 None => ring,
@@ -1386,7 +1401,7 @@ impl Scene {
     fn passing_width(&self) -> [f32; 3] {
         let paste = self.paste_shown() && self.strip_row() != Row::Clip;
         let seat = |shown: bool, w: f32| if shown { w } else { 0.0 };
-        [seat(self.fix_shown(), self.dp(SEAT)), seat(paste, self.dp(SEAT)), seat(self.undo_placed(), self.named())]
+        [seat(self.fix_shown(), self.dp(SEAT)), seat(paste, self.dp(SEAT)), seat(self.undo_placed(), self.undo_width())]
     }
 
     /// 손이 정해졌을 때 위의 줄에서 버튼이 모두 쓰는 폭. 나머지에 제안, 복사한 글, 알림이 들어간다.
@@ -1813,6 +1828,7 @@ impl Scene {
             () if self.notice.is_some() => Row::Notice,
             () if covered => Row::Covered,
             () if self.has_offers && (voice || !self.typing && self.suggested.is_empty()) => Row::Offers,
+            () if self.hint.is_some() && self.can_hint() && self.has_clip_room() => Row::Hint,
             () if self.preview.is_some() && self.can_paste() && self.has_clip_room() => Row::Clip,
             () if !voice && (self.typing || !self.suggested.is_empty()) => Row::Words,
             () => Row::Calm,
@@ -1829,7 +1845,13 @@ impl Scene {
             && (self.voice() || self.fresh || free)
     }
 
-    /// 복사한 것의 내용까지 보일 자리가 있는지 여부. 고리의 위에 알리는 글이 있으면 그 자리를 쓴다.
+    /// 바꿀 말을 지금 내놓을 수 있는지 여부. 방금 누른 버튼의 자리를 비워 두는 동안에는 기다린다.
+    fn can_hint(&self) -> bool {
+        let held = self.clear.is_some() || self.undone.is_some() || self.arranging.is_some();
+        self.face == Face::Ready && !held && (self.voice() || self.suggested.is_empty() && !self.keys.in_word())
+    }
+
+    /// 알약을 보일 자리가 있는지 여부. 고리의 위에 알리는 글이 있으면 그 자리를 쓴다.
     fn has_clip_room(&self) -> bool {
         match self.voice() {
             true => !(self.lifts() && self.status_side() == 0.0 && self.has_word()),
@@ -1938,6 +1960,11 @@ impl Scene {
         Rect { x: strip.x + strip.w - w, w, ..strip }
     }
 
+    /// 위의 줄에서 되돌리기 버튼의 폭. 바꿀 말을 보이는 알약이 있으면 그 말이 다 보이게 그림만 둔다.
+    fn undo_width(&self) -> f32 {
+        if self.hinted().is_some() { self.dp(SEAT) } else { self.named() }
+    }
+
     /// 받아쓴 글을 지우거나 되돌리는 버튼. 붙여넣기 버튼이 없어도 그 자리를 비워 두어, 누르려는 사이에 옮겨지지 않는다.
     pub(super) fn undo_button(&self) -> Rect {
         if self.voice() {
@@ -1945,13 +1972,14 @@ impl Scene {
         }
         if let Some(side) = self.strip_side() {
             let [fix, paste, _] = self.passing_width();
-            return self.seat_from(side, self.kept_width() + fix + paste, self.named());
+            return self.seat_from(side, self.kept_width() + fix + paste, self.undo_width());
         }
         if self.mic_centered() {
             return self.slot();
         }
-        if self.offered() {
-            return Rect { x: self.tail() - self.named(), w: self.named(), ..self.strip() };
+        if self.offered() || self.hinted().is_some() {
+            let w = self.undo_width();
+            return Rect { x: self.tail() - w, w, ..self.strip() };
         }
         let paste = self.paste_button();
         Rect { x: paste.x + paste.w, w: self.named(), ..paste }
@@ -1982,6 +2010,15 @@ impl Scene {
         Rect { x, w: if fits { self.named() } else { self.dp(SEAT) }, ..strip }
     }
 
+    /// 알약의 자리.
+    pub(super) fn pill_button(&self) -> Rect {
+        match self.hinted() {
+            Some(_) if self.voice() => self.clip_of_ring(),
+            Some(_) => self.clip_in_row(self.tail() - self.reserved()),
+            None => self.paste_button(),
+        }
+    }
+
     /// 음성 판에서 작은 붙여넣기 버튼의 자리와, 알약의 자리.
     pub(super) fn moon(&self) -> Rect {
         self.fan().moon(self.dp(MOON))
@@ -2004,7 +2041,7 @@ impl Scene {
         match () {
             // 버튼은 글이 들어가는 자리에 들지 않는다.
             () if self.strip_side().is_some() => 0.0,
-            () if self.undo_placed() => self.named(),
+            () if self.undo_placed() => self.undo_width(),
             () if self.chosen && self.fixable => self.dp(SEAT),
             () => 0.0,
         }
@@ -2037,6 +2074,8 @@ impl Scene {
     pub(super) fn paste_shown(&self) -> bool {
         match self.strip_row() {
             Row::Clip => true,
+            // 고리가 옆면에 붙으면 알약과 자리가 겹친다. 위의 줄에서는 두 말이 다 보이게 비켜 준다.
+            Row::Hint => self.voice() && self.status_side() == 0.0 && self.can_paste(),
             Row::Words => self.can_paste(),
             Row::Calm => self.can_paste() && self.has_paste_room(),
             _ => false,
@@ -2461,7 +2500,7 @@ impl Scene {
     pub fn take_after(&mut self, last: &Self, now: u64) {
         (self.clear, self.held_back, self.undone) = (last.clear, last.held_back, last.undone);
         (self.copied, self.image, self.fresh) = (last.copied, last.image, last.fresh);
-        self.preview = last.preview.clone();
+        (self.preview, self.hint) = (last.preview.clone(), last.hint.clone());
         (self.later, self.after) = (last.later.clone(), last.after.clone());
         (self.hands, self.seat) = (last.hands.clone(), last.seat);
         // 같은 입력란이 다시 열려도 있던 것이 다시 나타나지 않는다.
@@ -3022,6 +3061,10 @@ impl Scene {
         if self.offered != offered {
             (self.offered, self.renamed, self.dirty) = (offered, true, true);
         }
+        let hinted = self.hinted().is_some();
+        if self.hinted != hinted {
+            (self.hinted, self.renamed, self.dirty) = (hinted, true, true);
+        }
         let centered = self.mic_centered();
         if self.centered != centered {
             (self.centered, self.renamed, self.dirty) = (centered, true, true);
@@ -3404,6 +3447,9 @@ impl Scene {
             if self.ask_area().is_some_and(on) {
                 return Some(Target::Ask);
             }
+            if self.hinted().is_some() && on(self.pill_button()) {
+                return Some(Target::Hint);
+            }
             if self.paste_shown() && on(self.paste_button()) {
                 return Some(Target::Paste);
             }
@@ -3459,6 +3505,9 @@ impl Scene {
         let doubled = self.ended.is_some_and(|ended| now.saturating_sub(ended) < SETTLE);
         let begun = self.started.is_some_and(|started| now.saturating_sub(started) < SETTLE);
         let calm = !doubled && !begun;
+        if self.hinted().is_some() && self.pill_button().contains(x, y) {
+            return calm.then_some(Target::Hint);
+        }
         if self.paste_shown() && self.paste_button().inset(-self.dp(S1)).contains(x, y) {
             return calm.then_some(Target::Paste);
         }
@@ -3740,11 +3789,13 @@ impl Scene {
         self.with_keys(now, |keys| keys.cancel(now));
     }
 
-    /// 키보드가 닫힌 지 오래됐다. 자판이 기억하는 입력란의 글, 제안하던 낱말, 복사한 글의 미리 보기를 버린다.
+    /// 키보드가 닫힌 지 오래됐다. 자판이 기억하는 입력란의 글, 제안하던 낱말, 알약에 보이던 글을 버린다.
     pub fn forget_text(&mut self) {
         self.keys.forget_text();
         self.suggested.clear();
         self.set_preview(None);
+        self.set_hint(None);
+        self.clip.forget();
     }
 
     /// 시스템이 이 손가락만 취소했다. 손바닥이 닿은 것으로 본 것이다.
@@ -3784,6 +3835,11 @@ impl Scene {
         }
         if matches!(target, Target::Suggestion(_) | Target::Cease | Target::Paste) {
             self.keep_clear(now);
+        }
+        if target == Target::Hint {
+            // 같은 자리에 다음 제안이나 붙여넣기가 나온다. 거듭 누른 손가락이 그것을 누르지 않게 잠시 비워 둔다.
+            self.clear = self.clear.max(Some(now + CLEAR));
+            (self.dirty, self.renamed) = (true, true);
         }
         match target {
             // 위에서 바꿨다.
@@ -3837,6 +3893,7 @@ impl Scene {
                     self.undone = Some(now + CLEAR);
                 }
             }
+            Target::Hint => self.orders.extend([Order::Feel(Haptic::Start), Order::Take]),
             Target::Paste => self.with_keys(now, |keys| keys.paste()),
             Target::Ask => {
                 self.clear_notice();
@@ -3962,6 +4019,9 @@ impl Scene {
             }
             if let (Some(area), Some(text)) = (self.ask_area(), self.notice_shown()) {
                 nodes.add(Target::Ask, area, text);
+            }
+            if let Some(Preview::Swap { from, to }) = self.hinted() {
+                nodes.add(Target::Hint, self.pill_button(), &say::keyboard::swap_word(from, to));
             }
             if self.paste_shown() {
                 nodes.add(Target::Paste, self.paste_button(), &self.clip_name());

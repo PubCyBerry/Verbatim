@@ -278,7 +278,7 @@ fn card(note: Option<&str>) -> Card {
 }
 
 /// 앱이 화면에 알리는 것과 사용자가 누르는 것. 낱말을 치는 것은 뺐다. 치는 동안의 제안과 누른 키는 기다리지 않고 바뀌어야 한다.
-const EVENTS: [Event; 53] = [
+const EVENTS: [Event; 55] = [
     ("왼쪽을 고름", |scene, now| lean(scene, Grip::Left, now)),
     ("오른쪽을 고름", |scene, now| lean(scene, Grip::Right, now)),
     ("가운데를 고름", |scene, now| lean(scene, Grip::Off, now)),
@@ -301,6 +301,8 @@ const EVENTS: [Event; 53] = [
     ("복사한 것 없음", |scene, _| scene.set_copied(false)),
     ("자동 완성 제안", |scene, _| scene.set_offers(true)),
     ("자동 완성 제안 없음", |scene, _| scene.set_offers(false)),
+    ("사전의 단어로 바꾸기", |scene, _| scene.set_hint(Some(("헥사곤".to_owned(), "Hexagon".to_owned())))),
+    ("바꿀 말 없음", |scene, _| scene.set_hint(None)),
     ("지울 수 있음", |scene, _| scene.set_undo(true)),
     ("지울 수 없음", |scene, _| scene.set_undo(false)),
     ("정리함", |scene, now| scene.set_tidied(true, now)),

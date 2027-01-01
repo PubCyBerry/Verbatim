@@ -49,6 +49,15 @@ impl Said {
         self.doubled.clear();
     }
 
+    /// 낱말 하나를 바꿔 넣은 글이 `text`가 되었다. 다듬기 전의 글과 부호가 있는 글에서도 같은 낱말을 `put`으로 바꾼다.
+    pub fn change(&mut self, text: &str, put: &dyn Fn(&str) -> String) {
+        text.clone_into(&mut self.text);
+        for said in [&mut self.plain, &mut self.marked, &mut self.marked_plain] {
+            *said = put(said);
+        }
+        self.doubled.clear();
+    }
+
     /// 끝의 글자를 지웠다. 다듬기 전의 글이 다른 글자로 끝나면 그 글은 그대로 둔다.
     pub fn pop(&mut self) {
         if let Some(last) = self.text.pop()

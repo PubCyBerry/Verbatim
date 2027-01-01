@@ -54,6 +54,13 @@ impl Rect {
         Self { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h }
     }
 
+    /// 둘을 모두 품는 자리.
+    pub fn union(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let (right, bottom) = ((self.x + self.w).max(other.x + other.w), (self.y + self.h).max(other.y + other.h));
+        Self { x, y, w: right - x, h: bottom - y }
+    }
+
     /// 양옆을 `x`만큼, 위아래를 `y`만큼 줄인다.
     pub fn inset_by(self, x: f32, y: f32) -> Self {
         Self::new(self.x + x, self.y + y, self.w - 2.0 * x, self.h - 2.0 * y)

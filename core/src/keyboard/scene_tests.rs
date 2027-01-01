@@ -1,11 +1,12 @@
 //! 화면의 시험. 360 x 780 dp인 휴대폰을 손가락으로 누른다.
 
 use super::{
-    Face,
+    Face, Field, Typing,
     card::Card,
     draw::two_lines,
     fixing::Miss,
     hand::Seat,
+    hinting::Hinting,
     paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
     scene::{Caption, ERASE, Enter, FIX, Node, Order, SPACE, Scene, Shape, Tap, Target},
 };
@@ -14,7 +15,9 @@ use crate::{
     clip::Preview,
     haptic::Haptic,
     keys::{Action, Code, Cursor, Editor, Gestures, Grip, Language, Layer, Memory, Shared, Side, Switch},
+    mishear::Offer,
     say::{Locale, within},
+    state::{Segment, SegmentState},
     writer::Failure,
 };
 
@@ -665,7 +668,7 @@ fn what_was_copied_is_shown_before_it_is_pasted() {
 #[test]
 fn the_buttons_stay_at_the_hand_while_words_come_and_go() {
     type Act = fn(&mut Scene);
-    let acts: [(&str, Act); 9] = [
+    let acts: [(&str, Act); 12] = [
         ("낱말을 침", |scene| {
             let letter = key(scene, Code::Char('ㅎ'));
             press(scene, letter, 1000, 30);
@@ -681,6 +684,9 @@ fn the_buttons_stay_at_the_hand_while_words_come_and_go() {
         ("자동 완성 제안 없음", |scene| scene.set_offers(false)),
         ("정리함", |scene| scene.set_tidied(true, 1000)),
         ("다른 입력란", |scene| scene.move_on()),
+        ("바꿀 말", |scene| scene.set_hint(hint("쿠버네티스", "Kubernetes"))),
+        ("바꿀 말과 되돌리기", |scene| scene.set_tidied(true, 1000)),
+        ("바꿀 말 없음", |scene| scene.set_hint(None)),
     ];
     for (width, emojis, grip) in [320.0, 360.0, 412.0, 780.0].into_iter().flat_map(|width| {
         [(true, Grip::Left), (true, Grip::Right), (false, Grip::Left), (false, Grip::Right)].map(|(e, g)| (width, e, g))
@@ -932,6 +938,146 @@ fn what_was_copied_floats_beside_the_ring() {
         assert!(scene.footprint(5000).unwrap().contains(&pill), "{grip:?}");
         assert!(has(&press(&mut scene, Target::Paste, 5000, 30), &Order::Type(Action::Paste)), "{grip:?}");
     }
+}
+
+fn hint(from: &str, to: &str) -> Option<(String, String)> {
+    Some((from.to_owned(), to.to_owned()))
+}
+
+#[test]
+fn a_word_to_swap_is_shown_without_moving_the_ring() {
+    let find =
+        |scene: &Scene, target: Target, now: u64| scene.nodes(now).into_iter().find(|node| node.target == target);
+    for (grip, copied) in
+        [Grip::Off, Grip::Left, Grip::Right].into_iter().flat_map(|grip| [(grip, false), (grip, true)])
+    {
+        let what = format!("{grip:?} {copied}");
+        let mut scene = open(TEXT, true);
+        scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+        scene.nodes(0);
+        scene.set_copied(copied);
+        if copied {
+            scene.set_preview(preview("내일 10시에 만나요"));
+        }
+        let ring = |scene: &Scene| {
+            let fixed = |node: &Node| !matches!(node.target, Target::Paste | Target::Hint);
+            scene.nodes(5000).into_iter().filter(fixed).map(|node| (node.target, node.rect)).collect::<Vec<_>>()
+        };
+        let before = ring(&scene);
+        scene.set_hint(hint("김민수", "김민서"));
+        assert_eq!(ring(&scene), before, "{what}");
+        let node = find(&scene, Target::Hint, 5000).expect(&what);
+        assert_eq!(node.label, "바꾸기, 김민수, 김민서");
+        let pill = node.rect;
+        assert!(pill.h >= 40.0 && pill.x >= 0.0 && pill.x + pill.w <= 360.0, "{what}: {pill:?}");
+        assert!(scene.footprint(5000).unwrap().iter().any(|area| area.union(pill) == *area), "{what}");
+        // 붙여넣기는 겹치지 않는 작은 버튼이 되거나, 자리가 없으면 잠시 없다.
+        if let Some(paste) = find(&scene, Target::Paste, 5000) {
+            assert!(copied && paste.label == "붙여넣기" && paste.rect.y >= pill.y + pill.h, "{what}: {paste:?}");
+        }
+        assert_eq!(find(&scene, Target::Paste, 5000).is_some(), copied && grip == Grip::Off, "{what}");
+        let orders = press(&mut scene, Target::Hint, 5000, 30);
+        assert!(has(&orders, &Order::Take) && !has(&orders, &Order::Type(Action::Paste)), "{what}: {orders:?}");
+        // 거듭 누른 손가락이 다음 제안이나 붙여넣기를 누르지 않는다.
+        scene.set_hint(hint("헥사곤", "Hexagon"));
+        assert!(find(&scene, Target::Hint, 5100).is_none(), "{what}");
+        let (x, y) = pill.center();
+        scene.down(0, x, y, 5300);
+        scene.up(0, x, y, 5330);
+        assert!(!scene.take_orders().iter().any(|order| matches!(order, Order::Take | Order::Type(_))), "{what}");
+        scene.tick(6100);
+        assert_eq!(find(&scene, Target::Hint, 6100).expect(&what).rect, pill);
+        // 듣기 시작하면 사라진다.
+        scene.set_face(LISTENING, 7000);
+        assert!(find(&scene, Target::Hint, 7000).is_none(), "{what}");
+    }
+}
+
+#[test]
+fn a_word_to_swap_fits_in_the_row() {
+    let find = |scene: &Scene, target: Target| scene.nodes(0).into_iter().find(|node| node.target == target);
+    for (width, font) in [(280.0, 1.0), (320.0, 1.3), (360.0, 1.0), (824.0, 1.0)] {
+        for undo in [false, true] {
+            let what = format!("{width} {font} {undo}");
+            let mut scene = open(TEXT, false);
+            scene.resize(Shape { width, font, screen: 1400.0, ..SHAPE });
+            scene.set_copied(true);
+            scene.set_tidied(undo, 0);
+            let mic = rect(&scene, Target::Mic, 0);
+            scene.set_hint(hint("쿠버네티스", "Kubernetes"));
+            let pill = find(&scene, Target::Hint).expect(&what).rect;
+            assert!(find(&scene, Target::Paste).is_none(), "{what}");
+            for node in scene.nodes(0).iter().filter(|node| node.rect.y < 10.0 && node.target != Target::Hint) {
+                let Rect { x, w, .. } = node.rect;
+                assert!(x + w <= pill.x + 0.1 || x >= pill.x + pill.w - 0.1, "{what}: {node:?} {pill:?}");
+            }
+            // 바뀔 말은 좁아도 다 보인다. 좁은 화면에서 되돌리기까지 있으면 뒤를 줄인다.
+            let mut texts = Texts::default();
+            scene.draw(&mut texts, 0);
+            scene.draw(&mut texts, 3000);
+            let whole = texts.0.iter().any(|(text, ..)| text == "Kubernetes");
+            assert!(whole || undo && width < 340.0, "{what}");
+            // 지나가면 마이크 버튼이 있던 자리로 돌아간다.
+            scene.set_hint(None);
+            assert_eq!(rect(&scene, Target::Mic, 0), mic, "{what}");
+        }
+    }
+    // 글을 치기 시작하면 낱말의 제안에 자리를 내준다.
+    let mut scene = open(TEXT, false);
+    scene.set_hint(hint("헥사곤", "Hexagon"));
+    let letter = key(&mut scene, Code::Char('ㅎ'));
+    press(&mut scene, letter, 0, 30);
+    assert!(find(&scene, Target::Hint).is_none());
+}
+
+#[test]
+fn hints_come_one_by_one_and_those_seen_but_not_taken_are_told() {
+    let offer = |wrong: &str, right: &str| Offer {
+        heard: format!("{wrong}의"),
+        text: format!("{right}의"),
+        wrong: wrong.to_owned(),
+        right: right.to_owned(),
+    };
+    let start = || {
+        let mut typing = Typing::new("", Field::from_editor(TEXT, 0), 0);
+        let offers = vec![offer("헥사곤", "Hexagon"), offer("김민수", "김민서")];
+        let text = "헥사곤의 발표는 김민수의 일이에요.".to_owned();
+        typing.update(&Segment { state: SegmentState::Done, text, offers, ..Segment::default() });
+        (open(TEXT, true), typing, Hinting::default())
+    };
+    let label =
+        |scene: &Scene| scene.nodes(0).into_iter().find(|node| node.target == Target::Hint).map(|node| node.label);
+    let (mut scene, mut typing, mut hinting) = start();
+    // 정리하는 동안에는 기다린다.
+    assert!(hinting.follow(&mut scene, Some(&mut typing), false, 0).is_none() && label(&scene).is_none());
+    assert!(hinting.follow(&mut scene, Some(&mut typing), true, 100).is_none());
+    assert_eq!(label(&scene).as_deref(), Some("바꾸기, 헥사곤, Hexagon"));
+    let taken = hinting.take().unwrap();
+    let to = typing.offering(&taken).unwrap().to;
+    typing.take(&taken, &to);
+    assert!(hinting.follow(&mut scene, Some(&mut typing), true, 2000).is_none());
+    assert_eq!(label(&scene).as_deref(), Some("바꾸기, 김민수, 김민서"));
+    // 보고도 누르지 않고 이어 말했다.
+    scene.set_face(LISTENING, 4000);
+    let passed = hinting.follow(&mut scene, Some(&mut typing), false, 4000);
+    assert_eq!(passed, Some(offer("김민수", "김민서")));
+    scene.set_face(Face::Ready, 5000);
+    assert!(hinting.follow(&mut scene, Some(&mut typing), true, 5000).is_none() && label(&scene).is_none());
+    // 보자마자 없어졌거나 다른 것에 가려 보이지 않던 것은 세지 않는다.
+    for covered in [false, true] {
+        let (mut scene, mut typing, mut hinting) = start();
+        if covered {
+            scene.notify("알림".to_owned(), 0);
+        }
+        hinting.follow(&mut scene, Some(&mut typing), true, 0);
+        typing.moved("");
+        let gone = if covered { 3000 } else { 500 };
+        assert!(hinting.follow(&mut scene, Some(&mut typing), true, gone).is_none(), "{covered}");
+    }
+    // 입력란을 떠난다.
+    let (mut scene, mut typing, mut hinting) = start();
+    hinting.follow(&mut scene, Some(&mut typing), true, 0);
+    assert_eq!(hinting.end(3000), Some(offer("헥사곤", "Hexagon")));
 }
 
 #[test]
@@ -3954,12 +4100,17 @@ fn the_icons_of_the_ring_are_centered() {
     }
 }
 
-/// 키보드가 닫힌 뒤에 복사한 글이 남지 않는다.
+/// 키보드가 닫힌 뒤에 알약에 보이던 글이 남지 않는다.
 #[test]
-fn a_copied_text_is_not_kept_after_it_is_forgotten() {
-    let mut scene = open(1, false);
-    scene.set_copied(true);
-    scene.set_preview(Some(Preview::Line("복사한 글".to_owned())));
-    scene.forget_text();
-    assert_eq!(scene.preview, None);
+fn what_the_pill_showed_is_not_kept_after_it_is_forgotten() {
+    for hints in [false, true] {
+        let mut scene = open(1, false);
+        scene.set_copied(true);
+        scene.set_preview(Some(Preview::Line("복사한 글".to_owned())));
+        scene.set_hint(hints.then(|| hint("김민수", "김민서")).flatten());
+        scene.draw(&mut Texts::default(), 0);
+        assert!(scene.clip.holds_text());
+        scene.forget_text();
+        assert!(scene.preview.is_none() && scene.hint.is_none() && !scene.clip.holds_text(), "{hints}");
+    }
 }

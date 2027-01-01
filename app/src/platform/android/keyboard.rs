@@ -45,6 +45,7 @@ use verbatim_core::{
         fixing::{Fixed, Fixing, Miss, Outcome, Undo, Unread},
         flick::{Flicks, upright},
         hand::Seat,
+        hinting::Hinting,
         leaving::Leaving,
         left_out::LeftOut,
         listing::Listing,
@@ -235,6 +236,8 @@ struct Keyboard {
     fades: u64,
     /// 이어서 고친 글. 먼저 고친 것부터 있고, 되돌릴 수 있는 동안만 있다.
     fixed: Vec<Reversible>,
+    /// 받아쓴 말을 사전의 단어로 바꾸는 제안.
+    hinting: Hinting,
     /// 글을 바꾸다가 연결이 끊겨 확인하지 못한 채 두고 온 것.
     left: Option<Left>,
     /// 글을 바꾸는 사이에 앱이 칸을 비워 없어진 글. 보낸 것일 수 있으므로 사용자가 되돌리기를 눌러야 다시 넣는다.
@@ -727,6 +730,7 @@ impl Keyboard {
             agains: 0,
             fades: 0,
             fixed: Vec::new(),
+            hinting: Hinting::default(),
             left: None,
             lost: None,
             selected: None,
@@ -765,6 +769,7 @@ impl Keyboard {
         (self.accepted, self.pasted) = (last.accepted, last.pasted);
         self.listing = last.listing;
         (self.fixing, self.fixed, self.selected) = (last.fixing, last.fixed, last.selected);
+        self.hinting = last.hinting;
         (self.left, self.lost) = (last.left, last.lost);
         self.came_from = last.came_from;
         // 기다리던 답은 입력란이 열릴 때 멈추고 알린다.
@@ -2353,6 +2358,43 @@ impl Keyboard {
         }
     }
 
+    // 사전의 단어로 바꾸기 --------------------------------------------------------
+
+    /// 받아쓴 말이 사전의 단어로도 들리면 누를 수 있게 보여 준다. 정리가 끝나 글이 더 바뀌지 않을 때만 한다.
+    fn show_hint(&mut self) {
+        let waits = self.tidying.next().is_some() || self.unsure.is_some() || self.again != Again::None;
+        let pencil = self.fixing.is_some() || self.asking.is_some();
+        let here = !self.closed && !self.ours && !self.stale && self.selected.is_none();
+        let ready = here && !waits && !pencil && *self.scene.face() == Face::Ready;
+        if let Some(passed) = self.hinting.follow(&mut self.scene, self.typing.as_mut(), ready, uptime()) {
+            controller().pass_offer(&passed);
+        }
+    }
+
+    /// 알약에 보인 말을 사전의 단어로 바꾼다.
+    fn take_hint(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+        let Some(offer) = self.hinting.take() else { return Ok(()) };
+        let swap = self.typing.as_ref().and_then(|typing| typing.offering(&offer)).filter(|_| !self.stale);
+        let Some(swap) = swap else { return Ok(()) };
+        match self.swap(env, &swap)? {
+            Ok(Swapped { text, sure, .. }) => {
+                self.scene.keys().rewritten(&swap.from, &text);
+                self.typing.iter_mut().for_each(|typing| typing.take(&offer, &text));
+                controller().tap_offer(&offer);
+                self.show_undo();
+                if !sure {
+                    return self.miss(env, &Miss::Unsure);
+                }
+                self.view.announce(&say::keyboard::word_swapped(&offer.right));
+                Ok(())
+            }
+            Err(miss) => {
+                self.typing.iter_mut().for_each(Typing::forget_offers);
+                self.miss(env, &miss)
+            }
+        }
+    }
+
     // 다른 언어로 다시 받아쓰기 -----------------------------------------------------
 
     /// 언어를 바꿨다. 이번에 한 말이 있으면 그 언어로 다시 받아쓴다. 말하는 중이면 말이 끝난 뒤에 한다.
@@ -3090,6 +3132,9 @@ impl Keyboard {
         self.keep();
         self.leave();
         learn_fixes(self.watching.end(), self.talk);
+        if let Some(passed) = self.hinting.end(uptime()) {
+            controller().pass_offer(&passed);
+        }
         let typing = self.typing.take();
         if let Some(typing) = &typing {
             let kept = self.keeps_words();
@@ -3343,6 +3388,7 @@ impl Keyboard {
         }
         self.hear_again(env)?;
         self.tidy(env)?;
+        self.show_hint();
         self.watch_fixes(env)?;
         if typed > 0 {
             // 마침표를 물음표로 바꾼 것처럼 커서의 자리가 그대로면 시스템이 알리지 않는다.
@@ -3393,6 +3439,7 @@ impl Keyboard {
             Order::Fix => self.fix(env, None),
             Order::Unfix => self.unfix(env),
             Order::Untidy => self.untidy(env),
+            Order::Take => self.take_hint(env),
             Order::Cease => {
                 self.end_asking(env)?;
                 self.put_back(env)?;

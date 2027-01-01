@@ -451,8 +451,7 @@ impl Controller {
         let store = self.files.packed_dir(model);
         let mut asr = Asr::open_stored(&self.files.path(model), threads, placement, Some(&store))?;
         let learned = &self.learned;
-        asr.rejected =
-            Some(Box::new(|wrong, right| learned.lessons(|lessons| lessons.is_rejected(wrong, right, &learned.key))));
+        asr.past = Some(Box::new(|wrong, right| learned.lessons(|lessons| lessons.past(wrong, right, &learned.key))));
         Ok(asr)
     }
 

@@ -5,7 +5,7 @@
 //! ```
 //!
 //! 단어 목록은 한 줄에 단어 하나다. 목록과 음성마다 JSON 한 줄을 표준 출력에 쓴다. `set`은 목록의 파일 이름, `text`는 받아쓴 글, `put`은
-//! 바꾼 글, `doubted`는 바꾼 뒤에도 헷갈린 낱말이다. 걸린 시간의 평균을 표준 오류에 쓴다.
+//! 바꾼 글, `offers`는 저절로 바꾸지 않고 물어볼 말, `doubted`는 바꾼 뒤에도 헷갈린 낱말이다. 걸린 시간의 평균을 표준 오류에 쓴다.
 
 use std::{env, error::Error, fs, path::Path, time::Instant};
 
@@ -46,9 +46,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             // 바꾼 글에서도 나머지 헷갈린 낱말을 찾을 수 있다.
             let doubts = asr.doubts(&put.text, &[]);
             let doubted: Vec<_> = doubts.iter().map(|doubt| &put.text[doubt.range.clone()]).collect();
+            let offers: Vec<_> = put.offers.iter().map(|offer| [&offer.heard, &offer.text]).collect();
             println!(
                 "{}",
-                json!({ "set": stem(list), "name": stem(file), "text": plain.text, "put": put.text, "doubted": doubted })
+                json!({ "set": stem(list), "name": stem(file), "text": plain.text, "put": put.text, "offers": offers, "doubted": doubted })
             );
         }
         let ms = |seconds: f64| seconds / files.len() as f64 * 1e3;

@@ -24,6 +24,9 @@ const MOST_ONCE: usize = 500;
 /// 앱이 바꿨다가 되돌려진 짝을 기억하는 수.
 const MOST_REJECTED: usize = 500;
 
+/// 누르지 않고 이만큼 지나친 제안은 더 보이지 않는다.
+const MOST_PASSED: u8 = 3;
+
 /// 이보다 짧은 말은 다른 낱말일 수도 있어, 옆의 낱말까지 같은 곳에서만 고치다가 다른 낱말의 옆에서도 고치면 어디에서나 고친다.
 const LONG: usize = 5;
 
@@ -95,6 +98,16 @@ pub struct Change {
     calls: bool,
 }
 
+/// 사전의 단어일지도 모르는 말을 사용자가 앞서 어떻게 했는지.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Past {
+    New,
+    /// 그 단어로 바꾸기를 두 번 골랐다. 물어보지 않고 바꿔도 된다.
+    Chosen,
+    /// 바꾼 것을 되돌렸거나 제안을 거듭 지나쳤다. 바꾸지도 묻지도 않는다.
+    Left,
+}
+
 /// 배운 것. 앱이 JSON으로 저장한다.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -109,6 +122,11 @@ pub struct Lessons {
     rejected: Vec<u64>,
     /// 글 전체를 되돌릴 때 함께 한 번 되돌려진 짝의 해시. 값의 차례로 있다.
     undone: Vec<u64>,
+    /// 제안을 눌러 바꾼 짝의 해시. 한 번 누른 것과 두 번 누른 것이고 값의 차례로 있다.
+    tapped: Vec<u64>,
+    chosen: Vec<u64>,
+    /// 보고도 누르지 않은 제안의 해시와 그 횟수. 값의 차례로 있다.
+    passed: Vec<(u64, u8)>,
     /// 해시를 만든 열쇠를 알아보는 값.
     check: u64,
 }
@@ -132,6 +150,9 @@ impl Lessons {
             && self.doubts.is_empty()
             && self.rejected.is_empty()
             && self.undone.is_empty()
+            && self.tapped.is_empty()
+            && self.chosen.is_empty()
+            && self.passed.is_empty()
     }
 
     /// 저장한 것을 읽은 뒤에 부른다. 다른 열쇠로 만든 해시는 알아볼 수 없으므로 버린다. 새 휴대폰으로 옮기면 열쇠가 바뀐다.
@@ -141,6 +162,9 @@ impl Lessons {
             self.once.clear();
             self.rejected.clear();
             self.undone.clear();
+            self.tapped.clear();
+            self.chosen.clear();
+            self.passed.clear();
             self.list.retain(|lesson| !matches!(lesson.place, Place::Beside(_)));
             self.check = check;
         }
@@ -211,8 +235,10 @@ impl Lessons {
     }
 
     /// 앱이 `wrong`을 `right`로 바꾼 것을 사용자가 되돌렸다. 새로 적었으면 `true`다. 글자는 남기지 않는다.
+    ///
+    /// 사용자가 두 번 골라서 바꾸던 짝이면 다시 제안으로 돌린다. 비슷한 이름의 두 사람을 모두 아는 사람이 한쪽으로 굳지 않게 한다.
     pub fn reject(&mut self, wrong: &str, right: &str, key: &Key) -> bool {
-        remember(&mut self.rejected, swap(wrong, right, key))
+        self.untap(swap(wrong, right, key)) || remember(&mut self.rejected, swap(wrong, right, key))
     }
 
     /// 앱이 바꾼 낱말이 든 글을 사용자가 통째로 되돌렸다. `pairs`는 바꾸기 전의 말과 바꾼 말이다. 새로 적었으면 `true`다.
@@ -223,6 +249,9 @@ impl Lessons {
         pairs.sort_unstable();
         pairs.dedup();
         pairs.retain(|pair| self.rejected.binary_search(pair).is_err());
+        let count = pairs.len();
+        pairs.retain(|pair| !self.untap(*pair));
+        let untapped = pairs.len() < count;
         for &pair in &pairs {
             if let Ok(at) = self.undone.binary_search(&pair) {
                 self.undone.remove(at);
@@ -231,7 +260,65 @@ impl Lessons {
                 remember(&mut self.undone, pair);
             }
         }
-        !pairs.is_empty()
+        untapped || !pairs.is_empty()
+    }
+
+    /// 눌러서 바꾼 것을 처음부터 다시 센다. 누른 적이 없으면 `false`다.
+    fn untap(&mut self, pair: u64) -> bool {
+        let forget = |list: &mut Vec<u64>| list.binary_search(&pair).is_ok_and(|at| list.remove(at) == pair);
+        forget(&mut self.tapped) || forget(&mut self.chosen)
+    }
+
+    /// 사전의 단어일지도 모른다는 제안을 눌러 `wrong`을 `right`로 바꿨다. 같은 짝을 두 번 누르면 [`Past::Chosen`]이 된다.
+    pub fn tap(&mut self, wrong: &str, right: &str, key: &Key) -> bool {
+        let pair = swap(wrong, right, key);
+        self.passed.retain(|(passed, _)| *passed != pair);
+        if self.chosen.binary_search(&pair).is_ok() {
+            return false;
+        }
+        match self.tapped.binary_search(&pair) {
+            Ok(at) => {
+                self.tapped.remove(at);
+                remember(&mut self.chosen, pair)
+            }
+            Err(_) => remember(&mut self.tapped, pair),
+        }
+    }
+
+    /// 제안을 보고도 누르지 않았다. 달라진 것이 있으면 `true`다.
+    pub fn pass(&mut self, wrong: &str, right: &str, key: &Key) -> bool {
+        let pair = swap(wrong, right, key);
+        match self.passed.binary_search_by_key(&pair, |(passed, _)| *passed) {
+            Ok(at) if self.passed[at].1 >= MOST_PASSED => return false,
+            Ok(at) => self.passed[at].1 += 1,
+            Err(at) => {
+                self.passed.insert(at, (pair, 1));
+                if self.passed.len() > MOST_REJECTED {
+                    // 오래된 것을 알 수 없으므로 방금 적은 것이 아닌 아무것이나 버린다.
+                    let last = self.passed.len() - 1;
+                    let other = (pair % last as u64) as usize;
+                    self.passed.remove(if other == at { last } else { other });
+                }
+            }
+        }
+        true
+    }
+
+    /// 지나친 제안을 처음부터 다시 센다. 사전을 고쳤을 때 부른다.
+    pub fn forget_passed(&mut self) -> bool {
+        !std::mem::take(&mut self.passed).is_empty()
+    }
+
+    /// 이 짝을 앞서 어떻게 했는지.
+    pub fn past(&self, wrong: &str, right: &str, key: &Key) -> Past {
+        let pair = swap(wrong, right, key);
+        let passed = self.passed.binary_search_by_key(&pair, |(passed, _)| *passed);
+        match () {
+            () if self.rejected.binary_search(&pair).is_ok() => Past::Left,
+            () if self.chosen.binary_search(&pair).is_ok() => Past::Chosen,
+            () if passed.is_ok_and(|at| self.passed[at].1 >= MOST_PASSED) => Past::Left,
+            () => Past::New,
+        }
     }
 
     /// 이 짝을 바꿨다가 되돌려진 적이 있는지 여부. 앱이 스스로 바꾸기 전에 본다.
@@ -398,94 +485,14 @@ fn near(a: &[Syllable], b: &[Syllable]) -> bool {
 
 /// 한글로 적은 `hangul`이 로마자로 적은 `latin`을 읽은 것으로 볼 만한지 여부.
 fn sounds_like(hangul: &str, latin: &str) -> bool {
+    /// 자음 셋에 하나까지 다를 수 있다.
+    const ALIKE: f32 = 0.66;
     if !latin.chars().all(|c| c.is_ascii_alphabetic()) {
         return false;
     }
-    // "API"를 "에이피아이"로 읽는다.
-    let named: String = latin.chars().map(|c| NAMES[(c.to_ascii_uppercase() as u8 - b'A') as usize]).collect();
-    if sound::read(named.chars()).zip(sound::read(hangul.chars())).is_some_and(|(a, b)| near(&a, &b)) {
-        return true;
-    }
-    // 모음은 읽는 법이 여럿이라 자음의 차례만 견준다.
-    let (heard, spelled) = (consonants(hangul), latin_consonants(latin));
-    let length = heard.len().max(spelled.len());
-    length >= 2 && apart(&heard, &spelled) * 3 <= length
-}
-
-/// 로마자를 하나씩 읽는 이름.
-const NAMES: [&str; 26] = [
-    "에이",
-    "비",
-    "씨",
-    "디",
-    "이",
-    "에프",
-    "지",
-    "에이치",
-    "아이",
-    "제이",
-    "케이",
-    "엘",
-    "엠",
-    "엔",
-    "오",
-    "피",
-    "큐",
-    "알",
-    "에스",
-    "티",
-    "유",
-    "브이",
-    "더블유",
-    "엑스",
-    "와이",
-    "지",
-];
-
-/// 한글로 적은 말의 자음을, 로마자의 자음과 견줄 수 있게 묶은 것.
-fn consonants(hangul: &str) -> Vec<char> {
-    // 첫소리의 차례: ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ
-    const FIRSTS: &str = "kknttlmppss-cccktph";
-    // 받침의 차례: 없음 ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ
-    const LASTS: &str = "-kkknnntllllllllmppttnttktph";
-    let mut found = Vec::new();
-    let mut closed = '-';
-    for c in hangul.chars() {
-        let Some(at) = (c as usize).checked_sub('가' as usize) else { continue };
-        let first = FIRSTS.chars().nth(at / 588).unwrap_or('-');
-        // "헬로"의 ㄹㄹ은 로마자로 한 소리다.
-        found.extend(Some(first).filter(|first| *first != '-' && *first != closed));
-        closed = LASTS.chars().nth(at % 28).unwrap_or('-');
-        found.extend(Some(closed).filter(|last| *last != '-'));
-    }
-    found
-}
-
-fn latin_consonants(latin: &str) -> Vec<char> {
-    let letters: Vec<char> = latin.chars().map(|c| c.to_ascii_lowercase()).collect();
-    let class = |at: usize| {
-        let next = letters.get(at + 1).copied();
-        match letters[at] {
-            // 겹쳐 적은 것은 한 소리다.
-            c if at > 0 && letters[at - 1] == c => "",
-            // "server"의 r은 모음 앞에서만 소리가 난다.
-            'r' if next.is_none_or(|next| !"aeiouy".contains(next)) => "",
-            // "ing"의 g는 받침 ㅇ에 들어 있다.
-            'g' if at > 0 && letters[at - 1] == 'n' && next.is_none_or(|next| !"aeiouy".contains(next)) => "",
-            'k' | 'c' | 'q' | 'g' => "k",
-            'x' => "ks",
-            't' | 'd' => "t",
-            'p' | 'b' | 'f' | 'v' => "p",
-            's' => "s",
-            'z' | 'j' => "c",
-            'l' | 'r' => "l",
-            'm' => "m",
-            'n' => "n",
-            'h' => "h",
-            _ => "",
-        }
-    };
-    (0..letters.len()).flat_map(|at| class(at).chars()).collect()
+    let named = sound::read_letters(latin).zip(sound::read(hangul.chars()));
+    named.is_some_and(|(a, b)| near(&a, &b))
+        || sound::count_consonants(latin) > 1 && sound::consonants_alike(hangul, latin) >= ALIKE
 }
 
 /// 하나를 바꾸거나 넣거나 빼서 같게 만드는 가장 적은 수.
@@ -923,5 +930,47 @@ mod tests {
         assert!(!lessons.undo(&[pair("커스터머", "customer")], &key()));
         lessons.clear();
         assert!(lessons.is_empty() && !rejected(&lessons));
+    }
+
+    #[test]
+    fn a_suggestion_tapped_twice_is_chosen_until_it_is_taken_back() {
+        let mut lessons = Lessons::default().unlock(&key());
+        let past = |lessons: &Lessons| lessons.past("김민수는", "김민서는", &key());
+        assert!(lessons.tap("김민수", "김민서", &key()) && past(&lessons) == Past::New && !lessons.is_empty());
+        assert!(lessons.tap("김민수가", "김민서가", &key()) && past(&lessons) == Past::Chosen);
+        assert_eq!(lessons.past("김민사", "김민서", &key()), Past::New);
+        assert!(!lessons.tap("김민수", "김민서", &key()));
+        // 한 번이라도 되돌리면 다시 제안이 된다. 그다음에도 되돌릴 때까지 센 것은 남지 않는다.
+        for whole in [false, true] {
+            let pair = ("김민수".to_owned(), "김민서".to_owned());
+            assert!(if whole { lessons.undo(&[pair], &key()) } else { lessons.reject(&pair.0, &pair.1, &key()) });
+            assert!(past(&lessons) == Past::New && lessons.is_empty());
+            lessons.tap("김민수", "김민서", &key());
+            assert_eq!(past(&lessons), Past::New);
+            lessons.tap("김민수", "김민서", &key());
+            assert_eq!(past(&lessons), Past::Chosen);
+        }
+    }
+
+    #[test]
+    fn a_suggestion_passed_three_times_is_left() {
+        let mut lessons = Lessons::default().unlock(&key());
+        let past = |lessons: &Lessons| lessons.past("헥사곤", "Hexagon", &key());
+        for count in 1..=MOST_PASSED {
+            assert!(past(&lessons) == Past::New && lessons.pass("헥사곤이", "Hexagon이", &key()), "{count}");
+        }
+        assert!(past(&lessons) == Past::Left && !lessons.pass("헥사곤", "Hexagon", &key()));
+        let saved = serde_json::to_string(&lessons).unwrap();
+        assert!(!saved.contains("헥사곤") && !saved.contains("Hexagon"), "{saved}");
+        assert_eq!(serde_json::from_str::<Lessons>(&saved).unwrap(), lessons);
+        assert!(lessons.forget_passed() && past(&lessons) == Past::New && !lessons.forget_passed());
+        // 그 사이에 누르면 지나친 것을 잊는다.
+        lessons.pass("헥사곤", "Hexagon", &key());
+        lessons.tap("헥사곤", "Hexagon", &key());
+        assert!(lessons.passed.is_empty());
+        for number in 0..MOST_REJECTED + 20 {
+            assert!(lessons.pass(&format!("{number}가"), &format!("{number}나"), &key()));
+        }
+        assert!(lessons.passed.len() == MOST_REJECTED && lessons.passed.is_sorted());
     }
 }
