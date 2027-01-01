@@ -158,13 +158,15 @@ mod tests {
             let list: Vec<_> = (0..120)
                 .map(|i| {
                     seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-                    (i * 1000, 900, pieces[(seed >> 33) as usize % pieces.len()], &[][..])
+                    (i * 10, 9, pieces[(seed >> 33) as usize % pieces.len()], &[][..])
                 })
                 .collect();
             let (mut whole, list) = (Whole::default(), segments(&list));
-            for paragraph in paragraphs(&list, &Cast::default()) {
-                whole.text.clear();
-                whole.chars = 0;
+            for (i, paragraph) in paragraphs(&list, &Cast::default()).iter().enumerate() {
+                // 쉼도 화자도 없으므로 줄을 바꿨거나 앞 문단이 끝났을 때만 새로 시작한다.
+                let broken = list[paragraph.parts[0].segment as usize].text.starts_with('\n');
+                assert!(i == 0 || broken || whole.ended(), "{paragraph:?}");
+                whole = Whole::default();
                 for (i, part) in paragraph.parts.iter().enumerate() {
                     assert!(i == 0 || !whole.ended(), "{paragraph:?}");
                     whole.append(&part.text);
