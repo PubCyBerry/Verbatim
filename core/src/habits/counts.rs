@@ -5,7 +5,7 @@
 
 use super::{
     file::{File, Old, VERSION},
-    plain::{bare, is_number, is_plain, learnable, reads_address, starts_number},
+    plain::{is_number, learnable, spoken_words, starts_number},
 };
 use crate::{
     keyed::Key,
@@ -390,25 +390,11 @@ impl Counts {
 
     /// 받아쓴 글의 낱말을 모두 센다. 글자로 둔 낱말을 `kept`에 넘긴다.
     pub fn read(&mut self, key: &Key, way: Way, text: &str, mut kept: impl FnMut(&str)) {
-        let mut previous = "";
-        let mut pieces = text.split_whitespace().peekable();
-        let (mut after_number, mut after_address) = (false, false);
-        while let Some(piece) = pieces.next() {
-            let word = bare(piece);
-            let next = pieces.peek().map_or("", |next| bare(next));
-            // "이사 오구"처럼 띄어 적은 번호는 조각마다 낱말로 보일 수 있다.
-            let number = is_number(word);
-            let split = after_number && starts_number(word) || number && starts_number(next);
-            // "hong 골뱅이 example 닷컴"은 이메일이다.
-            let mark = reads_address(word);
-            let address = mark || after_address || reads_address(next);
-            (after_number, after_address) = (number, mark);
-            if !split && !address && is_plain(piece) && self.learn(key, way, word, previous, false) {
+        spoken_words(text, |word, previous| {
+            if self.learn(key, way, word, previous, false) {
                 kept(word);
             }
-            // 문장 부호 뒤의 낱말은 이어진 것으로 보지 않는다.
-            previous = if piece.ends_with(word) && !address { word } else { "" };
-        }
+        });
     }
 
     /// `typed`로 시작하는 낱말. `typed`가 비었으면 `previous`의 다음에 쓸 낱말이다. 쓸 확률이 높은 것이 처음이다.
@@ -585,10 +571,12 @@ pub struct Lent(Vec<(Vec<u8>, String)>);
 
 impl Lent {
     pub fn of(texts: &[impl AsRef<str>]) -> Self {
-        let pieces = texts.iter().flat_map(|text| text.as_ref().split_whitespace()).filter(|piece| is_plain(piece));
-        let words = pieces.map(bare).flat_map(|word| [word, split_josa(word).0]);
+        let mut words = Vec::new();
+        for text in texts {
+            spoken_words(text.as_ref(), |word, _| words.extend([word, split_josa(word).0]));
+        }
         // 앱의 목록에 없는 로마자는 비밀번호일 수 있다.
-        let words = words.filter(|word| learnable(word) && wanted(word) == TRUSTED);
+        let words = words.into_iter().filter(|word| learnable(word) && wanted(word) == TRUSTED);
         let mut list: Vec<_> =
             words.filter_map(|word| Some((Strokes::of(word)?.get().to_vec(), word.to_owned()))).collect();
         list.sort();

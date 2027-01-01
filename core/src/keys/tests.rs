@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
 use super::*;
+use crate::record::Source;
 
 const PLAIN: i32 = 0x1;
 const SENTENCES: i32 = 0x4001;
@@ -1797,4 +1798,24 @@ fn a_password_sent_again_and_again_from_a_plain_field_is_not_kept() {
         send(&mut phone);
     }
     assert!(!saved(&phone).contains("correct"));
+}
+
+#[test]
+fn a_word_said_again_counts_again_only_after_it_is_sent() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    let permit = Permit::of(&Editor::from_editor(PLAIN, 0)).unwrap();
+    let say = |phone: &mut Phone, id| {
+        phone.text = "안경집".encode_utf16().collect();
+        phone.cursor = (3, 3);
+        phone.notify();
+        phone.deliver();
+        phone.keys.memory.hear(&permit, Source::Keyboard, id, "안경집");
+    };
+    say(&mut phone, 1);
+    say(&mut phone, 2);
+    assert!(!saved(&phone).contains("안경집"));
+    // 자판을 쓰지 않고 말만 해서 보내도 보낸 것을 안다.
+    send(&mut phone);
+    say(&mut phone, 3);
+    assert!(saved(&phone).contains("안경집"));
 }

@@ -59,3 +59,20 @@ fn nothing_is_counted_while_paused_and_a_newer_file_is_left_alone() {
     frozen.clear(0);
     assert!(frozen.take_changed().is_some());
 }
+
+#[test]
+fn words_do_not_come_back_when_they_are_forgotten_while_the_records_are_read() {
+    let habits = Habits::default();
+    let suggested = || {
+        let mut out = Vec::new();
+        habits.suggest(&Own::default(), "판교", "", &mut out);
+        out.iter().any(|word| **word == *"판교역")
+    };
+    let turn = habits.take_back();
+    habits.lend(turn, Lent::of(&["판교역에 가자"]));
+    assert!(suggested());
+    let turn = habits.take_back();
+    habits.clear(1);
+    habits.lend(turn, Lent::of(&["판교역에 가자"]));
+    assert!(!suggested());
+}
