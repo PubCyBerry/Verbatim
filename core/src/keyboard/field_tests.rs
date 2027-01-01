@@ -3,6 +3,8 @@
 //! 입력란은 Android의 `InputConnection`과 같게 움직인다. 밑줄 친 글이 있으면 넣는 글이 그것을 바꾸고, 없으면 커서에 더한다. 글을 쓰는 것은
 //! 앱과 같은 [`Pen`]과 [`Swap::put`]이고, 언제 부르는지는 `app/src/platform/android/keyboard.rs`에서 옮겨 적었다.
 
+mod patch;
+
 use std::{collections::VecDeque, convert::Infallible, ops::Range};
 
 use super::{
