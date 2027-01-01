@@ -22,7 +22,7 @@ use verbatim_engine::{
     error, info,
 };
 
-use super::{Controller, engine::millis, spawn, writer::SPARE_MEMORY};
+use super::{Controller, engine::millis, session::Owner, spawn, writer::SPARE_MEMORY};
 use crate::platform;
 
 /// 다른 앱이 쓸 수 있는 메모리가 이보다 적으면 열지 않는다. 가중치는 파일에서 읽은 것이라 시스템이 비울 수 있지만, 비우면 다시 읽느라 느려진다.
@@ -336,7 +336,8 @@ impl Controller {
         let owner = self.owner(self.rewriting.load(Ordering::SeqCst));
         move |text| {
             let text = self.correct(text.to_owned(), Vec::new()).0;
-            owner.as_ref().is_some_and(|owner| self.refine(&text, &[], owner).text.is_empty())
+            let refined = |owner: &Owner| self.refine(&text, &[], owner.source, owner.language.as_deref());
+            owner.as_ref().is_some_and(|owner| refined(owner).text.is_empty())
         }
     }
 

@@ -128,6 +128,14 @@ impl Segment {
         fmt::rtfx(self.audio_ms, self.wall_ms)
     }
 
+    /// 전사한 결과 `written`을 적는다. 번호, 시각, 화자는 그대로 둔다.
+    pub fn write(&mut self, written: Self) {
+        let Self { state, note, text, words, said, language, audio_ms, wall_ms, .. } = written;
+        (self.state, self.note, self.language) = (state, note, language);
+        (self.text, self.words, self.said) = (text, words, said);
+        (self.audio_ms, self.wall_ms) = (audio_ms, wall_ms);
+    }
+
     /// 모델이 되풀이에 빠졌거나 한도에 닿아 멈춘 글인지 여부. 온전해 보여도 뒤가 없거나 숫자가 틀릴 수 있다.
     pub fn cut_short(&self) -> bool {
         self.state == SegmentState::Done && self.note.is_some()
