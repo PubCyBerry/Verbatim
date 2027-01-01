@@ -10,13 +10,13 @@ description: 앱의 화면과 조작과 설정, 모델을 받는 방법
 
 | 홈 | 사전 | 모델 | 설정 |
 |---|---|---|---|
-| <img src="../screen-home.png" alt="받아쓴 시간과 모델, 음성 키보드를 켜는 줄이 있는 홈" width="180"> | <img src="../screen-dictionary.png" alt="단어와 내가 쓰는 말이 있는 사전" width="180"> | <img src="../screen-models.png" alt="음성 모델마다 전사 시간과 오류율과 용량을 적은 목록" width="180"> | <img src="../screen-settings.png" alt="화면과 받아쓰기와 정리의 설정" width="180"> |
+| <img src="../screen-home.png" alt="받아쓴 시간과 모델과 최근 기록이 있는 홈" width="180"> | <img src="../screen-dictionary.png" alt="단어와 내가 쓰는 말이 있는 사전" width="180"> | <img src="../screen-models.png" alt="음성 모델마다 전사 시간과 오류율과 용량을 적은 목록" width="180"> | <img src="../screen-settings.png" alt="화면과 받아쓰기와 정리의 설정" width="180"> |
 
 | 화면 | 내용 |
 |---|---|
 | 홈 | 지난 7일의 사용량, 쓰고 있는 모델과 측정값(여는 데 걸린 시간, RTFx, 메모리), 최근 기록. 음성 키보드를 켜거나 언어 모델을 받는 줄(이미 했으면 나오지 않음) |
 | 기록 | 날짜별 목록과 찾기. 누르면 글이 열림 |
-| 사전 | 이름이나 전문 용어, [자주 쓰는 글](formatting-and-dictionary.md#자주-쓰는-글)을 넣고 고침 |
+| 사전 | 이름이나 전문 용어, [자주 쓰는 글](formatting-and-dictionary.md#자주-쓰는-글)을 넣고 고침. 앱이 배운 [내가 쓰는 말](formatting-and-dictionary.md#고친-낱말-배우기)을 보고 지움 |
 | 설정 | 화면 언어, 화면 모드, 음성 모델, 말하는 언어, 자동 포맷, 기본 키보드 설정, 한글 자판, 숫자 줄, 자판 나누기(넓은 화면), 자동 대문자, 띄어쓰기 두 번으로 마침표, 제스처 및 피드백, 인증번호와 비밀번호 제안, 문장 끝 부호 빼기, 스크린샷을 클립보드에 저장, 제안하는 낱말 지우기, 기록을 두는 기간, 녹음 자동 종료, 모두 지우기 |
 
 | 조작 | 동작 |

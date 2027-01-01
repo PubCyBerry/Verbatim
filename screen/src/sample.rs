@@ -203,7 +203,7 @@ fn same() -> Vec<Spellings> {
 /// 앱이 놓인 상황. 화면은 어느 것에서도 읽고 누를 수 있어야 한다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Case {
-    /// 모델을 열어 두었고 기록이 몇 개 있다.
+    /// 모델을 열어 두었고 기록이 몇 개 있다. 음성 키보드와 언어 모델도 쓰고 있다.
     Usual,
     /// 기록, 화자, 사전의 단어가 많고 이름이 길다.
     Crowded,
@@ -301,7 +301,10 @@ impl App {
             dividing: 0,
         };
         match case {
-            Case::Usual => {}
+            Case::Usual => {
+                app.state.keyboard = Setup::Chosen;
+                app.state.model_mut(catalog::DEFAULT_WRITER).file.installed = true;
+            }
             Case::Crowded => app.crowd(now),
             Case::Guided(step @ (Guide::Microphone | Guide::Keyboard | Guide::Writer)) => {
                 app.state.guide = true;
