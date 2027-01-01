@@ -285,6 +285,26 @@ fn a_long_value_never_splits_a_word_of_the_title() {
 }
 
 #[test]
+fn a_value_goes_under_the_text_when_a_word_of_either_would_be_split() {
+    for (width, under) in [(360.0, false), (180.0, true)] {
+        with_room(|room| {
+            let (mut stack, mut living) = (Stack::within(width), Living::default());
+            let row = Row::new(1, "Tidy more with a language model").value("Download").opens(Act::Back);
+            stack.block(vec![row], &mut living, room);
+            let row = stack.items.iter().find(|item| item.id == Id("row", 1)).unwrap();
+            let lines = lines_of(row);
+            assert_eq!(lines.last().unwrap(), "Download", "{width}: {lines:?}");
+            let Look::Marks(marks) = &row.look else { panic!() };
+            let mut lefts = marks.iter().filter_map(|mark| match mark {
+                Mark::Glyphs { left, .. } => Some(*left),
+                _ => None,
+            });
+            assert_eq!(lefts.next_back() == Some(16.0), under, "{width}");
+        });
+    }
+}
+
+#[test]
 fn a_wide_button_divides_a_text_that_does_not_fit() {
     with_room(|room| {
         let made = |text: &str, room: &mut Room| {
