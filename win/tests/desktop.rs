@@ -11,14 +11,14 @@ use std::{
 };
 
 use verbatim_core::{
-    shortcut::{Act, Way},
+    shortcut::{Act, Keys, Way},
     typist::{Field, Step, Typist},
 };
 use verbatim_win::{
     aim::Aim,
     field::{Failed, Reader},
     input::{self, Break},
-    watch::{Keys, Seen, Watch},
+    watch::{Seen, Watch},
 };
 use windows::{
     Win32::{

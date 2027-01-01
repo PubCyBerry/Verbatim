@@ -5,6 +5,114 @@
 //!
 //! 모든 앱에서 누른 키가 여기를 거치므로, 단축키에 쓰지 않는 키는 [`Key::Other`]로만 받는다. 무엇을 눌렀는지는 알 수 없다.
 
+/// 단축키로 고를 수 있는 키. 글자를 치거나 커서를 옮기거나 한/영을 바꾸는 키는 없다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keys {
+    RightAlt,
+    RightCtrl,
+    /// Ctrl을 누른 채 Win. 오른쪽 Alt가 한/영 키인 PC에서 쓴다.
+    CtrlWin,
+    CapsLock,
+    ScrollLock,
+    Pause,
+    /// F1부터 F24까지.
+    Function(u8),
+}
+
+/// 누른 키를 단축키로 쓸 수 없는 까닭.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    /// 한/영 키와 한자 키.
+    Hangul,
+    Other,
+}
+
+// Windows의 가상 키 번호.
+const PAUSE: u16 = 0x13;
+const CAPS_LOCK: u16 = 0x14;
+const HANGUL: u16 = 0x15;
+const HANJA: u16 = 0x19;
+const LEFT_WIN: u16 = 0x5b;
+const F1: u16 = 0x70;
+const F24: u16 = 0x87;
+const SCROLL_LOCK: u16 = 0x91;
+const SHIFTS: [u16; 3] = [0x10, 0xa0, 0xa1];
+const LEFT_CTRLS: [u16; 2] = [0x11, 0xa2];
+const RIGHT_CTRL: u16 = 0xa3;
+const RIGHT_ALT: u16 = 0xa5;
+
+impl Keys {
+    /// 고르는 동안 누른 키. `ctrl`은 Ctrl이 눌려 있는지 여부다. 함께 누를 키를 더 기다려야 하면 `None`이다.
+    pub fn picked(code: u16, ctrl: bool) -> Option<Result<Self, Unfit>> {
+        Some(Ok(match code {
+            RIGHT_ALT => Self::RightAlt,
+            RIGHT_CTRL => Self::RightCtrl,
+            LEFT_WIN if ctrl => Self::CtrlWin,
+            CAPS_LOCK => Self::CapsLock,
+            SCROLL_LOCK => Self::ScrollLock,
+            PAUSE => Self::Pause,
+            F1..=F24 => Self::Function((code - F1) as u8 + 1),
+            HANGUL | HANJA => return Some(Err(Unfit::Hangul)),
+            _ if LEFT_CTRLS.contains(&code) || SHIFTS.contains(&code) => return None,
+            _ => return Some(Err(Unfit::Other)),
+        }))
+    }
+
+    /// 누른 것을 알아볼 키의 번호. [`Self::CtrlWin`]이면 Win이다.
+    pub fn code(self) -> u16 {
+        match self {
+            Self::RightAlt => RIGHT_ALT,
+            Self::RightCtrl => RIGHT_CTRL,
+            Self::CtrlWin => LEFT_WIN,
+            Self::CapsLock => CAPS_LOCK,
+            Self::ScrollLock => SCROLL_LOCK,
+            Self::Pause => PAUSE,
+            Self::Function(number) => F1 + u16::from(number.clamp(1, 24)) - 1,
+        }
+    }
+
+    /// 다른 키와 함께 쓰지 않고 혼자 일하는 키인지 여부. 쓰던 앱에 넘기면 F5는 새로 고치고 CapsLock은 대문자로 바꾼다.
+    pub fn is_alone(self) -> bool {
+        !matches!(self, Self::RightAlt | Self::RightCtrl | Self::CtrlWin)
+    }
+
+    /// 누르고 있는 동안 듣는 방법과 함께 쓸 수 있는지 여부. 적는 글이 누르고 있는 Ctrl과 함께 누른 글쇠가 되면 안 된다.
+    pub fn can_hold(self) -> bool {
+        self != Self::CtrlWin
+    }
+
+    /// 화면에 적는 이름.
+    pub fn name(self) -> String {
+        match self {
+            Self::RightAlt => "오른쪽 Alt".into(),
+            Self::RightCtrl => "오른쪽 Ctrl".into(),
+            Self::CtrlWin => "Ctrl+Win".into(),
+            Self::CapsLock => "Caps Lock".into(),
+            Self::ScrollLock => "Scroll Lock".into(),
+            Self::Pause => "Pause".into(),
+            Self::Function(number) => format!("F{number}"),
+        }
+    }
+
+    /// 설정에 저장하는 이름. 바꾸면 저장해 둔 설정을 읽지 못한다.
+    pub fn id(self) -> String {
+        match self {
+            Self::RightAlt => "right-alt".into(),
+            Self::RightCtrl => "right-ctrl".into(),
+            Self::CtrlWin => "ctrl-win".into(),
+            Self::CapsLock => "caps-lock".into(),
+            Self::ScrollLock => "scroll-lock".into(),
+            Self::Pause => "pause".into(),
+            Self::Function(number) => format!("f{number}"),
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        let plain = [Self::RightAlt, Self::RightCtrl, Self::CtrlWin, Self::CapsLock, Self::ScrollLock, Self::Pause];
+        plain.into_iter().chain((1..=24).map(Self::Function)).find(|keys| keys.id() == id)
+    }
+}
+
 /// 듣기를 시작하고 끝내는 방법.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Way {
@@ -75,14 +183,16 @@ struct Held {
 #[derive(Debug, Default)]
 pub struct Shortcut {
     way: Way,
+    /// [`Keys::is_alone`].
+    alone: bool,
     held: Option<Held>,
     /// 누른 것을 넘기지 않은 키. 뗀 것도 넘기지 않아야 쓰던 앱이 떼기만 한 키를 받지 않는다.
     swallowed: Vec<Key>,
 }
 
 impl Shortcut {
-    pub fn new(way: Way) -> Self {
-        Self { way, ..Self::default() }
+    pub fn new(keys: Keys, way: Way) -> Self {
+        Self { way, alone: keys.is_alone(), ..Self::default() }
     }
 
     /// 단축키를 누르고 있는지 여부.
@@ -112,9 +222,9 @@ impl Shortcut {
         if let Some(held) = self.held {
             return Answer { swallow: !held.given, ..Answer::default() };
         }
-        let given = self.way == Way::Press;
+        let given = self.way == Way::Press && !self.alone;
         self.held = Some(Held { since: at, mixed: false, given });
-        Answer { act: (!given).then_some(Act::Start), swallow: !given, ..Answer::default() }
+        Answer { act: (self.way == Way::Hold).then_some(Act::Start), swallow: !given, ..Answer::default() }
     }
 
     fn released(&mut self, at: u64, listening: bool) -> Answer {
@@ -141,6 +251,9 @@ impl Shortcut {
             (Key::Again, Some(_)) if !listening || self.way == Way::Hold => Act::Again,
             // 누르고 있는 동안 듣는 방법에서 다른 키를 함께 누르면 단축키로 누른 것이 아니다.
             (_, Some(true)) if self.way == Way::Hold => {
+                if self.alone {
+                    return Answer { act: Some(Act::Discard), ..Answer::default() };
+                }
                 let given = self.held.as_mut().is_some_and(|held| std::mem::replace(&mut held.given, true));
                 return Answer { act: Some(Act::Discard), replay: !given, ..Answer::default() };
             }
@@ -164,7 +277,11 @@ mod tests {
 
     /// 눌렀으면 `true`. 100 ms마다 하나씩 온다.
     fn play(way: Way, listening: bool, strokes: &[(Key, bool)]) -> Vec<Answer> {
-        let mut shortcut = Shortcut::new(way);
+        play_with(Keys::RightAlt, way, listening, strokes)
+    }
+
+    fn play_with(keys: Keys, way: Way, listening: bool, strokes: &[(Key, bool)]) -> Vec<Answer> {
+        let mut shortcut = Shortcut::new(keys, way);
         let mut listening = listening;
         let each = strokes.iter().enumerate().map(|(i, &(key, down))| {
             let answer = shortcut.stroke(Stroke { key, down, at: i as u64 * 100, own: false }, listening);
@@ -190,6 +307,52 @@ mod tests {
         assert!(answers.iter().all(|answer| !answer.swallow));
     }
 
+    /// F5를 골랐는데 시작할 때마다 페이지를 새로 고치면 안 된다.
+    #[test]
+    fn a_key_that_works_alone_is_kept_from_the_app() {
+        let f5 = Keys::Function(5);
+        for way in [Way::Press, Way::Hold] {
+            let answers = play_with(f5, way, false, &[(ALT, true), (ALT, true), (ALT, false)]);
+            assert!(answers.iter().all(|answer| answer.swallow && !answer.cover && !answer.replay), "{answers:?}");
+            assert_eq!(acts(&answers)[0], Act::Start);
+        }
+        // 누른 채 V를 누르면 마지막 글이다. V도 넘기지 않는다.
+        let answers = play_with(f5, Way::Press, false, &[(ALT, true), (V, true), (V, false), (ALT, false)]);
+        assert_eq!(acts(&answers), [Act::Again]);
+        assert!(answers.iter().all(|answer| answer.swallow && !answer.cover));
+        // 다른 키와 함께 누르면 그만두고, 고른 키는 그래도 넘기지 않는다.
+        let answers = play_with(f5, Way::Hold, false, &[(ALT, true), (TAB, true), (TAB, false), (ALT, false)]);
+        assert_eq!(acts(&answers), [Act::Start, Act::Discard]);
+        assert_eq!(answers.iter().map(|answer| answer.swallow).collect::<Vec<_>>(), [true, false, false, true]);
+        assert!(answers.iter().all(|answer| !answer.replay));
+    }
+
+    #[test]
+    fn only_keys_that_do_not_type_are_picked() {
+        let chosen: Vec<u16> = (1..=254).filter(|&code| matches!(Keys::picked(code, false), Some(Ok(_)))).collect();
+        let mut wanted = vec![PAUSE, CAPS_LOCK];
+        wanted.extend(F1..=F24);
+        wanted.extend([SCROLL_LOCK, RIGHT_CTRL, RIGHT_ALT]);
+        assert_eq!(chosen, wanted);
+        for code in chosen {
+            assert_eq!(Keys::picked(code, false).unwrap().unwrap().code(), code);
+        }
+        assert_eq!(Keys::picked(HANGUL, false), Some(Err(Unfit::Hangul)));
+        assert_eq!(Keys::picked(0x41, false), Some(Err(Unfit::Other)));
+        // Ctrl을 먼저 누르고 Win을 기다린다. Win만 누르면 시작 메뉴다.
+        assert_eq!((Keys::picked(0xa2, true), Keys::picked(LEFT_WIN, true)), (None, Some(Ok(Keys::CtrlWin))));
+        assert_eq!(Keys::picked(LEFT_WIN, false), Some(Err(Unfit::Other)));
+    }
+
+    #[test]
+    fn chosen_keys_are_read_back() {
+        let codes = (1..=254).filter_map(|code| Keys::picked(code, true)?.ok());
+        for keys in codes {
+            assert_eq!(Keys::from_id(&keys.id()), Some(keys));
+        }
+        assert_eq!((Keys::from_id(""), Keys::from_id("f25")), (None, None));
+    }
+
     #[test]
     fn a_repeated_key_is_one_press() {
         let answers = play(Way::Press, false, &[(ALT, true), (ALT, true), (ALT, true), (ALT, false)]);
@@ -206,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_long_press_does_nothing() {
-        let mut shortcut = Shortcut::new(Way::Press);
+        let mut shortcut = Shortcut::new(Keys::RightAlt, Way::Press);
         let mut stroke = |down, at| shortcut.stroke(Stroke { key: ALT, down, at, own: false }, false).act;
         assert_eq!((stroke(true, 0), stroke(false, 5000)), (None, None));
         assert_eq!((stroke(true, 6000), stroke(false, 6100)), (None, Some(Act::Start)));
@@ -250,7 +413,7 @@ mod tests {
 
     #[test]
     fn keys_of_this_app_are_ignored() {
-        let mut shortcut = Shortcut::new(Way::Press);
+        let mut shortcut = Shortcut::new(Keys::RightAlt, Way::Press);
         for down in [true, false] {
             assert_eq!(shortcut.stroke(Stroke { key: ALT, down, at: 0, own: true }, false), Answer::default());
         }

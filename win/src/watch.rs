@@ -13,7 +13,7 @@ use std::{
     thread,
 };
 
-use verbatim_core::shortcut::{Act, Answer, Key, Shortcut, Stroke, Way};
+use verbatim_core::shortcut::{Act, Answer, Key, Keys, Shortcut, Stroke, Way};
 use windows::{
     Win32::{
         Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -25,8 +25,7 @@ use windows::{
             Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, GetKeyboardLayoutList, HKL, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, VIRTUAL_KEY,
-                VK_CONTROL, VK_ESCAPE, VK_HANGUL, VK_LCONTROL, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
-                VK_SHIFT, VK_V,
+                VK_CONTROL, VK_ESCAPE, VK_HANGUL, VK_LCONTROL, VK_LSHIFT, VK_RCONTROL, VK_RSHIFT, VK_SHIFT, VK_V,
             },
             WindowsAndMessaging::{
                 CallNextHookEx, EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK,
@@ -49,42 +48,16 @@ pub enum Seen {
     Touched,
 }
 
-/// 단축키로 쓰는 키.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Keys {
-    /// 오른쪽 Alt 하나.
-    RightAlt,
-    /// Ctrl을 누른 채 Win. 오른쪽 Alt가 한/영 키인 PC에서 쓴다.
-    CtrlWin,
-}
-
-impl Keys {
-    /// 이 PC에서 처음 값으로 쓸 키. 한글 자판의 "종류 1"에서는 오른쪽 Alt가 한/영 키이므로 빼앗지 않는다.
-    pub fn usual() -> Self {
-        let mut layouts = [HKL::default(); 32];
-        // SAFETY: 받을 자리를 넘기고, 자판의 표를 읽기만 한다.
-        let toggles = unsafe {
-            let count = GetKeyboardLayoutList(Some(&mut layouts)).clamp(0, 32) as usize;
-            let right_alt = |layout: &HKL| MapVirtualKeyExW(0xe038, MAPVK_VSC_TO_VK_EX, Some(*layout));
-            layouts[..count].iter().any(|layout| right_alt(layout) == u32::from(VK_HANGUL.0))
-        };
-        if toggles { Self::CtrlWin } else { Self::RightAlt }
-    }
-
-    /// 화면에 적는 이름.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::RightAlt => "오른쪽 Alt",
-            Self::CtrlWin => "Ctrl+Win",
-        }
-    }
-
-    fn code(self) -> u16 {
-        match self {
-            Self::RightAlt => VK_RMENU.0,
-            Self::CtrlWin => VK_LWIN.0,
-        }
-    }
+/// 이 PC에서 처음 값으로 쓸 키. 한글 자판의 "종류 1"에서는 오른쪽 Alt가 한/영 키이므로 빼앗지 않는다.
+pub fn usual_keys() -> Keys {
+    let mut layouts = [HKL::default(); 32];
+    // SAFETY: 받을 자리를 넘기고, 자판의 표를 읽기만 한다.
+    let toggles = unsafe {
+        let count = GetKeyboardLayoutList(Some(&mut layouts)).clamp(0, 32) as usize;
+        let right_alt = |layout: &HKL| MapVirtualKeyExW(0xe038, MAPVK_VSC_TO_VK_EX, Some(*layout));
+        layouts[..count].iter().any(|layout| right_alt(layout) == u32::from(VK_HANGUL.0))
+    };
+    if toggles { Keys::CtrlWin } else { Keys::RightAlt }
 }
 
 struct Eye {
@@ -120,7 +93,7 @@ impl Watch {
         let touch_flag = Arc::clone(&touched);
         let joined = thread::spawn(move || {
             let tell = Box::new(tell);
-            let shortcut = Shortcut::new(way);
+            let shortcut = Shortcut::new(keys, way);
             EYE.set(Some(Eye { keys, shortcut, listening: Arc::clone(&flag), touched: touch_flag, tell }));
             // SAFETY: hook은 이 스레드의 메시지 반복문이 도는 동안에만 불리고 끝나기 전에 뗀다.
             unsafe {
@@ -322,6 +295,7 @@ mod tests {
     use super::*;
 
     const ALT: u16 = 0xa5;
+    const WIN: u16 = 0x5b;
 
     fn eye(listening: bool) -> (Eye, Arc<Mutex<Vec<Seen>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -329,7 +303,10 @@ mod tests {
         let tell = Box::new(move |one| to.lock().unwrap().push(one));
         let listening = Arc::new(AtomicBool::new(listening));
         let touched = Arc::default();
-        (Eye { keys: Keys::RightAlt, shortcut: Shortcut::new(Way::Press), listening, touched, tell }, seen)
+        (
+            Eye { keys: Keys::RightAlt, shortcut: Shortcut::new(Keys::RightAlt, Way::Press), listening, touched, tell },
+            seen,
+        )
     }
 
     /// 단축키가 아닌 글쇠.
@@ -370,8 +347,8 @@ mod tests {
         eye.keys = Keys::CtrlWin;
         let press = |eye: &mut Eye, at| {
             eye.key_with(VK_LCONTROL.0, true, at, false, false);
-            eye.key_with(VK_LWIN.0, true, at + 50, false, true);
-            let answer = eye.key_with(VK_LWIN.0, false, at + 100, false, true);
+            eye.key_with(WIN, true, at + 50, false, true);
+            let answer = eye.key_with(WIN, false, at + 100, false, true);
             assert!(answer.cover, "the start menu would open");
             eye.key_with(VK_LCONTROL.0, false, at + 150, false, false);
         };
@@ -381,7 +358,7 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), [Seen::Act(Act::Start), Seen::Act(Act::Finish)]);
         assert!(!eye.touched.load(Ordering::SeqCst));
         // Win만 누르면 시작 메뉴를 여는 것이다.
-        eye.key_with(VK_LWIN.0, true, 2000, false, false);
+        eye.key_with(WIN, true, 2000, false, false);
         assert!(eye.touched.load(Ordering::SeqCst));
     }
 
