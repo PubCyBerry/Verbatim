@@ -83,10 +83,14 @@ impl<G: Gpu> GpuGemma4<G> {
         let (width, sides) = (c.width, c.layers.len() * c.side);
         let room = c.max_tokens.min(LONGEST[1]);
         let mut all = Floats::default();
-        // 만들어 둔 파일에는 커널의 순서로 놓은 것만 있으므로 언제나 그것에서 올린다.
         let mut pack = |gpu: &mut G, cols: usize, parts: &[(usize, String)]| {
-            let packed = gguf.matrix(pool, cols, parts)?;
-            Matrix::copy(gpu, pool, &packed)
+            // 만들어 둔 파일에는 커널의 순서로 놓은 것만 있다.
+            if gguf.is_bundle() {
+                let packed = gguf.matrix(pool, cols, parts)?;
+                return Matrix::copy(gpu, pool, &packed);
+            }
+            let sources = parts.iter().map(|(rows, name)| Ok((*rows, gguf.source(name, &[cols, *rows])?)));
+            Matrix::load(gpu, pool, cols, &sources.collect::<Result<Vec<_>>>()?)
         };
         let (mut layers, mut caches) = (Vec::new(), Vec::new());
         // 읽는 범위가 같은 층이 마지막으로 만든 것의 자리.
@@ -342,8 +346,10 @@ pub struct OnGpu<G: Gpu> {
     keep_logits: bool,
     best: Vec<u32>,
     logits: Vec<f32>,
-    /// CPU도 이어받지 못한 까닭.
-    error: Option<Error>,
+    /// 저장해 둔 자리([`Model::mark`]). CPU가 이어받을 때 같은 자리를 저장한다.
+    marked: Option<usize>,
+    /// CPU도 이어받지 못한 까닭. 다시 열기 전에는 지우지 않는다.
+    error: Option<String>,
 }
 
 impl<G: Gpu> OnGpu<G> {
@@ -358,6 +364,7 @@ impl<G: Gpu> OnGpu<G> {
             keep_logits: true,
             best: Vec::new(),
             logits: Vec::new(),
+            marked: None,
             error: None,
         })
     }
@@ -368,10 +375,15 @@ impl<G: Gpu> OnGpu<G> {
         let opened = Gguf::open(&self.path).and_then(|gguf| Gemma4::load(&gguf, &self.config, pool));
         match opened {
             Ok(mut cpu) => {
-                cpu.advance(pool, &self.tokens, None, self.tokens.len());
+                let (before, after) = self.tokens.split_at(self.marked.unwrap_or(0));
+                cpu.advance(pool, before, None, before.len());
+                if self.marked.is_some() {
+                    cpu.mark();
+                }
+                cpu.advance(pool, after, None, after.len());
                 self.cpu = Some(cpu);
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => self.error = Some(format!("the GPU failed and the CPU cannot take over: {e}")),
         }
     }
 }
@@ -392,7 +404,7 @@ impl<G: Gpu> Model for OnGpu<G> {
         if let Some(cpu) = &mut self.cpu {
             return cpu.advance(pool, tokens, None, from);
         }
-        // 해독을 바로 끝낸다. 부르는 쪽은 `take_error`로 안다.
+        // 해독을 바로 끝낸다. 부르는 쪽은 `failure`로 안다.
         self.best.clear();
         self.best.resize(tokens.len().saturating_sub(from), self.config.end);
         self.logits.clear();
@@ -405,6 +417,7 @@ impl<G: Gpu> Model for OnGpu<G> {
             return cpu.truncate(len);
         }
         self.tokens.truncate(len);
+        self.marked = self.marked.filter(|&marked| marked <= self.tokens.len());
         if let Some(gpu) = &mut self.gpu {
             gpu.len = self.tokens.len();
         }
@@ -437,8 +450,9 @@ impl<G: Gpu> Model for OnGpu<G> {
     }
 
     fn mark(&mut self) {
-        if let Some(cpu) = &mut self.cpu {
-            cpu.mark();
+        match &mut self.cpu {
+            Some(cpu) => cpu.mark(),
+            None => self.marked = Some(self.tokens.len()),
         }
     }
 
@@ -451,6 +465,7 @@ impl<G: Gpu> Model for OnGpu<G> {
 
     fn trim(&mut self) {
         self.tokens.clear();
+        self.marked = None;
         self.logits = Vec::new();
         if let Some(cpu) = &mut self.cpu {
             cpu.trim();
@@ -470,7 +485,7 @@ impl<G: Gpu> Model for OnGpu<G> {
         self.gpu.is_some()
     }
 
-    fn take_error(&mut self) -> Option<Error> {
-        self.error.take()
+    fn failure(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 }

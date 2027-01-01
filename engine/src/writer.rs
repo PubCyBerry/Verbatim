@@ -38,6 +38,34 @@ impl Writer {
         })
     }
 
+    /// 이 [`id`](crate::gpu::Gpu::id)의 GPU에서 실행하도록 연다. 지금은 Gemma 4만 된다. 열지 못하면 부르는 쪽이 CPU로 연다.
+    ///
+    /// GPU가 도중에 실패하면 CPU가 그 답을 이어서 쓴다. 받은 GGUF를 작은 파일로 바꾸는 일은 CPU로 열 때만 한다.
+    #[cfg(windows)]
+    pub fn open_on_gpu(path: &Path, threads: usize, id: &str) -> Result<Self> {
+        let open = || {
+            let adapter = verbatim_nn::gpu::find(id)?.ok_or("the chosen GPU is not there")?;
+            Chat::open_on_gpu(path, threads, verbatim_nn::gpu::D3d12::new(&adapter)?)
+        };
+        open().map(Self).map_err(|e: verbatim_nn::Error| format!("GPU: {e}"))
+    }
+
+    #[cfg(not(windows))]
+    pub fn open_on_gpu(_path: &Path, _threads: usize, _id: &str) -> Result<Self> {
+        Err("GPUs are only used on Windows".to_owned())
+    }
+
+    /// GPU에서 실행하는지 여부. GPU로 열었어도 실패해 CPU가 이어받은 뒤로는 false다. 그 뒤에 GPU로 다시 열려면 먼저 버려야 한다.
+    pub fn on_gpu(&self) -> bool {
+        self.0.on_gpu()
+    }
+
+    /// 쉬는 동안 부른다. 계산에 쓰는 메모리를 돌려주고, GPU로 열었으면 그래픽 메모리를 다른 프로그램에 내놓는다. 앞부분은 다음에 답할 때
+    /// 다시 읽는다.
+    pub fn trim(&mut self) {
+        self.0.trim();
+    }
+
     /// 여는 동안 만들기 시작한 파일. 저장을 마치면 GGUF를 지워도 된다.
     pub fn unsaved(&self) -> Option<Unsaved> {
         self.0.unsaved()

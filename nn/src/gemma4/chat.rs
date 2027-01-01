@@ -21,9 +21,15 @@ where
     G: crate::gpu::Gpu + Send + 'static,
     G::Buffer: Send,
 {
-    let (config, format) = format(gguf)?;
-    let model = super::OnGpu::load(gpu, gguf, path.to_owned(), &config, pool)?;
-    Ok(Opened { model: Box::new(model), format })
+    let config = Config::load(gguf, MAX_TOKENS)?;
+    // 어휘를 읽는 데 가중치를 올리는 것만큼 걸려서 함께 한다.
+    let (format, model) = std::thread::scope(|scope| {
+        let reading = scope.spawn(|| format(gguf).map(|(_, format)| format));
+        let model = super::OnGpu::load(gpu, gguf, path.to_owned(), &config, pool);
+        (reading.join(), model)
+    });
+    let format = format.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+    Ok(Opened { model: Box::new(model?), format })
 }
 
 fn format(gguf: &Gguf) -> Result<(Config, Box<dyn Format>)> {

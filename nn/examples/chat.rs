@@ -90,7 +90,8 @@ fn main() -> Result<()> {
 #[cfg(windows)]
 fn on_gpu(model: &Path, threads: usize, number: usize) -> Result<Chat> {
     let found = verbatim_nn::gpu::adapters()?;
-    Chat::open_on_gpu(model, threads, found.get(number).ok_or("no such GPU")?)
+    let gpu = verbatim_nn::gpu::D3d12::new(found.get(number).ok_or("no such GPU")?)?;
+    Chat::open_on_gpu(model, threads, gpu)
 }
 
 #[cfg(not(windows))]

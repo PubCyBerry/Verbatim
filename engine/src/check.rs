@@ -1,8 +1,10 @@
 //! NPU나 GPU가 모델을 올바르게 실행하는지 확인하는 전사.
 
+use std::time::Instant;
+
 use verbatim_core::{
     audio::SAMPLE_RATE,
-    check::{CLIPS, Clip, DeviceCheck, LENGTH_CLIPS, mismatch},
+    check::{CLIPS, Clip, DeviceCheck, EDITS, LENGTH_CLIPS, edit_opening, mismatch},
     say,
     speaker::Word,
 };
@@ -12,6 +14,7 @@ use crate::{
     error,
     npu::length::Lengths,
     samples,
+    writer::Writer,
 };
 
 /// 내용을 아는 음성을 차례로 전사해 기준 글과 비교한다. 하나라도 다르면 거기서 멈춘다.
@@ -29,6 +32,31 @@ pub fn run(asr: &mut Asr) -> DeviceCheck {
         let result = asr.transcribe(pcm, &options);
         (result, on(asr) == first)
     })
+}
+
+/// 언어 모델이 답을 아는 두 가지 부탁을 제대로 하는지 본다. 드라이버가 오류 없이 틀린 값을 내는 GPU를 가린다.
+///
+/// 읽어 둔 앞부분이 사라지므로 그 뒤에 [`Writer::prepare`]를 부른다. 통과하지 못했는데 [`Writer::on_gpu`]가 false이면 답이 틀린 것이
+/// 아니라 도중에 GPU가 실패한 것이다.
+pub fn writer(writer: &mut Writer) -> DeviceCheck {
+    let first = writer.on_gpu();
+    let started = Instant::now();
+    let opening = edit_opening();
+    let mut check = DeviceCheck::default();
+    for edit in &EDITS {
+        let answer = writer.tidy(&opening, &edit.request(), edit.text, &|| false);
+        check.failure = match answer {
+            _ if writer.on_gpu() != first => Some(say::app::gpu_error().to_owned()),
+            Err(e) => Some(format!("{e:?}")),
+            Ok(None) => Some("no answer".to_owned()),
+            Ok(Some(answer)) => edit.mismatch(&answer.text),
+        };
+        if check.failure.is_some() {
+            break;
+        }
+    }
+    check.wall_ms = started.elapsed().as_millis() as u64;
+    check
 }
 
 /// 확인에 쓸 음성. 배포하는 파일의 그래프에는 저마다 그 그래프로 가는 음성이 하나는 있다.

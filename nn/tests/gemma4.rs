@@ -99,7 +99,7 @@ fn the_gpu_chooses_the_same_tokens() {
         assert_eq!(model.truncate(at), at);
         assert_eq!(model.advance(&mut pool, &tokens[at..=at], None, 0), [whole[at]], "token {at}");
     }
-    assert!(model.on_gpu() && model.take_error().is_none());
+    assert!(model.on_gpu() && model.failure().is_none());
 }
 
 /// 정한 횟수만큼 계산하고 실패하는 GPU.
@@ -187,7 +187,7 @@ fn the_cpu_takes_over_when_the_gpu_fails() {
     let gguf = gguf();
     let mut pool = Pool::new(4);
     let config = Config::load(&gguf, 2560).unwrap();
-    let tokens: Vec<u32> = (0..60).map(|index| 1000 + index * 7919 % 200_000).collect();
+    let tokens: Vec<u32> = (0..160).map(|index| 1000 + index * 7919 % 200_000).collect();
     let mut cpu = Gemma4::load(&gguf, &config, &mut pool).unwrap();
     cpu.advance(&mut pool, &tokens[..40], None, 40);
     let expected = cpu.advance(&mut pool, &tokens[40..], None, 0).to_vec();
@@ -201,15 +201,82 @@ fn the_cpu_takes_over_when_the_gpu_fails() {
         assert!(model.on_gpu());
         model.advance(&mut pool, &tokens[..40], None, 40);
         assert_eq!(model.on_gpu(), left > 0);
+        model.mark();
         assert_eq!(model.advance(&mut pool, &tokens[40..], None, 0), expected, "after {left}");
-        assert!(!model.on_gpu() && model.take_error().is_none());
+        assert!(!model.on_gpu() && model.failure().is_none());
         assert_eq!(model.len(), tokens.len());
+        // CPU도 저장해 둔 자리로 돌아간다. 그 자리가 없으면 처음부터 다시 읽어야 한다.
+        assert_eq!(model.truncate(41), 40, "after {left}");
     }
 
     let gpu = Breaks { gpu: D3d12::new(adapter).unwrap(), left: 0 };
     let mut model = OnGpu::load(gpu, &gguf, "gone.gguf".into(), &config, &mut pool).unwrap();
-    assert_eq!(model.advance(&mut pool, &tokens, None, 59), [config.end]);
-    assert!(model.take_error().is_some());
+    assert_eq!(model.advance(&mut pool, &tokens, None, 159), [config.end]);
+    // 오류는 사라지지 않는다.
+    assert!(model.failure().is_some() && model.failure().is_some());
+}
+
+/// GPU로 열어 물음에 답한다. 도중에 GPU가 실패해도 답은 CPU의 것과 같다.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a GPU and model files"]
+fn questions_are_answered_after_the_gpu_fails() {
+    use verbatim_nn::{
+        chat::{Chat, Listener, Question},
+        gpu::{D3d12, adapters},
+    };
+    let adapter = &adapters().unwrap()[0];
+    let text = "화요일 오후에 서점 앞에서 만나자. 가방은 안 가져와도 돼.";
+    let fixed = [
+        Turn::System("Apply the instruction to the text and output only the edited text."),
+        Turn::User("글: 감자랑 당근은 샀어.\n지시: 당근은 빼 줘"),
+        Turn::Assistant { thought: "", text: "감자는 샀어." },
+    ];
+    let ask = |chat: &mut Chat, order: &str| {
+        let user = format!("글: {text}\n지시: {order}");
+        let turns = [&fixed[..], &[Turn::User(&user)]].concat();
+        let source = text;
+        let question = Question {
+            turns: &turns,
+            fixed: fixed.len(),
+            thinking: None,
+            source,
+            limit: None,
+            sampling: None,
+            seed: 1,
+        };
+        chat.answer(&question, &mut Listener { aborted: &|| false, piece: &mut |_| {} })
+    };
+    let orders = ["화요일을 수요일로 바꿔 줘", "오후를 오전으로 바꿔 줘", "서점을 빵집으로 바꿔 줘"];
+    let mut cpu = Chat::open(&path(), 4, &Default::default()).unwrap();
+    let expected = orders.map(|order| ask(&mut cpu, order).unwrap().text);
+    println!("{expected:?}");
+    drop(cpu);
+
+    // 실패하지 않을 때, 지시문을 읽다가, 첫 답을 쓰다가 실패할 때.
+    for left in [usize::MAX, 0, 1500] {
+        let gpu = Breaks { gpu: D3d12::new(adapter).unwrap(), left };
+        let mut chat = Chat::open_on_gpu(&path(), 4, gpu).unwrap();
+        for (order, expected) in orders.iter().zip(&expected) {
+            let answer = ask(&mut chat, order).unwrap();
+            println!("after {left}: {:?} to read, {}", answer.times.reading, answer.text);
+            assert_eq!(answer.text, *expected, "after {left}, {order}");
+        }
+        assert_eq!(chat.on_gpu(), left == usize::MAX, "after {left}");
+        assert!(chat.weigh(&["안녕하세요.", "안녕하새요."], &|| false).unwrap()[0].log.is_finite());
+    }
+
+    // GPU와 CPU를 모두 쓰지 못하면 물을 때마다 오류다. 빈 답이나 같은 점수를 돌려주지 않는다.
+    let copy = path().with_file_name(format!("gpu-gone-{}.gguf", std::process::id()));
+    std::fs::hard_link(path(), &copy).unwrap();
+    let gpu = Breaks { gpu: D3d12::new(adapter).unwrap(), left: 1500 };
+    let mut chat = Chat::open_on_gpu(&copy, 4, gpu).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    for _ in 0..2 {
+        assert!(ask(&mut chat, orders[0]).is_err());
+        assert!(chat.weigh(&["안녕하세요.", "안녕하새요."], &|| false).is_none());
+        assert!(chat.prepare(&fixed, false, &|| false).is_err());
+    }
 }
 
 /// 기준값은 모델과 함께 배포된 `tokenizer.json`과 `chat_template.jinja`로 구했다.

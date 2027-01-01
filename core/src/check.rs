@@ -5,7 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{fmt, sample::Sample, say::models};
+use crate::{
+    fmt,
+    rewrite::{Message, Role},
+    sample::Sample,
+    say::models,
+};
 
 /// 기준 글과 이만큼 이상 같으면 통과. 모델마다 띄어쓰기와 표기가 조금씩 달라서 1로 두지 않는다.
 const PASS_SIMILARITY: f32 = 0.8;
@@ -50,6 +55,59 @@ pub const LENGTH_CLIPS: [Clip; 3] = [
     BENCH_CLIPS[1],
 ];
 
+/// 언어 모델을 확인할 때 시키는 일. `text`의 `old`를 `new`로 바꾸게 한다.
+#[derive(Clone, Copy, Debug)]
+pub struct Edit {
+    pub text: &'static str,
+    order: &'static str,
+    old: &'static str,
+    new: &'static str,
+}
+
+/// 내용이 다른 두 가지를 이어서 시킨다. 까닭은 [`CLIPS`]와 같다.
+pub const EDITS: [Edit; 2] = [
+    Edit {
+        text: "화요일 오후에 서점 앞에서 만나자. 가방은 안 가져와도 돼.",
+        order: "화요일을 수요일로 바꿔 줘",
+        old: "화요일",
+        new: "수요일",
+    },
+    Edit {
+        text: "사과랑 우유는 샀고, 감자는 내일 살게.", order: "우유를 치즈로 바꿔 줘", old: "우유", new: "치즈"
+    },
+];
+
+/// [`EDITS`]의 부탁 앞에 넣는 지시와 예시.
+pub fn edit_opening() -> [Message; 3] {
+    [
+        message(Role::System, "Apply the instruction to the Korean text and output only the edited text."),
+        request("비가 오면 버스를 타자.", "버스를 택시로 바꿔 줘"),
+        message(Role::Assistant, "비가 오면 택시를 타자."),
+    ]
+}
+
+impl Edit {
+    pub fn request(&self) -> Message {
+        request(self.text, self.order)
+    }
+
+    /// `answer`가 시킨 대로 바꾼 글이 아니면 그 이유. 표현이 조금 다른 것은 괜찮다.
+    pub fn mismatch(&self, answer: &str) -> Option<String> {
+        if answer.contains(self.old) || !answer.contains(self.new) {
+            return Some(differs(0, answer));
+        }
+        mismatch(0, answer, &self.text.replace(self.old, self.new))
+    }
+}
+
+fn request(text: &str, order: &str) -> Message {
+    message(Role::User, &format!("글: {text}\n지시: {order}"))
+}
+
+fn message(role: Role, text: &str) -> Message {
+    Message { role, thought: "", text: text.to_owned() }
+}
+
 /// 성능 측정에서 되풀이해 전사하는 짧은 음성과 긴 음성.
 pub const BENCH_CLIPS: [Clip; 2] = [
     CLIPS[0],
@@ -91,11 +149,15 @@ pub fn mismatch(index: usize, text: &str, reference: &str) -> Option<String> {
     if similarity(text, reference) >= PASS_SIMILARITY {
         return None;
     }
+    Some(differs(index, text))
+}
+
+fn differs(index: usize, text: &str) -> String {
     let head: String = text.chars().take(40).collect();
-    Some(match index {
+    match index {
         0 => models::result_differs(&head),
         _ => models::later_result_differs(index + 1, &head),
-    })
+    }
 }
 
 /// 글자와 숫자만 남겨 비교한 유사도. 같으면 1, 전혀 다르면 0.
@@ -130,6 +192,20 @@ mod tests {
     fn spacing_and_punctuation_do_not_count() {
         // 모델마다 띄어쓰기와 마침표가 다르다.
         assert_eq!(similarity("에어로 스미스는 투어 콘서트에 남아있는 공연들을 취소했다.", FIRST), 1.0);
+    }
+
+    #[test]
+    fn only_the_asked_edit_passes() {
+        for edit in EDITS {
+            let right = edit.text.replace(edit.old, edit.new);
+            assert_eq!(edit.mismatch(&right), None);
+            assert_eq!(edit.mismatch(right.trim_end_matches('.')), None);
+            // 고치지 않은 글, 빈 글, 깨진 글, 되풀이한 글.
+            let repeated = edit.new.repeat(30);
+            for wrong in [edit.text, "", "ㅁㅁㅁㅁ", edit.new, &repeated] {
+                assert!(edit.mismatch(wrong).is_some(), "{wrong}");
+            }
+        }
     }
 
     #[test]

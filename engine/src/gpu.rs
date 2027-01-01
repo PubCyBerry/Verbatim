@@ -65,6 +65,16 @@ impl<'a> Choice<'a> {
 /// 자동으로 고를 때 모델 말고도 남아 있어야 하는 그래픽 메모리. 계산에 쓰는 것과 다른 프로그램의 몫이다.
 pub const SPARE: u64 = 2 << 30;
 
+/// Gemma 4 E2B가 쓰는 그래픽 메모리의 바이트 수. 층마다의 embedding은 파일에서 읽으므로 파일보다 작다. RTX A6000에서 잰 1.7 GB를 올림했다.
+pub const WRITER_BYTES: u64 = 1_800_000_000;
+
+/// 언어 모델도 GPU로 열지 여부. `room`은 음성 모델을 올린 뒤에 잰 [`room`]이고, 알 수 없으면 `None`이다.
+///
+/// 음성 모델이 먼저다. 언어 모델은 자리가 남을 때만 올리고, 모자라거나 알 수 없으면 CPU로 연다.
+pub fn fits_writer(room: Option<u64>) -> bool {
+    room.is_some_and(|room| room >= WRITER_BYTES + SPARE)
+}
+
 /// 모델을 실행할 수 있는 GPU를 찾는다. GPU마다 장치를 열어 보므로 0.4초쯤 걸릴 수 있다.
 #[cfg(windows)]
 pub fn list() -> crate::Result<Vec<Gpu>> {
@@ -141,6 +151,14 @@ mod tests {
         assert_eq!(pick(Choice::Gpu("in"), 2).as_deref(), Some("in"));
         assert_eq!(pick(Choice::Gpu("gone"), 2), None);
         assert_eq!(pick(Choice::Cpu, 2), None);
+    }
+
+    #[test]
+    fn the_writer_goes_to_the_gpu_only_when_there_is_room_after_the_speech_model() {
+        // 그래픽 메모리에서 화면이 쓰는 0.7 GB와 음성 모델 2.6 GB를 뺀다.
+        let left = |gigabytes: u64| (gigabytes << 30) - 3_300_000_000;
+        assert!(fits_writer(Some(left(8))) && fits_writer(Some(left(24))));
+        assert!(!fits_writer(Some(left(6))) && !fits_writer(None));
     }
 
     #[test]
