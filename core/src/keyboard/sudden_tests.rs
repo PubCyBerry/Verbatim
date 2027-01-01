@@ -664,6 +664,87 @@ pub(super) fn dice(value: impl Hash) -> u64 {
     hasher.finish()
 }
 
+/// 앞의 일이 끝나기 전에 위의 줄을 쓰는 것이 바뀐다. 거절한 붙여넣기 버튼과 돌아오던 막대도 차례를 지켜, 겹치거나 한 프레임에 바뀌지 않는다.
+#[test]
+fn the_row_changes_hands_without_overlapping() {
+    let event = |name: &str| EVENTS.iter().find(|(event, _)| *event == name).expect("an event").1;
+    const REFUSED: &str = "붙여넣기 거절";
+    // 거절한 버튼은 1초 동안 남고, 늦어지는 일을 알리는 글은 1초 뒤에 나온다.
+    let paths: [&[&str]; 8] = [
+        &["정리 중", "가린 미리 보기", REFUSED, "복사한 것 없음"],
+        &["그림 복사", "바꾼 언어로 다시 받아쓰는 중", REFUSED, "복사한 것 없음"],
+        &[REFUSED, "누르는 알림"],
+        &["누르는 알림", REFUSED],
+        &["복사", "기호", REFUSED, "복사한 것 없음", "듣기"],
+        &["듣기", "준비", "처리 시간"],
+        &["처리 시간", "준비", "처리 시간"],
+        &["복사", "오른쪽을 고름", "자판과 음성 판"],
+    ];
+    let mut found = Vec::new();
+    for (wide, side) in
+        [false, true].into_iter().flat_map(|wide| [None, Some(Side::Left), Some(Side::Right)].map(|side| (wide, side)))
+    {
+        for path in paths {
+            for wait in [3, 6, 12, 40, 70] {
+                let mut phone = Phone::new(false, true, wide);
+                lean(&mut phone.scene, side);
+                (0..60).for_each(|_| drop(phone.frame()));
+                let mut seen = Vec::new();
+                for name in path {
+                    event(name)(&mut phone.scene, phone.now);
+                    seen.extend(phone.watch(wait));
+                }
+                seen.extend(phone.watch(100));
+                found.extend(seen.into_iter().map(|(what, how)| {
+                    format!("wide={wide} {side:?} {wait}프레임씩 {}: {what} [{how}]", path.join(" > "))
+                }));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}가지\n{}", found.len(), found.join("\n"));
+}
+
+/// 붙여넣기를 거절한 뒤 글자를 치면 그 버튼은 제안에 자리를 내어 준다. 복사한 것이 남아 있어도 그렇다.
+#[test]
+fn a_refused_paste_button_makes_way_for_suggestions() {
+    for (wide, side) in
+        [false, true].into_iter().flat_map(|wide| [None, Some(Side::Left), Some(Side::Right)].map(|side| (wide, side)))
+    {
+        // 거절한 것과, 복사한 것이 그대로 있는지와, 글자를 치기까지의 프레임.
+        let run = |refused: bool, stays: bool, gap: usize| {
+            let mut phone = Phone::new(false, true, wide);
+            lean(&mut phone.scene, side);
+            phone.scene.set_copied(true);
+            (0..90).for_each(|_| drop(phone.frame()));
+            if refused {
+                phone.scene.refuse(Target::Paste, phone.now);
+            }
+            phone.scene.set_copied(stays);
+            let mut seen = phone.watch(gap);
+            for c in ['ㄱ', 'ㅡ'] {
+                let key = phone.scene.keys().board().find(Code::Char(c)).expect("the letters are shown").rect;
+                let (x, y) = phone.scene.place(key).center();
+                phone.scene.down(0, x, y, phone.now);
+                seen.extend(phone.watch(3));
+                phone.scene.up(0, x, y, phone.now);
+                seen.extend(phone.watch(6));
+            }
+            seen.extend(phone.watch(100));
+            let words = phone.scene.nodes(phone.now).into_iter().filter(|n| matches!(n.target, Target::Suggestion(_)));
+            let words: Vec<_> = words.map(|node| node.rect).collect();
+            let pasted = phone.last.iter().filter(|mark| mark.what == What::Icon(Icon::Paste)).count();
+            let overlaps = seen.iter().filter(|(what, _)| what.contains("Paste")).count();
+            (words, pasted, overlaps)
+        };
+        for (stays, gap) in [(true, 6), (false, 6), (true, 100), (false, 100)] {
+            let ((usual, _, least), (words, pasted, overlaps)) = (run(false, stays, gap), run(true, stays, gap));
+            let name = format!("wide={wide} {side:?} stays={stays} {gap}");
+            assert!(!words.is_empty() && words == usual, "{name}: {words:?} {usual:?}");
+            assert!(pasted == 0 && overlaps <= least, "{name}: {pasted} {overlaps} {least}");
+        }
+    }
+}
+
 #[test]
 fn nothing_appears_or_disappears_in_a_single_frame() {
     in_both_languages(change_at_random);

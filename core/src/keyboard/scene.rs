@@ -1466,7 +1466,8 @@ impl Scene {
 
     /// 늘 있는 버튼의 다음에 두는, 있다가 없어지는 버튼의 폭. 붙여넣기와 되돌리기의 차례다.
     fn passing_width(&self) -> [f32; 2] {
-        let paste = self.paste_shown() && self.strip_row() != Row::Clip;
+        // 거절한 붙여넣기 버튼은 사라질 때까지 자리를 지킨다.
+        let paste = self.paste_shown() && self.strip_row() != Row::Clip || self.paste_lingers();
         let seat = |shown: bool, w: f32| if shown { w } else { 0.0 };
         [seat(paste, self.dp(SEAT)), seat(self.undo_placed(), self.undo_width())]
     }
@@ -1809,7 +1810,9 @@ impl Scene {
 
     /// 거절한 붙여넣기 버튼을 아직 그리는지 여부. 그 자리에 다른 버튼이 나왔으면 비켜 준다.
     pub(super) fn paste_lingers(&self) -> bool {
-        self.refuses(Target::Paste) && !self.undo_placed()
+        let fresh = self.refuses(Target::Paste) && self.dimmed.target() > 0.0;
+        let free = self.suggested.is_empty() && matches!(self.strip_row(), Row::Words | Row::Calm);
+        fresh && free && !self.undo_placed()
     }
 
     /// 고리의 되돌리기를 쓸 수 없어 어두운 정도.
