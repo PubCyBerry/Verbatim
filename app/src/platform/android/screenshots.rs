@@ -1,4 +1,4 @@
-//! 방금 찍은 화면을 클립보드에 넣는다.
+//! 방금 찍은 화면을 클립보드에 넣고, 클립보드에 있는 그림을 버튼에 작게 보여 준다.
 //!
 //! 기기의 사진 목록이 바뀔 때와 음성 키보드를 열 때 본다. 음성 키보드를 골라 두면 시스템이 이 프로세스를 켜 두므로 키보드가 닫혀
 //! 있어도 알아차린다. 고를 때는 폴더와 시각만 본다. 넣은 그림은 버튼에 작게 보여 주려고만 열고, 메모리에만 둔다. 파일의 이름과 주소는
@@ -7,7 +7,7 @@
 use std::{
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{SystemTime, UNIX_EPOCH},
@@ -37,12 +37,45 @@ static LAST: Mutex<i64> = Mutex::new(0);
 /// 버튼에 보여 줄 작은 그림과, 그 그림이 클립보드에 들어간 시각(epoch ms).
 static PICTURE: Mutex<Option<(u64, GlobalRef)>> = Mutex::new(None);
 
+/// 마지막으로 넣은 찍은 화면이 클립보드에 들어간 시각.
+static SHOT: AtomicU64 = AtomicU64::new(0);
+
 /// 작은 그림의 크기(픽셀). 세로로 긴 화면에서도 버튼을 채울 만큼이다.
 const PICTURE_SIZE: [i32; 2] = [192, 432];
 
 /// 클립보드에 `at`에 들어간 그림의 작은 그림(Bitmap).
 pub fn picture(at: u64) -> Option<GlobalRef> {
     PICTURE.lock().unwrap().as_ref().filter(|(known, _)| *known == at).map(|(_, picture)| picture.clone())
+}
+
+/// 클립보드에 `at`에 들어간 그림이 여기에서 넣은, 찍은 화면인지 여부.
+pub fn is_shot(at: u64) -> bool {
+    SHOT.load(Ordering::SeqCst) == at
+}
+
+/// 클립보드에 `at`에 들어간 그림을 작게 열고, 되면 키보드에 알린다. 그림을 가진 앱의 답을 기다리므로 다른 스레드에서 하고, 그림마다 한 번만
+/// 한다.
+pub fn open(at: u64) {
+    static OPENED: AtomicU64 = AtomicU64::new(0);
+    if OPENED.swap(at, Ordering::SeqCst) == at {
+        return;
+    }
+    thread::spawn(move || {
+        let opened = with_env(|env, context| {
+            let Some(uri) = keyboard::copied_uri(env, context)? else { return Ok(None) };
+            let clipboard = system_service(env, context, "clipboard")?;
+            if copied_at(env, &clipboard)? != at { Ok(None) } else { shrink(env, context, &uri).map(Some) }
+        });
+        match opened {
+            Ok(Some(picture)) => {
+                *PICTURE.lock().unwrap() = Some((at, picture));
+                keyboard::look_again();
+            }
+            Ok(None) => {}
+            // 오류의 글에는 그림의 주소가 있을 수 있어 적지 않는다.
+            Err(_) => error!("Verbatim", "clipboard: no small picture"),
+        }
+    });
 }
 
 /// 작은 그림을 버린다. `at`에 들어간 것은 남긴다.
@@ -93,7 +126,14 @@ pub fn look() {
                 *last = id;
                 info!("Verbatim", "a screenshot was put on the clipboard");
                 // 오류의 글에는 그림의 주소가 있을 수 있어 적지 않는다.
-                match with_env(|env, context| shrink(env, context, id)) {
+                let shrunk = with_env(|env, context| {
+                    let clipboard = system_service(env, context, "clipboard")?;
+                    let at = copied_at(env, &clipboard)?;
+                    SHOT.store(at, Ordering::SeqCst);
+                    let uri = address(env, id)?;
+                    Ok((at, shrink(env, context, &uri)?))
+                });
+                match shrunk {
                     Ok(picture) => *PICTURE.lock().unwrap() = Some(picture),
                     Err(_) => error!("Verbatim", "screenshots: no small picture"),
                 }
@@ -187,18 +227,15 @@ fn copied_at(env: &mut JNIEnv, clipboard: &JObject) -> JniResult<u64> {
     Ok(env.call_method(&description, "getTimestamp", "()J", &[])?.j()?.max(0) as u64)
 }
 
-/// 방금 클립보드에 넣은 그림을 작게 연다. 함께 돌려주는 값은 넣은 시각이다.
-fn shrink(env: &mut JNIEnv, context: &JObject, id: i64) -> JniResult<(u64, GlobalRef)> {
-    let clipboard = system_service(env, context, "clipboard")?;
-    let at = copied_at(env, &clipboard)?;
-    let uri = address(env, id)?;
+/// 그림 `uri`를 작게 연다.
+fn shrink(env: &mut JNIEnv, context: &JObject, uri: &JObject) -> JniResult<GlobalRef> {
     let size = env.new_object("android/util/Size", "(II)V", &PICTURE_SIZE.map(JValue::Int))?;
     let resolver = env.call_method(context, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
     let none = JObject::null();
     let form = "(Landroid/net/Uri;Landroid/util/Size;Landroid/os/CancellationSignal;)Landroid/graphics/Bitmap;";
-    let arguments = [(&uri).into(), (&size).into(), (&none).into()];
+    let arguments = [uri.into(), (&size).into(), (&none).into()];
     let picture = env.call_method(&resolver, "loadThumbnail", form, &arguments)?.l()?;
-    Ok((at, env.new_global_ref(picture)?))
+    env.new_global_ref(picture)
 }
 
 fn address<'a>(env: &mut JNIEnv<'a>, id: i64) -> JniResult<JObject<'a>> {
