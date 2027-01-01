@@ -150,16 +150,6 @@ impl VadSegmenter {
         self.open.is_some_and(|open| open.silence_start.is_none_or(|at| self.processed - at < self.post_roll))
     }
 
-    /// 이대로 조용하면 닫힐 구간의 시작과 끝. 말이 멈춘 지 [`VadConfig::post_roll_ms`]가 지나 끝이 정해졌을 때만 있다.
-    ///
-    /// 다시 말하면 구간이 길어져 이 범위로 닫히지 않는다. 구간이 길어 짧은 쉼에서 나뉠 때는 다시 말한 뒤에 이 범위로 닫히기도 한다.
-    pub fn settled(&self) -> Option<(u64, u64)> {
-        let open = self.open?;
-        let silence = open.silence_start?;
-        let end = silence + self.post_roll;
-        (self.processed >= end && silence - open.onset >= self.min_speech).then_some((open.start, end))
-    }
-
     /// 열려 있는 구간의 번호와 시작 위치(pre-roll 포함).
     pub fn current(&self) -> Option<(i32, u64)> {
         self.open.map(|open| (open.id, open.start))
@@ -585,38 +575,5 @@ mod tests {
         assert_eq!(ends.len(), 2);
         assert!(ends[1].0 >= ends[0].1);
         assert!(run.events.contains(&VadEvent::Start { id: 1, start: ends[1].0, follows: false }));
-    }
-
-    /// 끝이 정해졌다고 알린 범위 그대로 닫힌다. 다시 말하면 없던 일이 된다.
-    #[test]
-    fn a_settled_range_is_the_one_that_closes() {
-        let mut run = Run::new();
-        run.feed(0.0, 20);
-        run.feed(0.9, frames(1_000));
-        run.feed(0.0, frames(200));
-        assert_eq!(run.segmenter.settled(), None);
-        run.feed(0.0, 1);
-        let first = run.segmenter.settled().unwrap();
-        run.feed(0.9, frames(500));
-        assert_eq!(run.segmenter.settled(), None);
-        run.feed(0.0, frames(300));
-        let second = run.segmenter.settled().unwrap();
-        assert!(second.0 == first.0 && second.1 > first.1);
-        run.feed(0.0, frames(400));
-        assert_eq!(run.ends(), [(second.0, second.1, false)]);
-        assert_eq!(run.segmenter.settled(), None);
-
-        // 버릴 만큼 짧은 소리는 알리지 않는다.
-        run.feed(0.9, frames(200));
-        run.feed(0.0, frames(400));
-        assert_eq!(run.segmenter.settled(), None);
-
-        // 긴 구간은 짧은 쉼 뒤에 다시 말해도 그 범위로 닫힌다.
-        let mut run = Run::new();
-        run.feed(0.9, frames(28_000));
-        run.feed(0.0, frames(300));
-        let settled = run.segmenter.settled().unwrap();
-        run.feed(0.9, frames(400));
-        assert_eq!(run.ends(), [(settled.0, settled.1, false)]);
     }
 }

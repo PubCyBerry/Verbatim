@@ -5,7 +5,7 @@
 //!     [--es model 2b-q8_0] [--es language ko|auto] [--ei threads 6] \
 //!     [--ez clean true] [--ez partials true] [--ez realtime true] \
 //!     [--ef vadThreshold 0.4] [--es device cpu|npu] [--ez words true] [--ez keep true] [--ez save true] \
-//!     [--ez diarize true] [--ez partialBudget true] [--ez rarePartials true] [--ez writeEarly true] [--ez recheck true] [--ez keyboard true] [--ez compare true] \
+//!     [--ez diarize true] [--ez partialBudget true] [--ez rarePartials true] [--ez recheck true] [--ez keyboard true] [--ez compare true] \
 //!     [--ez import true] [--ez pack false] [--es fix <지시>] [--es answer <글>] \
 //!     [--es tidy <찾을 글=>바꿀 글> [--ei tidyMs 500]]
 //! adb shell am start -n dev.verbatim.demo/.Autotest --ei bench 60 [--ei benchIdle 15] \
@@ -76,8 +76,6 @@ pub struct Dictation {
     pub partial_budget: bool,
     /// 오래 받아쓸 때처럼 처음부터 중간 결과를 드물게 뽑는다.
     pub rare_partials: bool,
-    /// 말이 잠깐 멈추면 확정할 글을 미리 받아쓸지 여부. 정하지 않았으면 앱의 값을 쓴다.
-    pub write_early: Option<bool>,
     /// 바로 앞에 한 말까지 합쳐 함께 듣는 시간(초). 0이면 구간마다 따로 듣는다. 정하지 않았으면 `None`.
     pub joined: Option<u32>,
     /// 앱의 화면 대신 음성 키보드에 넣는다. 음성 키보드가 열릴 때까지 기다렸다가 시작한다.
@@ -165,7 +163,6 @@ pub fn parse(extras: &Extras) -> Option<Request> {
             save: flag("save").unwrap_or(false),
             partial_budget: flag("partialBudget").unwrap_or(true),
             rare_partials: flag("rarePartials").unwrap_or(false),
-            write_early: flag("writeEarly"),
             // 숫자가 아니면 구간마다 따로 듣는다.
             joined: text("joined").map(|seconds| seconds.parse().unwrap_or(0)),
             keyboard: flag("keyboard").unwrap_or(false),
@@ -253,7 +250,6 @@ mod tests {
                     save: false,
                     partial_budget: true,
                     rare_partials: false,
-                    write_early: None,
                     joined: None,
                     keyboard: false,
                     compare: false,

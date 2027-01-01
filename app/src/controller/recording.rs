@@ -54,10 +54,6 @@ pub(super) const CHECK: Duration = Duration::from_secs(1);
 /// 모델이 열리기를 기다리며 모으는 음성의 한도.
 const HELD_MOST: usize = 120 * SAMPLE_RATE;
 
-/// 말이 잠깐 멈추면 확정할 글을 미리 받아쓸지 여부. 글이 빨리 확정되지만 다시 말하면 계산을 버린다. Galaxy S25에서 전력이 얼마나 느는지 재기
-/// 전까지 꺼 둔다. 자동 시험의 `writeEarly`로 켤 수 있다.
-pub const WRITES_EARLY: bool = false;
-
 /// 말을 마친 뒤 모델이 열렸는지 보는 간격.
 const GLANCE: Duration = Duration::from_millis(10);
 
@@ -580,9 +576,7 @@ impl Controller {
             // 결과를 볼 사람이 없다.
             let watched = !catching_up.get() && self.view.watches(kind);
             let partials = settings.partials && watched;
-            let replaying = self.view.read(|s| s.replaying);
-            let early = watched && if replaying { self.write_early.load(Ordering::Relaxed) } else { WRITES_EARLY };
-            Wishes { partials, early, options: self.options(settings, typing) }
+            Wishes { partials, options: self.options(settings, typing) }
         };
         let vad_config = self.view.settings().vad_config();
         let first_id = self.next_segment.load(Ordering::Relaxed);

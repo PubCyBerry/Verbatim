@@ -34,8 +34,6 @@ pub struct Wishes {
     pub options: AsrOptions,
     /// 중간 결과를 뽑을지 여부.
     pub partials: bool,
-    /// 말이 잠깐 멈추면 확정할 글을 미리 받아쓸지 여부.
-    pub early: bool,
 }
 
 /// 오디오 조각을 받을 때마다 VAD로 음성 확률을 구하고, [`VadSegmenter`]가 구간을 닫으면 그 구간을 [`AsrWorker`]에
@@ -61,9 +59,7 @@ pub struct DictationSession<'a, E> {
     last_partial_at: u64,
     /// 앞 구간까지 쳐서 마지막으로 중간 결과를 요청한 자리.
     any_partial_at: u64,
-    /// 미리 받아쓰게 한 구간의 끝.
-    early_at: Option<u64>,
-    /// 받아쓰기가 이만큼(ms) 이어지면 중간 결과를 드물게 뽑고 미리 받아쓰지 않는다.
+    /// 받아쓰기가 이만큼(ms) 이어지면 중간 결과를 드물게 뽑는다.
     eases_after: Option<u64>,
 }
 
@@ -94,12 +90,11 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
             link: Link::default(),
             last_partial_at: 0,
             any_partial_at: 0,
-            early_at: None,
             eases_after: None,
         }
     }
 
-    /// 받아쓰기가 `after_ms`보다 오래 이어지면 중간 결과를 드물게 뽑고 미리 받아쓰지 않는다. 언어가 자동이면 중간 결과는 그대로 둔다.
+    /// 받아쓰기가 `after_ms`보다 오래 이어지면 중간 결과를 드물게 뽑는다. 언어가 자동이면 중간 결과는 그대로 둔다.
     pub fn ease(&mut self, after_ms: u64) {
         self.eases_after = Some(after_ms);
     }
@@ -126,10 +121,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         let db = level::to_db(level::peak(chunk));
         (self.on_event)(SessionEvent::Audio(Level { db, voice: self.segmenter.in_speech() }));
         match self.segmenter.current() {
-            Some((_, start)) => {
-                self.offer_early();
-                self.offer_partial(start);
-            }
+            Some((_, start)) => self.offer_partial(start),
             None => self.buffer.drop_before(self.buffer.end_sample().saturating_sub(self.idle_keep)),
         }
         Ok(())
@@ -152,7 +144,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
                 let id = |closed: Option<(i32, u64)>| closed.map(|(id, _)| id);
                 self.link = Link { follows: id(self.closed.filter(|_| follows)), near: id(near) };
                 (self.id, self.next_id) = (self.next_id, self.next_id + 1);
-                (self.last_partial_at, self.early_at) = (start, None);
+                self.last_partial_at = start;
                 self.worker.speech_started();
                 (self.on_event)(SessionEvent::Started { id: self.id, at: start });
             }
@@ -177,31 +169,6 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         self.eases_after.is_some_and(|after_ms| samples_to_ms(now as usize) >= after_ms)
     }
 
-    /// 말이 멈춰 확정할 음성이 정해졌으면, 구간이 닫히기를 기다리지 않고 받아쓰게 한다. 다시 말하면 그 결과는 중간 결과로만 쓴다.
-    fn offer_early(&mut self) {
-        let Some((start, end)) = self.segmenter.settled() else {
-            if self.early_at.is_some() && self.segmenter.talking() {
-                self.early_at = None;
-                self.worker.drop_early();
-            }
-            return;
-        };
-        let now = self.buffer.end_sample();
-        let audio_ms = samples_to_ms((end - start) as usize);
-        if self.early_at == Some(end)
-            || self.is_long(now)
-            || !self.worker.pace(self.link.near, audio_ms).due_early(audio_ms)
-        {
-            return;
-        }
-        let Wishes { options, partials, early } = (self.wishes)();
-        if early {
-            self.worker.offer_early(self.id, self.link, self.buffer.copy_range(start, end), options, partials);
-            self.early_at = Some(end);
-            (self.last_partial_at, self.any_partial_at) = (now, now);
-        }
-    }
-
     fn offer_partial(&mut self, start: u64) {
         let now = self.buffer.end_sample();
         let since = |at: u64| samples_to_ms(now.saturating_sub(at) as usize);
@@ -216,7 +183,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         // 말이 멈췄으면 곧 구간이 닫혀 확정된 글이 나온다.
         let long = self.is_long(now);
         let rests = long && !(self.segmenter.talking() && pace.due_when_long(audio_ms, since(self.any_partial_at)));
-        let Wishes { options, partials, .. } = (self.wishes)();
+        let Wishes { options, partials } = (self.wishes)();
         // 언어가 자동이면 중간 결과에서 고른 언어를 확정할 때 쓰기도 하므로 줄이지 않는다.
         if !partials || rests && options.language.is_some() {
             return;
@@ -246,11 +213,7 @@ mod tests {
     };
 
     fn wishes() -> Wishes {
-        Wishes {
-            options: AsrOptions { language: Some("ko".to_owned()), ..AsrOptions::default() },
-            partials: true,
-            early: false,
-        }
+        Wishes { options: AsrOptions { language: Some("ko".to_owned()), ..AsrOptions::default() }, partials: true }
     }
 
     /// 전사한 음성의 길이를 글로 적는 가짜 엔진으로 샘플 하나를 처리하고, 생긴 일을 순서대로 적는다.
@@ -309,7 +272,7 @@ mod tests {
     fn run_long(language: Option<&str>) -> ([usize; 4], Vec<(i32, u64)>) {
         let wishes = || {
             let options = AsrOptions { language: language.map(str::to_owned), ..AsrOptions::default() };
-            Wishes { options, partials: true, early: true }
+            Wishes { options, partials: true }
         };
         let log = Arc::new(Mutex::new((Vec::new(), Vec::new())));
         let results = log.clone();
@@ -443,59 +406,5 @@ mod tests {
         assert_eq!(lines, ["first 0", "final 0", "start 2"]);
         hear.send(()).unwrap();
         session.finish();
-    }
-
-    /// 샘플 앞에 짧은 쉼과 긴 쉼이 있는 음성을 받아쓴다. 글에는 전사한 음성과 조건을 적는다. 확정한 것과 (미리 받아쓴 수, 쓴 수)를 돌려준다.
-    fn run_early(early: bool, partials: bool, wait: bool) -> (Vec<String>, (usize, usize)) {
-        let wishes = || {
-            let options = AsrOptions { language: Some("ko".to_owned()), words: true, ..AsrOptions::default() };
-            Wishes { options, partials, early }
-        };
-        let (log, abort) = (Arc::new(Mutex::new(Vec::new())), Abort::default());
-        let results = log.clone();
-        let transcribe = |pcm: &[f32], options: &AsrOptions| {
-            let sum: f64 = pcm.iter().enumerate().map(|(at, x)| f64::from(*x) * (at % 97) as f64).sum();
-            let before: Vec<_> = options.before.iter().map(|spoken| spoken.pcm.len()).collect();
-            Transcript::fake(&format!("{sum} {before:?} {} {}", options.words, options.retry), 1, 1, false)
-        };
-        let worker = AsrWorker::new(transcribe, abort, false, move |event| {
-            if let AsrEvent::Final { id, result, pcm } = event {
-                results.lock().unwrap().push(format!("{id} {} {}", result.text, pcm.len()));
-            }
-        });
-        let (mut vad, config) = (Vad::new(), Settings::default().vad_config());
-        let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 0, |_| {});
-        // 앞뒤에 조용한 부분이 조금 남아, 바로 이어 붙이면 0.5초쯤 쉬고 다시 말한 한 구간이 된다.
-        let pcm = samples::pcm(Sample::Ko10);
-        let (said, short, long) = (&pcm[33_000..90_000], vec![0.0; 4_800], vec![0.0; SAMPLE_RATE]);
-        let whole = [said, said, &long, said, &long, said, &short].concat();
-        for chunk in whole.chunks(CHUNK_SAMPLES) {
-            session.feed(chunk).unwrap();
-            while wait && !worker.is_idle() {
-                std::thread::yield_now();
-            }
-        }
-        session.finish();
-        while !worker.is_idle() {
-            std::thread::yield_now();
-        }
-        let runs = worker.early_runs();
-        drop(worker);
-        let log = log.lock().unwrap().clone();
-        (log, runs)
-    }
-
-    #[test]
-    fn writing_early_gives_the_same_words() {
-        let (plain, runs) = run_early(false, true, true);
-        assert_eq!((plain.len(), runs), (3, (0, 0)), "{plain:?}");
-        for partials in [true, false] {
-            // 닫힌 구간은 모두 미리 받아쓴 것을 쓰고, 다시 말한 쉼의 것은 버린다.
-            let (early, (runs, used)) = run_early(true, partials, true);
-            assert_eq!(early, plain);
-            assert!(used == 3 && runs > used, "{used} of {runs}");
-            // 받아쓰는 것이 늦어져도 같다.
-            assert_eq!(run_early(true, partials, false).0, plain);
-        }
     }
 }

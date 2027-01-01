@@ -41,7 +41,6 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--es tidy`, `--ei tidyMs` | 자동 포맷에서 언어 모델의 답 대신, 받은 글에서 `찾을 글=>바꿀 글`만 바꾼 것을 `tidyMs`(기본값 500 ms) 뒤에 씀. `\|`로 나누면 여러 곳을 바꾸고, 찾을 글이 없으면 고칠 것이 없다는 답이 됨. 모델 없이 키보드의 흐름을 볼 때 씀. `--es tidy` 없이 다음 시험을 실행할 때까지 남음 |
 | `--ez partialBudget` | `false`면 느린 중간 결과를 건너뛰는 규칙을 끔. 규칙이 있을 때와 없을 때의 지연을 비교하는 용도 |
 | `--ez rarePartials` | `true`면 2분을 기다리지 않고 처음부터 중간 결과를 드물게 뽑음. 언어를 고른 앱의 받아쓰기에만 해당함. 전력을 비교하는 용도 |
-| `--ez writeEarly` | `true`면 말이 0.2초 멈췄을 때 확정할 글을 미리 받아씀. 말이 끝난 뒤 글이 확정될 때까지의 시간과 전력을 비교하는 용도. 정하지 않으면 앱의 값(`app/src/controller/recording.rs`의 `WRITES_EARLY`, 지금은 끔)을 씀 |
 | `--ez recheck` | `true`면 이 모델에 저장해 둔 "NPU 결과 검증" 결과를 지우고 다시 검증 |
 | `--es rewrite`, `--es text` | 언어 모델에 지시(`rewrite`)와 고칠 글(`text`)을 넘김. 둘을 함께 쓰고, `--es autotest` 없이 씀 |
 | `--es joined` | 바로 앞에 한 말까지 합쳐 함께 듣는 시간(초). `off`면 구간마다 따로 들음. 정하지 않으면 15. 함께 들은 길이는 `partial`과 `segment` 줄의 `before`에 찍힘 |
@@ -52,7 +51,7 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--ez stop` | `true`면 실행하고 있거나 차례를 기다리는 자동 시험과 성능 측정을 그만두고 `AUTOTEST_STOPPED` 줄을 남김. 그 시험이 넣은 음성의 글은 버리고, 시험 때문에 바뀐 설정은 그대로 둠. 사용자가 말하는 중인 것은 멈추지 않음. 다른 값과 함께 쓰면 멈춘 다음 그 시험을 실행함(시험을 실행하면 사용자의 받아쓰기도 멈춤) |
 | `--ei benchIdle` | 성능 측정에서 전사하기 전에 쉬면서 전류를 기록하는 초 수. 기본값 15 |
 
-`AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTFx, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 말이 잠깐 멈췄을 때 미리 받아쓴 수(`earlyRuns`)와 그 가운데 확정된 글로 쓴 수(`earlyUsed`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_SPEAKERS` 줄에 화자별로 나눈 글이, `AUTOTEST_DEVICE_CHECK` 줄에 NPU 결과 검증의 통과 여부가 찍힙니다. 모델, 언어처럼 설정에 있는 값은 앱 설정에 저장됩니다.
+`AUTOTEST_RESULT` 줄에 구간 수, 음성 길이, 처리 시간, RTFx, 메모리 사용량, 실행한 중간 결과 수(`partialRuns`), 구간이 닫힌 때부터 최종 결과가 나올 때까지 걸린 시간의 최댓값(`maxFinalLatency`)이 찍히고, `AUTOTEST_WORDS` 줄에 구간별 단어와 시각이, `AUTOTEST_SPEAKERS` 줄에 화자별로 나눈 글이, `AUTOTEST_DEVICE_CHECK` 줄에 NPU 결과 검증의 통과 여부가 찍힙니다. 모델, 언어처럼 설정에 있는 값은 앱 설정에 저장됩니다.
 
 `--es rewrite`는 단계가 바뀔 때마다 `AUTOTEST_REWRITE_STEP` 줄을, 끝나면 `AUTOTEST_REWRITE` 줄에 생각한 시간, 전체 시간, 답을 막은 까닭(`refused`), 막지 않고 알릴 것(`noted`), 고친 글을 찍습니다.
 
