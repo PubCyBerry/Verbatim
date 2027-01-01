@@ -143,7 +143,7 @@ words! {
         ja: "文字起こしした文章をこの記録に入れます。",
         zh: "将把转写的文字填入此记录。",
     }
-    /// 글이 없는 기록에서 [`transcribe_recording_note`] 대신 적는다.
+    /// 글이 없는 기록은 새로 만들지 않고 채우므로 알린다.
     transcribe_recording_fills {
         ko: "받아쓴 내용을 이 기록에 추가합니다",
         en: "Adds the text to this transcript",
