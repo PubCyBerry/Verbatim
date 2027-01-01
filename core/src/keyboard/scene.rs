@@ -3796,14 +3796,16 @@ impl Scene {
         self.with_keys(now, |keys| keys.switch_language(now));
     }
 
-    /// 화면 낭독기가 `id`를 눌렀다. 이미 없어졌으면 `false`.
+    /// 화면 낭독기가 `id`를 눌렀다. 이미 없어졌거나 받지 않았으면 `false`.
     pub fn press_id(&mut self, id: i32, now: u64) -> bool {
         let Some(node) = self.nodes(now).into_iter().find(|node| node.id == id) else { return false };
         // 듣기가 저절로 끝나면 완료가 있던 자리에 같은 번호로 시작이 온다.
         let late = self.finished.is_some_and(|finished| now.saturating_sub(finished) < FINISHED);
-        if !(late && matches!(node.target, Target::Mic | Target::MicLeft)) {
-            self.press(node.target, now);
+        if late && matches!(node.target, Target::Mic | Target::MicLeft) {
+            // 눌렀다고 알리면 듣고 있는 줄 안다.
+            return false;
         }
+        self.press(node.target, now);
         true
     }
 

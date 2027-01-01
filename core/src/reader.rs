@@ -189,7 +189,8 @@ impl Focus {
     pub fn perform(&mut self, entries: &[Entry], id: i32, action: i32, act: impl FnOnce() -> bool) -> bool {
         match action {
             FOCUS if !self.is_on(id) => {
-                self.focused = entries.iter().find(|entry| entry.id == id).cloned();
+                let Some(entry) = entries.iter().find(|entry| entry.id == id) else { return false };
+                self.focused = Some(entry.clone());
                 self.tell(FOCUSED, Some(id), entries);
             }
             CLEAR_FOCUS if self.is_on(id) => {
@@ -262,6 +263,14 @@ mod tests {
             ..switch(false)
         };
         assert_eq!(told(slider("4", 4.0), slider("5", 5.0)), [Some("5".to_owned())]);
+    }
+
+    #[test]
+    fn the_focus_stays_when_told_to_go_to_what_is_gone() {
+        let mut focus = Focus::default();
+        assert!(focus.perform(&[switch(true)], 1, FOCUS, || false));
+        assert!(!focus.perform(&[switch(true)], 2, FOCUS, || false));
+        assert!(focus.is_on(1));
     }
 
     #[test]

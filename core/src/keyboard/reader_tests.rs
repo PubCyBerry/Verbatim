@@ -156,7 +156,7 @@ fn finishing_just_after_it_ended_by_itself_does_not_start_again() {
             rig.scene.set_rewriting(next == Face::Transcribing, rig.now);
             rig.scene.set_face(next, rig.now);
             rig.scene.take_orders();
-            assert!(rig.scene.press_id(id, rig.now + 900));
+            assert!(!rig.scene.press_id(id, rig.now + 900));
             assert!(!rig.scene.take_orders().contains(&Order::Listen));
             // 조금 뒤에 누르면 시작한다.
             assert!(rig.scene.press_id(id, rig.now + 1100));
@@ -197,6 +197,15 @@ fn everything_on_every_board_has_its_own_number() {
                     }
                     rig.scene.set_face(LISTENING, rig.now);
                     check(&rig, &format!("{case} 듣는 중"));
+                    for rewriting in [false, true] {
+                        rig.scene.set_rewriting(rewriting, rig.now);
+                        rig.scene.set_face(Face::Transcribing, rig.now);
+                        check(&rig, &format!("{case} 전사 중, 다시 받아씀: {rewriting}"));
+                    }
+                    for fix in [false, true] {
+                        rig.scene.set_face(Face::Blocked { reason: "모델", fix }, rig.now);
+                        check(&rig, &format!("{case} 막힘, 앱을 엶: {fix}"));
+                    }
                 }
             }
         }
