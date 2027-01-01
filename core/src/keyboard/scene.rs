@@ -65,11 +65,11 @@ const SPAN: f32 = 40.0;
 /// 알림을 보여 주는 시간(ms).
 const NOTICE: u64 = 4000;
 
-/// 듣기가 끝난 뒤, 듣는 동안의 버튼을 누르려던 손가락을 받지 않는 시간(ms). 같은 자리에 다른 버튼이 나온다.
+/// 그 자리에 있던 것이 다른 것으로 바뀐 뒤 누른 것을 받지 않는 시간(ms). 앞의 것을 누르려던 손가락이다.
 const SETTLE: u64 = 500;
 
-/// 듣기가 끝난 뒤, 화면 낭독기로 완료를 누르려던 것을 다시 시작하라는 것으로 받지 않는 시간(ms). 두 번 두드려 누르므로 손가락보다 늦게 온다.
-const FINISHED: u64 = 1000;
+/// 글을 보내는 것처럼 되돌릴 수 없는 것과, 두 번 두드려 누르므로 손가락보다 늦게 오는 화면 낭독기에서의 [`SETTLE`].
+const SETTLE_LONG: u64 = 1000;
 
 /// 손을 뗀 뒤 버튼을 다른 손 쪽으로 옮기기까지 기다리는 시간(ms). 거듭 누르거나 이어서 누르는 동안에는 옮기지 않는다.
 const REACH_AGAIN: u64 = 400;
@@ -242,6 +242,15 @@ pub enum Target {
 }
 
 impl Target {
+    /// 나눈 판의 양쪽에 있는 것은 하는 일이 같은 하나로 본다.
+    fn single(self) -> Self {
+        match self {
+            Self::MicLeft => Self::Mic,
+            Self::DoneLeft => Self::Done,
+            target => target,
+        }
+    }
+
     /// 목록마다 쓰는 번호의 수.
     const SPAN: i32 = 10_000;
 
@@ -453,6 +462,16 @@ struct Carry {
     trail: VecDeque<(u64, f32, f32)>,
 }
 
+/// 방금까지 `rect`에 있다가 없어진 것. `rect`의 `y`는 화면의 아래에서 재어, 판이 바뀌어 키보드의 높이가 달라져도 같은 자리를 가리킨다.
+#[derive(Clone, Copy, Debug)]
+struct Left {
+    target: Target,
+    rect: Rect,
+    at: u64,
+    /// 받아쓰기가 저절로 끝나 없어진 완료인지 여부. 이어서 말하려고 누른 것일 수 있어 마이크를 막지 않는다.
+    by_itself: bool,
+}
+
 /// 위의 줄이나 음성 판의 고리의 둘레에 지금 있는 것. 앞의 것이 있으면 뒤의 것은 없다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
@@ -646,6 +665,8 @@ pub struct Scene {
     pub(super) fades: RefCell<Fades>,
     /// 알리는 글을 담은 알약의 왼쪽(고리의 자리에서 잰 것)과 폭. 보이지 않으면 `None`이다.
     pub(super) pilled: Cell<Option<(&'static str, [Moving; 2])>>,
+    /// 방금까지 있다가 없어진 것들.
+    left: Vec<Left>,
     /// 지시를 다 말한 것으로 보고 듣기를 끝낼 시각.
     quiet: Option<u64>,
     /// 지우기를 누르고 있는 동안 다음에 울릴 시각.
@@ -654,16 +675,6 @@ pub struct Scene {
     rumbled: Option<u64>,
     /// 마지막으로 들은 것이 글을 고치는 지시인지 여부.
     ordered: bool,
-    /// 듣기가 끝난 직후라 버튼을 받지 않는 시각의 끝.
-    settling: Option<u64>,
-    /// 듣기 시작한 시각.
-    started: Option<u64>,
-    /// 듣는 막대의 버튼을 마지막으로 누른 시각.
-    ended: Option<u64>,
-    /// 듣기가 끝난 때. 저절로 끝난 것도 센다.
-    finished: Option<u64>,
-    /// 음성 판에서 듣거나 생각하는 것이 끝나 고리의 버튼이 다시 나온 시각. 누가 끝냈는지는 가리지 않는다.
-    unfolded: Option<u64>,
     /// 남은 전사가 다시 받아쓰는 것뿐인지 여부.
     rewriting: bool,
     /// 알림과 그것을 치울 시각.
@@ -806,13 +817,9 @@ impl Scene {
             tall: 0.0,
             fades: RefCell::default(),
             pilled: Cell::new(None),
+            left: Vec::new(),
             quiet: None,
             ordered: false,
-            settling: None,
-            started: None,
-            ended: None,
-            finished: None,
-            unfolded: None,
             rewriting: false,
             notice: None,
             later: None,
@@ -1238,7 +1245,7 @@ impl Scene {
             }
         }
         if finger.starts {
-            (self.asked, self.ended) = (None, Some(now));
+            self.asked = None;
             self.orders.push(Order::Discard);
         }
         self.orders.push(Order::Feel(Haptic::Threshold));
@@ -2174,7 +2181,7 @@ impl Scene {
     /// 고치기 버튼이 보이는지 여부. 자판에서는 글을 골랐거나 그 자리를 쓰는 것이 없을 때만 있다.
     pub(super) fn fix_shown(&self) -> bool {
         // 듣기 시작하기 전의 한 장면에 나왔다 사라지지 않게 한다.
-        let ready = self.face == Face::Ready && self.asked.is_none() && self.settling.is_none();
+        let ready = self.face == Face::Ready && self.asked.is_none();
         let here = match self.strip_row() {
             Row::Emojis | Row::Bar => false,
             _ if self.voice() => !self.picking,
@@ -2483,7 +2490,7 @@ impl Scene {
         self.eased = None;
         self.dimmed.jump(0.0);
         self.busy_next = self.busy_next.filter(|_| self.face == Face::Transcribing);
-        (self.ordered, self.settling, self.ended) = (false, None, None);
+        self.ordered = false;
         if !holds {
             self.pressed = [Moving::rest(0.0); KEYS];
         }
@@ -2533,9 +2540,8 @@ impl Scene {
     }
 
     /// 듣다가 자판으로 바꿨다. 치려고 돌아왔으면 말은 끝난 것이므로 말한 글을 넣는다.
-    fn stop_to_type(&mut self, now: u64) {
+    fn stop_to_type(&mut self) {
         self.visits = false;
-        self.ended = Some(now);
         self.orders.extend([Order::Feel(Haptic::Done), Order::Stop]);
     }
 
@@ -2551,9 +2557,14 @@ impl Scene {
     }
 
     pub fn set_face(&mut self, face: Face, now: u64) {
-        if self.face == face {
-            return;
+        if self.face != face {
+            self.changing(now, |scene| scene.turn_face(face, now));
+            // 지시를 듣고 있었는지는 그때의 완료가 없어지는 데까지만 쓴다.
+            self.ordered &= self.hears() || self.fixing.is_some();
         }
+    }
+
+    fn turn_face(&mut self, face: Face, now: u64) {
         self.asked = None;
         if matches!(face, Face::Listening { .. }) {
             if self.asks {
@@ -2567,16 +2578,6 @@ impl Scene {
             self.set_arranging(false, now);
         } else {
             self.quiet = None;
-        }
-        if !self.listening() {
-            self.started = matches!(face, Face::Listening { .. }).then_some(now);
-        }
-        if self.listening() && !matches!(face, Face::Listening { .. }) {
-            self.finished = Some(now);
-        }
-        let heard = self.hears();
-        if face != Face::Transcribing {
-            self.settling = (heard && face == Face::Ready).then_some(now + SETTLE);
         }
         self.busy_next = (face == Face::Transcribing).then_some(now + BUSY);
         if face != Face::Ready && self.picking {
@@ -2746,6 +2747,10 @@ impl Scene {
 
     /// 글을 고치는 지시를 듣는 동안 보여 줄 글을 정한다. 듣지 않으면 `None`이다.
     pub fn set_fixing(&mut self, fixing: Option<Caption>, now: u64) {
+        self.changing(now, |scene| scene.turn_fixing(fixing, now));
+    }
+
+    fn turn_fixing(&mut self, fixing: Option<Caption>, now: u64) {
         let thought = self.thinks();
         self.dirty |= self.fixing != fixing;
         self.renamed |= self.fixing.is_some() != fixing.is_some();
@@ -2949,9 +2954,6 @@ impl Scene {
         self.offer(now);
         let still = still || self.still;
         let folded = self.voice() && (self.listening() || self.thinks());
-        if !folded && self.folded.target() > 0.0 {
-            self.unfolded = Some(now);
-        }
         send(&mut self.folded, f32::from(folded), GLIDE, still, now);
         self.sway(now);
         self.fly_to(self.slot_now(), still, now);
@@ -3162,7 +3164,6 @@ impl Scene {
             self.wave.wake(),
             self.busy_next,
             self.quiet,
-            self.settling,
             self.clear,
             self.undone,
             self.held_back,
@@ -3217,10 +3218,6 @@ impl Scene {
         }
         if let Some((text, _)) = self.after.take_if(|(_, at)| *at <= now) {
             self.tell(text, now);
-        }
-        if due(self.settling) {
-            (self.settling, self.ordered) = (None, false);
-            (self.dirty, self.renamed) = (true, true);
         }
         if due(self.held_back) {
             self.held_back = None;
@@ -3311,7 +3308,7 @@ impl Scene {
             }
         }
         if speaks && !matches!(self.keys.board().layer, Layer::Voice | Layer::Emoji) {
-            self.stop_to_type(now);
+            self.stop_to_type();
         }
         if self.keys.language() != language && self.swipe.at(now) != 0.0 {
             // 다음 언어의 이름이 지금 있는 자리에서 가운데로 이어 온다.
@@ -3350,8 +3347,6 @@ impl Scene {
             self.lift_mic(now);
         }
         self.speak(now);
-        // 거듭 눌렀을 때 음성 판의 같은 자리에 있는 말하는 언어의 버튼이 눌리지 않게 한다.
-        self.ended = Some(now);
         self.follow(before, now);
     }
 
@@ -3372,6 +3367,10 @@ impl Scene {
         if self.is_muted() {
             return self.refuse(Target::Mic, now);
         }
+        if self.asked.is_some_and(|until| now < until) {
+            // 거듭 눌렀다. 앞에 시킨 듣기가 곧 시작된다.
+            return;
+        }
         // 조합하던 글을 확정해 두어야 말한 글이 그 뒤에 이어진다. 치던 자판은 그대로 두고 위의 줄에서 듣는다.
         self.orders.extend(self.keys.finish().iter().copied().map(Order::Type));
         if self.can_listen() {
@@ -3388,47 +3387,92 @@ impl Scene {
         self.orders.extend([Order::Feel(Haptic::Start), Order::Fix]);
     }
 
-    /// 점에 있는 것. 판의 키는 자판의 로직이 찾으므로 여기에 들지 않는다.
+    /// 지금 눌리는 것과 그 자리. 자판의 글자 키는 뺀다. 음성 판을 열자마자 마이크를 누를 수 있어야 한다.
+    fn places(&self, now: u64) -> Vec<(Target, Rect)> {
+        let nodes = self
+            .nodes(now)
+            .into_iter()
+            .filter(|node| !node.types || self.voice())
+            .map(|node| (node.target.single(), node.rect));
+        // 멈추기는 막대와 버리기의 자리에서 모두 눌린다. 화면 낭독기는 하나만 읽는다.
+        let stop = self.thinks().then(|| (Target::Cease, self.end_zones()[0]));
+        nodes.chain(stop).map(|(target, rect)| (target, rect.shifted(0.0, -self.height()))).collect()
+    }
+
+    /// `run`이 바꾸기 전에 있던 것 가운데 없어졌거나 옮겨 간 것을 적는다.
+    fn changing(&mut self, now: u64, run: impl FnOnce(&mut Self)) {
+        let (before, by_itself) = (self.places(now), self.listening() && !self.ordered);
+        run(self);
+        let after = self.places(now);
+        self.left.retain(|left| now < left.at + SETTLE_LONG);
+        for (target, rect) in before {
+            let (x, y) = rect.center();
+            if !after.iter().any(|(other, place)| *other == target && place.contains(x, y)) {
+                self.left.push(Left { target, rect, at: now, by_itself: by_itself && target == Target::Done });
+            }
+        }
+    }
+
+    /// 사용자가 `target`을 눌러 그것이 곧 없어진다. 판을 바꾼 것처럼 사용자가 시킨 것이면, 다른 버튼을 누르러 가던 손가락은 없으므로 이것만 적는다.
+    fn leave(&mut self, target: Target, now: u64) {
+        let places = self.places(now).into_iter().filter(|(other, _)| *other == target);
+        self.left.extend(places.map(|(target, rect)| Left { target, rect, at: now, by_itself: false }));
+    }
+
+    /// 점에 방금까지 다른 것이 있었는지 여부. 그러면 앞의 것을 누르려던 손가락이므로 `target`을 누른 것으로 보지 않는다.
+    fn was_other(&self, target: Target, (x, y): (f32, f32), now: u64) -> bool {
+        let sends = matches!(target, Target::Key(index) if self.keys.board().keys().get(index).is_some_and(|key| key.code == Code::Enter));
+        let wait = if sends { SETTLE_LONG } else { SETTLE };
+        let words = |target| matches!(target, Target::Suggestion(_));
+        self.left.iter().any(|left| {
+            now < left.at + wait
+                && left.target != target.single()
+                && !(words(left.target) && words(target))
+                && !(left.by_itself && target.single() == Target::Mic)
+                && left.rect.contains(x, y - self.height())
+        })
+    }
+
+    /// 점을 누르면 눌리는 것.
     fn hit(&self, x: f32, y: f32, now: u64) -> Option<Target> {
+        self.under(x, y, now).filter(|target| !self.was_other(*target, (x, y), now))
+    }
+
+    /// 점에 있는 것. 판의 키는 자판의 로직이 찾으므로 여기에 들지 않는다.
+    fn under(&self, x: f32, y: f32, now: u64) -> Option<Target> {
         let on = |rect: Rect| rect.contains(x, y);
         let strip = self.strip();
         if self.voice() && !self.picking {
-            return self.hit_fan(x, y, now);
+            return self.under_fan(x, y);
         }
         if self.docked() {
             let bar = self.bar_zone();
             let [discard, done] = self.end_zones();
             if matches!(self.face, Face::Listening { .. }) {
-                // 시작하는 버튼을 두 번 눌렀다. 말하기 전에 버리거나 끝내지 않는다.
                 if y >= strip.h {
                     return None;
                 }
-                let begun = self.started.is_some_and(|started| now.saturating_sub(started) < SETTLE);
                 if self.mic_twin().is_some_and(on) {
-                    return (!begun).then_some(Target::Done);
+                    return Some(Target::Done);
                 }
                 let parts = [(discard, Target::Discard), (bar, Target::Expand), (done, Target::Done)];
-                return parts.into_iter().find(|&(rect, _)| on(rect) && !begun).map(|(_, target)| target);
+                return parts.into_iter().find(|&(rect, _)| on(rect)).map(|(_, target)| target);
             }
             if self.thinks() && on(discard) {
                 return Some(Target::Cease);
             }
             if self.offers_ends() && (on(self.mic_button()) || self.mic_twin().is_some_and(on)) {
-                return self.hit_mic(now);
+                return self.under_mic();
             }
             if on(bar) {
-                return self.hit_mic(now);
+                return self.under_mic();
             }
         }
-        let doubled = self.ended.is_some_and(|ended| now.saturating_sub(ended) < SETTLE);
-        if !doubled && self.fix_shown() && on(self.fix_button()) {
+        if self.fix_shown() && on(self.fix_button()) {
             return Some(Target::Fix);
         }
         if y < strip.h {
-            // 버리기를 두 번 누르면 두 번째는 같은 자리의 앱 버튼에 닿는다. 자판의 마이크 버튼을 두 번 누르면 말하는 언어의 버튼에 닿고,
-            // 그 사이에 듣기가 시작되기도 한다.
-            let begun = self.started.is_some_and(|started| now.saturating_sub(started) < SETTLE);
-            if self.docked() || doubled || begun {
+            if self.docked() {
                 return None;
             }
             if self.mic_shown() && (on(self.mic_button()) || self.mic_twin().is_some_and(on)) {
@@ -3474,29 +3518,21 @@ impl Scene {
     }
 
     /// 듣지 않는 동안 막대나 마이크 버튼을 누르면 하는 일.
-    fn hit_mic(&self, now: u64) -> Option<Target> {
-        let doubled = self.ended.is_some_and(|ended| now.saturating_sub(ended) < SETTLE);
+    fn under_mic(&self) -> Option<Target> {
         match self.face {
-            // 시작하는 버튼을 두 번 눌렀다. 말하기 전에 끝내지 않는다.
-            Face::Listening { .. } if self.started.is_some_and(|started| now.saturating_sub(started) < SETTLE) => None,
             Face::Listening { .. } => Some(Target::Done),
-            // 지시는 스스로 끝나므로, 막대를 누르려던 손가락이 마이크 버튼이나 "멈추기"에 닿을 수 있다.
-            Face::Ready if self.ordered && self.settling.is_some() => None,
-            // 완료나 버리기를 두 번 눌렀다. 다시 듣기 시작하거나 방금 말한 지시를 멈추지 않는다.
-            Face::Ready if doubled => None,
             Face::Ready if self.thinks() => Some(Target::Cease),
             Face::Ready | Face::Blocked { fix: true, .. } => Some(Target::Mic),
-            Face::Transcribing if doubled => None,
             Face::Transcribing if self.can_listen() => Some(Target::Mic),
             _ => None,
         }
     }
 
     /// 음성 판에서 점에 있는 것. 지우기와 엔터는 자판의 키이므로 [`Self::ringed_key`]가 찾는다.
-    fn hit_fan(&self, x: f32, y: f32, now: u64) -> Option<Target> {
+    fn under_fan(&self, x: f32, y: f32) -> Option<Target> {
         let fan = self.fan();
         if fan.is_disc(x, y) {
-            return self.hit_mic(now);
+            return self.under_mic();
         }
         if self.ask_area().is_some_and(|area| area.contains(x, y)) {
             return Some(Target::Ask);
@@ -3504,41 +3540,34 @@ impl Scene {
         if self.card_shown().is_some() && self.card_area().contains(x, y) {
             return Some(Target::Card);
         }
-        let doubled = self.ended.is_some_and(|ended| now.saturating_sub(ended) < SETTLE);
-        let begun = self.started.is_some_and(|started| now.saturating_sub(started) < SETTLE);
-        let calm = !doubled && !begun;
         if self.hinted().is_some() && self.pill_button().contains(x, y) {
-            return calm.then_some(Target::Hint);
+            return Some(Target::Hint);
         }
         if self.paste_shown() && self.paste_button().inset(-self.dp(S1)).contains(x, y) {
-            return calm.then_some(Target::Paste);
+            return Some(Target::Paste);
         }
         match fan.at(x, y)? {
-            BOARD => calm.then_some(Target::Board),
-            FIX => (calm && self.opened() && self.fix_shown()).then_some(Target::Fix),
-            SPEECH => (calm && self.opened()).then_some(Target::Speech),
-            // 완료를 두 번 누른 손가락이 방금 말한 글을 지우지 않게 한다.
-            UNDO => {
-                let there = self.undo_shown() || self.opened() && self.face == Face::Ready;
-                (calm && there && self.settling.is_none()).then_some(Target::Undo)
-            }
-            _ if self.listening() => calm.then_some(Target::Discard),
-            _ if self.thinks() => calm.then_some(Target::Cease),
+            BOARD => Some(Target::Board),
+            FIX => (self.opened() && self.fix_shown()).then_some(Target::Fix),
+            SPEECH => self.opened().then_some(Target::Speech),
+            UNDO => (self.undo_shown() || self.opened() && self.face == Face::Ready).then_some(Target::Undo),
+            _ if self.listening() => Some(Target::Discard),
+            _ if self.thinks() => Some(Target::Cease),
             _ => None,
         }
     }
 
-    /// 음성 판의 고리에 있는 지우기나 엔터를 누른 것이면 그 키의 가운데. 버리기를 두 번 누른 손가락이 글을 지우거나 보내지 않게 한다.
+    /// 음성 판의 고리에 있는 지우기, 띄어쓰기, 엔터를 누른 것이면 그 키의 가운데.
     fn ringed_key(&self, x: f32, y: f32, now: u64) -> Option<(f32, f32)> {
-        let since = |at: Option<u64>| at.map_or(u64::MAX, |at| now.saturating_sub(at));
         let code = match self.fan().at(x, y).filter(|_| self.opened())? {
-            ERASE if since(self.ended) >= SETTLE => Code::Delete,
-            SPACE if since(self.ended) >= SETTLE => Code::Space,
-            // 엔터는 버리기나 멈추기가 있던 자리에 나온다. 저절로 끝난 순간에 누르던 손가락이 글을 보내지 않게 더 기다린다.
-            LAST if since(self.ended).min(since(self.unfolded)) >= CLEAR => Code::Enter,
+            ERASE => Code::Delete,
+            SPACE => Code::Space,
+            LAST => Code::Enter,
             _ => return None,
         };
-        self.keys.board().find(code).map(|key| key.rect.center())
+        let index = self.keys.board().keys().iter().position(|key| key.code == code)?;
+        let key = &self.keys.board().keys()[index];
+        (!self.was_other(Target::Key(index), (x, y), now)).then(|| key.rect.center())
     }
 
     /// 고리에 있는 키의 자리.
@@ -3827,13 +3856,9 @@ impl Scene {
 
     /// 누른 것이 할 일을 한다.
     fn fire(&mut self, target: Target, now: u64) {
-        let target = match target {
-            Target::MicLeft => Target::Mic,
-            Target::DoneLeft => Target::Done,
-            target => target,
-        };
-        if matches!(target, Target::Discard | Target::Done | Target::Cease) {
-            self.ended = Some(now);
+        let target = target.single();
+        if matches!(target, Target::Discard | Target::Done | Target::Cease | Target::Board | Target::Expand) {
+            self.leave(target, now);
         }
         if matches!(target, Target::Suggestion(_) | Target::Cease | Target::Paste) {
             self.keep_clear(now);
@@ -3862,7 +3887,7 @@ impl Scene {
             }
             Target::Board if self.voice() => {
                 if self.listening() {
-                    self.stop_to_type(now);
+                    self.stop_to_type();
                 }
                 self.go_back(now);
             }
@@ -3966,8 +3991,8 @@ impl Scene {
     pub fn press_id(&mut self, id: i32, now: u64) -> bool {
         let Some(node) = self.nodes(now).into_iter().find(|node| node.id == id) else { return false };
         // 듣기가 저절로 끝나면 완료가 있던 자리에 같은 번호로 시작이 온다.
-        let late = self.finished.is_some_and(|finished| now.saturating_sub(finished) < FINISHED);
-        if late && matches!(node.target, Target::Mic | Target::MicLeft) {
+        let late = self.left.iter().any(|left| left.target == Target::Done && now < left.at + SETTLE_LONG);
+        if late && node.target.single() == Target::Mic {
             // 눌렀다고 알리면 듣고 있는 줄 안다.
             return false;
         }
