@@ -941,7 +941,7 @@ impl Desk {
     fn finish(&mut self, talk: Talk, whole: &str) {
         self.ghost.show(None);
         // 말한 글은 모두 적었는데, 정리한 글로 바꾸기 전에 사용자가 손댔다.
-        let arranged = !talk.typist.typed().is_empty() && talk.page.untidied().is_some();
+        let arranged = talk.page.untidied().is_some_and(|said| talk.typist.typed() == said);
         let why = match (talk.refused, talk.typist.is_stopped()) {
             (true, _) => "이 앱에는 글을 적을 수 없습니다",
             (_, true) if arranged => "글이 바뀌어 정리한 글로 바꾸지 않았습니다",
@@ -975,12 +975,12 @@ impl Desk {
     fn undo(&mut self) {
         let Some(Undo { aim, mut typist, line_break, said }) = self.undo.take() else { return };
         self.until = None;
-        let done = aim.holds() && {
-            let before = self.reader.before(typist.typed());
-            let field = before.as_deref().map_or(typist::Field::Unreadable, typist::Field::Before);
-            let step = typist.settle(&said, field);
+        // 읽을 수 없으면 글을 골라 두었거나 다른 칸이다. 적으면 그 글이 지워질 수 있다.
+        let before = self.reader.before(typist.typed()).filter(|_| aim.holds());
+        let done = before.is_some_and(|before| {
+            let step = typist.settle(&said, typist::Field::Before(&before));
             matches!(step, Step::Write { .. }) && self.reader.apply(&step, line_break, &aim).is_ok()
-        };
+        });
         if !done {
             return self.leave(say::desk::undo_missed(), said.trim(), false);
         }
