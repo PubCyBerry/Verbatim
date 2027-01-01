@@ -540,6 +540,10 @@ pub struct Scene {
     /// 할 수 없는 일을 시킨 버튼과 그 시각. 어두운 정도는 `dimmed`다.
     refused: Option<(Target, u64)>,
     dimmed: Moving,
+    /// 다른 버튼을 거절해 밝아지는 중인, 앞서 거절한 버튼.
+    eased: Option<(Target, Moving)>,
+    /// 고리의 고치기와 되돌리기가 쓸 수 없어 어두운 정도.
+    idles: Cell<Option<[Moving; 2]>>,
     /// 마이크 버튼이 쓸 수 없는 모양인 정도.
     pub(super) muted: Moving,
     /// 막대가 자판의 마이크 버튼으로 돌아가고 있으면 다 돌아가는 시각. 그때까지는 버튼을 따로 그리지 않는다.
@@ -719,6 +723,8 @@ impl Scene {
             typing: false,
             refused: None,
             dimmed: Moving::rest(0.0),
+            eased: None,
+            idles: Cell::new(None),
             muted: Moving::rest(0.0),
             lands: None,
             turn: Moving::rest(1.0),
@@ -1364,7 +1370,8 @@ impl Scene {
     pub(super) fn sway(&self, now: u64) {
         let mut lean = self.lean.get();
         if self.carry.is_none() {
-            send(&mut lean, self.leans_to(), MORPH, self.still, now);
+            // 이모지 판의 위의 줄에는 묶음이 가득 차 있어 옮겨 갈 틈이 없다.
+            send(&mut lean, self.leans_to(), MORPH, self.still || self.emojis_open(), now);
         }
         self.lean.set(lean);
         self.pulled.set(self.pull.get().at(now));
@@ -1575,6 +1582,35 @@ impl Scene {
     }
 
     /// 위의 줄에서 왼쪽의 버튼이 끝나는 곳.
+    /// 고리나 버튼이 다 옮겨 간 뒤의 [`Self::lead`]. 옮겨 가는 도중에 글의 자리가 바뀌지 않게 한다.
+    pub(super) fn lead_settled(&self) -> f32 {
+        let lean = self.leaning.replace(self.leans_to());
+        let lead = self.lead();
+        self.leaning.set(lean);
+        lead
+    }
+
+    /// 버튼을 모은 쪽이 바뀌는 중인지 여부.
+    pub(super) fn rolls(&self, now: u64) -> bool {
+        // 막 시작한 프레임에는 아직 제자리에 있다.
+        let lean = self.lean.get();
+        lean.moves(now) && lean.at(now) != lean.at(now.saturating_sub(16))
+    }
+
+    /// 거절한 붙여넣기 버튼을 아직 그리는지 여부. 그 자리에 다른 버튼이 나왔으면 비켜 준다.
+    pub(super) fn paste_lingers(&self) -> bool {
+        self.refuses(Target::Paste) && !self.undo_placed() && !(self.mic_centered() && self.slot_taken())
+    }
+
+    /// 고리의 고치기(0)나 되돌리기(1)가 쓸 수 없어 어두운 정도.
+    pub(super) fn ease_idle(&self, which: usize, idle: bool, now: u64) -> f32 {
+        let to = f32::from(idle);
+        let mut idles = self.idles.get().unwrap_or([Moving::rest(to); 2]);
+        send(&mut idles[which], to, GLIDE, self.still, now);
+        self.idles.set(Some(idles));
+        idles[which].at(now).clamp(0.0, 1.0)
+    }
+
     pub(super) fn lead(&self) -> f32 {
         if self.clip.flips() {
             return self.strip().x + self.mic_narrow();
@@ -1681,6 +1717,10 @@ impl Scene {
     pub fn refuse(&mut self, target: Target, now: u64) {
         // 거듭 거절하면 어두운 채로 다시 흔든다.
         if !self.refuses(target) {
+            self.eased = self.refused.map(|(last, _)| (last, self.dimmed));
+            if let Some((_, dimmed)) = &mut self.eased {
+                send(dimmed, 0.0, GLIDE, self.still, now);
+            }
             self.dimmed.jump(0.0);
         }
         self.refused = Some((target, now));
@@ -1695,7 +1735,10 @@ impl Scene {
 
     /// `target`의 버튼이 어두운 정도(0~1)와 옆으로 밀린 거리.
     pub(super) fn refusal(&self, target: Target, now: u64) -> (f32, f32) {
-        let Some((_, since)) = self.refused.filter(|(refused, _)| *refused == target) else { return (0.0, 0.0) };
+        let Some((_, since)) = self.refused.filter(|(refused, _)| *refused == target) else {
+            let eased = self.eased.filter(|(last, _)| *last == target);
+            return (eased.map_or(0.0, |(_, dimmed)| dimmed.at(now)), 0.0);
+        };
         let passed = now.saturating_sub(since) as f32 / SHAKE as f32;
         let swing = if self.still || passed >= 1.0 { 0.0 } else { (passed * 6.0 * PI).sin() * (1.0 - passed) };
         (self.dimmed.at(now), swing * self.dp(5.0))
@@ -1903,6 +1946,8 @@ impl Scene {
             return false;
         }
         self.fixable
+            // 자판에서는 알림이 위의 줄을 모두 쓴다.
+            && (self.voice() || self.notice_shown().is_none())
             && (self.voice()
                 || self.chosen
                 || self.mic_above() && self.is_calm() && !self.paste_shown() && !self.slot_held() && !self.undo_placed())
@@ -2192,6 +2237,7 @@ impl Scene {
         self.arranging = None;
         self.arranged.jump(0.0);
         (self.refused, self.asked, self.visits) = (None, None, false);
+        self.eased = None;
         self.dimmed.jump(0.0);
         self.busy_next = self.busy_next.filter(|_| self.face == Face::Transcribing);
         (self.ordered, self.settling, self.ended) = (false, None, None);
@@ -2331,6 +2377,12 @@ impl Scene {
         self.suggest();
     }
 
+    /// 음성 판의 알약에 적을 글이 있는지 여부. 알림은 빼고 본다.
+    fn has_word(&self) -> bool {
+        let blocked = matches!(self.face, Face::Blocked { .. });
+        blocked || self.fixed.is_some() || self.arranged.target() > 0.0
+    }
+
     /// 복사한 것을 붙여넣기 전에 무엇인지 보여 준다. 글을 치기 시작하면 버튼으로 줄어든다. `None`이면 버튼만 둔다.
     pub fn set_preview(&mut self, preview: Option<Preview>) {
         self.dirty |= self.preview != preview;
@@ -2349,7 +2401,9 @@ impl Scene {
             && self.notice_shown().is_none()
             && !matches!(self.face, Face::Listening { .. } | Face::Transcribing)
             && !self.picking
-            && !self.emojis_open();
+            && !self.emojis_open()
+            // 고리의 위에 알리는 글이 있으면 그 자리를 쓴다. 붙여넣기는 작은 버튼으로 있다.
+            && !(self.lifts() && self.status_side() == 0.0 && self.has_word());
         let calm = || {
             !self.typing && (self.fresh || self.suggested.is_empty()) && (self.image.is_some() || !self.keys.in_word())
         };
@@ -2835,6 +2889,8 @@ impl Scene {
             || self.folded.moves(now)
             || self.scroll.moves(now)
             || self.fades.borrow().moves(now)
+            || self.eased.is_some_and(|(_, dimmed)| dimmed.moves(now))
+            || self.idles.get().is_some_and(|idles| idles.iter().any(|value| value.moves(now)))
             || self.pilled.get().is_some_and(|(_, pill)| pill.iter().any(|value| value.moves(now)))
             || shakes
     }

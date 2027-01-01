@@ -5,7 +5,7 @@
 use super::{
     Face,
     card::{Card, Ink, window},
-    fading::{Part, finish, finish_behind, finish_below, show},
+    fading::{Part, finish, finish_behind, finish_below, finish_row, show},
     fan::{PIECES, bulb},
     moving::Moving,
     paint::{Align, Canvas, Color, Faded, Icon, Rect, Type},
@@ -99,10 +99,9 @@ impl Scene {
         self.draw_emojis(canvas, now);
         self.draw_card(canvas, now);
         finish_behind(&self.fades, canvas, self.still, now);
-        self.draw_fix(canvas, now);
         self.draw_fan(canvas, now);
         self.draw_status(canvas, now);
-        finish_below(&self.fades, canvas, self.still, now);
+        finish_below(&self.fades, canvas, !self.voice(), self.still, now);
         self.draw_bar(canvas, now);
         self.draw_languages(canvas, now);
         self.draw_previews(canvas, now);
@@ -139,6 +138,10 @@ impl Scene {
 
     fn draw_strip(&self, canvas: &mut dyn Canvas, now: u64) {
         self.draw_strip_words(canvas, now);
+        self.draw_fix(canvas, now);
+        if !self.voice() {
+            finish_row(&self.fades, canvas, self.still, now);
+        }
         if !self.voice() && !self.emojis_open() && self.mic_above() {
             self.draw_mic(canvas, self.strip_seen(now), now);
         }
@@ -153,16 +156,23 @@ impl Scene {
     fn draw_strip_words(&self, canvas: &mut dyn Canvas, now: u64) {
         if self.voice() {
             // 마이크 버튼은 고리의 것이 되어 날아간다.
-            self.fades.borrow_mut().hand_over(Part::Mic, if self.from_left { TWIN } else { "" });
+            let turned = self.clip.turned();
+            self.fades.borrow_mut().hand_over(Part::Mic, if self.from_left { TWIN } else { &turned });
             return self.draw_strip_leaving(canvas, now);
         }
         let room = self.strip_seen(now);
+        self.fades.borrow_mut().clear_row(self.emojis_open());
         if self.emojis_open() {
             self.draw_groups(canvas, room, now);
             return self.draw_emojis_button(canvas, room, now);
         }
         if let Some(caption) = self.fixing.as_ref().filter(|_| !self.docked()) {
-            let x = self.mic_twin().map_or(self.strip().x, |twin| twin.x + twin.w);
+            let x = match self.mic_twin() {
+                Some(twin) => twin.x + twin.w,
+                // 마이크 버튼이 왼쪽 끝에 있다.
+                None if self.clip.flips() => self.strip().x + self.mic_narrow(),
+                None => self.strip().x,
+            };
             let strip = Rect { x, w: self.tail() - x, ..self.strip() }.inset(self.dp(TIGHT));
             return self.draw_caption(canvas, caption, strip, [self.theme.ink, self.theme.ink_2], 1.0, now);
         }
@@ -174,14 +184,16 @@ impl Scene {
                 self.draw_touch(canvas, self.first(), Target::Board, now);
             }
             // 옆으로 납작한 그림이라 다른 버튼보다 조금 크게 그려야 같은 크기로 보인다.
-            let ink = self.theme.ink_2.fade(room * self.first_seen());
+            // 같은 자리에 있던 버리기가 사라진 뒤에 나타난다.
+            let free = 1.0 - self.fades.borrow().going(Part::Discard, now);
+            let ink = self.theme.ink_2.fade(room * self.first_seen() * free);
             self.show(canvas, (Part::Voice, ""), None, now, &mut |canvas| {
                 canvas.icon(Icon::Voice, self.first().center(), self.dp(27.0), ink);
             });
         }
         self.draw_emojis_button(canvas, room, now);
-        if let Some(text) = self.notice_shown() {
-            let left = self.lead() + self.dp(S1);
+        if let Some(text) = self.notice_shown().filter(|_| !self.docked()) {
+            let left = self.lead_settled() + self.dp(S1);
             // 마이크 버튼에는 여백이 이미 있다.
             let side = if self.mic_above() { 0.0 } else { self.dp(S2) };
             let room_for = Rect { x: left, w: self.tail() - side - left, ..self.strip() };
@@ -189,12 +201,12 @@ impl Scene {
             if let Some(area) = self.ask_area() {
                 self.draw_touch(canvas, area, Target::Ask, now);
             }
-            return self.show(canvas, (Part::Notice, text), None, now, &mut |canvas| {
+            return self.show(canvas, (Part::Notice, &format!("{left:.0} {text}")), None, now, &mut |canvas| {
                 self.draw_lines(canvas, text, room_for, ink.fade(room));
             });
         }
         self.draw_clip(canvas, [self.theme.fill, self.theme.press], (room, 0.0), now);
-        if self.previewed().is_none() && (self.paste_shown() || self.refuses(Target::Paste)) {
+        if self.previewed().is_none() && (self.paste_shown() || self.paste_lingers()) {
             self.draw_paste(canvas, room, now);
         }
         // 마이크 버튼이 비켜 준 뒤에 보인다. 치는 동안에는 이미 비켜 있어 바로 보인다.
@@ -212,13 +224,15 @@ impl Scene {
 
     /// 위의 줄의 마이크 버튼. 자리를 옮기는 동안 다른 것의 위를 지나가므로 나중에 그린다.
     fn draw_mic(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
-        let twin = self.mic_twin().map(|twin| (twin, TWIN));
-        for (button, name) in twin.into_iter().chain([(self.mic_drawn(now), "")]) {
+        let (twin, turned) = (self.mic_twin().map(|twin| (twin, TWIN)), self.clip.turned());
+        for (button, name) in twin.into_iter().chain([(self.mic_drawn(now), &*turned)]) {
             // 막대가 돌아오는 쪽만 막대에 자리를 내어 준다.
             let lands = !self.docked() && (name == TWIN) == self.from_left;
             let room = if lands { room * (1.0 - self.shown.at(now)) } else { room };
+            // 나눈 자판에서는 완료와 자리가 같다. 그것이 사라진 뒤에 나타난다.
+            let room = if self.paired() { room * (1.0 - self.fades.borrow().going(Part::Done, now)) } else { room };
             // 다시 받아쓰는 동안에는 나눈 자판의 양쪽 마이크가 그대로 있다.
-            let room = room.max(self.offers.at(now).clamp(0.0, 1.0));
+            let room = room.max(part(self.offers.at(now), 0.4, 1.0));
             let pressed = self.touched(Target::Mic, now);
             let (off, aside) = (self.muted.at(now).clamp(0.0, 1.0), self.refusal(Target::Mic, now).1);
             let pill = self.pill(button).scaled(mix(1.0, PRESSED_WIDE, pressed));
@@ -244,12 +258,14 @@ impl Scene {
     fn draw_paste(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
         let (dim, aside) = self.refusal(Target::Paste, now);
         let (room, button) = (room * mix(1.0, DIM, dim) * self.slot_seen() * self.vacated(now), self.paste_button());
+        // 접히는 알약과 겹치지 않게 다 접힌 뒤에 나타난다.
+        let room = room * (1.0 - self.clip.grown(now));
         let button = Rect { x: button.x + aside, ..button };
         self.draw_touch(canvas, button, Target::Paste, now);
         let named = button.w > self.dp(REACH);
         let (x, y) = if named { (button.x + self.dp(S5), button.center().1) } else { button.center() };
-        let right = button.center().0 > self.strip().center().0;
-        let key = format!("{} {named} {right} {}", self.pictured, self.mic_centered());
+        // 흔들리는 거리는 빼고, 자리가 바뀌면 다른 것으로 본다.
+        let key = format!("{} {named} {:.0}", self.pictured, button.x - aside);
         self.show(canvas, (Part::Paste, &key), None, now, &mut |canvas| {
             if self.pictured {
                 // 세로로 긴 화면처럼 보이게 하고, 밝은 화면도 바탕과 구별되게 테두리를 두른다.
@@ -270,11 +286,13 @@ impl Scene {
     /// 위의 줄의 되돌리기나 지우기 버튼.
     fn draw_undo(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
         let button = self.undo_button();
+        // 줄어드는 알약이 비켜 준 뒤에 나타난다.
+        let over = self.clip.end(now).map_or(0.0, |end| (end - button.x) / self.dp(S5));
+        let room = room * (1.0 - over.clamp(0.0, 1.0));
         self.draw_touch(canvas, button, Target::Undo, now);
         let small = button.w <= self.dp(REACH);
         let name = if self.reverts() { say::terms::undo() } else { say::terms::delete() };
-        let right = button.center().0 > self.strip().center().0;
-        let key = format!("{} {right} {}", if small { "" } else { name }, self.mic_centered());
+        let key = format!("{} {:.0}", if small { "" } else { name }, button.x);
         self.show(canvas, (Part::Undo, &key), None, now, &mut |canvas| {
             if small {
                 let ink = self.theme.ink_2.fade(room * self.slot_seen());
@@ -309,21 +327,25 @@ impl Scene {
         let text = self.arranging_text();
         let (button, wide) = (self.undo_button(), canvas.width(text, self.small()));
         if self.mic_centered() {
-            let end = button.x + button.w - self.dp(S3);
-            if end - wide >= self.mic_button().x + self.mic_button().w {
+            // 같은 자리에 다른 버튼이 있으면 그 앞에 적고, 자리가 모자라면 적지 않는다.
+            let taken = self.paste_shown() || self.fix_shown() || self.paste_lingers();
+            let end = if taken { button.x } else { button.x + button.w - self.dp(S3) };
+            let mic = self.mic_button();
+            let from = if self.lead() > mic.x { self.lead().max(mic.x + mic.w) } else { mic.x + mic.w };
+            if end - wide >= from {
                 let ink = self.theme.ink_2.fade(arranged * room);
                 let at = (end, button.center().1);
-                self.show(canvas, (Part::Arranging, &format!("끝 {text}")), None, now, &mut |canvas| {
+                self.show(canvas, (Part::Arranging, &format!("{end:.0} {text}")), None, now, &mut |canvas| {
                     canvas.text(text, at, Align::End, self.small(), ink);
                 });
             }
             return;
         }
         let x = button.x + self.dp(S2);
-        if x + wide <= self.tail() {
+        let fix = if self.fix_shown() { self.dp(REACH) } else { 0.0 };
+        if x + wide <= self.tail() - fix {
             let ink = self.theme.ink_2.fade(arranged * room);
-            let side = if x > self.strip().center().0 { "오른쪽" } else { "왼쪽" };
-            self.show(canvas, (Part::Arranging, &format!("{side} {text}")), None, now, &mut |canvas| {
+            self.show(canvas, (Part::Arranging, &format!("{x:.0} {text}")), None, now, &mut |canvas| {
                 canvas.text(text, (x, button.center().1), Align::Start, self.small(), ink);
             });
         }
@@ -353,7 +375,8 @@ impl Scene {
         now: u64,
     ) {
         let mut room = strip.inset_by(self.dp(S2), 0.0);
-        let place = if self.voice() { self.status_place() } else { "" };
+        // 자판에서는 알림과 같은 자리를 쓰고, 옮겨 가는 마이크 버튼의 뒤에 있다.
+        let (place, part) = if self.voice() { (self.status_place(), Part::Words) } else { ("", Part::Notice) };
         let (text, note, ink, key) = match caption {
             Caption::Said(text) => (text.clone(), None, strong, "지시"),
             Caption::Target(text) => (text.split_whitespace().collect::<Vec<_>>().join(" "), None, faint, "고칠 글"),
@@ -375,7 +398,7 @@ impl Scene {
         // 고칠 글과 지시는 끝부분이 중요하다.
         let (x, align) = if wide { (room.x + room.w, Align::End) } else { (room.x, Align::Start) };
         // 들은 지시는 말하는 대로 자라므로 이어지는 것으로 본다.
-        self.show(canvas, (Part::Words, &format!("{place} {key}")), None, now, &mut |canvas| {
+        self.show(canvas, (part, &format!("{place} {key}")), None, now, &mut |canvas| {
             canvas.clipped(room, &mut |canvas| {
                 canvas.text(&text, (x, room.center().1), align, self.label(), ink.fade(fade));
             });
@@ -534,10 +557,15 @@ impl Scene {
             let mut keys = self.keys.board().keys().iter().zip(&self.pressed).filter(|_| self.voice());
             keys.find(|(key, _)| key.code == code).map_or(0.0, |(_, value)| value.at(now))
         };
+        let rolls = self.rolls(now);
         for i in 0..PIECES {
-            let hides = matches!(i, FIX | SPEECH | ERASE | SPACE) || i == UNDO && !self.undo_shown();
-            let fade =
-                come(0.08 + 0.05 * i as f32) * if hides { 1.0 - part(folded, 0.0, 0.45) } else { 1.0 } * fan.seen(i);
+            // 되돌리기는 접힌 고리에도 쓸 수 있으면 있다.
+            let hides = match i {
+                FIX | SPEECH | ERASE | SPACE => 1.0,
+                UNDO => self.ease_idle(1, !self.undo_shown(), now),
+                _ => 0.0,
+            };
+            let fade = come(0.08 + 0.05 * i as f32) * (1.0 - hides * part(folded, 0.0, 0.45)) * fan.seen(i);
             if fade <= 0.0 {
                 continue;
             }
@@ -560,6 +588,10 @@ impl Scene {
                 SPEECH => {
                     let mark = self.speech_mark();
                     let kind = Type { size: self.sp(if mark.chars().count() > 1 { 13.0 } else { 17.0 }), medium: true };
+                    if rolls {
+                        // 고리가 움직이는 동안에는 앞의 글이 있던 자리에 남지 않는다.
+                        self.fades.borrow_mut().leave_behind(Part::Speech);
+                    }
                     self.show(canvas, (Part::Speech, &mark), None, now, &mut |canvas| {
                         canvas.text(&mark, (x, y), Align::Center, kind, ink.fade(fade));
                     });
@@ -580,15 +612,15 @@ impl Scene {
                 UNDO => !self.undo_shown(),
                 _ => false,
             };
-            let ink = ink.fade(fade * if idle { DIM } else { mix(1.0, DIM, dim) });
+            // 쓸 수 없게 되면 서서히 어두워진다. 고리가 움직여도 그림이 함께 간다.
+            let idle = match i {
+                FIX => self.ease_idle(0, idle, now),
+                UNDO => self.ease_idle(1, idle, now),
+                _ => 0.0,
+            };
+            let ink = ink.fade(fade * mix(1.0, DIM, dim.max(idle)));
             let size = self.dp(if i == BOARD { 25.0 } else { 22.0 });
-            let mut draw = |canvas: &mut dyn Canvas| canvas.icon(icon, (x + aside, y), size, ink);
-            let name = if idle { "어두움" } else { "밝음" };
-            match i {
-                FIX => self.show(canvas, (Part::RingFix, name), None, now, &mut draw),
-                UNDO => self.show(canvas, (Part::RingUndo, name), None, now, &mut draw),
-                _ => draw(canvas),
-            }
+            canvas.icon(icon, (x + aside, y), size, ink);
         }
     }
 
@@ -745,7 +777,7 @@ impl Scene {
         let (x, y) = button.center();
         let come = if self.voices() { part(self.turn.at(now), 0.3, 1.0) } else { 1.0 };
         let ink = self.theme.ink_2.fade(come * mix(1.0, DIM, dim) * self.slot_seen() * self.vacated(now));
-        self.show(canvas, (Part::Fix, if self.mic_centered() { "" } else { "옆" }), None, now, &mut |canvas| {
+        self.show(canvas, (Part::Fix, &format!("{:.0}", button.x)), None, now, &mut |canvas| {
             canvas.icon(Icon::Fix, (x + aside, y), self.dp(ICON_M), ink);
         });
     }
@@ -1094,12 +1126,12 @@ impl Scene {
         let busy = self.inside(Inside::Busy, now) * shown;
         if busy > 0.0 {
             self.draw_busy(canvas, (x, y), busy);
-            if self.thinks() && !self.voice() {
+            if self.thinks() && !self.voice() && busy > 0.5 {
                 // 자판에서는 듣는 동안의 버리기와 같은 자리에서 멈춘다.
                 let stop = self.first();
                 self.draw_touch(canvas, stop, Target::Cease, now);
                 self.show(canvas, (Part::Discard, self.strip_side(stop)), None, now, &mut |canvas| {
-                    let ink = theme.ink_2.fade(busy * self.first_seen());
+                    let ink = theme.ink_2.fade(self.first_seen());
                     canvas.icon(Icon::Close, stop.center(), self.dp(ICON_M), ink);
                 });
             }
@@ -1194,7 +1226,7 @@ impl Scene {
             self.draw_touch(canvas, rect, target, now);
             let part = if icon == Icon::Check { Part::Done } else { Part::Discard };
             self.show(canvas, (part, name), None, now, &mut |canvas| {
-                canvas.icon(icon, rect.center(), self.dp(ICON_M), ink.fade(fade));
+                canvas.icon(icon, rect.center(), self.dp(ICON_M), ink);
             });
         }
         let room = Rect { x: bar.x + self.dp(S4), w: bar.w - self.dp(S8), ..bar };

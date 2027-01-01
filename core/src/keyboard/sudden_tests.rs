@@ -1,9 +1,12 @@
-//! 음성 키보드에서 한 프레임에 나타나거나, 사라지거나, 자리를 뛰어 옮기는 것이 없는지 본다.
+//! 음성 키보드에서 한 프레임에 나타나거나, 사라지거나, 자리를 뛰어 옮기는 것과, 겹쳐서 읽을 수 없는 글과 그림이 없는지 본다.
 //!
 //! 상태를 무작위로 바꾸며 프레임마다 그린 것을 앞 프레임과 견준다. 새로 그리는 것을 만들면 저절로 검사된다. 그것을 나타나게 하는 상태가
 //! 새것이면 [`EVENTS`]에 넣는다.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use super::{
     Face,
@@ -32,8 +35,8 @@ const SUDDEN: f32 = 0.45;
 /// 이보다 옅은 것은 보지 않는다.
 const FAINT: f32 = 0.06;
 
-/// 한 프레임에 이보다 멀리(dp) 옮겨 가면 뛴 것이다.
-const JUMP: f32 = 48.0;
+/// 한 프레임에 이보다 멀리(dp) 옮겨 가면 뛴 것이다. 고리가 한쪽에서 반대쪽으로 갈 때 가장 빠르면 50쯤이다.
+const JUMP: f32 = 56.0;
 
 #[derive(Clone, Debug, PartialEq)]
 enum What {
@@ -54,6 +57,10 @@ struct Mark {
     points: Vec<(f32, f32)>,
     /// 화면의 옆으로 나가지 않은 정도(0~1).
     inside: f32,
+    /// 잘리지 않고 보이는 부분.
+    shown: Rect,
+    /// 도형의 선을 둥글게 넓힌 폭.
+    round: f32,
 }
 
 /// 그린 것을 모두 적는다.
@@ -76,13 +83,18 @@ impl Seen {
         });
         let alpha = alpha * whole;
         // 화면의 옆으로 거의 다 나간 것은 보이는 만큼만 센다. 고리가 벽을 따라 구르는 동안의 버튼이 그렇다.
-        let shown = (rect.x + rect.w).min(self.screen) - rect.x.max(0.0);
-        let inside = if shown < rect.w - 0.5 { (shown / 32.0).clamp(0.0, 1.0) } else { 1.0 };
+        let wide = (rect.x + rect.w).min(self.screen) - rect.x.max(0.0);
+        let inside = if wide < rect.w - 0.5 { (wide / 64.0).clamp(0.0, 1.0) } else { 1.0 };
         // 아주 작게 그린 그림은 진해도 거의 보이지 않는다. 작은 것에서 자라는 것은 나타나는 움직임이다.
         let alpha = if matches!(what, What::Icon(_)) { alpha * (rect.w / 18.0).min(1.0) } else { alpha };
         // 그림자는 여러 겹이 모두 옅다.
         if alpha > FAINT && rect.w > 0.5 && rect.h > 0.5 {
-            self.marks.push(Mark { what, rect, color: color.0 & 0x00ff_ffff, alpha, points: Vec::new(), inside });
+            let color = color.0 & 0x00ff_ffff;
+            let shown = self.clip.map_or(rect, |clip| {
+                let (x, y) = (rect.x.max(clip.x), rect.y.max(clip.y));
+                Rect::new(x, y, (rect.x + rect.w).min(clip.x + clip.w) - x, (rect.y + rect.h).min(clip.y + clip.h) - y)
+            });
+            self.marks.push(Mark { what, rect, color, alpha, points: Vec::new(), inside, shown, round: 0.0 });
         }
     }
 }
@@ -119,7 +131,9 @@ impl Canvas for Seen {
         if let Some(around) = around {
             self.add(What::Shape, around.inset(-round), color);
         }
-        self.marks[count..].iter_mut().for_each(|mark| mark.points = std::mem::take(&mut points));
+        self.marks[count..].iter_mut().for_each(|mark| {
+            (mark.points, mark.round) = (std::mem::take(&mut points), round);
+        });
     }
 
     fn picture(&mut self, rect: Rect, _: f32, alpha: f32) {
@@ -158,7 +172,8 @@ fn alike(a: &Mark, b: &Mark) -> bool {
     match (&a.what, &b.what) {
         (What::Fill | What::Shape, _) => {
             matches!(b.what, What::Fill | What::Shape)
-                && sizes < JUMP
+                // 막대는 가운데를 거의 지키며 양쪽으로 늘어난다.
+                && sizes < 2.0 * JUMP
                 && [0, 8, 16].map(channels).iter().all(|&d| d < 90)
         }
         _ => a.what == b.what,
@@ -186,6 +201,50 @@ fn alone<'a>(marks: &'a [Mark], other: &'a [Mark]) -> impl Iterator<Item = &'a M
         // 옅어서 적지 않은 것이 있을 수 있다.
         mark.alpha * mark.inside > SUDDEN + FAINT && !other.iter().any(follows) && !traced(mark, other)
     })
+}
+
+/// 둘 다 이만큼(0~1) 넘게 보이면서 겹치면 읽을 수 없다. 서로 바뀌는 동안에는 둘을 더해도 1을 거의 넘지 않는다.
+const READABLE: f32 = 0.55;
+
+/// `cover`가 `at`을 덮는지 여부. 고리의 띠는 가운데가 비어 있으므로 선의 둘레만 덮는다.
+fn covers(cover: &Mark, at: (f32, f32)) -> bool {
+    match cover.what {
+        What::Fill | What::Picture => cover.rect.contains(at.0, at.1),
+        What::Shape if cover.round < 1.0 => cover.rect.contains(at.0, at.1),
+        What::Shape => cover.points.iter().any(|(x, y)| (x - at.0).hypot(y - at.1) < cover.round),
+        What::Text(_) | What::Icon(_) => false,
+    }
+}
+
+/// 겹쳐 보이는 글과 그림의 쌍. 뒤에 그린 면이 가린 것은 보이는 만큼만 센다.
+fn clashes(marks: &[Mark]) -> Vec<(&Mark, &Mark)> {
+    let seen = |i: usize, at: (f32, f32)| {
+        let over = marks[i + 1..].iter().filter(|cover| covers(cover, at));
+        marks[i].alpha * over.map(|cover| 1.0 - cover.alpha).product::<f32>()
+    };
+    // 둘이 만나는 곳. 가장자리만 닿은 것은 읽을 수 있다.
+    let meets = |a: Rect, b: Rect| {
+        let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+        let (w, h) = ((a.x + a.w).min(b.x + b.w) - x, (a.y + a.h).min(b.y + b.h) - y);
+        (w > 0.0 && h > 0.0 && w * h > 0.2 * (a.w * a.h).min(b.w * b.h)).then(|| Rect::new(x, y, w, h).center())
+    };
+    // 쓸 수 없는 마이크에 긋는 사선은 일부러 겹친다.
+    let words: Vec<_> = (0..marks.len())
+        .filter(|&i| match marks[i].what {
+            What::Icon(icon) => icon != Icon::Slash,
+            What::Text(_) => true,
+            _ => false,
+        })
+        .filter(|&i| marks[i].alpha > READABLE)
+        .collect();
+    let pairs = words.iter().enumerate().flat_map(|(n, &a)| words[n + 1..].iter().map(move |&b| (a, b)));
+    pairs
+        .filter(|&(a, b)| marks[a].what != marks[b].what)
+        .filter(|&(a, b)| {
+            meets(marks[a].shown, marks[b].shown).is_some_and(|at| seen(a, at) > READABLE && seen(b, at) > READABLE)
+        })
+        .map(|(a, b)| (&marks[a], &marks[b]))
+        .collect()
 }
 
 fn name(mark: &Mark, scene: &Scene) -> String {
@@ -415,6 +474,8 @@ impl Phone {
         let narrow = SHAPE.width / self.scene.shape.width;
         seen.marks.iter_mut().for_each(|mark| {
             mark.rect.y -= height;
+            mark.shown.y -= height;
+            (mark.shown.x, mark.shown.w) = (mark.shown.x * narrow, mark.shown.w * narrow);
             (mark.rect.x, mark.rect.w) = (mark.rect.x * narrow, mark.rect.w * narrow);
             mark.points.iter_mut().for_each(|(x, y)| (*x, *y) = (*x * narrow, *y - height));
         });
@@ -427,6 +488,11 @@ impl Phone {
         for frame in 0..frames {
             let before = self.frame();
             let was = std::mem::replace(&mut self.was, (self.scene.emojis_open(), self.scene.leaning()));
+            found.extend(clashes(&self.last).into_iter().map(|(a, b)| {
+                let Rect { x, y, .. } = b.rect;
+                let what = format!("겹침 {} + {}", name(a, &self.scene), name(b, &self.scene));
+                (what, format!("{frame}번째 {x:.0},{y:.0} {:.2} {:.2}", a.alpha, b.alpha))
+            }));
             // 이모지 판은 치는 동안의 판이다. 사용자가 판은 깜박임 없이 바로 바뀌기를 바랐다.
             if was.0 != self.was.0 {
                 continue;
@@ -472,18 +538,18 @@ impl Phone {
     }
 }
 
+/// 값마다 늘 같은 수.
+fn dice(value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
 #[test]
 fn nothing_appears_or_disappears_in_a_single_frame() {
     let mut found: BTreeMap<String, (usize, Vec<&str>, String)> = BTreeMap::new();
-    let mut seed = 701_u64;
-    let mut dice = |n: usize| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed % n as u64) as usize
-    };
     // 더 오래 찾아보려면 `ROUNDS`를 늘린다.
-    let rounds = std::env::var("ROUNDS").ok().and_then(|rounds| rounds.parse().ok()).unwrap_or(80);
+    let rounds: usize = std::env::var("ROUNDS").ok().and_then(|rounds| rounds.parse().ok()).unwrap_or(80);
     for round in 0..rounds {
         let (voice, floats) = (round % 2 == 0, round % 4 < 2);
         let wide = round % 8 > 5;
@@ -495,14 +561,15 @@ fn nothing_appears_or_disappears_in_a_single_frame() {
             (false, true) => "나눈 자판",
         };
         let mut path = vec![first];
-        for _ in 0..12 {
-            let (event, act) = EVENTS[dice(EVENTS.len())];
+        for step in 0..12 {
+            // 상태의 이름마다 수를 뽑아 가장 큰 것을 고른다. 상태를 더해도 그 상태가 뽑힌 자리만 달라지고 나머지 차례는 그대로다.
+            let (event, act) = *EVENTS.iter().max_by_key(|(event, _)| dice((round, step, *event))).unwrap();
             path.push(event);
             act(&mut phone.scene, phone.now);
             // 앞의 움직임이 끝나기 전에도 바뀐다. 가끔은 알림이 저절로 사라질 때까지 둔다.
             // 판을 바꾸는 버튼은 손가락으로 0.2초 안에 두 번 누를 수 없다.
-            let least = if event == "자판과 음성 판" { 12 } else { 3 };
-            let frames = [3, 12, 40, 90, 320][dice(5)].max(least);
+            let least = if ["자판과 음성 판", "이모지", "기호"].contains(&event) { 12 } else { 3 };
+            let frames = [3, 12, 40, 90, 320][(dice((round, step, "프레임")) % 5) as usize].max(least);
             let board = if phone.scene.voice() { "음성 판" } else { "자판" };
             for (what, how) in phone.watch(frames) {
                 let entry = found.entry(format!("{board} {what}")).or_insert_with(|| (0, path.clone(), how.clone()));
@@ -536,4 +603,25 @@ fn a_still_phone_changes_at_once_and_nothing_is_drawn_after_it_settles() {
         let busy = phone.scene.fades.borrow().moves(phone.now);
         assert!(!busy, "{event} still={still} voice={voice}");
     }
+}
+
+#[test]
+fn words_on_top_of_each_other_are_found_unless_they_are_covered() {
+    let ink = |alpha: f32| Color(0xff00_0000).fade(alpha);
+    let kind = Type { size: 14.0, medium: false };
+    let drawn = |first: f32, second: f32, cover: Option<f32>| {
+        let mut seen = Seen { screen: SHAPE.width, ..Seen::default() };
+        seen.text("알림", (10.0, 10.0), Align::Start, kind, ink(first));
+        if let Some(alpha) = cover {
+            seen.round_rect(Rect::new(0.0, 0.0, 80.0, 20.0), 0.0, ink(alpha));
+        }
+        seen.text("붙여넣기", (12.0, 10.0), Align::Start, kind, ink(second));
+        clashes(&seen.marks).len()
+    };
+    assert_eq!(drawn(1.0, 1.0, None), 1);
+    // 서로 바뀌는 중이다.
+    assert_eq!(drawn(0.6, 0.4, None), 0);
+    // 사이에 있는 면이 앞의 글을 가린다.
+    assert_eq!(drawn(1.0, 1.0, Some(1.0)), 0);
+    assert_eq!(drawn(1.0, 1.0, Some(0.2)), 1);
 }
