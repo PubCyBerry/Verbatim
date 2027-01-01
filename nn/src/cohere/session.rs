@@ -22,9 +22,10 @@ use super::{
 use crate::{
     Result, Unsaved,
     audio::{Mel, MelConfig},
+    decoder::Near,
     doubt::{self, Branch, Reader, Spot},
     draft::Previous,
-    generate::{Limits, Model, Pools, Stop, generate, leave_repeats},
+    generate::{Limits, Model, Pools, SCORED, Stop, generate, leave_repeats},
     gguf::Gguf,
     history::History,
     kernels::Pool,
@@ -142,6 +143,8 @@ struct Written {
     /// 글을 쓰기 전에 decoder의 상태에 있던 토큰의 수와 그 마지막 토큰.
     start: (usize, u32),
     tokens: Vec<u32>,
+    /// [`Session::recheck`]를 불렀으면, 그 전에 적어 둔 것과 decoder의 상태에 남은 토큰의 수.
+    kept: Option<(Vec<Near>, usize)>,
 }
 
 /// 따로 전사할 조각.
@@ -467,7 +470,7 @@ impl Session {
             out.tokens += generated.tokens.len();
             if whole && generated.stop == Stop::End {
                 let last = *rest.last().expect("a prompt ends with the language");
-                self.written = Some(Written { start: (start, last), tokens: generated.tokens.clone() });
+                self.written = Some(Written { start: (start, last), tokens: generated.tokens.clone(), kept: None });
             }
             let text = self.tokenizer.decode(&generated.tokens);
             if generated.stop != Stop::Aborted && options.words {
@@ -506,44 +509,100 @@ impl Session {
 
     /// 마지막 전사에서 모델이 헷갈린 낱말과 그 자리에 쓸 뻔한 말. `text`가 그 전사의 글과 다르면 비어 있다.
     ///
-    /// `known`은 적은 낱말(조사와 문장 부호까지)을 받아, 그 자리에 올 수 있다고 이미 아는 말을 돌려준다. 모델이 헷갈리지 않은 낱말에도 부른다.
+    /// `known`은 그 자리에 올 수 있다고 이미 아는 말이다. 자리는 `text`에서 띄어쓰기로 나뉜 낱말(조사와 문장 부호까지)의 바이트 범위이고, 모델이
+    /// 헷갈리지 않은 낱말이어도 된다.
     ///
     /// decoder를 더 실행하므로 글을 보여 준 뒤에 부르고, 새 음성이 오면 `stop`을 켠다. 멈췄거나, 음성을 나눠 전사했거나, 띄어쓰기를 하지
     /// 않는 말이면 비어 있다.
-    pub fn doubts(&mut self, text: &str, known: &dyn Fn(&str) -> Vec<String>, stop: &AtomicBool) -> Vec<Doubt> {
+    pub fn doubts(&mut self, text: &str, known: &[(Range<usize>, String)], stop: &AtomicBool) -> Vec<Doubt> {
         let doubts = self.find_doubts(text, known, stop);
         self.decoder.forget_near();
         doubts
     }
 
-    fn find_doubts(&mut self, text: &str, known: &dyn Fn(&str) -> Vec<String>, stop: &AtomicBool) -> Vec<Doubt> {
-        let Some(Written { start, tokens }) = self.written.take() else { return Vec::new() };
-        let tokenizer = &self.tokenizer;
-        if tokenizer.decode(&tokens) != text || unicode::is_chinese_or_japanese(text) {
+    fn find_doubts(&mut self, text: &str, known: &[(Range<usize>, String)], stop: &AtomicBool) -> Vec<Doubt> {
+        let Some(mut written) = self.written.take() else { return Vec::new() };
+        if self.tokenizer.decode(&written.tokens) != text || unicode::is_chinese_or_japanese(text) {
             return Vec::new();
         }
+        let near = match written.kept.take() {
+            Some((near, left)) => {
+                self.write_again(written.start, &written.tokens, left);
+                near
+            }
+            None => self.near(&written),
+        };
+        self.look(text, &written, &near, known, stop).unwrap_or_default()
+    }
+
+    /// 마지막 전사의 글 `text`에서 `known`의 말만 견준다. 점수는 [`Self::doubts`]와 같고, 그 뒤에 [`Self::doubts`]를 불러도 된다.
+    pub fn recheck(&mut self, text: &str, known: &[(Range<usize>, String)], stop: &AtomicBool) -> Vec<Doubt> {
+        let Some(mut written) = self.written.take().filter(|written| self.tokenizer.decode(&written.tokens) == text)
+        else {
+            return Vec::new();
+        };
+        let near = self.near(&written);
+        let sure = vec![Near::default(); near.len()];
+        // decoder가 실패했으면 이 글에서는 더 찾지 않는다.
+        let Some(doubts) = self.look(text, &written, &sure, known, stop) else { return Vec::new() };
+        // 견준 낱말의 바로 앞까지만 남아 있다.
+        let left = (0..written.tokens.len())
+            .find(|&at| {
+                let end = self.tokenizer.decode(&written.tokens[..=at]).len();
+                known.iter().any(|(place, _)| place.start < end)
+            })
+            .map_or(written.tokens.len(), |at| at.saturating_sub(1));
+        written.kept = Some((near, left));
+        self.written = Some(written);
+        doubts
+    }
+
+    /// decoder의 상태를 토큰 `left`개까지 되돌리고 나머지를 다시 넣는다.
+    fn write_again(&mut self, (start, before): (usize, u32), tokens: &[u32], left: usize) {
+        self.decoder.truncate(start + left - usize::from(left == 0));
+        let rest = if left == 0 { [&[before], tokens].concat() } else { tokens[left..].to_vec() };
+        for part in rest.chunks(SCORED) {
+            self.decoder.advance(self.pools.of(part.len()), part, None, part.len());
+        }
+    }
+
+    /// 글의 토큰마다 적어 둔 것. 되풀이한 말을 지워 글과 상태가 다르면 비어 있다.
+    fn near(&self, written: &Written) -> Vec<Near> {
+        let near = self.decoder.near(written.start.0 - 1);
+        near.get(..written.tokens.len()).unwrap_or_default().to_vec()
+    }
+
+    /// 견줄 것이 적혀 있지 않거나 decoder가 실패하면 `None`이다.
+    fn look(
+        &mut self,
+        text: &str,
+        Written { start, tokens, .. }: &Written,
+        near: &[Near],
+        known: &[(Range<usize>, String)],
+        stop: &AtomicBool,
+    ) -> Option<Vec<Doubt>> {
+        if near.len() < tokens.len() {
+            return None;
+        }
+        let tokenizer = &self.tokenizer;
         let reader = Reader {
             begins: &|token| tokenizer.piece(token).starts_with(Tokenizer::WORD_START),
             speaks: &|token| tokenizer.piece(token).contains(char::is_alphanumeric) && !tokenizer.is_special(token),
             aborted: &|| stop.load(Ordering::Relaxed),
         };
         let others = |word: Range<usize>| {
-            let word = known(unicode::strip(&tokenizer.join(tokens[word].iter().copied())));
-            word.iter().map(|other| tokenizer.encode(other)).filter(|tokens| !tokens.is_empty()).collect()
+            if known.is_empty() {
+                return Vec::new();
+            }
+            let range = place(tokenizer, tokens, word);
+            let here = known.iter().filter(|(place, _)| Some(place) == range.as_ref());
+            here.map(|(_, other)| tokenizer.encode(other)).filter(|tokens| !tokens.is_empty()).collect()
         };
-        // 되풀이한 말을 지웠으면 글과 상태가 다르다.
-        let near = self.decoder.near(start.0 - 1);
-        if near.len() < tokens.len() {
-            return Vec::new();
-        }
-        let near = near[..tokens.len()].to_vec();
         let decoder = &mut self.decoder;
-        let spots = doubt::find(decoder, &mut self.pools, start, &tokens, &near, &others, &reader).unwrap_or_default();
+        let spots = doubt::find(decoder, &mut self.pools, *start, tokens, near, &others, &reader).unwrap_or_default();
         // 글은 이미 있으므로 실패는 다음 전사의 결과에 적는다.
-        if decoder.check().is_err() {
-            return Vec::new();
-        }
-        spots.into_iter().filter_map(|spot| name(tokenizer, text, &tokens, spot)).collect()
+        decoder.check().ok()?;
+        Some(spots.into_iter().filter_map(|spot| name(tokenizer, text, tokens, spot)).collect())
     }
 
     /// `text`를 음성에 맞춰 정렬해 단어 타임스탬프를 구한다. 전사는 하지 않는다.
@@ -676,13 +735,19 @@ impl Session {
     }
 }
 
+/// 토큰의 자리에 해당하는 글의 바이트 범위. 앞뒤의 공백은 넣지 않는다.
+fn place(tokenizer: &Tokenizer, tokens: &[u32], range: Range<usize>) -> Option<Range<usize>> {
+    let own = unicode::strip(&tokenizer.join(tokens[range.clone()].iter().copied())).len();
+    // 앞의 글을 함께 풀어야 바이트로 적은 글자와 앞뒤의 공백까지 글과 같다.
+    let end = tokenizer.decode(&tokens[..range.end]).len();
+    Some(end.checked_sub(own)?..end)
+}
+
 /// 토큰의 자리를 글의 자리로 바꾼다. 글이 되지 않거나 쓴 것과 부호만 다른 말은 뺀다.
 fn name(tokenizer: &Tokenizer, text: &str, tokens: &[u32], spot: Spot) -> Option<Doubt> {
     let word = |tokens: &[u32]| unicode::strip(&tokenizer.join(tokens.iter().copied())).to_owned();
     let own = word(&tokens[spot.range.clone()]);
-    // 앞의 글을 함께 풀어야 바이트로 적은 글자와 앞뒤의 공백까지 글과 같다.
-    let end = tokenizer.decode(&tokens[..spot.range.end]).len();
-    let range = end.checked_sub(own.len())?..end;
+    let range = place(tokenizer, tokens, spot.range)?;
     if own.is_empty() || text.get(range.clone()) != Some(&own) {
         return None;
     }

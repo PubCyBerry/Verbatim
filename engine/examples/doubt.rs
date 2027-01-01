@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         writing += started.elapsed().as_secs_f64();
         let started = Instant::now();
-        let doubts = asr.doubts(&result.text, &|_| Vec::new());
+        let doubts = asr.doubts(&result.text, &[]);
         let spent = started.elapsed().as_secs_f64();
         doubting += spent;
         if doubts.is_empty() {

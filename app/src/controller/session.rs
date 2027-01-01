@@ -3448,6 +3448,23 @@ pub(super) mod tests {
         assert!(put().starts_with("가운누리") && !file().contains("누리"));
     }
 
+    #[test]
+    fn a_listed_word_changed_back_by_hand_is_remembered_without_its_letters() {
+        let (controller, dir) = controller();
+        let rejected =
+            |wrong: &str| controller.learned.lessons(|l| l.is_rejected(wrong, "로아", &controller.learned.key));
+        let fix = || controller.learn_fixes(&lessons::changes("오늘 로아가 온대요", "오늘 로하가 온대요"));
+        // 사전에 없는 말을 고친 것은 앱이 바꾼 것이 아니다.
+        fix();
+        assert!(!rejected("로하"));
+        controller.act(Command::SaveWord { word: None, entry: Entry { word: "로아".to_owned(), heard: Vec::new() } });
+        fix();
+        assert!(rejected("로하") && !rejected("노아"));
+        let file = fs::read_to_string(dir.path().join("files/lessons.json")).unwrap();
+        assert!(!file.contains("로하"), "{file}");
+        assert_eq!(controller.options(controller.view.settings(), true).vocabulary, ["로아"]);
+    }
+
     /// 처음 모델이 구간의 글을 얻었고, 다른 모델로 다시 받아쓰기 시작했다.
     fn hear_first(controller: &Controller, id: i32, text: &str) {
         controller.edit(id, |s| s.state = SegmentState::Queued);

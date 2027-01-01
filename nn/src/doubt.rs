@@ -19,6 +19,8 @@ const ROOM: f32 = 4.0;
 /// 나오는데, 그런 글에서는 더 보아도 고칠 수 있는 것이 거의 늘지 않는다.
 const MOST: usize = 2;
 const SHARE: usize = 10;
+/// 아는 말을 견줄 때 뒤에 이어지는 글에서 함께 세는 토큰의 수. 다른 말로 바꾸면 그 뒤의 말도 어색해질 수 있다.
+const AFTER: usize = 2;
 /// 갈라 쓴 낱말의 가장 긴 길이(토큰).
 const LONGEST: usize = 16;
 
@@ -36,7 +38,8 @@ pub struct Spot {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Branch {
     pub tokens: Vec<u32>,
-    /// 갈라진 자리에서 고른 토큰보다 뒤진 점수. `known`이면 낱말 전체의 로그 확률이 쓴 낱말보다 낮은 정도다. 더 높으면 음수다.
+    /// 갈라진 자리에서 고른 토큰보다 뒤진 점수. `known`이면 낱말과 바로 뒤의 글을 쓸 로그 확률이 쓴 낱말보다 낮은 정도다. 더
+    /// 높으면 음수다.
     pub gap: f32,
     /// 모델이 쓸 뻔한 말이 아니라 이미 아는 말인지 여부.
     pub known: bool,
@@ -113,9 +116,10 @@ pub fn find(
             }
         }
         let before = if word.start == 0 { before } else { written[word.start - 1] };
+        let after = written[word.end..].iter().copied().chain([end]).take(AFTER).collect::<Vec<_>>();
         let mut weigh = |tokens: &[u32]| {
             model.truncate(start + word.start - 1);
-            weigh(model, pools, before, tokens, reader)
+            weigh(model, pools, before, &[tokens, &after].concat(), reader)
         };
         let chance = if named[index].is_empty() { 0.0 } else { weigh(&written[word.clone()])? };
         for tokens in &named[index] {
@@ -264,9 +268,9 @@ mod tests {
         let known = |word: Range<usize>| if word == (0..1) { vec![vec![1], vec![50]] } else { Vec::new() };
         let spots = found_with(next, &known, &|| false).1.unwrap();
         assert_eq!((spots.len(), spots[0].range.clone(), spots[0].others.len()), (1, 0..1, 2));
-        // 모델은 첫 낱말에서 1과 다른 토큰의 점수를 모두 9만큼 낮게 보았다.
+        // 모델은 첫 낱말에서 1과 다른 토큰의 점수를 모두 9만큼 낮게 보았다. 그 뒤의 두 토큰도 그만큼 낮아진다.
         assert!(
-            spots[0].margin > SURE && spots[0].others.iter().all(|other| other.known && (other.gap - 9.0).abs() < 1e-3)
+            spots[0].margin > SURE && spots[0].others.iter().all(|other| other.known && (other.gap - 27.0).abs() < 1.0)
         );
     }
 

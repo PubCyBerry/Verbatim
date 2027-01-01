@@ -3,6 +3,7 @@
 use std::{
     fs::File,
     io::Read,
+    ops::Range,
     path::Path,
     sync::{
         Arc,
@@ -11,7 +12,9 @@ use std::{
     time::Instant,
 };
 
-use verbatim_core::{audio::samples_to_ms, catalog::Model, fmt, inflate, language, say, speaker::Word};
+use verbatim_core::{
+    audio::samples_to_ms, catalog::Model, dictionary, fmt, inflate, language, mishear, say, speaker::Word,
+};
 pub use verbatim_nn::{
     Unsaved,
     transcript::{Doubt, Other},
@@ -31,6 +34,7 @@ use crate::{
     error, gpu, info,
     missed::{self, Loud},
     npu::{self, length::Lengths},
+    recheck::{self, Swapped},
 };
 
 /// 모델을 올릴 장치.
@@ -42,6 +46,9 @@ pub enum Placement<'a> {
     /// 이 폴더에 있는 파일로 encoder만 NPU에서 실행하고 나머지는 CPU에서 실행한다.
     Npu(&'a Path),
 }
+
+/// 적힌 말과 단어의 짝을 사용자가 되돌린 적이 있는지 알려 주는 함수.
+pub type Rejected = dyn Fn(&str, &str) -> bool + Send;
 
 /// 전사 한 번에 쓰는 설정.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,6 +68,8 @@ pub struct AsrOptions {
     pub words: bool,
     /// 음성에 나올 수 있는 단어. 앞에 있을수록 먼저 쓴다. 모델이 지원하지 않으면 무시된다.
     pub vocabulary: Vec<String>,
+    /// 사용자가 받아쓴 글을 고쳐서 배운 단어. `vocabulary`와 함께, 그 단어로도 들리는 자리를 찾는 데만 쓴다.
+    pub learned: Vec<String>,
     /// 시간이 더 걸려도 다시 전사할지 여부. worker가 최종 결과에서만 켠다. Whisper는 말이 가득한 긴 음성에서 글이 거의 나오지 않으면
     /// 나눠서 다시 전사하고, Cohere Transcribe 2는 글에 빠진 말만 다른 언어로 다시 듣고, 앱은 다른 모델로 다시 받아쓴다.
     pub retry: bool,
@@ -417,9 +426,13 @@ pub struct Asr {
     /// 다른 모델이 쓴 글에 단어 타임스탬프를 붙일 수 있는 모델인지 여부. Cohere Transcribe 2 계열만 해당한다.
     pub can_align: bool,
     pub first_run: Option<Box<dyn FirstRun>>,
+    /// 이 짝은 단어로 바꾸지 않는다.
+    pub rejected: Option<Box<Rejected>>,
     /// NPU용 encoder의 그래프가 받는 길이.
     lengths: Lengths,
     opened_on_gpu: bool,
+    /// 바로 앞의 전사에서 사전의 단어로 바꾼 글.
+    swapped: Option<Swapped>,
 }
 
 impl Asr {
@@ -475,8 +488,10 @@ impl Asr {
             supports_words: is_cohere,
             can_align: is_cohere,
             first_run: None,
+            rejected: None,
             lengths,
             opened_on_gpu: matches!(placement, Placement::Gpu(_)),
+            swapped: None,
             backend,
         })
     }
@@ -494,8 +509,10 @@ impl Asr {
             supports_words: true,
             can_align: false,
             first_run: None,
+            rejected: None,
             lengths: Lengths::default(),
             opened_on_gpu: false,
+            swapped: None,
             backend: Backend::Tiny(Box::new(session)),
         })
     }
@@ -578,16 +595,43 @@ impl Asr {
 
     /// 바로 앞의 전사에서 모델이 헷갈린 낱말. `text`가 그 글과 다르거나 모델이 지원하지 않으면 비어 있다.
     ///
-    /// `known`은 적은 낱말을 받아 그 자리에 올 수 있다고 이미 아는 말을 돌려준다. 전사를 멈추는 신호로 이것도 멈춘다.
-    pub fn doubts(&mut self, text: &str, known: &dyn Fn(&str) -> Vec<String>) -> Vec<Doubt> {
-        match &mut self.backend {
-            Backend::Cohere(session) => session.doubts(text, known, &self.abort.0),
-            Backend::Qwen(_) | Backend::Whisper(_) | Backend::Tiny(_) => Vec::new(),
+    /// `known`은 글의 자리와, 그 자리에 올 수 있다고 이미 아는 말이다. 전사를 멈추는 신호로 이것도 멈춘다.
+    pub fn doubts(&mut self, text: &str, known: &[(Range<usize>, String)]) -> Vec<Doubt> {
+        let Backend::Cohere(session) = &mut self.backend else { return Vec::new() };
+        match self.swapped.take().filter(|swapped| swapped.text == text) {
+            // 음성 모델은 자기가 적은 글에서만 찾을 수 있다.
+            Some(swapped) => swapped.carry(session.doubts(&swapped.heard, known, &self.abort.0)),
+            None => session.doubts(text, known, &self.abort.0),
         }
+    }
+
+    /// 방금 전사한 글에서 사전의 단어로도 들리는 자리를 그 단어로 바꾼다.
+    fn recheck(&mut self, transcript: &mut Transcript, words: &[String]) {
+        let Backend::Cohere(session) = &mut self.backend else { return };
+        let started = Instant::now();
+        let rejected = |wrong: &str, right: &str| self.rejected.as_ref().is_some_and(|rejected| rejected(wrong, right));
+        let guesses = mishear::find(&transcript.text, words, &rejected);
+        if guesses.is_empty() {
+            return;
+        }
+        let known: Vec<_> = guesses.iter().map(|guess| (guess.range.clone(), guess.text.clone())).collect();
+        let swaps = recheck::settle(&session.recheck(&transcript.text, &known, &self.abort.0), &guesses);
+        let changed = swaps.len();
+        if !swaps.is_empty() {
+            let (text, words) = dictionary::put(&transcript.text, &transcript.words, &swaps);
+            let heard = std::mem::replace(&mut transcript.text, text.clone());
+            transcript.words = words;
+            self.swapped = Some(Swapped { heard, swaps, text });
+        }
+        let took = started.elapsed().as_millis() as u64;
+        transcript.retry_ms += took;
+        // 말한 내용은 로그에 적지 않는다.
+        info!("verbatim-native", "listed words: asked={} changed={changed} took={took}ms", guesses.len());
     }
 
     /// 계산에 쓰는 메모리를 돌려준다. 모델은 열린 채로 남는다.
     pub fn trim(&mut self) {
+        self.swapped = None;
         match &mut self.backend {
             Backend::Cohere(session) => session.trim(),
             Backend::Qwen(session) => session.trim(),
@@ -745,12 +789,6 @@ impl Asr {
                 transcript.keep_language = true;
             }
         }
-        if !spoken.is_empty() {
-            transcript.text = before::without_ending(&transcript.text).to_owned();
-        }
-        transcript.audio_ms = samples_to_ms(current.len());
-        transcript.before_ms = samples_to_ms(said.1);
-        transcript.wall_ms = started.elapsed().as_millis() as u64;
         if let Some((guard, which)) = guard {
             guard.exit(which);
             // 중단된 전사는 모델을 끝까지 실행하지 않았으므로 다음 전사에서 다시 기록한다.
@@ -758,6 +796,16 @@ impl Asr {
                 self.lengths.ran(pcm.len(), words);
             }
         }
+        self.swapped = None;
+        if options.retry && transcript.usable() {
+            self.recheck(&mut transcript, &[&options.vocabulary[..], &options.learned].concat());
+        }
+        if !spoken.is_empty() {
+            transcript.text = before::without_ending(&transcript.text).to_owned();
+        }
+        transcript.audio_ms = samples_to_ms(current.len());
+        transcript.before_ms = samples_to_ms(said.1);
+        transcript.wall_ms = started.elapsed().as_millis() as u64;
         transcript
     }
 

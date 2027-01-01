@@ -7,6 +7,8 @@
 //! "입행 동기들"의 "입행"처럼 소리가 같은 다른 말일 수 있다. 다르게 적힌 낱말이 흔한 말이어도 그대로 둔다. 사전에 "전자 결재"가 있어도
 //! "전자 결제"는 맞는 말이다.
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -127,6 +129,15 @@ pub fn correct_refined(said: &Said, entries: &[Entry]) -> Option<Said> {
     let words = rewrite(&said.text, &text, &said.words, &fixes);
     let edit = |edit: &Edit| Edit { start: moved(edit.start, &fixes), end: moved(edit.end, &fixes), ..edit.clone() };
     Some(Said { edits: said.edits.iter().map(edit).collect(), text, words, ..said.clone() })
+}
+
+/// `text`의 자리들을 새 말로 바꾼 글과, 그 글에 맞춘 단어 타임스탬프. 자리는 서로 겹치지 않고 글의 차례대로 있어야 한다.
+pub fn put(text: &str, words: &[Word], swaps: &[(Range<usize>, String)]) -> (String, Vec<Word>) {
+    let fixes: Vec<_> =
+        swaps.iter().map(|(range, word)| Fix { start: range.start, end: range.end, word: word.as_str() }).collect();
+    let fixed = replace(text, &fixes);
+    let words = rewrite(text, &fixed, words, &fixes);
+    (fixed, words)
 }
 
 fn replace(text: &str, fixes: &[Fix]) -> String {

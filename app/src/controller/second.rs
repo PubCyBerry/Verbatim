@@ -225,7 +225,7 @@ impl Controller {
 
     /// 읽는 사이에 `waits`가 거짓이 되면 `None`.
     fn load_second(
-        &self,
+        &'static self,
         model: Model,
         threads: usize,
         saved: bool,
