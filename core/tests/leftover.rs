@@ -95,6 +95,7 @@ const KEYBOARD: &[Done] = &[
     ("app/src/platform/android/service.rs", &[]),
     ("app/src/platform/android/screen/selection.rs", &[]),
     ("core/src/bubble.rs", &[]),
+    ("app/src/platform/windows.rs", &["로그인할 때 켜기", "로그인할 때 켜기를 바꾸지 못했습니다"]),
     ("core/src/keyboard.rs", &[]),
     ("core/src/keyboard/asking.rs", &[]),
     ("core/src/keyboard/card.rs", &[]),

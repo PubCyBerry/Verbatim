@@ -680,7 +680,7 @@ words! {
     go_on { ko: "계속", en: "Keep recording", ja: "続ける", zh: "继续" }
     resume { ko: "이어서 말하기", en: "Resume", ja: "続けて話す", zh: "继续说" }
     cancel_download { ko: "받기 취소", en: "Cancel download", ja: "ダウンロードを中止", zh: "取消下载" }
-    stop_file { ko: "파일 멈추기", en: "Stop file", ja: "ファイルを停止", zh: "停止转写文件" }
+    stop_file { ko: "파일 멈추기", en: "Stop transcribing", ja: "ファイルを停止", zh: "停止转写文件" }
 
     /// 클립보드에 넣는 그림의 이름.
     screenshot { ko: "스크린샷", en: "Screenshot", ja: "スクリーンショット", zh: "屏幕截图" }

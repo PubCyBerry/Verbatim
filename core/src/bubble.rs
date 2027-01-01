@@ -9,7 +9,7 @@ use crate::{
     ipc::Level,
     keyboard::moving::Wave,
     paint::{Color, Colors, Face, Icon, Letters, Painter, Pose, Rect, Ruler, Style},
-    say::{desk, keyboard, terms},
+    say::{desk, keyboard, sheets, terms},
     spring::{COME, FADE_IN, FADE_OUT, LEAVE, MORPH, SNAP, TOUCH},
     wrap::{Line, wrap},
 };
@@ -311,7 +311,7 @@ impl Bubble {
                 let mut x = dp(PAD - WIDE / 2.0);
                 let puts = puts.then(|| (Press::Put, desk::type_here()));
                 for (press, name) in
-                    puts.into_iter().chain([(Press::Copy, desk::copy()), (Press::Close, desk::close())])
+                    puts.into_iter().chain([(Press::Copy, desk::copy()), (Press::Close, sheets::close())])
                 {
                     let words = Words::new(name, label, f32::INFINITY, 1, ruler);
                     let width = words.width() + dp(36.0);
