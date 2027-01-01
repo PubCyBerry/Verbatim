@@ -25,10 +25,11 @@ use windows::{
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
                 DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetIconInfo, GetMessageW, HICON, HMENU,
-                ICONINFO, IDI_APPLICATION, KillTimer, LoadIconW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
-                PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
-                TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU,
-                WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+                ICONINFO, IDI_APPLICATION, KillTimer, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+                MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+                SetForegroundWindow, SetTimer, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+                WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+                WS_OVERLAPPED,
             },
         },
     },
@@ -78,7 +79,16 @@ fn post(message: u32) {
     }
 }
 
-/// 메뉴의 한 줄. `None`은 묶음 사이의 선이다.
+/// 메뉴에 놓는 것.
+pub enum Item<T> {
+    /// 묶음 사이의 선.
+    Gap,
+    Row(Row<T>),
+    /// 누르면 옆에 펼쳐지는 줄.
+    Group(String, Vec<Row<T>>),
+}
+
+/// 메뉴의 한 줄.
 pub struct Row<T> {
     pub text: String,
     pub enabled: bool,
@@ -101,10 +111,10 @@ thread_local! {
     static AGAIN: RefCell<u32> = const { RefCell::new(0) };
 }
 
-/// 아이콘을 두고, 끝내라고 할 때까지 메뉴를 받는다. `rows`는 메뉴를 열 때마다 줄을 만들고, `chose`가 `false`를 돌려주면 끝낸다.
+/// 아이콘을 두고, 끝내라고 할 때까지 메뉴를 받는다. `items`는 메뉴를 열 때마다 줄을 만들고, `chose`가 `false`를 돌려주면 끝낸다.
 pub fn serve<T: 'static>(
     name: &str,
-    mut rows: impl FnMut() -> Vec<Option<Row<T>>> + 'static,
+    mut items: impl FnMut() -> Vec<Item<T>> + 'static,
     mut chose: impl FnMut(T) -> bool + 'static,
 ) -> Result<()> {
     // SAFETY: 창과 메뉴는 이 스레드에서 만들고, 다루고, 없앤다.
@@ -140,10 +150,8 @@ pub fn serve<T: 'static>(
             SetTimer(Some(window), RETRY, 1000, None);
         }
         OPEN.set(Some(Box::new(move |window| {
-            let mut rows = rows();
-            if let Some(at) = ask(window, &rows)
-                && let Some(row) = rows.swap_remove(at)
-                && !chose(row.choice)
+            if let Some(choice) = ask(window, items())
+                && !chose(choice)
             {
                 PostQuitMessage(0);
             }
@@ -247,23 +255,39 @@ fn picture(instance: HINSTANCE) -> HICON {
     }
 }
 
-/// 커서의 자리에 메뉴를 열고 고른 줄의 차례를 돌려준다.
+/// 메뉴에 줄을 더한다. 줄의 번호는 `choices`에서의 차례에 1을 더한 것이다. 0은 고르지 않은 것이다.
+///
+/// # Safety
+/// `menu`가 살아 있어야 한다. 글은 `AppendMenuW`가 옮겨 적는다.
+unsafe fn append<T>(menu: HMENU, row: Row<T>, choices: &mut Vec<T>) {
+    let flags = if row.enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
+    let flags = if row.checked { flags | MF_CHECKED } else { flags };
+    choices.push(row.choice);
+    // SAFETY: 부르는 쪽이 보장한다.
+    _ = unsafe { AppendMenuW(menu, flags, choices.len(), &HSTRING::from(&row.text)) };
+}
+
+/// 커서의 자리에 메뉴를 열고 고른 것을 돌려준다.
 ///
 /// # Safety
 /// `window`를 만든 스레드에서 부른다.
-unsafe fn ask<T>(window: HWND, rows: &[Option<Row<T>>]) -> Option<usize> {
-    // SAFETY: 부르는 쪽이 보장한다. 글은 `AppendMenuW`가 옮겨 적는다.
+unsafe fn ask<T>(window: HWND, items: Vec<Item<T>>) -> Option<T> {
+    let mut choices = Vec::new();
+    // SAFETY: 부르는 쪽이 보장한다. 옆에 펼쳐지는 메뉴는 그것을 단 메뉴와 함께 없어진다.
     unsafe {
         let menu: HMENU = CreatePopupMenu().ok()?;
-        for (at, row) in rows.iter().enumerate() {
-            let _ = match row {
-                None => AppendMenuW(menu, MF_SEPARATOR, 0, None),
-                Some(row) => {
-                    let flags = if row.enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
-                    let flags = if row.checked { flags | MF_CHECKED } else { flags };
-                    AppendMenuW(menu, flags, at + 1, &HSTRING::from(&row.text))
+        for item in items {
+            match item {
+                Item::Gap => _ = AppendMenuW(menu, MF_SEPARATOR, 0, None),
+                Item::Row(row) => append(menu, row, &mut choices),
+                Item::Group(name, rows) => {
+                    let Ok(side) = CreatePopupMenu() else { continue };
+                    rows.into_iter().for_each(|row| append(side, row, &mut choices));
+                    if AppendMenuW(menu, MF_POPUP, side.0 as usize, &HSTRING::from(name)).is_err() {
+                        _ = DestroyMenu(side);
+                    }
                 }
-            };
+            }
         }
         let mut at = POINT::default();
         _ = GetCursorPos(&mut at);
@@ -272,7 +296,8 @@ unsafe fn ask<T>(window: HWND, rows: &[Option<Row<T>>]) -> Option<usize> {
         let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
         let chosen = TrackPopupMenu(menu, flags, at.x, at.y, None, window, None).0;
         _ = DestroyMenu(menu);
-        usize::try_from(chosen).ok()?.checked_sub(1)
+        let at = usize::try_from(chosen).ok()?.checked_sub(1)?;
+        (at < choices.len()).then(|| choices.swap_remove(at))
     }
 }
 
