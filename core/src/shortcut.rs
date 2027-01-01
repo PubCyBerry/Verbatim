@@ -177,10 +177,16 @@ pub struct Answer {
 /// 이보다 오래 누르고 있다가 떼면 단축키로 보지 않는다. 다른 키를 누르려다 그만둔 것이다.
 const LONGEST_PRESS: u64 = 800;
 
+/// 누르고 있으면 같은 키가 되풀이해서 온다. 이보다 오래 오지 않다가 다시 눌렸으면 뗀 것을 놓친 것이다. 누른 채 화면이 잠기거나 관리자
+/// 권한의 창이 앞에 오면 뗀 것이 오지 않는다. Windows에서 고를 수 있는 가장 긴 되풀이의 시작은 1초다.
+const LOST: u64 = 1500;
+
 /// 단축키를 누르고 있는 동안의 상태.
 #[derive(Clone, Copy, Debug)]
 struct Held {
     since: u64,
+    /// 마지막으로 누른 것이 온 때.
+    last: u64,
     /// 다른 키도 눌렀는지 여부.
     mixed: bool,
     /// 쓰던 앱도 이 키가 눌린 것을 아는지 여부. 누르고 있는 동안 듣는 방법에서는 넘기지 않는다. 넘기면 그동안 적는 글을 앱이 Alt와
@@ -232,11 +238,16 @@ impl Shortcut {
 
     fn pressed(&mut self, at: u64) -> Answer {
         // 누르고 있으면 같은 키가 되풀이해서 온다.
-        if let Some(held) = self.held {
+        if let Some(held) = self.held.as_mut().filter(|held| at.saturating_sub(held.last) <= LOST) {
+            held.last = at;
             return Answer { swallow: !held.given, ..Answer::default() };
         }
+        // 뗀 것을 놓쳤으면 넘기지 않은 다른 키의 것도 놓쳤을 수 있다.
+        if self.held.is_some() {
+            self.swallowed.clear();
+        }
         let given = self.way == Way::Press && !self.alone;
-        self.held = Some(Held { since: at, mixed: false, given });
+        self.held = Some(Held { since: at, last: at, mixed: false, given });
         Answer { act: (self.way == Way::Hold).then_some(Act::Start), swallow: !given, ..Answer::default() }
     }
 
@@ -378,6 +389,18 @@ mod tests {
             let answers = play(Way::Press, listening, &[(ALT, true), (TAB, true), (TAB, false), (ALT, false)]);
             assert_eq!(answers, [Answer::default(); 4]);
         }
+    }
+
+    /// 누른 채 화면이 잠기면 뗀 것이 오지 않는다. 다음에 누른 것까지 무시하면 안 된다.
+    #[test]
+    fn a_press_after_a_lost_release_is_a_new_one() {
+        let mut shortcut = Shortcut::new(Keys::RightAlt, Way::Press);
+        let mut stroke = |down, at| shortcut.stroke(Stroke { key: ALT, down, at, own: false }, false).act;
+        assert_eq!((stroke(true, 0), stroke(true, 1000)), (None, None));
+        assert_eq!((stroke(true, 9000), stroke(false, 9100)), (None, Some(Act::Start)));
+        // 천천히 되풀이되는 것은 누르고 있는 것이다.
+        let slow: Vec<_> = (0..5).map(|n| stroke(true, 20_000 + n * 1000)).collect();
+        assert_eq!((slow, stroke(false, 24_100)), (vec![None; 5], None));
     }
 
     #[test]
