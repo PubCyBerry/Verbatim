@@ -564,3 +564,105 @@ fn the_field_is_read_again_after_its_text_is_forgotten() {
         assert_eq!(keyboard.input.text(), format!("{text}ㄴ"), "{cheonjiin}");
     }
 }
+
+/// `lost`번째 글쇠들을 누르는 사이에 입력란이 다시 열려, 그 글쇠로 바꾼 글이 옛 입력란으로 가서 없어진다. `fails`면 앱이 바로 답하지 않아
+/// 두 번째로 다시 열릴 때 읽는다.
+fn write_with_lost(keyboard: &mut Keyboard, keys: &str, lost: Range<usize>, fails: bool) -> String {
+    for (i, key) in keys.chars().enumerate() {
+        keyboard.input.cut = lost.contains(&i);
+        press(keyboard, key);
+        if i == 0 {
+            // 글이 바뀔 때마다 다시 여는 칸이라는 것을 안다.
+            keyboard.reopen();
+        }
+        if i + 1 == lost.end {
+            keyboard.input.cut = false;
+            keyboard.input.loosen();
+            keyboard.input.updates.clear();
+            if fails {
+                keyboard.input.silent = u64::MAX;
+                keyboard.reopen();
+                keyboard.input.silent = 0;
+            }
+            keyboard.reopen();
+        }
+    }
+    keyboard.finish_hand();
+    keyboard.input.text()
+}
+
+/// 글쇠를 누른 순간에 입력란이 다시 열려도 그 글자가 없어지지 않는다.
+#[test]
+fn letters_lost_while_the_field_is_reopened_are_put_again() {
+    let words = [
+        ("ㅇㅣㅍㅔㅇ", "이펭", false),
+        ("ㄱㅏㅂㅅㅇㅣ", "값이", false),
+        ("ㄷㅏㄹㄱㅏ", "달가", false),
+        ("ㅋㅋㅋ", "ㅋㅋㅋ", false),
+        ("ㄱㅏㅂXㄴㅏ", "가나", false),
+        ("ㄷㅔㅂXXㅏ", "다", false),
+        ("ㅇㅣㅂㅂㆍㅣㅣㅇ", "이펭", true),
+        ("ㅅㅅㆍㆍㅣㅇ", "형", true),
+    ];
+    for (keys, word, cheonjiin) in words {
+        let count = keys.chars().count();
+        for (before, fails) in [("", false), ("앞말 ", false), ("앞", false), ("앞말 ", true)] {
+            for (from, length) in (1..count).flat_map(|from| (1..=3).map(move |length| (from, length))) {
+                let lost = from..(from + length).min(count);
+                let mut keyboard = typist(App::Plain, (before, "뒤"), cheonjiin);
+                let text = write_with_lost(&mut keyboard, keys, lost.clone(), fails);
+                assert_eq!(text, format!("{before}{word}뒤"), "{keys} {lost:?} fails={fails}");
+            }
+        }
+    }
+}
+
+/// 앱이 글을 바꿨으면 되살리지 않는다. 친 글자를 막는 칸에서는 한 번만 다시 넣는다.
+#[test]
+fn a_field_that_takes_the_letter_back_is_left_alone() {
+    let mut keyboard = typist(App::Plain, ("앞말 ", ""), false);
+    for key in ['ㄷ', 'ㅔ'] {
+        press(&mut keyboard, key);
+    }
+    for expected in ["앞말 데", "앞말 ㄷ", "앞말 ㄷ"] {
+        // 앱이 앞의 글로 되돌리고 다시 연다.
+        keyboard.input.text = "앞말 ㄷ".chars().collect();
+        keyboard.input.cursor = keyboard.input.text.len();
+        (keyboard.input.underlined, keyboard.input.loose) = (None, None);
+        keyboard.input.updates.clear();
+        keyboard.reopen();
+        assert_eq!(keyboard.input.text(), expected);
+    }
+}
+
+/// 글쇠가 없어진 사이에 사용자가 커서를 옮겼거나 앱이 글을 바꿨으면, 그 자리의 글을 덮지 않는다.
+#[test]
+fn nothing_else_is_covered_when_a_lost_letter_is_looked_for() {
+    for before in ["", "ㄷ ", "앞말 ㄷ ", "ㄷㄷ"] {
+        // 없어진 글쇠 앞까지 들어간 글.
+        let there = format!("{before}ㄷ뒤 ㄷ");
+        let end = before.chars().count() + 1;
+        let moved = (0..=there.chars().count()).filter(|at| *at != end).map(|at| (there.clone(), at));
+        let whole = |text: &str| (text.to_owned(), text.chars().count());
+        let changed = ["", "뒤", "자동 완성", "다른 글 ㄷ", "ㄷ다", "데리", "앞말 드"].map(whole);
+        for (text, cursor) in moved.chain(changed) {
+            let mut keyboard = typist(App::Plain, (before, "뒤 ㄷ"), false);
+            press(&mut keyboard, 'ㄷ');
+            keyboard.reopen();
+            keyboard.input.cut = true;
+            press(&mut keyboard, 'ㅔ');
+            keyboard.input.cut = false;
+            keyboard.input.text = text.chars().collect();
+            keyboard.input.cursor = cursor;
+            (keyboard.input.underlined, keyboard.input.loose) = (None, None);
+            keyboard.input.updates.clear();
+            keyboard.reopen();
+            assert_eq!(keyboard.input.text(), text, "{before:?} {cursor}");
+            // 다음 글자는 커서 자리에 들어간다.
+            press(&mut keyboard, 'ㅋ');
+            let (head, tail): (String, String) =
+                (text.chars().take(cursor).collect(), text.chars().skip(cursor).collect());
+            assert_eq!(keyboard.input.text(), format!("{head}ㅋ{tail}"), "{before:?} {cursor}");
+        }
+    }
+}

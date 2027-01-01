@@ -387,7 +387,7 @@ impl Keys {
         }
         self.sheet.out.clear();
         match kept {
-            Some(standing) => self.sheet.reopen(before, cursor, standing == Standing::Lost),
+            Some(standing) => self.sheet.reopen(before, cursor, standing),
             None => self.sheet.open(before, cursor, editor.raw),
         }
         let inner = self.memory.lock();
@@ -413,6 +413,11 @@ impl Keys {
     /// 다시 열린 같은 입력란의 커서 앞의 글이 `before`일 때, 적던 낱말을 이어서 적을 수 있는지 여부.
     pub fn standing(&self, before: &str) -> Standing {
         self.sheet.standing(before)
+    }
+
+    /// [`Standing::Behind`]일 때, 입력란의 끝에 있는 바꾸기 전의 글.
+    pub fn behind(&self, before: &str) -> Option<Text> {
+        self.sheet.behind(before)
     }
 
     /// 다시 열린 입력란을 읽지 못했다. 글쇠를 누르기 전에 또 열리면 [`Self::take_up`]으로 이어 간다.
