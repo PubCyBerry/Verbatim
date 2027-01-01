@@ -22,8 +22,6 @@ const HOLD: u64 = 3;
 const ERASE: u64 = 4;
 const BUZZ: u64 = 5;
 const SWITCH: u64 = 6;
-const GRIP: u64 = 7;
-const FLICK: u64 = 8;
 
 #[derive(Default)]
 pub struct Gestures {
@@ -44,20 +42,15 @@ impl Page for Gestures {
             show: keys::Gestures::hold_label,
         };
         let cursor = keys::Gestures::cursor_label;
-        let mut rows = vec![
+        let rows = vec![
             Row::new(SWITCH, terms::switch_languages())
                 .detail(gestures.switch.label())
                 .opens(Act::Show(Window::Switch)),
-            Row::new(GRIP, terms::one_hand()).detail(gestures.grip.label()).opens(Act::Show(Window::Grip)),
             Row::new(SLIDE, say::settings::slide()).detail(cursor(gestures.slide)).switch(gestures.slide),
             Row::new(SPACE, say::settings::hold_space()).detail(cursor(gestures.space)).switch(gestures.space),
             Row::new(HOLD, say::settings::hold_delay()).slider_below(hold),
             Row::new(ERASE, terms::erase_speed()).detail(gestures.erase.label()).opens(Act::Show(Window::Pace)),
         ];
-        if gestures.grip == keys::Grip::Auto {
-            let flick = Row::new(FLICK, say::settings::flick()).detail(say::settings::flick_note());
-            rows.insert(2, flick.switch(gestures.flick));
-        }
         stack.group(say::settings::keys(), rows, living, room);
         stack.space(16.0, room);
         let note = say::settings::hold_floor();
@@ -66,6 +59,8 @@ impl Page for Gestures {
             stack.space(4.0, room);
             stack.words(Id::one("switch-note"), note, CAPTION, room.colors.ink_3, room);
         }
+        stack.space(4.0, room);
+        stack.words(Id::one("move-note"), say::settings::move_buttons(), CAPTION, room.colors.ink_3, room);
 
         let buzz = Slider {
             value: gestures.buzz.into(),
@@ -83,7 +78,6 @@ impl Page for Gestures {
         let on = match number {
             SLIDE => &mut gestures.slide,
             SPACE => &mut gestures.space,
-            FLICK => &mut gestures.flick,
             _ => return Vec::new(),
         };
         *on = !*on;

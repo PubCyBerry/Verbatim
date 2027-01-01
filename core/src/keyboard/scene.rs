@@ -16,7 +16,6 @@ use super::{
     draw::mix,
     fading::{Fades, Part},
     fan::Fan,
-    hand::{Hands, Seat},
     moving::{Moving, Scroll, Wave},
     paint::{Rect, Theme},
     sliding::Sliding,
@@ -28,8 +27,8 @@ use crate::{
     haptic::Haptic,
     ipc::Level,
     keys::{
-        self, Action, Board, Code, Cursor, Editor, Erasing, Gestures, Grip, Key, Keys, Kind, Layer, Shared, Side,
-        Split, emoji,
+        self, Action, Board, Code, Cursor, Editor, Erasing, Gestures, Key, Keys, Kind, Layer, Shared, Side, Split,
+        emoji,
     },
     reader::Entry,
     say,
@@ -74,10 +73,10 @@ const SETTLE: u64 = 300;
 /// 복사한 것은 비밀번호일 수도 있다.
 const SETTLE_LONG: u64 = 1000;
 
-/// 손을 뗀 뒤 버튼을 다른 손 쪽으로 옮기기까지 기다리는 시간(ms). 거듭 누르거나 이어서 누르는 동안에는 옮기지 않는다.
-const REACH_AGAIN: u64 = 400;
-/// 손을 떼고 이만큼(ms) 안에 끝난 것은 휴대폰을 돌린 것이 아니라 누를 때 밀린 것이 되돌아온 것이다.
-const SETTLES: u64 = 300;
+/// 두 번 두드린 것으로 보는 가장 긴 사이(ms).
+const TWICE: u64 = 400;
+/// 다른 것을 누른 뒤 이만큼(ms) 쉬어야 빈 곳을 두드린 것으로 본다. 치다가 키보다 조금 위를 거듭 누른 것은 두드린 것이 아니다.
+const PAUSE: u64 = 600;
 
 /// 할 수 없는 일을 시킨 버튼을 어둡게 두는 시간(ms)과, 그 처음에 좌우로 흔드는 시간.
 const REFUSE: u64 = 1000;
@@ -401,8 +400,8 @@ pub enum Order {
     OpenApp(bool),
     /// 말하는 언어를 바꾼다. [`LANGUAGES`]의 순서다.
     Language(usize),
-    /// 고리를 끌어다 놓은 쪽을 설정에 남긴다.
-    Place(Grip, u16),
+    /// 고리를 끌어다 놓은 높이를 설정에 남긴다.
+    Place(u16),
     /// 키를 눌렀을 때의 진동.
     Tap(Tap),
     Feel(Haptic),
@@ -613,13 +612,14 @@ pub struct Scene {
     pub(super) roomy: Moving,
     /// 마이크 버튼을 마지막에 가운데에 두었는지 여부.
     centered: bool,
-    /// 치는 손을 알아내는 것과, 그것으로 정한 버튼의 자리.
-    hands: Hands,
-    seat: Seat,
-    /// 마지막 손가락을 뗀 시각.
-    lifted_at: u64,
-    /// 손가락이 닿은 크기.
-    contact: f32,
+    /// 사용자가 버튼을 둔 쪽.
+    side: Option<Side>,
+    /// 위의 줄의 빈 곳을 한 번 두드린 쪽과 시각.
+    tapped: Option<(Side, u64)>,
+    /// 두 번 두드려 버튼을 옮긴 시각.
+    moved_at: Option<u64>,
+    /// 빈 곳이 아닌 것을 마지막으로 누른 시각.
+    pressed_at: Option<u64>,
     /// 버튼을 치는 손 쪽으로 모은 정도. -1이면 왼쪽, 1이면 오른쪽이다.
     lean: Cell<Moving>,
     /// 지금 그리거나 누르는 자리를 셈할 때 쓰는 `lean`의 값.
@@ -787,10 +787,10 @@ impl Scene {
             visits: false,
             roomy: Moving::rest(0.0),
             centered: false,
-            hands: Hands::default(),
-            seat: Seat::default(),
-            lifted_at: 0,
-            contact: 0.0,
+            side: None,
+            tapped: None,
+            moved_at: None,
+            pressed_at: None,
             lean: Cell::new(none),
             leaning: Cell::new(0.0),
             lift: Cell::new(none),
@@ -1205,16 +1205,6 @@ impl Scene {
         self.grounded = grounded;
     }
 
-    /// 치는 손을 알아내는 점수.
-    pub fn hand_score(&self) -> f32 {
-        self.hands.score()
-    }
-
-    /// 이어서 누를 손가락이 닿은 크기. 손가락마다 견주기만 하므로 단위는 상관없고, 모르면 0이다.
-    pub fn set_contact(&mut self, size: f32) {
-        self.contact = size;
-    }
-
     /// 고리를 끌고 있는지 여부.
     pub fn is_carried(&self) -> bool {
         self.carry.is_some()
@@ -1307,24 +1297,15 @@ impl Scene {
         let [stays_aside, stays_high] = [dx < kept.max(BENT * dy), up == 0.0 && dy < kept.max(BENT * dx)];
         let sideways = Place { at: self.lean.get().target(), velocity: across / span };
         let upward = Place { at: self.under.get().target(), velocity: up };
-        let (side, grip) = match throw(sideways) {
-            at if at < -0.5 => (-1.0, Grip::Left),
-            at if at > 0.5 => (1.0, Grip::Right),
-            _ => (0.0, Grip::Off),
+        let (at, side) = match throw(sideways) {
+            at if at < -0.5 => (-1.0, Some(Side::Left)),
+            at if at > 0.5 => (1.0, Some(Side::Right)),
+            _ => (0.0, None),
         };
-        // 위아래로만 옮겼으면 옆의 자리를 고르는 방법은 그대로 둔다.
-        let same = stays_aside && side == self.leans_to();
-        if !same && gestures.grip == Grip::Auto {
-            self.seat.place(match grip {
-                Grip::Left => Some(Side::Left),
-                Grip::Right => Some(Side::Right),
-                _ => None,
-            });
-            // 놓은 자리와 짝지을 손을 지금부터 새로 알아낸다.
-            self.hands.recall(None);
+        // 위아래로만 옮겼으면 옆의 자리는 그대로 둔다.
+        if !stays_aside || at != self.leans_to() {
+            self.side = side;
         }
-        // 설정에서 한쪽을 골라 둔 때만 고른 값을 바꾼다.
-        let grip = if same || gestures.grip == Grip::Auto { gestures.grip } else { grip };
         let [lowest, highest] = self.clearances();
         let rest = throw(upward).clamp(lowest, highest);
         let height = match () {
@@ -1332,9 +1313,9 @@ impl Scene {
             () if (rest - self.usual_clearance()).abs() < kept => 0,
             () => (rest / self.shape.dp).round() as u16,
         };
-        if (gestures.grip, gestures.height) != (grip, height) {
-            self.keys.set_gestures(Gestures { grip, height, ..gestures });
-            self.orders.push(Order::Place(grip, height));
+        if gestures.height != height {
+            self.keys.set_gestures(Gestures { height, ..gestures });
+            self.orders.push(Order::Place(height));
         }
         let (mut lean, mut under) = (self.lean.get(), self.under.get());
         if self.still {
@@ -1423,17 +1404,51 @@ impl Scene {
         }
     }
 
-    /// 버튼을 맞출 손.
-    pub(super) fn toward(&self) -> Option<Side> {
-        match self.keys.gestures().grip {
-            Grip::Auto => match self.seat.placed() {
-                Some(placed) => placed.side,
-                None => self.seat.hand().filter(|_| !self.large()),
-            },
-            Grip::Left => Some(Side::Left),
-            Grip::Right => Some(Side::Right),
-            Grip::Off => None,
+    /// 사용자가 버튼을 둔 쪽. 아직 옮기지 않았으면 `None`이다. 키보드를 닫아도 남는다.
+    pub fn toward(&self) -> Option<Side> {
+        self.side
+    }
+
+    /// 앞서 둔 쪽. 키보드가 열리기 전에 부르므로 버튼은 처음부터 그쪽에 있다.
+    pub fn recall_side(&mut self, side: Option<Side>) {
+        self.side = side;
+        self.lean.set(Moving::rest(self.leans_to()));
+        self.dirty = true;
+    }
+
+    /// 버튼을 `side`로 옮긴다.
+    pub fn move_to(&mut self, side: Option<Side>) {
+        self.side = side;
+        (self.dirty, self.renamed) = (true, true);
+    }
+
+    /// 위의 줄의 빈 곳이면 그쪽. 낱말의 제안이나 알릴 것이 나와 있거나, 버튼을 옮길 수 없는 판이면 없다.
+    pub(super) fn vacant(&self, x: f32, y: f32, now: u64) -> Option<Side> {
+        let empty = match self.strip_row() {
+            Row::Calm => true,
+            Row::Words => self.suggested.is_empty(),
+            _ => false,
+        };
+        let moves = self.mic_above() && !self.splitting() && !self.low();
+        // 버튼이 곧 나오거나 방금 없어진 자리를 거듭 누르는 것은 두드린 것이 아니다.
+        let held = self.landing || self.held.iter().any(|(_, until)| now < *until);
+        let free = empty && moves && !held && self.strip().contains(x, y) && self.under(x, y, now).is_none();
+        free.then(|| if x < self.strip().center().0 { Side::Left } else { Side::Right })
+    }
+
+    /// 위의 줄의 빈 곳을 두 번 두드리면 버튼을 그쪽으로 옮긴다. 옮겼는지를 돌려준다.
+    fn tap_vacant(&mut self, side: Option<Side>, now: u64) -> bool {
+        let last = self.tapped.take();
+        let Some(side) = side.filter(|side| self.side != Some(*side)) else { return false };
+        let twice = last.is_some_and(|(other, at)| other == side && now < at + TWICE);
+        if twice {
+            self.move_to(Some(side));
+            self.moved_at = Some(now);
+            self.orders.push(Order::Feel(Haptic::Tick));
+        } else {
+            self.tapped = Some((side, now));
         }
+        twice
     }
 
     /// 지금 버튼이 한쪽으로 모인 정도.
@@ -1450,69 +1465,6 @@ impl Scene {
         // 가로로 든 휴대폰은 낮아서 카드를 띄울 자리가 없다.
         let covered = self.low() && self.card_shown().is_some();
         self.voice() && !self.grounded && !self.picking && !covered
-    }
-
-    /// 앞서 저장한 자리. 새로 알아낼 때까지 그 손으로 쓰는 것으로 본다. 키보드가 열리기 전에 부르므로 버튼은 처음부터 그쪽에 있다.
-    pub fn recall_seat(&mut self, seat: Seat) {
-        self.hands.recall(seat.hand());
-        self.seat = seat;
-        self.lean.set(Moving::rest(self.leans_to()));
-        self.dirty = true;
-    }
-
-    /// 저장할 자리.
-    pub fn seat(&self) -> Seat {
-        self.seat.follow(self.hands.side())
-    }
-
-    /// 휴대폰을 옆으로 돌린 것을 보아야 하는지 여부. 버튼을 옮길 수 없는 판과 비밀번호를 치는 칸에서는 보지 않는다.
-    pub fn watches_flicks(&self) -> bool {
-        let gestures = self.keys.gestures();
-        let moves = !self.low() && !self.paired() && !self.emojis_open() && self.kind != Kind::Password;
-        moves && gestures.flick && gestures.grip == Grip::Auto
-    }
-
-    /// 휴대폰을 `hand`에 쥐고 빠르게 돌렸다. 버튼을 던진 것처럼 반대쪽으로 보낸다. 어느 쪽에도 있지 않으면 쥔 손 쪽으로 보낸다. 손목은 한쪽으로만
-    /// 편하게 돌므로 돌린 방향으로 갈 곳을 고르게 하지 않는다.
-    pub fn flick(&mut self, hand: Side, now: u64) {
-        let touches = !self.fingers.is_empty() || self.carry.is_some() || now < self.lifted_at + SETTLES;
-        if !self.watches_flicks() || touches {
-            return;
-        }
-        let side = match self.toward() {
-            Some(Side::Left) => Side::Right,
-            Some(Side::Right) => Side::Left,
-            None => hand,
-        };
-        self.seat.place(Some(side));
-        // 놓은 자리와 짝지을 손을 지금부터 새로 알아낸다.
-        self.hands.recall(None);
-        let mut lean = self.lean.get();
-        send(&mut lean, self.leans_to(), SLIDE, self.still, now);
-        self.lean.set(lean);
-        (self.dirty, self.renamed) = (true, true);
-        // 듣는 동안에는 진동이 마이크에 들어간다.
-        if !self.hears() {
-            self.orders.push(Order::Feel(Haptic::Threshold));
-        }
-    }
-
-    /// 손이 바뀐 것을 알았을 때 버튼에 손가락이 닿아 있어 미룬 것을 옮길 시각.
-    fn hand_moves(&self) -> Option<u64> {
-        let waits = !self.fingers.is_empty() || self.carry.is_some();
-        (!waits && self.seat != self.seat()).then_some(self.lifted_at + REACH_AGAIN)
-    }
-
-    /// 알아낸 손 쪽으로 버튼을 옮긴다. 옮겨지는 것을 알 수 있게 살짝 울린다. 듣는 동안에는 진동이 마이크에 들어가므로 울리지 않는다.
-    fn move_to_hand(&mut self) {
-        let before = self.leans_to();
-        self.seat = self.seat();
-        if self.leans_to() != before {
-            (self.dirty, self.renamed) = (true, true);
-            if !self.hears() {
-                self.orders.push(Order::Feel(Haptic::Tick));
-            }
-        }
     }
 
     /// 버튼을 모으거나 되돌리는 것을 지금까지 움직인다. 화면이 바뀔 때마다 다시 그리므로 그릴 때 한다.
@@ -2409,9 +2361,6 @@ impl Scene {
     /// 키의 동작을 바꾼다. 진동의 세기는 진동을 내는 쪽이 따른다.
     pub fn set_gestures(&mut self, gestures: Gestures, now: u64) {
         let before = self.keys.board().clone();
-        if self.keys.gestures().grip != gestures.grip {
-            self.seat.forget_place();
-        }
         self.keys.set_gestures(gestures);
         self.follow(before, now);
     }
@@ -2464,8 +2413,6 @@ impl Scene {
         (self.kind, self.enter) = (editor.kind, enter);
         self.pastes = !editor.raw;
         self.keys.open(editor, before, cursor);
-        // 입력란을 여는 동안에는 키보드에 손이 닿지 않는다.
-        self.seat = self.seat();
         // 보내고 나면 앱이 빈 입력란을 다시 연다.
         self.typing &= !before.is_empty();
         let by_hand = editor.kind == Kind::Password || editor.kind.numeric();
@@ -2517,7 +2464,7 @@ impl Scene {
         (self.copied, self.image, self.fresh) = (last.copied, last.image, last.fresh);
         (self.preview, self.hint) = (last.preview.clone(), last.hint.clone());
         (self.later, self.after) = (last.later.clone(), last.after.clone());
-        (self.hands, self.seat) = (last.hands.clone(), last.seat);
+        self.side = last.side;
         // 같은 입력란이 다시 열려도 있던 것이 다시 나타나지 않는다.
         self.fades = RefCell::new(last.fades.take());
         self.tall = last.tall;
@@ -3001,10 +2948,6 @@ impl Scene {
                 self.pick_language(false, now);
             }
             let voices = (before.layer == Layer::Voice) != self.voice();
-            if voices && self.voice() {
-                // 음성 판은 새로 나타나므로 처음부터 그 손 쪽에 둔다.
-                self.seat = self.seat();
-            }
             if before.layer != Layer::Emoji && !self.emojis_open() && !self.still {
                 self.turn.jump(0.0);
                 send(&mut self.turn, 1.0, if voices { GLIDE } else { TOUCH }, false, now);
@@ -3178,7 +3121,6 @@ impl Scene {
             notice,
             self.after.as_ref().map(|(_, at)| *at),
             self.placing.map(|(_, at)| at),
-            self.hand_moves(),
         ]
         .into_iter()
         .flatten()
@@ -3206,9 +3148,6 @@ impl Scene {
             }
         }
         self.place_editor(now);
-        if due(self.hand_moves()) {
-            self.move_to_hand();
-        }
         self.dirty |= self.wave.tick(now);
         if due(self.busy_next) {
             self.busy = self.busy.wrapping_add(1);
@@ -3652,26 +3591,21 @@ impl Scene {
         ((x - board.x) / board.w, (y - board.y) / board.h)
     }
 
-    /// 누른 자리로 치는 손을 알아낸다. 글자는 보지 않으며, 비밀번호를 치는 동안에는 누른 자리도 보지 않는다.
-    fn watch_hand(&mut self, x: f32, y: f32) {
-        let board = self.keys.board();
-        if self.kind == Kind::Password || !matches!(board.layer, Layer::Letters(_)) {
-            return;
-        }
-        let Some(key) = board.at(x, y).filter(|key| matches!(key.code, Code::Char(_) | Code::Stroke(_))) else {
-            return;
-        };
-        let (half, center) = (key.rect.w / 2.0, key.rect.center().0);
-        self.hands.letter(center * 2.0 - 1.0, (x - center) / half, self.contact);
-        // 글자를 누르는 손가락은 위의 줄에 가지 않는다. 다른 손가락이 거기에 있으면 뗀 뒤에 옮긴다.
-        if self.fingers.iter().all(|finger| matches!(finger.target, Some(Target::Key(_)))) {
-            self.move_to_hand();
-        }
-    }
-
     pub fn down(&mut self, id: i32, x: f32, y: f32, now: u64) {
         if self.carry.is_some() || self.seen.get().target() <= 0.0 {
             // 고리를 끄는 동안 닿은 다른 손가락과, 사라지는 고리에 닿은 손가락은 받지 않는다.
+            return;
+        }
+        // 한 번 더 두드린 손가락이 방금 그 자리로 온 버튼을 누르지 않게 한다.
+        if self.moved_at.is_some_and(|at| now < at + SETTLE) && self.strip().contains(x, y) {
+            return;
+        }
+        let rests = self.fingers.is_empty() && self.pressed_at.is_none_or(|at| now >= at + PAUSE);
+        let vacant = self.vacant(x, y, now).filter(|_| rests);
+        if vacant.is_none() {
+            self.pressed_at = Some(now);
+        }
+        if self.tap_vacant(vacant, now) {
             return;
         }
         let target = self.hit(x, y, now);
@@ -3725,7 +3659,6 @@ impl Scene {
             return;
         }
         self.fingers.last_mut().expect("just pushed").target = Some(Target::Key(0));
-        self.watch_hand(x, y);
         // 진동이 글자를 넣는 것을 기다리지 않게 먼저 적는다.
         let code = self.keys.board().at(x, y).map(|key| key.code);
         if code == Some(Code::Voice) {
@@ -3786,7 +3719,6 @@ impl Scene {
         self.drag(id, x, y, now);
         let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else { return };
         let finger = self.fingers.remove(index);
-        self.lifted_at = now;
         if self.carry.as_ref().is_some_and(|carry| carry.id == id) {
             return self.let_go(now);
         }
@@ -3811,7 +3743,6 @@ impl Scene {
 
     /// 시스템이 누르던 것을 모두 취소했다.
     pub fn cancel(&mut self, now: u64) {
-        self.lifted_at = now;
         for finger in std::mem::take(&mut self.fingers) {
             self.give_up(finger, now);
         }
@@ -3832,7 +3763,6 @@ impl Scene {
     pub fn cancel_finger(&mut self, id: i32, now: u64) {
         let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else { return };
         let finger = self.fingers.remove(index);
-        self.lifted_at = now;
         self.give_up(finger, now);
         if self.slides(finger.y) {
             self.scroll.release(now);

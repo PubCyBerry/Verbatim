@@ -52,7 +52,6 @@ struct Event {
     id: JMethodID,
     x: JMethodID,
     y: JMethodID,
-    major: JMethodID,
     time: JMethodID,
 }
 
@@ -72,7 +71,6 @@ impl Event {
             id: find("getPointerId", "(I)I")?,
             x: find("getX", "(I)F")?,
             y: find("getY", "(I)F")?,
-            major: find("getTouchMajor", "(I)F")?,
             time: find("getEventTime", "()J")?,
         })
     }
@@ -94,12 +92,6 @@ impl Event {
         // SAFETY: getX(int)와 getY(int)는 float을 돌려준다.
         let mut read = |method| unsafe { env.call_method_unchecked(event, method, FLOAT, &index)?.f() };
         Ok((id, read(self.x)?, read(self.y)?))
-    }
-
-    /// `index`번째 손가락이 닿은 자리의 긴 지름.
-    fn contact(self, env: &mut JNIEnv, event: &JObject, index: i32) -> JniResult<f32> {
-        // SAFETY: getTouchMajor(int)는 float을 돌려준다.
-        unsafe { env.call_method_unchecked(event, self.major, FLOAT, &[jvalue { i: index }])?.f() }
     }
 }
 
@@ -192,12 +184,6 @@ impl View {
         let mut at = [0; 2];
         env.get_int_array_region(&place, 0, &mut at)?;
         Ok(at[1] as f32)
-    }
-
-    /// 화면이 돌아간 방향(`Surface.ROTATION_*`). 아직 창에 붙지 않아 모르면 `None`이다.
-    pub fn rotation(&self, env: &mut JNIEnv) -> JniResult<Option<i32>> {
-        let display = env.call_method(&self.view, "getDisplay", "()Landroid/view/Display;", &[])?.l()?;
-        if display.is_null() { Ok(None) } else { env.call_method(&display, "getRotation", "()I", &[])?.i().map(Some) }
     }
 
     /// 화면 낭독기에 읽을 것이 바뀌었음을 알린다.
@@ -403,7 +389,6 @@ extern "system" fn on_touch(mut env: JNIEnv, this: JObject, event: JObject) -> j
                 let index = Event::int(env, &event, methods.index, &[])?;
                 let (id, x, y) = methods.finger(env, &event, index)?;
                 let y = y - keyboard.scene.headroom();
-                keyboard.scene.set_contact(methods.contact(env, &event, index)?);
                 keyboard.scene.down(id, x, y, now);
             }
             MOVE => {

@@ -58,32 +58,6 @@ impl Switch {
     }
 }
 
-/// 한 손으로 칠 때 버튼을 옮기는 쪽.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Grip {
-    /// 치는 모습을 보고 고른다.
-    #[default]
-    Auto,
-    Left,
-    Right,
-    /// 옮기지 않는다.
-    Off,
-}
-
-impl Grip {
-    pub const ALL: [Self; 4] = [Self::Auto, Self::Left, Self::Right, Self::Off];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Auto => say::settings::grip_auto(),
-            Self::Left => say::settings::grip_left(),
-            Self::Right => say::settings::grip_right(),
-            Self::Off => say::settings::grip_center(),
-        }
-    }
-}
-
 /// 지우기를 되풀이하는 시간(ms).
 #[derive(Clone, Copy, Debug)]
 pub struct Repeat {
@@ -129,10 +103,6 @@ pub struct Gestures {
     pub erase: Pace,
     #[serde(deserialize_with = "known_or_default")]
     pub switch: Switch,
-    #[serde(deserialize_with = "known_or_default")]
-    pub grip: Grip,
-    /// 휴대폰을 빠르게 돌렸다가 되돌리면 버튼을 반대쪽으로 옮길지 여부. `grip`이 [`Grip::Auto`]일 때만 쓴다.
-    pub flick: bool,
     /// 음성 판의 고리를 끌어다 둔 높이. 고리의 아래에 두는 dp이고, 0이면 입력란을 가리지 않는 가장 낮은 곳에 둔다.
     pub height: u16,
     /// 띄어쓰기 키를 길게 누르면 커서를 옮길지 여부.
@@ -148,8 +118,6 @@ impl Default for Gestures {
             hold_ms: 150,
             erase: Pace::default(),
             switch: Switch::default(),
-            grip: Grip::default(),
-            flick: false,
             height: 0,
             space: true,
             buzz: 4,

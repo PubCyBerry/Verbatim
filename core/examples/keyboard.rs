@@ -15,7 +15,7 @@ use verbatim_core::{
         paint::Type,
         scene::{Caption, Enter, Scene, Shape, Target},
     },
-    keys::{Code, Cursor, Editor, Gestures, Grip, Layer, Shared, Switch},
+    keys::{Code, Cursor, Editor, Gestures, Layer, Shared, Side, Switch},
     record::Source,
     rewrite::Part,
     state::Unheard,
@@ -265,16 +265,16 @@ impl Show {
             row(scene);
             scene.set_copied(true);
         });
-        for (name, voice, grip) in [
-            ("자판에서 사전의 단어로 바꾸기", false, Grip::Off),
-            ("왼손 자판에서 사전의 단어로 바꾸기", false, Grip::Left),
-            ("오른손 자판에서 사전의 단어로 바꾸기", false, Grip::Right),
-            ("사전의 단어로 바꾸기", true, Grip::Off),
-            ("왼손으로 사전의 단어로 바꾸기", true, Grip::Left),
+        for (name, voice, side) in [
+            ("자판에서 사전의 단어로 바꾸기", false, None),
+            ("왼손 자판에서 사전의 단어로 바꾸기", false, Some(Side::Left)),
+            ("오른손 자판에서 사전의 단어로 바꾸기", false, Some(Side::Right)),
+            ("사전의 단어로 바꾸기", true, None),
+            ("왼손으로 사전의 단어로 바꾸기", true, Some(Side::Left)),
         ] {
             self.add(name, 0x1, voice, late, |scene| {
                 row(scene);
-                scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+                scene.move_to(side);
                 scene.set_tidied(true, 0);
                 scene.set_copied(true);
                 scene.set_hint(Some(("김민수".to_owned(), "김민서".to_owned())));
@@ -350,9 +350,9 @@ impl Show {
         });
         self.add("비밀번호", 0x81, true, late, |_| {});
         self.add("숫자", 0x2, true, late, |_| {});
-        for (grip, name) in [(Grip::Right, "오른손"), (Grip::Left, "왼손")] {
+        for (side, name) in [(Some(Side::Right), "오른손"), (Some(Side::Left), "왼손")] {
             let lean = move |scene: &mut Scene| {
-                scene.set_gestures(Gestures { grip, ..Gestures::default() }, 0);
+                scene.move_to(side);
                 scene.set_emojis(false);
                 scene.set_fixable(true, false);
                 scene.nodes(0);

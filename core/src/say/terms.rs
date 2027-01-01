@@ -69,12 +69,6 @@ words! {
     language_key { ko: "한/영 키", en: "Language key", ja: "韓/英キー", zh: "韩/英键" }
     switch_languages { ko: "언어 변경 방법", en: "Switch languages with", ja: "言語の切り替え方法", zh: "切换语言的方式" }
     erase_speed { ko: "지우기 속도", en: "Delete speed", ja: "削除の速さ", zh: "删除速度" }
-    one_hand {
-        ko: "한 손에 맞춰 버튼 옮기기",
-        en: "One-handed layout",
-        ja: "片手に合わせてボタンを移動",
-        zh: "按单手使用移动按钮",
-    }
     phrases { ko: "자주 쓰는 글", en: "Saved phrases", ja: "定型文", zh: "常用语" }
     trigger { ko: "부르는 말", en: "Trigger phrase", ja: "呼び出す言葉", zh: "触发词" }
     /// 사용자가 고친 낱말에서 배워 받아쓴 글을 고치는 데 쓰는 것.
