@@ -57,7 +57,7 @@ impl View {
     }
 
     /// 높이가 `total`인 글에서 갈 수 있는 곳으로 고친다.
-    fn within(&self, top: f32, total: f32) -> f32 {
+    pub fn within(&self, top: f32, total: f32) -> f32 {
         let last = (total + self.below - self.height).max(-self.above);
         if self.at_end { last } else { top.clamp(-self.above, last) }
     }

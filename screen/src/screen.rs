@@ -180,6 +180,8 @@ struct Board {
     height: f32,
     /// 마지막으로 배치할 때 화면의 맨 위에 보이던 자리.
     laid_at: f32,
+    /// 크기를 바꾸기 전에 보던 것.
+    anchor: Option<Anchor>,
     /// 다시 배치해야 하는 까닭.
     cause: Option<Cause>,
     clip: Option<Rect>,
@@ -196,11 +198,39 @@ impl Board {
             scroll: Scroll::default(),
             height: 0.0,
             laid_at: 0.0,
+            anchor: None,
             cause: Some(cause),
             clip: None,
             wake: None,
             name: String::new(),
         }
+    }
+
+    /// 크기가 바뀌기 전에, 맨 위에 다 보이는 항목을 적어 둔다. `top`은 가려지는 높이다.
+    fn hold(&mut self, top: f32, now: Time) {
+        let at = self.scroll.at(now);
+        // 바꾼 뒤에 밀지 않았으면 앞에서 적어 둔 것을 그대로 쓴다. 펴서 내용이 다 보였다가 다시 접어도 처음 보던 곳으로 돌아간다.
+        if let Some(anchor) = self.anchor.as_mut().filter(|anchor| (anchor.at - at).abs() < 1.0) {
+            anchor.due = true;
+            return;
+        }
+        let top = at + self.clip.map_or(top, |clip| clip.y);
+        let below = self.surface.items().map(|(item, _)| item).filter(|item| !item.pinned && item.rect.y >= top);
+        let first = below.min_by(|a, b| a.rect.y.total_cmp(&b.rect.y)).filter(|_| at > 0.0);
+        let part = at / self.height.max(1.0);
+        self.anchor = first.map(|item| Anchor { id: item.id, off: item.rect.y - top, part, at, due: true });
+    }
+
+    /// 다시 배치한 `items`에서 적어 둔 항목이 전과 같은 높이에 오게 스크롤한다. 그 항목이 아직 배치되지 않았으면 있을 만한 곳으로 간다.
+    fn seek(&mut self, items: &[Item], room: &Room) {
+        let Some(anchor) = self.anchor.as_mut().filter(|anchor| anchor.due) else { return };
+        let top = self.clip.map_or(room.insets[0], |clip| clip.y);
+        let half = (room.height - room.insets[2] - top) / 2.0;
+        match items.iter().find(|item| item.id == anchor.id && !item.pinned) {
+            Some(item) => self.scroll.jump(item.rect.y - top - anchor.off.min(half)),
+            None => self.scroll.jump(self.height * anchor.part),
+        }
+        anchor.at = self.scroll.at(room.now);
     }
 
     /// 다시 배치하게 한다. 까닭이 여럿이면 움직임을 정하는 데 더 중요한 것을 남긴다.
@@ -239,6 +269,19 @@ struct Open {
     board: Board,
     /// 이 페이지를 연 방향.
     turn: Turn,
+}
+
+/// 크기가 바뀌어도 화면에 남길 항목.
+struct Anchor {
+    id: Id,
+    /// 가려지지 않는 곳의 맨 위에서 항목까지의 거리.
+    off: f32,
+    /// 내용의 높이에서 스크롤한 자리의 비율.
+    part: f32,
+    /// 적어 둘 때나 다시 맞췄을 때 스크롤한 자리.
+    at: f32,
+    /// 다시 배치한 뒤 아직 맞추지 않았는지 여부.
+    due: bool,
 }
 
 /// 사라지고 있는 페이지나 창.
@@ -526,6 +569,15 @@ impl Screen {
         let Shape { insets, typing, dark, .. } = shape;
         let only_covered = Shape { insets, typing, dark, ..self.shape } == shape;
         let seen = self.seen();
+        if !only_covered {
+            let top = self.shape.insets[0];
+            let pages = self.pages.iter_mut().map(|open| (&open.page, &mut open.board));
+            for (page, board) in pages.chain(self.windows.iter_mut().map(|(page, board)| (&*page, board))) {
+                if !page.keeps_place() {
+                    board.hold(top, now);
+                }
+            }
+        }
         self.shape = shape;
         if self.seen() != seen {
             self.turn(Turn::Side(true), Vec::new(), seen.clone(), now);
@@ -1321,7 +1373,7 @@ impl Screen {
             lines: &mut self.lines,
             orders: &mut self.orders,
         };
-        let mut again = false;
+        let mut tries = 0;
         let mut items = loop {
             let Plan { items, height: all, scrolled, clip, wake, name } = page.lay(&self.data, &mut room);
             (board.clip, board.wake, board.name) = (clip, wake, name);
@@ -1329,15 +1381,18 @@ impl Screen {
             board.height = all;
             board.scroll.follow(scrolled);
             board.scroll.set_last(all - height);
+            board.seek(&items, &room);
             // 끝에서 잘려 덜 움직였을 수 있다.
             board.laid_at = board.scroll.at(now);
             // 내용이 많이 짧아졌으면 보이는 곳이 배치한 곳에서 멀어, 그 가까이의 항목이 없다.
             let far = is_far(board.laid_at, room.top + scrolled, height);
-            if again || !far {
+            if tries == 2 || !far {
                 break items;
             }
-            (again, room.top, room.at_end) = (true, board.laid_at, board.scroll.at_end(now));
+            (tries, room.top, room.at_end) = (tries + 1, board.laid_at, board.scroll.at_end(now));
         };
+        // 적어 둔 항목이 그사이에 없어졌어도 여기에서 끝낸다. 두면 다음에 배치할 때마다 밀어 둔 곳에서 되돌아온다.
+        board.anchor.iter_mut().for_each(|anchor| anchor.due = false);
         if list == Some(place) {
             let mut ground = Item::new(Id::one("ground"), Rect::new(0.0, 0.0, edge, height), Look::none()).pinned();
             (ground.back, ground.solid) = (Some((0.0, colors.canvas)), true);

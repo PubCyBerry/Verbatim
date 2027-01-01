@@ -83,6 +83,10 @@ fn is_working(data: &Data) -> bool {
 }
 
 impl Page for Dictation {
+    fn keeps_place(&self) -> bool {
+        true
+    }
+
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         // 아래의 막대가 듣는 동안 커지므로 자리를 더 비워 둔다.
         let foot = room.insets[2] + room.dp(FOOT);

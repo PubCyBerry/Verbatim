@@ -46,6 +46,10 @@ impl Record {
 }
 
 impl Page for Record {
+    fn keeps_place(&self) -> bool {
+        true
+    }
+
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         // 막대가 왼쪽에 있으면 아래에는 가리는 것이 없다.
         let foot = room.insets[2] + if room.rail.is_empty() { room.dp(FOOT) } else { room.dp(S5) };

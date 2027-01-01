@@ -152,6 +152,11 @@ pub trait Page {
         Vec::new()
     }
 
+    /// 크기가 바뀌어 글이 다시 나뉘어도 보던 글을 스스로 붙잡는지 여부. 아니면 맨 위에 보이던 항목을 화면이 붙잡는다.
+    fn keeps_place(&self) -> bool {
+        false
+    }
+
     /// [`Plan::wake`]에 적은 때가 되었다.
     fn woke(&mut self, _data: &Data, _now: Time) -> Vec<Act> {
         Vec::new()
@@ -270,7 +275,7 @@ pub const MARGIN: f32 = S5;
 /// 화면의 짧은 변이 이보다 길면 큰 화면으로 본다(dp). Android가 태블릿을 나누는 기준과 같다.
 pub(crate) const LARGE: f32 = 600.0;
 
-/// 폭이 `width`(dp)인 화면에서 글자를 키울 수 있는 한도. 글자를 가장 크게 해도 맞는 360 dp보다 좁으면, 한 줄에 드는 글자가 그보다 줄지 않게 덜 키운다.
+/// 폭이 `width`(dp)인 화면에서 글자를 키울 수 있는 한도. 글자를 가장 크게 해도 맞는 360 dp보다 좁으면, 한 줄에 드는 글자가 그보다 줄지 않게 덜 키운다. 넓은 화면에서도 배치 시험이 보는 2.0배를 넘기지 않는다.
 pub fn most_text(width: f32) -> f32 {
     (width / 180.0).clamp(1.0, 2.0)
 }
