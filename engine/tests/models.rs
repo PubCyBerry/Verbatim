@@ -40,7 +40,8 @@ fn required(model: Model) -> PathBuf {
 #[ignore = "needs model files"]
 fn every_model_transcribes_the_reference_clips() {
     let mut tested = 0;
-    for model in ALL {
+    // 기준이 되는 음성이 한국어라 영어만 받아쓰는 모델은 견줄 수 없다.
+    for model in ALL.into_iter().filter(|model| model.id != "tinyasr-en") {
         let path = path(model);
         if !path.is_file() {
             println!("skipped {}: no {}", model.id, path.display());

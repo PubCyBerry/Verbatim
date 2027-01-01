@@ -371,6 +371,9 @@ impl Controller {
         if !begin(&said) {
             return said;
         }
+        // 한 언어만 받아쓰는 모델이 놓친 말은 그 언어로 한 말로 본다. 뚜렷하게 다른 언어로 한 말은 다시 받아쓰는 모델이 그 언어로 적는다.
+        let language = said.language.clone().or_else(|| options.language.clone());
+        let options = &AsrOptions { language, ..options.clone() };
         let started = Instant::now();
         let threads = self.view.settings().threads;
         let second = match self.preload(RESCUER, false).and_then(|()| self.open_asr(RESCUER, threads, Placement::Cpu)) {

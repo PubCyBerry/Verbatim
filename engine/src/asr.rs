@@ -448,10 +448,11 @@ impl Backend {
                 from_nn(session.transcribe(pcm, &options, &abort.0))
             }
             Self::Tiny(session) => {
-                // 정한 언어와 상관없이 모델의 언어로 받아쓴다. 영어로 한 말은 로마자로 적기도 한다.
+                // 정한 언어와 상관없이 모델의 언어로 받아쓴다. 한국어 모델은 영어로 한 말을 로마자로 적기도 하고, 그러면 언어를 알 수 없다.
                 let mut transcript = from_nn(session.transcribe(pcm, &abort.0));
-                let in_korean = session.language() == "ko" && transcript.text.contains(is_hangul);
-                transcript.language = in_korean.then(|| "ko".to_owned());
+                let (own, text) = (session.language(), &transcript.text);
+                let known = own != "ko" || text.is_empty() || text.contains(is_hangul);
+                transcript.language = known.then(|| own.to_owned());
                 return transcript;
             }
         };

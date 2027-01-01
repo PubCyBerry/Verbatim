@@ -644,6 +644,33 @@ static TINYASR_KO: ModelSpec = ModelSpec {
     note: Some(say::home::tiny_note),
 };
 
+/// 영어만 받아쓴다. 파일에는 러시아어와 우크라이나어도 있지만 쓰지 않는다.
+static TINYASR_EN: ModelSpec = ModelSpec {
+    id: "tinyasr-en",
+    name: "TinyASR",
+    label: Some(say::home::tiny_english),
+    params: 63_260_574,
+    quant: "INT4",
+    repo: "TelegramMessenger/TinyASR",
+    revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+    file_name: "tinyasr-en-ru-uk.tzf.gz",
+    remote_name: Some("models/en-ru-uk.tzf.gz"),
+    size_bytes: 33_400_935,
+    sha256: "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+    memory_bytes: 0,
+    error_rate: 0.0,
+    seconds_per_minute: None,
+    card: "TelegramMessenger/TinyASR",
+    word_timestamps: true,
+    language_scores: false,
+    language_split: false,
+    hangul_english: false,
+    fixed_cost: false,
+    npus: &[],
+    writer: None,
+    note: Some(say::home::tiny_english_note),
+};
+
 static NEMOTRON_3_DIARIZATION_Q8_0: ModelSpec = ModelSpec {
     id: "nemotron-3-diarization-q8_0",
     name: "Nemotron 3 Diarization",
@@ -815,7 +842,7 @@ static RAON1_NANO: ModelSpec = ModelSpec {
 };
 
 /// 전사 모델.
-pub static ALL: [Model; 8] = [
+pub static ALL: [Model; 9] = [
     Model(&COHERE_NANO_Q8_0),
     Model(&COHERE_Q8_0),
     Model(&COHERE_Q4_K_M),
@@ -824,6 +851,7 @@ pub static ALL: [Model; 8] = [
     Model(&QWEN3_ASR_0_6B_Q8_0),
     Model(&WHISPER_LARGE_V3_TURBO_Q8_0),
     Model(&TINYASR_KO),
+    Model(&TINYASR_EN),
 ];
 
 /// 처음 쓰는 모델. Galaxy S25에서 가장 빠르고 에너지를 가장 적게 쓰며, 정렬 모델로도 쓰는 가장 작은 모델이다.
