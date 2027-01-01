@@ -17,6 +17,7 @@ mod arm64;
 mod avx512;
 mod cpu;
 mod float;
+mod heads;
 mod matrix;
 mod packed;
 mod pool;
@@ -28,6 +29,7 @@ mod x86;
 
 pub use cpu::{Cpu, cores, cpu};
 pub use float::{Rhs, Rows, Shape, depthwise_conv1d, gemm, gemm_scratch};
+pub use heads::{Attention, Heads, attention};
 pub use matrix::{Matrix, Source};
 pub(crate) use matrix::{read_block, regrid};
 pub(crate) use packed::Lane;

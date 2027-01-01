@@ -6,10 +6,10 @@ use super::{
 };
 
 /// `gemm`의 커널이 한 번에 계산하는 출력의 크기.
-const MR: usize = 8;
-const NR: usize = 12;
+pub(super) const MR: usize = 8;
+pub(super) const NR: usize = 12;
 /// 한 번에 곱하는 깊이. B의 panel 하나(`DEPTH * NR * 4`바이트)가 L1 cache에 들어간다.
-const DEPTH: usize = 512;
+pub(super) const DEPTH: usize = 512;
 
 /// 행 우선 행렬의 일부. `step`은 행의 간격(원소 수)이다. 슬라이스는 조각 안에서만 만들 수 있으므로 [`Shared`]로 받는다.
 #[derive(Clone, Copy)]
