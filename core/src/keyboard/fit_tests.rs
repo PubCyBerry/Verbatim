@@ -20,7 +20,7 @@ use crate::{
     state::Unheard,
 };
 
-const PHONE: Shape = Shape { width: 360.0, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen: 780.0 };
+const PHONE: Shape = Shape { width: 360.0, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen: 780.0, top: 0.0 };
 const TABLET: Shape = Shape { width: 824.0, screen: 1318.0, ..PHONE };
 const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
 
@@ -28,8 +28,10 @@ const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
 const FAINT: u32 = 40;
 
 /// 글자의 크기를 1로 할 때 `letter`의 폭.
-fn advance(letter: char) -> f32 {
+pub(super) fn advance(letter: char) -> f32 {
     match letter {
+        // 그리스 문자, 키릴 문자, 아랍 문자. 잰 값이 아니라 로마자에 견준 어림이다.
+        'Ͱ'..='ӿ' | '؀'..='ۿ' => 0.6,
         '가'..='힣' | 'ㄱ'..='ㅣ' => 0.92,
         _ => latin::advance(letter, 500).unwrap_or(1.0),
     }

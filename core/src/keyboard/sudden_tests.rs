@@ -11,6 +11,7 @@ use std::{
 use super::{
     Face,
     card::Card,
+    fit_tests::advance,
     paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
     scene::{Caption, Enter, Scene, Shape, Target},
 };
@@ -24,7 +25,7 @@ use crate::{
     tokens::S10,
 };
 
-const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0 };
+const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0, top: 0.0 };
 /// 나눈 자판을 쓰는 태블릿.
 const WIDE: Shape = Shape { width: 824.0, screen: 1318.0, ..SHAPE };
 pub(super) const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
@@ -157,7 +158,7 @@ impl Canvas for Seen {
     }
 
     fn width(&mut self, text: &str, kind: Type) -> f32 {
-        text.chars().map(|c| if c.is_ascii() { 0.55 } else { 0.95 }).sum::<f32>() * kind.size
+        text.chars().map(advance).sum::<f32>() * kind.size
     }
 
     fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
@@ -771,7 +772,6 @@ fn a_snug_window_is_only_as_tall_as_what_is_drawn() {
                     if phone.scene.is_misfit() {
                         phone.scene.lay();
                         // 시스템은 정한 높이를 내주며 한 번 더 잰다.
-                        phone.scene.set_room(Some(phone.scene.height() + phone.scene.headroom()));
                         assert!(!phone.scene.is_misfit(), "{case} {act}");
                     }
                     drop(phone.frame());

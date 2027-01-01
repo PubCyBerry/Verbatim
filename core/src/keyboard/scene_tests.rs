@@ -21,7 +21,7 @@ use crate::{
     writer::Failure,
 };
 
-const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0 };
+const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0, top: 0.0 };
 const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
 const TEXT: i32 = 0x1;
 const LISTENING: Face = Face::Listening { since: 0, unheard: None };
@@ -566,7 +566,7 @@ fn a_large_screen_keeps_the_board_narrow_and_low() {
     for ((width, screen), dp) in sizes.into_iter().flat_map(|size| [1.0, 2.125].map(|dp| (size, dp))) {
         let mut scene = open(TEXT, true);
         let insets = [0.0, 0.0, 24.0 * dp];
-        scene.resize(Shape { width: width * dp, insets, dp, font: 1.0, screen: screen * dp });
+        scene.resize(Shape { width: width * dp, insets, dp, font: 1.0, screen: screen * dp, top: 0.0 });
         scene.set_number_row(true);
         scene.set_fixable(true, true);
         assert!(scene.height() <= 0.4 * screen * dp + 1.0, "{width} x {screen}: {}", scene.height());
@@ -596,7 +596,7 @@ fn cheonjiin_is_narrower_only_on_a_large_screen() {
     ];
     for (width, screen, expected) in sizes {
         let mut scene = open(TEXT, false);
-        scene.resize(Shape { width, insets: [0.0; 3], dp: 1.0, font: 1.0, screen });
+        scene.resize(Shape { width, insets: [0.0; 3], dp: 1.0, font: 1.0, screen, top: 0.0 });
         let qwerty = scene.board();
         scene.set_cheonjiin(true, 0);
         let board = scene.board();
@@ -1127,7 +1127,7 @@ fn only_a_large_screen_splits_the_board() {
     let split = |scene: &Scene| scene.keys.board().split;
     let mut scene = open(TEXT, false);
     let turn = |scene: &mut Scene, width: f32, screen: f32| {
-        scene.resize(Shape { width, insets: [0.0; 3], dp: 1.0, font: 1.0, screen });
+        scene.resize(Shape { width, insets: [0.0; 3], dp: 1.0, font: 1.0, screen, top: 0.0 });
     };
     turn(&mut scene, 824.0, 1318.0);
     let height = scene.height();
@@ -1153,7 +1153,7 @@ fn only_a_large_screen_splits_the_board() {
 fn a_split_board_answers_at_both_ends_and_not_in_the_middle() {
     for cheonjiin in [false, true] {
         let mut scene = open(TEXT, false);
-        scene.resize(Shape { width: 1318.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 824.0 });
+        scene.resize(Shape { width: 1318.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 824.0, top: 0.0 });
         scene.set_cheonjiin(cheonjiin, 0);
         scene.set_split([true, true]);
         let y = scene.board().y + scene.board().h * 0.5;
@@ -1727,7 +1727,7 @@ fn everything_stays_inside_and_can_be_reached() {
                 scene.set_fixable(true, true);
                 scene.set_face(face.clone(), 0);
                 let height = scene.height();
-                assert!(height + scene.headroom() < shape.screen, "{shape:?}");
+                assert!(height + scene.headroom() <= shape.screen, "{shape:?}");
                 assert!(height < shape.screen * 0.62, "{height} of {}", shape.screen);
                 for node in scene.nodes(5000) {
                     let Rect { x, y, w, h } = node.rect;
@@ -2803,7 +2803,7 @@ fn layer_keys_open_their_board_wherever_they_are_tapped() {
             for (fx, fy) in (1..10).flat_map(|a| [2, 5, 8].map(|b| (a as f32 / 10.0, b as f32 / 10.0))) {
                 let mut scene = open(TEXT, false);
                 scene.set_number_row(numbers);
-                scene.resize(Shape { width, insets: [0.0; 3], dp: 1.0, font: 1.0, screen });
+                scene.resize(Shape { width, insets: [0.0; 3], dp: 1.0, font: 1.0, screen, top: 0.0 });
                 scene.set_cheonjiin(true, 0);
                 if back {
                     let symbols = key(&mut scene, Code::Layer(Layer::Symbols));
@@ -2828,7 +2828,7 @@ fn layer_keys_open_their_board_wherever_they_are_tapped() {
 #[test]
 fn boards_opened_from_cheonjiin_are_as_narrow() {
     let mut scene = open(TEXT, false);
-    scene.resize(Shape { width: 824.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 1318.0 });
+    scene.resize(Shape { width: 824.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 1318.0, top: 0.0 });
     scene.set_cheonjiin(true, 0);
     let narrow = scene.board();
     let mut now = 1000;
@@ -3206,7 +3206,7 @@ fn the_ring_reaches_every_edge_of_any_screen() {
     for (width, screen) in SCREENS {
         for (side, edge) in [(Some(Side::Left), 0.0), (Some(Side::Right), width)] {
             let mut scene = gripped(side, true);
-            scene.resize(Shape { width, screen, ..SHAPE });
+            scene.resize(Shape { width, screen, top: 30.0, ..SHAPE });
             scene.nodes(0);
             let ring = scene.footprint(4000).expect("it floats")[0];
             scene.nodes(4000);
@@ -3218,8 +3218,10 @@ fn the_ring_reaches_every_edge_of_any_screen() {
             scene.set_gestures(gestures, 4000);
             let high = scene.footprint(8000).unwrap()[0];
             let top = high.y + screen - scene.height();
-            assert!((38.0..60.0).contains(&top), "{width}x{screen} {side:?}: {top}");
-            assert!(high.y < ring.y && high.y >= -scene.headroom() && scene.height() + scene.headroom() <= screen);
+            assert!((38.0..42.0).contains(&top), "{width}x{screen} {side:?}: {top}");
+            assert!(
+                high.y < ring.y && high.y >= -scene.headroom() && scene.height() + scene.headroom() <= screen - 30.0
+            );
             // 거기에서도 파형과 고친 글이 화면 안에 있다.
             scene.nodes(8000);
             for rect in [scene.wave_pill(), scene.status_room()] {
@@ -3241,8 +3243,7 @@ fn the_ring_reaches_every_edge_of_any_screen() {
 #[test]
 fn the_ring_stays_inside_the_window_the_system_gives() {
     let mut scene = gripped(Some(Side::Right), true);
-    scene.set_room(Some(600.0));
-    scene.resize(SHAPE);
+    scene.resize(Shape { top: 180.0, ..SHAPE });
     scene.move_to(Some(Side::Right));
     scene.set_gestures(Gestures { height: 2000, ..Gestures::default() }, 0);
     assert!(scene.height() + scene.headroom() <= 600.0);
@@ -3498,7 +3499,7 @@ fn every_board_fits_any_screen() {
     for (Size { name, width, height: screen }, wanted) in
         SIZES.into_iter().flat_map(|size| [(size, false), (size, true)])
     {
-        let shape = Shape { width, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen };
+        let shape = Shape { width, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen, top: 0.0 };
         let large = width.min(screen) >= 600.0;
         let (mut letter, mut narrow, mut low, mut tall) = (f32::MAX, f32::MAX, f32::MAX, 0.0_f32);
         for cheonjiin in [false, true] {

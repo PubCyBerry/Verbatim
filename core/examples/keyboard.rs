@@ -423,7 +423,7 @@ fn listen(scene: &mut Scene, now: u64) {
 
 fn main() {
     let path = env::args().nth(1).expect("give a path for the HTML file");
-    let phone = Shape { width: 360.0, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen: 780.0 };
+    let phone = Shape { width: 360.0, insets: [0.0, 0.0, 24.0], dp: 1.0, font: 1.0, screen: 780.0, top: 30.0 };
     let mut html = String::from(
         "<meta charset=utf-8><style>body{margin:8px;display:flex;flex-wrap:wrap;gap:12px;background:#888;\
          font-family:'Noto Sans KR','Malgun Gothic',sans-serif}figure{margin:0}figcaption{font-size:11px}</style>",

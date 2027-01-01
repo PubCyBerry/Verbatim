@@ -65,7 +65,7 @@ const ACTS: [Act; 14] = [
     Act::Notice,
 ];
 
-const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0 };
+const SHAPE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0, top: 0.0 };
 const LISTENING: Face = Face::Listening { since: 0, unheard: None };
 
 /// 순서가 끝난 까닭.

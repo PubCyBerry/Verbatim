@@ -9,7 +9,7 @@ use crate::{
     reader::{CLICK, FOCUS, FOCUSED, Focus, Told},
 };
 
-const PHONE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0 };
+const PHONE: Shape = Shape { width: 360.0, insets: [0.0; 3], dp: 1.0, font: 1.0, screen: 780.0, top: 0.0 };
 const TABLET: Shape = Shape { width: 1318.0, screen: 824.0, ..PHONE };
 const TEXT: i32 = 0x1;
 const LISTENING: Face = Face::Listening { since: 0, unheard: None };
