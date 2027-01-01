@@ -415,6 +415,18 @@ fn the_dictionary_is_suggested_from_its_other_spellings() {
 }
 
 #[test]
+fn a_word_takes_one_place_in_any_spelling() {
+    let mut user = User::default();
+    user.counts.lend(&key(), Lent::of(&["Meeting 준비"]));
+    for typed in ["Me", "me", "Meet", "meet"] {
+        let words = user.filled(typed);
+        let same = words.iter().filter(|word| word.eq_ignore_ascii_case("meeting")).count();
+        assert!(same <= 1 && words.len() == SHOWN, "{typed}: {words:?}");
+    }
+    assert!(user.filled("Meet").contains(&"Meeting".to_owned()));
+}
+
+#[test]
 fn capitals_follow_what_is_typed() {
     let user = User::said("hello Hexagon", ENOUGH);
     assert_eq!(user.known("He", "")[0], "Hello");
