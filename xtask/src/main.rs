@@ -21,10 +21,10 @@ Usage: cargo xtask <command>
                    --sdk also installs the Android SDK in .toolchain
   model <id>...    Download models to models/, for tests on the PC or for copying to a device
   qairt            Download the QAIRT SDK, which converts encoders for the NPU (about 3.1 GB)
-  preview [--build | --shots <folder>]
+  preview [--build | --shots <folder> | --docs]
                    Build the screen as one HTML file, target/preview.html, and open it in
                    the browser. --build only builds it. --shots saves every page
-                   and window as PNG
+                   and window as PNG. --docs draws the pictures in docs/ again
   windows          Build Verbatim.exe for x64 and pack it in target/windows. Runs on Windows
   gpu-check        Build verbatim-gpu-check.exe in target/windows, which checks the GPUs of a PC
   apk [ABI...]     Build and sign the release APK in target/apk. ABI: arm64-v8a (default),
@@ -44,6 +44,7 @@ fn main() -> Result<()> {
         ["preview"] => preview::open(),
         ["preview", "--build"] => preview::build().map(drop),
         ["preview", "--shots", dir] => preview::shots(Path::new(dir)),
+        ["preview", "--docs"] => preview::docs(),
         ["apk", ref abis @ ..] => android::apk(abis),
         [] | ["help" | "--help" | "-h"] => {
             print!("{USAGE}");

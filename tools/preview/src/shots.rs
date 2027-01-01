@@ -20,7 +20,8 @@ const STEP: Duration = Duration::from_millis(100);
 /// 받아쓰는 페이지를 찍기 전에 말하는 시간. 끝난 구간과 말하고 있는 구간이 함께 나온다.
 const SPEAK: Duration = Duration::from_secs(9);
 
-pub fn show() {
+/// `only`에 쉼표로 나눠 적은 이름만 그린다. 비어 있으면 모두 그린다.
+pub fn show(only: &str) {
     let body = document().body().expect("the page has a body");
     body.set_inner_html("");
     body.set_class_name("shots");
@@ -46,6 +47,9 @@ pub fn show() {
                         let (color, turn) = (if dark { "dark" } else { "light" }, if wide { "wide" } else { "tall" });
                         let language = if english { "-en" } else { "" };
                         let name = format!("{key}-{color}-{text:.1}-{turn}{last}{language}");
+                        if !only.is_empty() && !only.split(',').any(|one| one == name) {
+                            continue;
+                        }
                         let found = draw(&sheet, page, over, options);
                         faults.extend(found.into_iter().map(|fault| format!("{name}: {fault}")));
                         put(&body, &sheet, &name);
