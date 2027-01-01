@@ -716,7 +716,7 @@ impl Controller {
             }
         }
         let threads_changed = after.threads != before.threads;
-        if after.writer != before.writer || threads_changed {
+        if after.writer != before.writer || after.device != before.device || threads_changed {
             self.retire_writer();
         }
         if after.writer != before.writer {

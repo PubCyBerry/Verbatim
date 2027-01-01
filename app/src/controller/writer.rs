@@ -27,7 +27,9 @@ use verbatim_core::{
 };
 use verbatim_engine::{
     asr::Unsaved,
-    error, info,
+    error,
+    gpu::Gpu,
+    info,
     writer::{Keep, Large, OpenError, Unfit, Writer, check_large, evict},
 };
 
@@ -139,6 +141,8 @@ pub(super) enum Job {
     },
     /// 모델을 닫고 알린다.
     Close(Option<Sender<()>>),
+    /// 쉬는 동안 그래픽 메모리를 내놓는다.
+    Yield,
     /// 앞의 일이 끝났음을 알린다.
     #[cfg(test)]
     Barrier(Sender<()>),
@@ -148,10 +152,16 @@ pub(super) enum Job {
 pub(super) struct Open {
     model: Model,
     writer: Writer,
+    /// GPU로 열었으면 그 GPU. 실패해 CPU가 이어받아도 그대로다.
+    gpu: Option<Gpu>,
     used: Instant,
 }
 
 impl Open {
+    fn has_lost_gpu(&self) -> bool {
+        self.gpu.is_some() && !self.writer.on_gpu()
+    }
+
     fn kind(&self) -> Kind {
         self.model.writer.expect("only language models are opened here").kind
     }
@@ -494,6 +504,10 @@ impl Controller {
                     if let Some(open) = &mut open {
                         open.used = Instant::now();
                     }
+                    // 잃은 장치는 모델을 버려야 놓인다. 다음에 물을 때 다시 연다.
+                    if let Some(Open { model, gpu: Some(gpu), .. }) = open.take_if(|open| open.has_lost_gpu()) {
+                        self.lose_gpu_writer(model, &gpu);
+                    }
                     self.writer.finish(id);
                     self.show_writer(if open.is_some() { Status::Ready } else { Status::Closed });
                     let answered = matches!(last, Reply::Done(_));
@@ -504,6 +518,11 @@ impl Controller {
                 }
                 #[cfg(test)]
                 Job::Barrier(done) => done.send(()).unwrap(),
+                Job::Yield => {
+                    if let Some(open) = open.as_mut().filter(|open| open.writer.on_gpu()) {
+                        open.writer.trim();
+                    }
+                }
                 Job::Close(done) => {
                     self.close(&mut open);
                     if let Some(done) = done {
@@ -547,6 +566,11 @@ impl Controller {
 
     /// 저장해 둔 지시문을 올린다. 금방 끝나므로 받아쓰는 동안에도 한다. 저장해 둔 것이 없으면 읽을 것으로 적어 둔다.
     fn load_tidier(&self, open: &mut Open, tongue: Tongue) {
+        // GPU에서는 저장해 두지 않고 열 때마다 읽는다. 금방 끝나고 CPU를 쓰지 않아 받아쓰는 동안에도 읽는다.
+        if open.writer.on_gpu() {
+            self.read_tidier(open, Unread { tongue, now: false });
+            return;
+        }
         // 저장해 둔 파일이 깨졌으면 올리지 못한다.
         if open.is_unread(tongue) || !self.read_tidier(open, Unread { tongue, now: false }) {
             self.writer.want(tongue, false);
@@ -586,7 +610,9 @@ impl Controller {
         let Unread { tongue, now } = unread;
         let (started, first) = (Instant::now(), open.is_unread(tongue));
         let opening = polish::opening(open.kind(), tongue);
-        let read = open.writer.prepare(&opening, false, &|| self.must_wait(unread));
+        // GPU에서는 금방 끝나 멈추지 않는다. 도중에 GPU가 실패하면 CPU가 처음부터 읽으므로, 그때는 닫으려는 쪽이 그만큼 기다린다.
+        let on_gpu = open.writer.on_gpu();
+        let read = open.writer.prepare(&opening, false, &|| !on_gpu && self.must_wait(unread));
         open.used = Instant::now();
         let took = started.elapsed().as_millis();
         match read {
@@ -659,6 +685,7 @@ impl Controller {
         };
         if let Query::Tidy { tongue, .. } = query
             && open.is_unread(*tongue)
+            && !open.writer.on_gpu()
         {
             // 지시문을 처음부터 읽으면 글을 확정할 때까지 답할 수 없다. 다음에 다듬을 수 있도록 읽어 둔다.
             self.writer.want(*tongue, false);
@@ -745,6 +772,17 @@ impl Controller {
             self.make_room(model)?;
             let started = Instant::now();
             let threads = settings.threads.min(MAX_THREADS);
+            if let Some((writer, gpu)) = self.open_writer_on_gpu(model, threads) {
+                info!(
+                    "Verbatim",
+                    "writer opened: model={} on {} in {}ms, beside={}",
+                    model.id,
+                    gpu.name,
+                    started.elapsed().as_millis(),
+                    self.transcriber_label()
+                );
+                return Ok(open.insert(Open { model, writer, gpu: Some(gpu), used: Instant::now() }));
+            }
             let path = self.files.path(model);
             let opened = self.open_file(model, &path, threads).or_else(|e| {
                 // 여는 사이에 바꾸기가 끝나 받은 파일이 지워졌으면 바꾼 파일로 연다.
@@ -770,7 +808,7 @@ impl Controller {
                 platform::available_memory() >> 20,
                 self.transcriber_label()
             );
-            *open = Some(Open { model, writer, used: Instant::now() });
+            *open = Some(Open { model, writer, gpu: None, used: Instant::now() });
         }
         Ok(open.as_mut().expect("the model was just opened"))
     }

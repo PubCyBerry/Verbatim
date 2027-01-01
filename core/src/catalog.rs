@@ -187,9 +187,12 @@ impl Seconds {
 }
 
 impl ModelSpec {
-    /// PC의 GPU에서 실행할 수 있는 모델인지 여부. Cohere Transcribe 2만 된다.
+    /// PC의 GPU에서 실행할 수 있는 모델인지 여부. 음성 모델은 Cohere Transcribe 2, 언어 모델은 Gemma 4만 된다.
     pub fn fits_gpu(&self) -> bool {
-        self.card.starts_with("CohereLabs/cohere-transcribe-2.0")
+        match self.writer {
+            Some(writer) => writer.kind == Writer::Gemma4,
+            None => self.card.starts_with("CohereLabs/cohere-transcribe-2.0"),
+        }
     }
 
     pub fn title(&self) -> String {

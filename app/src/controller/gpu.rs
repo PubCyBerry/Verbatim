@@ -17,9 +17,10 @@ use verbatim_engine::{
     check, error,
     gpu::{self, Choice, Gpu, SPARE},
     info,
+    writer::Writer,
 };
 
-use super::{Controller, Job, engine::millis};
+use super::{Controller, Job, engine::millis, writer};
 use crate::{driver::DriverCall, gpu_checks::GpuChecks};
 
 /// 이 PC의 GPU와 그것을 확인한 결과.
@@ -27,6 +28,8 @@ pub(super) struct Gpus {
     found: Mutex<Vec<Gpu>>,
     /// 지금 모델을 실행하는 GPU.
     used: Mutex<Option<Gpu>>,
+    /// 언어 모델도 올릴 GPU. 음성 모델을 올린 직후에 자리가 남았을 때만 있다.
+    writes: Mutex<Option<Gpu>>,
     /// 쓰던 GPU를 잃어 다음에 열기 전에 목록을 다시 읽어야 하는지 여부.
     stale: AtomicBool,
     pub checks: GpuChecks,
@@ -34,11 +37,17 @@ pub(super) struct Gpus {
 
 impl Gpus {
     pub fn new(checks: GpuChecks) -> Self {
-        Self { found: Mutex::default(), used: Mutex::default(), stale: AtomicBool::new(true), checks }
+        Self {
+            found: Mutex::default(),
+            used: Mutex::default(),
+            writes: Mutex::default(),
+            stale: AtomicBool::new(true),
+            checks,
+        }
     }
 
     pub fn is_broken(&self) -> bool {
-        self.found.is_poisoned() || self.used.is_poisoned() || self.checks.is_broken()
+        self.found.is_poisoned() || self.used.is_poisoned() || self.writes.is_poisoned() || self.checks.is_broken()
     }
 }
 
@@ -94,13 +103,16 @@ impl Controller {
 
     pub(super) fn trim_gpu(&self) {
         let _recording = self.recording.lock().unwrap();
-        if !self.busy()
-            && let Some(engine) = &*self.engine.read().unwrap()
+        if self.busy() {
+            return;
+        }
+        if let Some(engine) = &*self.engine.read().unwrap()
             && let Ok(mut asr) = engine.asr.try_lock()
             && asr.on_gpu()
         {
             asr.trim();
         }
+        self.writer.send(writer::Job::Yield);
     }
 
     /// 설정에 맞는 GPU로 모델을 열고 여는 데 걸린 시간(ms)도 돌려준다. `None`이면 CPU로 열어야 한다. 앞의 모델은 이미 버렸어야 한다.
@@ -108,6 +120,12 @@ impl Controller {
         self.gpus.used.lock().unwrap().take();
         if !cfg!(windows) || self.cpu_only.load(Ordering::Relaxed) {
             return None;
+        }
+        // 음성 모델이 먼저다. 언어 모델은 음성 모델을 연 뒤에 남은 자리에 다시 연다. 올릴 GPU를 지운 뒤에 닫으므로, 이제부터 두 모델이
+        // 드라이버를 함께 쓰지 않는다.
+        let writes = self.gpus.writes.lock().unwrap().take();
+        if writes.is_some() {
+            self.close_writer();
         }
         let model = settings.model;
         // 이번에 열지 못한 GPU와 그 까닭.
@@ -134,12 +152,58 @@ impl Controller {
             self.prefs.exit(&call);
             match opened {
                 Ok(opened) => {
+                    let room = gpu::room(&gpu.id).ok();
+                    *self.gpus.writes.lock().unwrap() = gpu::fits_writer(room).then(|| gpu.clone());
                     *self.gpus.used.lock().unwrap() = Some(gpu);
                     return Some(opened);
                 }
                 Err(why) => missed.push((gpu, why)),
             }
         }
+    }
+
+    /// 언어 모델을 음성 모델과 같은 GPU로 연다. `None`이면 CPU로 열어야 한다.
+    ///
+    /// 받은 파일을 작은 파일로 바꾸기 전이면 CPU로 연다. 바꾸는 일은 그때만 한다.
+    pub(super) fn open_writer_on_gpu(&self, model: Model, threads: usize) -> Option<(Writer, Gpu)> {
+        let gpu = self.gpus.writes.lock().unwrap().clone()?;
+        if !model.fits_gpu() || !self.files.bundled(model) || self.gpus.checks.failed(model, &gpu) {
+            return None;
+        }
+        let call = DriverCall::Gpu { model: model.id.to_owned(), gpu: gpu.id.clone(), driver: gpu.driver.clone() };
+        self.prefs.enter(&call);
+        let opened = self.try_writer(model, threads, &gpu);
+        self.prefs.exit(&call);
+        let opened = opened.inspect_err(|e| error!("Verbatim", "the writer is opened on the CPU: {e}")).ok()?;
+        Some((opened, gpu))
+    }
+
+    fn try_writer(&self, model: Model, threads: usize, gpu: &Gpu) -> Result<Writer, String> {
+        let mut writer = Writer::open_on_gpu(&self.files.path(model), threads, &gpu.id)?;
+        if self.gpus.checks.passed(model, gpu) {
+            return Ok(writer);
+        }
+        let check = check::writer(&mut writer);
+        info!(
+            "Verbatim",
+            "device check: model={} device=gpu driver={} passed={} wall={:.2}s",
+            model.id,
+            gpu.driver,
+            check.passed(),
+            fmt::secs(check.wall_ms)
+        );
+        if !writer.on_gpu() {
+            self.gpus.checks.lose(model, gpu);
+            return Err("the GPU failed during the check".to_owned());
+        }
+        self.gpus.checks.note(model, gpu, check.passed());
+        if check.passed() { Ok(writer) } else { Err("the answers are wrong".to_owned()) }
+    }
+
+    /// 언어 모델이 답하는 도중에 GPU가 실패해 CPU가 이어받았다. 다음에 열 때 다시 확인한다.
+    pub(super) fn lose_gpu_writer(&self, model: Model, gpu: &Gpu) {
+        error!("Verbatim", "the GPU failed while writing: model={}", model.id);
+        self.gpus.checks.lose(model, gpu);
     }
 
     /// 설정에 맞는 GPU. `missed`는 이번에 열지 못한 것이다.
@@ -206,6 +270,7 @@ impl Controller {
         let gpu = Gpu { id, driver, name: "GPU".to_owned(), integrated: false, memory: 24 << 30 };
         self.gpus.checks.note(model, &gpu, true);
         *self.gpus.used.lock().unwrap() = Some(gpu.clone());
+        *self.gpus.writes.lock().unwrap() = Some(gpu.clone());
         self.view.update(|s| {
             s.settings.threads = threads;
             s.engine = state::Engine::Ready(state::Ready {
@@ -264,6 +329,7 @@ impl Controller {
             Some((ready.model, threads))
         })?;
         error!("Verbatim", "the GPU failed while transcribing: model={} continues on the CPU", model.id);
+        // 언어 모델이 쓰던 장치도 잃었다. 음성 모델을 다시 열 때 닫도록 `writes`는 그대로 둔다.
         if let Some(gpu) = self.gpus.used.lock().unwrap().take() {
             self.gpus.checks.lose(model, &gpu);
             if self.gpus.checks.failed(model, &gpu) && self.gpus.checks.first_notice(model, &gpu) {
@@ -300,6 +366,35 @@ mod tests {
         assert_eq!(picked(Choice::Gpu("large"), &["large"], &[]), None);
         assert_eq!(picked(Choice::Gpu("small"), &[], &["small"]).as_deref(), Some("small"));
         assert_eq!(picked(Choice::Cpu, &[], &[]), None);
+    }
+
+    /// 잃은 장치는 그것을 쓰던 모델을 모두 버려야 다시 열린다.
+    #[cfg(windows)]
+    #[test]
+    fn the_writer_lets_go_of_a_lost_gpu_before_the_speech_model_is_opened_again() {
+        use std::{fs, sync::mpsc};
+
+        use verbatim_core::{autotest::Script, catalog};
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        let (files, models) = (folder("files"), folder("models"));
+        fs::create_dir_all(&files).unwrap();
+        fs::create_dir_all(&models).unwrap();
+        let dirs = crate::platform::Dirs { files, external: folder("external"), models, native_libs: folder("libs") };
+        let controller = Controller::start(dirs, "1.0.0");
+        controller.settle_unless(|| false);
+        let model = catalog::DEFAULT;
+        controller.use_gpu(model, 4);
+        // 언어 모델이 오래 걸리는 답을 하고 있다. 닫으면 멈춘다.
+        controller.script_tidier(Some(Script::new("음 =>", i32::MAX)));
+        let (sender, answer) = mpsc::channel();
+        controller.ask_tidier("음 네 시에 봐요.", Some("ko"), move |answer| drop(sender.send(answer))).unwrap();
+        controller.lose_gpu().unwrap();
+        controller.settle_unless(|| false);
+        // 시험에는 모델이 없어 다시 여는 일이 여기까지 오지 않으므로 직접 부른다.
+        assert!(controller.open_on_gpu(&Settings { model, ..Settings::default() }).is_none());
+        assert_eq!(answer.try_recv(), Ok(None), "the writer still holds the lost GPU");
     }
 
     #[test]
