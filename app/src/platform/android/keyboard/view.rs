@@ -144,7 +144,7 @@ impl View {
             return;
         }
         let footprint = scene.footprint(super::uptime());
-        if self.footprint != footprint {
+        if self.footprint != footprint || scene.is_misfit() {
             self.footprint = footprint;
             // 그리는 도중에는 배치를 바꿀 수 없다.
             super::post(0, |env| {
@@ -247,6 +247,21 @@ pub fn tell_insets(env: &mut JNIEnv, insets: &JObject) -> JniResult<()> {
     env.set_field(insets, "touchableInsets", "I", JValue::Int(REGION))
 }
 
+/// 키보드의 창을 화면 전체가 아니라 필요한 만큼만 둬야 하는지 여부.
+///
+/// Android 15까지는 시스템이 키보드의 창과 내비게이션 막대의 창이 겹친 곳을, 키보드가 가린다고 알린 높이에 합친다. 넓은 화면에서 막대의 일을 하는
+/// 작업 표시줄의 창이 화면 전체이면 키보드가 화면을 다 가린 것이 되어, 앱의 내용이 화면의 위로 밀려난다.
+pub fn is_snug(env: &mut JNIEnv, service: &JObject) -> JniResult<bool> {
+    const FIXED: i32 = 36;
+    // 작업 표시줄이 나오는 가장 작은 화면(dp).
+    const LARGE: i32 = 600;
+    let version = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
+    let resources = env.call_method(service, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
+    let form = "()Landroid/content/res/Configuration;";
+    let configuration = env.call_method(&resources, "getConfiguration", form, &[])?.l()?;
+    Ok(version < FIXED && env.get_field(&configuration, "smallestScreenWidthDp", "I")?.i()? >= LARGE)
+}
+
 /// 화면의 크기와 배율을 읽는다. 폭과 시스템이 가리는 폭은 배치할 때 정해진다. 함께 돌려주는 값은 어두운 모드인지 여부다.
 pub fn read_shape(env: &mut JNIEnv, service: &JObject) -> JniResult<(Shape, bool)> {
     let resources = env.call_method(service, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
@@ -329,6 +344,7 @@ extern "system" fn on_measure(mut env: JNIEnv, this: JObject, width: jint, tall:
         keyboard.shape.width = width as f32;
         keyboard.scene.set_room((tall > 0).then_some(tall as f32));
         keyboard.scene.resize(keyboard.shape);
+        keyboard.scene.lay();
         height = (keyboard.scene.height() + keyboard.scene.headroom()) as i32;
         Ok(())
     });
