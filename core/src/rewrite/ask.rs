@@ -6,7 +6,6 @@ use super::{
     change::Change,
     check::{Refusal, Verdict, judge, translates, without_request},
     diff::diff,
-    mask::{Masked, Shape, mask},
     prompt::{CASUAL_FIRST, Writer},
     relay::{echoed, plainly, relayed},
     tone::{self, Manner, manner},
@@ -53,8 +52,6 @@ pub struct Order<'a> {
     pub writer: Writer,
     /// 모델이 답하기 전에 생각하게 할지 여부.
     pub think: bool,
-    /// 숫자, 때, 주소, 사전의 단어를 표시로 가리고 넘길지 여부. 가렸을 때의 품질은 아직 재지 않았다.
-    pub masks: bool,
 }
 
 /// 앞의 지시 하나와 그 결과.
@@ -94,7 +91,6 @@ pub struct Ask {
     target: String,
     said: String,
     dictionary: Vec<String>,
-    masked: Option<Masked>,
     /// 고칠 글의 뒤에 넣지 않은 마침표.
     stop: Option<char>,
 }
@@ -126,7 +122,7 @@ impl Answer {
 }
 
 pub fn ask(order: Order) -> Result<Ask, Unfit> {
-    let Order { target, said, before, dictionary, writer, think, masks } = order;
+    let Order { target, said, before, dictionary, writer, think } = order;
     let (text, said) = (bare(target).1, said.trim());
     let length = text.chars().count();
     if text.is_empty() || said.is_empty() {
@@ -137,16 +133,11 @@ pub fn ask(order: Order) -> Result<Ask, Unfit> {
     }
     let mut messages = opening(writer, think);
     let fixed = messages.len();
-    let masked = masks.then(|| mask(said, text, dictionary, Shape::default())).filter(|masked| !masked.is_empty());
     let turns = linked(before, text);
-    // 표시의 번호는 이번 글에서만 뜻이 있어 앞의 글과 섞어 쓸 수 없다.
-    if masked.is_none() {
-        let before =
-            turns.iter().flat_map(|turn| exchange(bare(&turn.target).1, turn.said.trim(), "", bare(&turn.result).1));
-        messages.extend(before);
-    }
-    let hidden = masked.as_ref().map_or(text, |masked| &masked.text);
-    messages.push(Message { role: Role::User, thought: "", text: shape(hidden, &told(writer, text, said, None)) });
+    let before =
+        turns.iter().flat_map(|turn| exchange(bare(&turn.target).1, turn.said.trim(), "", bare(&turn.result).1));
+    messages.extend(before);
+    messages.push(Message { role: Role::User, thought: "", text: shape(text, &told(writer, text, said, None)) });
     Ok(Ask {
         writer,
         messages,
@@ -155,7 +146,6 @@ pub fn ask(order: Order) -> Result<Ask, Unfit> {
         target: target.to_owned(),
         said: said.to_owned(),
         dictionary: dictionary.to_vec(),
-        masked,
         stop: None,
     })
 }
@@ -178,7 +168,7 @@ impl Ask {
 
     /// 모델에 넘긴 고칠 글. 모델의 답은 대개 이 글과 비슷하다.
     pub fn source(&self) -> &str {
-        self.masked.as_ref().map_or(bare(&self.target).1, |masked| &masked.text)
+        bare(&self.target).1
     }
 
     /// 답 `first`의 문장이 시킨 것보다 많거나, 시키지 않았는데 말투가 달라졌거나, "~고 해 줘"라는 지시를 그대로 적었으면 한 번 더 물을 것. 두 답 가운데 쓸 것은
@@ -266,30 +256,19 @@ impl Ask {
     pub fn answer(&self, text: &str) -> Answer {
         let (head, source, tail) = bare(&self.target);
         let answer = unstopped(tidy(text, source, &self.said), source, &self.said);
-        let (answer, broken) = match self.masked.as_ref().map(|masked| masked.restore(answer)) {
-            Some(Ok(restored)) => (restored, None),
-            // 되돌리지 못한 답에는 표시가 남아 있어 넣을 수 없다.
-            Some(Err(refusal)) => (answer.to_owned(), Some(refusal)),
-            None => (answer.to_owned(), None),
-        };
-        let Verdict { refused, noted } = match broken {
-            Some(refusal) => Verdict { refused: Some(refusal), noted: None },
-            None => {
-                let ended = self.stop.map_or(source.to_owned(), |stop| format!("{source}{stop}"));
-                judge(&self.said, &ended, &answer, &self.dictionary)
-            }
-        };
+        let ended = self.stop.map_or(source.to_owned(), |stop| format!("{source}{stop}"));
+        let Verdict { refused, noted } = judge(&self.said, &ended, answer, &self.dictionary);
         // "전해 주세요"처럼 말끝만 바꿔 적으면 지시와 글자가 달라 [`judge`]가 놓친다.
-        let refused = refused.or_else(|| echoed(&self.said, source, &answer).map(Refusal::Chatter));
+        let refused = refused.or_else(|| echoed(&self.said, source, answer).map(Refusal::Chatter));
         let noted = noted.filter(|_| refused.is_none());
         // 섞어 쓴 말투는 어느 문장이 어떻게 바뀌었는지 가리기 어려워 알리기만 한다. 다시 묻지 않는 모델은 말투를 자주 바꾸므로, 넣지 않으면
         // 고칠 수 있는 글이 거의 없다.
-        let (refused, noted) = match self.lost(&answer).filter(|_| refused.is_none()) {
+        let (refused, noted) = match self.lost(answer).filter(|_| refused.is_none()) {
             Some(manner) if manner != Manner::Mixed && self.writer.asks_again() => (Some(Refusal::Tone), None),
             Some(_) => (None, noted.or(Some(Refusal::Tone))),
             None => (refused, noted),
         };
-        let count = sentences(&answer).count();
+        let count = sentences(answer).count();
         let wrong = wanted_sentences(&self.said).is_some_and(|wanted| wanted != count);
         let noted = noted.or_else(|| (wrong && refused.is_none()).then_some(Refusal::Sentences(count)));
         // 모델에 넘기지 않은 앞뒤를 되돌려 놓는다. 없으면 앞 문장과 붙는다.
@@ -484,7 +463,7 @@ mod tests {
     const MEET: &str = "내일 세 시에 회의실에서 봐. 자료는 내가 가져갈게.";
 
     fn order<'a>(target: &'a str, said: &'a str) -> Order<'a> {
-        Order { target, said, before: &[], dictionary: &[], writer: Writer::Lfm3, think: true, masks: false }
+        Order { target, said, before: &[], dictionary: &[], writer: Writer::Lfm3, think: true }
     }
 
     fn turn(target: &str, said: &str, result: &str) -> Turn {
@@ -851,31 +830,5 @@ mod tests {
         assert_eq!(text("내일 봐.", "더 공손하게", "내일 뵙겠습니다.").0, "내일 뵙겠습니다.");
         assert_eq!(text("내일 봐", "마침표 찍어 줘", "내일 봐.").0, "내일 봐.");
         assert_eq!(text("내일 봐", "아쉬운 느낌으로", "내일 봐...").0, "내일 봐...");
-    }
-
-    #[test]
-    fn values_can_be_hidden_from_the_model() {
-        let names = ["지수".to_owned()];
-        let turns = [turn("지수가 내일 봐.", "짧게", MEET)];
-        let hidden = |masks| {
-            ask(Order {
-                masks,
-                dictionary: &names,
-                before: &turns,
-                ..order("지수가 내일 세 시에 온대.", "더 공손하게")
-            })
-        };
-        assert_eq!(last(&hidden(false).unwrap()), "글: 지수가 내일 세 시에 온대.\n지시: 더 공손하게");
-        let ask = hidden(true).unwrap();
-        assert_eq!(last(&ask), "글: [1]가 [2]에 온대.\n지시: 더 공손하게");
-        let answer = ask.answer("[1]이 [2]에 온다고 합니다.");
-        assert_eq!((answer.change.text.as_str(), answer.refused), ("지수가 내일 세 시에 온다고 합니다.", None));
-        // "두 번째"의 "두"를 가리면 모델이 뜻을 알 수 없다.
-        let second =
-            super::ask(Order { masks: true, ..order("두 번째 안이 세 번째보다 좋아.", "정중하게") }).unwrap();
-        assert_eq!(last(&second), "글: 두 번째 안이 세 번째보다 좋아.\n지시: 정중하게");
-        let broken = ask.answer("[1]이 온다고 합니다.");
-        assert!(broken.refused.is_some());
-        assert_eq!(broken.change.text, "[1]이 온다고 합니다.");
     }
 }

@@ -171,13 +171,6 @@ fn moved(word: &str, source: &str, answer: &str) -> String {
     }
 }
 
-/// 모델이 고친 글 `answer`를 `source` 대신 넣어도 되는지 확인한다.
-///
-/// `order`는 사용자가 말한 지시이고 `dictionary`는 사전의 단어다.
-pub fn check(order: &str, source: &str, answer: &str, dictionary: &[String]) -> Result<(), Refusal> {
-    examine(order, source, answer, dictionary, false).into_iter().next().map_or(Ok(()), Err)
-}
-
 impl Refusal {
     /// 답을 글로 볼 수 없는지 여부. 넣어도 사용자가 쓸 수 없으므로 고칠 글을 그대로 둔다.
     fn spoils(&self, order: &str) -> bool {
@@ -218,7 +211,9 @@ impl Refusal {
     }
 }
 
-/// [`check`]가 찾은 까닭 모두. 앞의 것이 [`check`]가 돌려주는 것이다.
+/// 모델이 고친 글 `answer`를 `source` 대신 넣으면 안 되는 까닭 모두.
+///
+/// `order`는 사용자가 말한 지시이고 `dictionary`는 사전의 단어다.
 pub fn faults(order: &str, source: &str, answer: &str, dictionary: &[String]) -> Vec<Refusal> {
     examine(order, source, answer, dictionary, false)
 }
@@ -2982,6 +2977,10 @@ mod tests {
     use super::*;
     use crate::say::{Locale, within};
 
+    fn check(order: &str, source: &str, answer: &str, dictionary: &[String]) -> Result<(), Refusal> {
+        faults(order, source, answer, dictionary).into_iter().next().map_or(Ok(()), Err)
+    }
+
     /// (번호, 판정, 종류, 사전, 지시, 고칠 글, 답). `shown.tsv`는 확인 코드를 만들지 않은 사람이 썼고 나머지는 만든 사람이 썼다.
     /// 모두 보면서 고친 문항이므로, 여기에서 맞은 비율은 실제보다 높다.
     const CASES: &str = concat!(
@@ -2995,12 +2994,6 @@ mod tests {
         include_str!("../../tests/rewrite/more3.tsv"),
         "\n",
         include_str!("../../tests/rewrite/more4.tsv"),
-        "\n",
-        include_str!("../../tests/rewrite/masked.tsv"),
-        "\n",
-        include_str!("../../tests/rewrite/masked2.tsv"),
-        "\n",
-        include_str!("../../tests/rewrite/masked3.tsv"),
         "\n",
         include_str!("../../tests/rewrite/more5.tsv"),
         "\n",
@@ -3041,14 +3034,11 @@ mod tests {
             let cells: Vec<String> = line.split('\t').map(|cell| cell.replace("\\n", "\n")).collect();
             let dictionary: Vec<String> =
                 cells[3].split(", ").filter(|word| !word.is_empty()).map(str::to_owned).collect();
-            // 답에 표시가 있으면 모델에 가린 글을 넘긴 것이다.
-            let masked = crate::rewrite::mask(&cells[4], &cells[5], &dictionary, crate::rewrite::Shape::default());
-            let answer = if masked.marks(&cells[6]) { masked.restore(&cells[6]) } else { Ok(cells[6].clone()) };
             Case {
                 id: cells[0].clone(),
                 passes: cells[1] == "통과",
                 kind: cells[2].clone(),
-                result: answer.and_then(|answer| check(&cells[4], &cells[5], &answer, &dictionary)),
+                result: check(&cells[4], &cells[5], &cells[6], &dictionary),
             }
         };
         CASES.lines().filter(|line| !line.is_empty() && !line.starts_with("번호")).map(case).collect()

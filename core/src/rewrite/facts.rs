@@ -961,7 +961,7 @@ mod tests {
         // 연필로 "목록으로 정리해 줘"라고 시켰을 때의 답
         let said = "오늘 할 일은 2시에 회의하고 4시에 병원 가고 저녁에 장 보는 거야.";
         let answer = "오늘 할 일:\n- 2시에 회의하기\n- 4시에 병원 가기\n- 저녁에 장 보기";
-        assert_eq!(super::super::check::check("목록으로 정리해 줘", said, answer, &[]), Ok(()));
+        assert_eq!(super::super::faults("목록으로 정리해 줘", said, answer, &[]), []);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! 답을 확인한다.
 //!
 //! ```text
-//! edit <model.gguf> <lines.tsv> [--think on|off|<토큰 수>] [--masks] [--seed N] [--threads N] [--store <폴더>] [--tokens]
+//! edit <model.gguf> <lines.tsv> [--think on|off|<토큰 수>] [--seed N] [--threads N] [--store <폴더>] [--tokens]
 //! ```
 //!
 //! 파일의 줄은 `id<탭>글<탭>지시`이고 글의 줄바꿈은 `\n`으로 적는다. 줄마다 JSON 하나를 출력한다. `--tokens`면 묻지 않고 모델에
@@ -26,7 +26,6 @@ use verbatim_nn::{
 struct Options {
     /// 생각할 토큰 수. 정하지 않으면 모델마다의 처음 값을 쓴다.
     think: Option<Option<usize>>,
-    masks: bool,
     seed: u64,
     tokens: bool,
 }
@@ -36,7 +35,7 @@ fn main() -> Result<()> {
     let [model, lines, rest @ ..] = &arguments[..] else {
         return Err("usage: edit <model.gguf> <lines.tsv> [options]".into());
     };
-    let mut options = Options { think: None, masks: false, seed: 0, tokens: false };
+    let mut options = Options { think: None, seed: 0, tokens: false };
     let (mut threads, mut store) = (4, None);
     let mut rest = rest.iter().map(String::as_str);
     while let Some(name) = rest.next() {
@@ -49,7 +48,6 @@ fn main() -> Result<()> {
                     tokens => Some(Some(tokens.parse()?)),
                 }
             }
-            "--masks" => options.masks = true,
             "--seed" => options.seed = value()?.parse()?,
             "--threads" => threads = value()?.parse()?,
             "--store" => store = Some(Path::new(value()?)),
@@ -113,7 +111,7 @@ fn edit(chat: &mut Chat, writer: Writer, target: &str, said: &str, options: &Opt
         }
     }
     let think = options.think.map_or(writer.thinks(), |think| think.is_some());
-    let order = Order { target, said, before: &[], dictionary: &[], writer, think, masks: options.masks };
+    let order = Order { target, said, before: &[], dictionary: &[], writer, think };
     let ask = match rewrite::ask(order) {
         Ok(ask) => ask,
         Err(Unfit::Empty) => return Ok(json!({ "by": "none", "miss": "empty", "final": target })),

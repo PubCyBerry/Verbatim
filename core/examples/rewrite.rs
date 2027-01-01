@@ -5,24 +5,17 @@
 //!
 //! 넣되 알리기만 하는 답은 어느 쪽이든 맞은 것으로 세고, 그 수를 따로 센다.
 //!
-//! 답에 "[1]" 같은 표시가 있으면 값을 되돌린 뒤 확인한다.
-//!
 //! `rewrite faults < 문항.tsv`: 막거나 알리는 답마다 번호, 판정, 까닭 모두를 탭으로 나눠 한 줄씩 출력한다.
-//!
-//! `rewrite mask < 문항.tsv`: 고칠 글마다 값을 표시로 가린 모양을 출력한다.
-//!
-//! `rewrite restore < 문항.tsv`: 표시가 있는 답을 되돌린 글을 모두 출력한다.
 
 use std::{
     collections::BTreeMap,
     io::{Read, stdin},
 };
 
-use verbatim_core::rewrite::{Shape, Verdict, faults, judge, mask};
+use verbatim_core::rewrite::{Verdict, faults, judge};
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
-    let masks = mode == "mask";
     let mut text = String::new();
     stdin().read_to_string(&mut text).expect("standard input is UTF-8");
     let mut counts: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
@@ -34,37 +27,13 @@ fn main() {
             continue;
         };
         let words: Vec<String> = words.split(", ").filter(|word| !word.is_empty()).map(str::to_owned).collect();
-        if masks {
-            let masked = mask(order, source, &words, Shape::default());
-            println!("{id} ({order})\n  < {source}\n  > {}", masked.text);
-            continue;
-        }
-        // 답에 표시가 있으면 모델에 가린 글을 넘긴 것이다.
-        let masked = mask(order, source, &words, Shape::default());
-        let result = match masked.marks(answer) {
-            true => match masked.restore(answer) {
-                Ok(answer) => judge(order, source, &answer, &words),
-                Err(refusal) => Verdict { refused: Some(refusal), noted: None },
-            },
-            false => judge(order, source, answer, &words),
-        };
+        let result = judge(order, source, answer, &words);
         if mode == "faults" {
-            let answer = if masked.marks(answer) { masked.restore(answer).unwrap_or_default() } else { answer.clone() };
-            let found = faults(order, source, &answer, &words);
+            let found = faults(order, source, answer, &words);
             if !found.is_empty() {
                 let found = found.iter().map(|fault| format!("{fault:?}")).collect::<Vec<_>>();
                 println!("{id}\t{wanted}\t{}", found.join("\t"));
             }
-            continue;
-        }
-        if mode == "restore" {
-            let restored = if masked.marks(answer) { masked.restore(answer) } else { continue };
-            let text = restored.unwrap_or_else(|refusal| format!("refused: {refusal:?}"));
-            println!(
-                "{id} ({order})\n  < {source}\n  m {}\n  > {}",
-                answer.replace('\n', "\\n"),
-                text.replace('\n', "\\n")
-            );
             continue;
         }
         let clean = result == Verdict::default();
