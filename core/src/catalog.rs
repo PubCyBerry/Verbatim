@@ -264,20 +264,7 @@ macro_rules! converted {
     ($path:literal) => {
         concat!(
             "https://huggingface.co/taehunkim/verbatim-npu-encoders/resolve/",
-            "69b3e2388f8ea40ab6c4acb98e87cfee2f15a2e4",
-            "/sm8750-v79/",
-            $path
-        )
-    };
-}
-
-/// [`converted`]와 같고 Snapdragon 8 Gen 3의 파일이다.
-macro_rules! converted_v75 {
-    ($path:literal) => {
-        concat!(
-            "https://huggingface.co/taehunkim/verbatim-npu-encoders/resolve/",
-            "6c1edaa2ad155fcfdd1b5c43cc56b8a485847d6f",
-            "/sm8650-v75/",
+            "fb624476ad3b393ad22f0689c1baedeb7b6ce64d/",
             $path
         )
     };
@@ -292,19 +279,19 @@ static COHERE_NPU: [NpuSpec; 2] = [
         download: &[
             NpuFile {
                 name: "encoder_1.bin",
-                url: converted!("cohere-transcribe-2.0-npu/encoder_1.bin"),
+                url: converted!("sm8750-v79/cohere-transcribe-2.0-npu/encoder_1.bin"),
                 size_bytes: 1_363_886_080,
                 sha256: "2e7b57acb78a0d0fab72b05a404a65ee6105ea8bcc2d9de396072d0fcaf79020",
             },
             NpuFile {
                 name: "encoder_2.bin",
-                url: converted!("cohere-transcribe-2.0-npu/encoder_2.bin"),
+                url: converted!("sm8750-v79/cohere-transcribe-2.0-npu/encoder_2.bin"),
                 size_bytes: 1_366_753_280,
                 sha256: "6fb21645d31d6e58b1886e15714b7cebb433232ad23749b6bd11d27e8a0d4c3e",
             },
             NpuFile {
                 name: "encoder_0.bin",
-                url: converted!("cohere-transcribe-2.0-npu/encoder_0.bin"),
+                url: converted!("sm8750-v79/cohere-transcribe-2.0-npu/encoder_0.bin"),
                 size_bytes: 1_375_731_712,
                 sha256: "1575eb8205e9b31aeae02ef4087ec803ba0d87b3b6c048570ba25820d355b633",
             },
@@ -326,9 +313,9 @@ static COHERE_NANO_NPU: [NpuSpec; 2] = [
         file_name: "encoder_0.bin",
         download: &[NpuFile {
             name: "encoder_0.bin",
-            url: converted!("cohere-transcribe-2.0-nano-npu/encoder_0.bin"),
-            size_bytes: 755_040_256,
-            sha256: "514e1b54abce1520269d51f59e70a430563d2bbd4ad4d46ccf1aaacf9e86fcf7",
+            url: converted!("sm8750-v79/cohere-transcribe-2.0-nano-npu/encoder_0.bin"),
+            size_bytes: 779_685_888,
+            sha256: "72ab71f59a713a69b993a62538c594112cd24eb3786b548d354c9253bf19103b",
         }],
         max_threads: Some(4),
     },
@@ -338,7 +325,7 @@ static COHERE_NANO_NPU: [NpuSpec; 2] = [
         file_name: "encoder_0.bin",
         download: &[NpuFile {
             name: "encoder_0.bin",
-            url: converted_v75!("cohere-transcribe-2.0-nano-npu/encoder_0.bin"),
+            url: converted!("sm8650-v75/cohere-transcribe-2.0-nano-npu/encoder_0.bin"),
             size_bytes: 786_190_336,
             sha256: "27b42eb5c8971182791b55fe4bc278ad399bb0c6d5730b3dd063c5a6b13cf9c8",
         }],
