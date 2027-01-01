@@ -33,9 +33,9 @@ pub fn seconds(ms: u64) -> String {
     common::decimal_seconds(secs(ms))
 }
 
-/// 사람이 읽는 시간의 길이. 1분이 넘으면 초를, 1시간이 넘으면 분을 함께 적는다.
+/// 사람이 읽는 시간의 길이. 1분이 넘으면 초를, 1시간이 넘으면 분을 함께 적는다. 같은 길이를 [`clock`]으로도 적으므로 둘 다 남는 것을 버린다.
 pub fn duration(ms: u64) -> String {
-    let seconds = (ms + 500) / 1000;
+    let seconds = ms / 1000;
     match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
         (0, 0, seconds) => common::seconds(seconds),
         (0, minutes, 0) => common::minutes(minutes),
@@ -107,6 +107,17 @@ mod tests {
         assert_eq!(written, ["0초", "4초", "1분", "1분 12초", "1시간", "1시간 3분"]);
         assert_eq!([24_900, 3_723_000].map(clock), ["0:24", "1:02:03"]);
         assert_eq!([0, 999, 1_000, 11_240, 1_234_567].map(count), ["0", "999", "1,000", "11,240", "1,234,567"]);
+    }
+
+    /// 한 화면에서 같은 길이를 두 모양으로 적는다.
+    #[test]
+    fn both_ways_to_write_a_length_agree() {
+        for ms in [0, 499, 500, 999, 4_500, 4_999, 5_000, 59_999] {
+            let seconds = ms / 1000;
+            assert_eq!((duration(ms), clock(ms)), (format!("{seconds}초"), format!("0:{seconds:02}")));
+        }
+        assert_eq!((duration(119_999), clock(119_999)), ("1분 59초".to_owned(), "1:59".to_owned()));
+        assert_eq!((duration(3_599_999), clock(3_599_999)), ("59분 59초".to_owned(), "59:59".to_owned()));
     }
 
     #[test]
