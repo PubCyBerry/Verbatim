@@ -308,6 +308,22 @@ impl Controller {
         }
     }
 
+    /// 받은 직후에 하는 준비(작은 파일로 바꾸기, 지시문 읽기)를 마치기 전에 앱이 꺼졌으면 다시 한다. 앱을 켤 때 부른다.
+    #[cfg_attr(not(windows), expect(dead_code, reason = "the phone does it when its keyboard opens"))]
+    pub fn finish_readying(&self) {
+        let model = self.view.settings().writer;
+        if self.view.read(State::tidies) && !self.files.bundled(model) {
+            self.prepare_tidier();
+        }
+        self.save_instruction();
+    }
+
+    /// 고른 언어 모델을 처음 쓸 수 있게 준비하고 있는지 여부.
+    #[cfg_attr(not(windows), expect(dead_code, reason = "only the tray menu of Windows shows it"))]
+    pub fn is_readying(&self) -> bool {
+        self.writer.converting.load(Ordering::Relaxed) || self.writer.next_unread().is_some()
+    }
+
     /// 다음에 말할 것으로 보는 언어. 설정에서 정한 언어이고, 자동이면 마지막으로 말한 언어다. 다듬지 않는 언어를 정했으면 `None`.
     fn usual_tongue(&self) -> Option<Tongue> {
         match self.view.settings().language.as_deref() {

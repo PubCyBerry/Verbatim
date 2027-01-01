@@ -28,7 +28,10 @@ use verbatim_core::{
 };
 
 #[cfg(windows)]
-use verbatim_core::sample::Sample;
+use verbatim_core::{autotest::Script, sample::Sample};
+
+#[cfg(windows)]
+use super::windows::Trial;
 
 use super::{Battery, BatteryStatus, Dirs, Heard, Outgoing, Permission};
 use crate::{
@@ -99,10 +102,24 @@ pub fn run() {
     if !is_test() {
         return super::windows::run(None);
     }
-    // 마이크 대신 시험용 음성을 넣어 앱을 켠다: `type=ko-10s`
+    // 마이크 대신 시험용 음성을 넣어 앱을 켠다: `type=ko-10s`. `opens=5`면 모델을 5초 늦게 열고, `tidy=찾을 글=>바꿀 글`이면 언어 모델 대신
+    // 그렇게 답한다. `tidyMs`는 답하는 데 걸리는 시간이다.
     #[cfg(windows)]
-    if let Some(sample) = env::args().find_map(|a| Sample::from_key(a.strip_prefix("type=")?)) {
-        return super::windows::run(Some(sample));
+    {
+        let given = extras(env::args().skip(1));
+        let text = |key: &str| match given.get(key) {
+            Some(Extra::Text(text)) => Some(text.as_str()),
+            _ => None,
+        };
+        let number = |key: &str| match given.get(key) {
+            Some(Extra::Int(number)) => Some(*number),
+            _ => None,
+        };
+        if let Some(sample) = text("type").and_then(Sample::from_key) {
+            let opens = Duration::from_secs(number("opens").and_then(|sec| u64::try_from(sec).ok()).unwrap_or(0));
+            let tidy = text("tidy").map(|changes| Script::new(changes, number("tidyMs").unwrap_or(500)));
+            return super::windows::run(Some(Trial { sample, opens, tidy }));
+        }
     }
     let controller = controller();
     controller.set_visible(true);

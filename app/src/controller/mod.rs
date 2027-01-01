@@ -49,8 +49,6 @@ use verbatim_core::{
 };
 use verbatim_engine::{asr::Abort, diarizer::DiarizerWeights, error, followup::SpeakerLabeler, info};
 
-#[cfg(windows)]
-pub use self::gpu::Devices;
 pub use self::recording::WRITES_EARLY;
 use self::{
     compare::{Comparing, Heard},
@@ -63,6 +61,8 @@ use self::{
     taping::Taping,
     writer::Desk,
 };
+#[cfg(windows)]
+pub use self::{engine::open_later, gpu::Devices};
 use crate::{
     autotest::Runner,
     files::{ModelFiles, remove_old_vad},

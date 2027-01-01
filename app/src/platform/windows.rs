@@ -8,6 +8,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
+        atomic::Ordering,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
@@ -16,6 +17,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use verbatim_core::{
+    autotest::Script,
     bubble::{Press, Show},
     catalog::{self, Model},
     fmt,
@@ -66,6 +68,8 @@ use crate::{
 const CONTEXT: usize = 200;
 /// 말이 이만큼 없으면 스스로 끝낸다. 켜 둔 것을 잊어도 마이크가 계속 켜져 있지 않게 한다.
 const QUIET: Duration = Duration::from_secs(60);
+/// 끝내려고 두 번 누른 것을 새로 말하려는 것으로 보지 않는 시간.
+const TWICE: Duration = Duration::from_millis(700);
 /// 알림을 보이는 시간.
 const NOTICE: Duration = Duration::from_secs(4);
 /// 말이 끝나고 이만큼 지나면 그래픽 메모리를 내놓는다. 이어서 말하면 내놓지 않는다.
@@ -97,17 +101,33 @@ pub fn dirs() -> Dirs {
     Dirs { files, external: root.clone(), models, native_libs: root }
 }
 
-/// 앱을 켠다. 이미 켜져 있으면 바로 돌아온다. 기록을 쓰는 프로세스는 하나여야 한다. `sample`이 있으면 마이크 대신 그 소리를 넣는다.
-pub fn run(sample: Option<Sample>) {
+/// 사람 대신 시험이 앱을 쓸 때 정하는 것.
+pub struct Trial {
+    /// 마이크 대신 넣는 소리.
+    pub sample: Sample,
+    /// 모델을 이만큼 늦게 연다.
+    pub opens: Duration,
+    /// 언어 모델 대신 하는 답.
+    pub tidy: Option<Script>,
+}
+
+/// 앱을 켠다. 이미 켜져 있으면 바로 돌아온다. 기록을 쓰는 프로세스는 하나여야 한다.
+pub fn run(trial: Option<Trial>) {
     let Some(_only) = Only::take() else { return };
     // 글을 적는 스레드만 끝나면 마이크가 켜진 채 단축키도 듣지 않는다. 앱이 끝나면 모두 풀린다.
     panics::end_the_app();
+    if let Some(trial) = &trial {
+        controller::open_later(trial.opens);
+    }
     let controller = controller();
+    let sample = trial.as_ref().map(|trial| trial.sample);
+    controller.script_tidier(trial.and_then(|trial| trial.tidy));
     // 폴더를 옮긴 뒤 켜면 다음 로그인에도 켜지게 고친다. 켜 두지 않았으면 아무 일도 하지 않는다.
     if let Err(e) = startup::follow() {
         error!("Verbatim", "the path to start at login cannot be updated: {e}");
     }
     choose_installed(controller);
+    controller.finish_readying();
     let keys = Keys::usual();
     let (tell, told) = mpsc::channel();
     let to = tell.clone();
@@ -170,7 +190,7 @@ pub fn run(sample: Option<Sample>) {
         let said = !shown.lock().unwrap().is_empty();
         let row = |text: &str, enabled, choice| Item::Row(Row { text: text.into(), enabled, checked: false, choice });
         let check = |text: &str, checked, choice| Item::Row(Row { checked, ..Row::new(text, choice) });
-        let hears = controller.is_typing();
+        let (hears, readying) = (controller.is_typing(), controller.is_readying());
         let (sounds, ghost) = {
             let taste = tasted.lock().unwrap();
             (taste.sounds, taste.ghost)
@@ -186,9 +206,11 @@ pub fn run(sample: Option<Sample>) {
             Item::Gap,
             check("시작과 끝의 소리", sounds, Choice::Sounds),
             check("커서 뒤에 회색 글", ghost, Choice::Ghost),
+            check("자동 포맷", controller.view.settings().clean, Choice::Clean),
             check("로그인할 때 켜기", startup::is_on(), Choice::Startup),
             Item::Gap,
             Item::Group("음성 모델".into(), controller.view.read(model_rows)),
+            Item::Group("언어 모델".into(), controller.view.read(|s| writer_rows(s, readying))),
             Item::Group("실행 장치".into(), device_rows(&controller.devices())),
             Item::Gap,
             row("끝내기", true, Choice::Quit),
@@ -212,7 +234,7 @@ pub fn run(sample: Option<Sample>) {
                 controller.act(Command::Download(model));
             }
             Choice::Stop(model) => controller.act(Command::CancelDownload(model)),
-            Choice::Model(model) => controller.change([Change::Model(model)]),
+            Choice::Model(model) => _ = asks.send(Told::Want(model)),
             Choice::Finish => controller.stop_typing(),
             Choice::Device(device) => controller.change([Change::Device(device)]),
             Choice::Sounds => {
@@ -220,6 +242,7 @@ pub fn run(sample: Option<Sample>) {
                 taste.sounds = !taste.sounds;
                 taste.save();
             }
+            Choice::Clean => controller.change([Change::Clean(!controller.view.settings().clean)]),
             Choice::Ghost => {
                 let mut taste = taste.lock().unwrap();
                 taste.ghost = !taste.ghost;
@@ -265,51 +288,77 @@ enum Choice {
     Device(String),
     Sounds,
     Ghost,
+    /// 간투어를 빼고, 언어 모델이 있으면 말이 끝난 뒤 글 전체를 정리할지 바꾼다.
+    Clean,
     /// 로그인할 때 켤지 바꾼다.
     Startup,
     Quit,
 }
 
-/// 음성 모델을 저절로 바꾸는 데 쓰는 것.
+/// 바꿀 모델을 정하는 데 쓰는 것. 마지막에 고른 것이 이긴다.
 #[derive(Default)]
 struct Models {
-    /// 메뉴에서 받으라고 한 모델. 다 받으면 그것으로 바꾼다.
+    /// 메뉴에서 마지막에 고른 모델. 받아 두었으면 바로, 아니면 다 받은 때 그것으로 바꾼다.
     wanted: Option<Model>,
-    /// 마지막으로 열린 모델. 다른 모델을 열지 못하면 여기로 돌아간다. 그대로 두면 앱을 다시 켜도 받아쓰지 못한다.
+    /// 마지막으로 열린 음성 모델. 다른 모델을 열지 못하면 여기로 돌아간다. 그대로 두면 앱을 다시 켜도 받아쓰지 못한다.
     worked: Option<Model>,
 }
 
+#[derive(Debug, PartialEq)]
+enum Turn {
+    To(Model),
+    Back(Model),
+}
+
 impl Models {
-    /// 지금 바꿔야 할 모델.
-    fn follow(&mut self, state: &State) -> Option<Model> {
+    fn follow(&mut self, state: &State) -> Option<Turn> {
         let has = |model: &mut Model| state.model(*model).file.installed;
-        match &state.engine {
-            Engine::Ready(ready) => self.worked = Some(ready.model),
-            Engine::Failed(_) => {
-                let back = self.worked.take_if(|model| *model != state.settings.model && has(model));
-                if back.is_some() {
-                    return back;
-                }
-            }
-            Engine::NoModel | Engine::Loading { .. } => {}
+        let failed = matches!(state.engine, Engine::Failed(_));
+        if let Engine::Ready(ready) = &state.engine {
+            self.worked = Some(ready.model);
         }
-        self.wanted.take_if(has)
+        if let Some(model) = self.wanted.take_if(has) {
+            // 바꾼 직후에는 앞의 모델이 실패한 상태가 남아 있다. 새 모델이 실패한 것으로 보지 않게 돌아갈 곳을 잊는다.
+            self.worked.take_if(|_| failed);
+            return Some(Turn::To(model));
+        }
+        self.worked.take_if(|model| failed && *model != state.settings.model && has(model)).map(Turn::Back)
     }
 }
 
 /// 음성 모델을 고르거나 받는 줄. 받지 않은 것은 GPU에서도 실행할 수 있는 모델만 보인다.
 fn model_rows(state: &State) -> Vec<Row<Choice>> {
     let shown = catalog::ALL.into_iter().filter(|&model| model.fits_gpu() || state.model(model).file.installed);
-    let rows = shown.map(|model| {
-        let (file, name) = (state.model(model).file, model.title());
-        let checked = file.installed && state.settings.model == model;
-        match file.transfer {
-            Some(transfer) => Row::new(&format!("{name}\t{}%, 눌러서 멈추기", transfer.percent()), Choice::Stop(model)),
-            None if file.installed => Row { checked, ..Row::new(&name, Choice::Model(model)) },
-            None => Row::new(&format!("{name}\t받기, {}", fmt::bytes(model.size_bytes)), Choice::Get(model)),
-        }
-    });
-    rows.collect()
+    shown.map(|model| model_row(state, model, state.settings.model)).collect()
+}
+
+/// 말이 끝난 뒤 정리하는 언어 모델을 고르거나 받는 줄. 받지 않은 것은 처음 값인 모델만 보인다.
+///
+/// `readying`이면 처음 쓰기 전의 준비를 하고 있다. 그동안 한 말은 정리하지 않는다.
+fn writer_rows(state: &State, readying: bool) -> Vec<Row<Choice>> {
+    let offered = |model: &Model| *model == catalog::DEFAULT_WRITER || state.model(*model).file.installed;
+    let shown = catalog::WRITERS.into_iter().filter(offered);
+    let row = |model| {
+        let row = model_row(state, model, state.settings.writer);
+        let text = if row.checked && readying { format!("{}\t준비하는 중", row.text) } else { row.text };
+        Row { text, ..row }
+    };
+    shown.map(row).collect()
+}
+
+/// 받아 둔 모델이면 고르는 줄, 아니면 받거나 멈추는 줄.
+fn model_row(state: &State, model: Model, chosen: Model) -> Row<Choice> {
+    let (file, name) = (state.model(model).file, model.title());
+    match file.transfer {
+        Some(transfer) => Row::new(&format!("{name}\t{}%, 눌러서 멈추기", transfer.percent()), Choice::Stop(model)),
+        None if file.installed => Row { checked: model == chosen, ..Row::new(&name, Choice::Model(model)) },
+        None => Row::new(&format!("{name}\t받기, {}", fmt::bytes(model.size_bytes)), Choice::Get(model)),
+    }
+}
+
+/// 이 모델로 바꾸는 설정.
+fn choose(model: Model) -> Change {
+    if model.writer.is_some() { Change::Writer(model) } else { Change::Model(model) }
 }
 
 /// 실행 장치를 고르는 줄. 고른 줄의 옆에는, 그것과 다른 장치로 실행하고 있으면 그 이름을 적는다.
@@ -394,7 +443,7 @@ fn choose_installed(controller: &'static Controller) {
 }
 
 enum Told {
-    /// 메뉴에서 받으라고 한 모델.
+    /// 메뉴에서 고른 모델. 아직 받지 않은 것일 수 있다.
     Want(Model),
     Pressed(Press),
     Seen(Seen),
@@ -473,7 +522,10 @@ impl Desk {
             match told {
                 Ok(Told::Seen(seen)) => self.see(seen),
                 Ok(Told::Pressed(press)) => self.press(press),
-                Ok(Told::Want(model)) => self.models.wanted = Some(model),
+                Ok(Told::Want(model)) => {
+                    self.models.wanted = Some(model);
+                    self.follow_models(&controller().view.read(State::clone));
+                }
                 Ok(Told::Event(event)) => self.hear(event),
                 Ok(Told::Answer(number, answer)) => {
                     if let Some(talk) = &mut self.talk {
@@ -523,6 +575,8 @@ impl Desk {
     fn see(&mut self, seen: Seen) {
         match seen {
             Seen::Act(Act::Start) => self.start(),
+            // 정리하는 동안에는 듣는 것이 끝났어도 끝내기로 온다.
+            Seen::Act(Act::Finish) if self.talk.as_ref().is_some_and(|talk| talk.closed.is_some()) => self.start(),
             Seen::Act(Act::Finish) => self.close(),
             Seen::Act(Act::Discard) => self.discard(),
             Seen::Act(Act::Again) => {
@@ -545,11 +599,11 @@ impl Desk {
     }
 
     fn start(&mut self) {
-        let aim = Aim::take(self.watch.touched());
         // 듣기 시작하는 동안 다시 누르면 끝내려고 누른 것도 시작으로 온다. 앞에 말한 것을 받아쓰고 있으면 끝날 때까지 새로 듣지 않는다.
-        if self.talk.is_some() {
+        if self.talk.is_some() && !self.leave_tidying() {
             return self.close();
         }
+        let aim = Aim::take(self.watch.touched());
         if self.reader.is_password() {
             return self.watch.listen(false);
         }
@@ -576,6 +630,10 @@ impl Desk {
         // 읽을 수 없는 칸에서는 이미 적은 글을 바꾸지 못한다. 정리하면 앞의 글이 달라져 뒤의 글도 이어 적지 못하므로 정리하지 않는다.
         let tidies = before.is_some() && controller.can_tidy();
         let before = before.unwrap_or_default();
+        if tidies {
+            // 말하는 동안 열어 두어야 끝난 뒤 바로 정리한다.
+            controller.prepare_tidier();
+        }
         let page = Page::new(&before, field, first, tidies);
         self.talk = Some(Talk {
             before,
@@ -592,6 +650,23 @@ impl Desk {
             question: None,
             refused: false,
         });
+    }
+
+    /// 정리만 남았으면 그만두고 true. 말한 글은 이미 칸에 모두 적었다. 정리가 끝나기를 기다리게 하면 그동안 이어 말하지 못한다.
+    fn leave_tidying(&mut self) -> bool {
+        let ready =
+            |talk: &mut Talk| talk.page.is_quiet() && talk.closed.is_some_and(|closed| closed.elapsed() > TWICE);
+        let Some(mut talk) = self.talk.take_if(ready) else { return false };
+        stop_asking(&mut talk);
+        let (settled, open) = talk.page.text();
+        let whole = format!("{settled}{open}");
+        *self.last.lock().unwrap() = whole.trim().to_owned();
+        self.ghost.show(None);
+        // 새로 말하는 동안 손댄 것만 본다.
+        self.watch.touched().store(false, Ordering::SeqCst);
+        self.watch.listen(false);
+        info!("Verbatim", "the tidying was left for the next dictation");
+        true
     }
 
     /// 다 말했다. 전사와 정리는 남아 있다.
@@ -614,6 +689,17 @@ impl Desk {
         self.write(&mut talk, |typist, field| typist.settle("", field));
     }
 
+    fn follow_models(&mut self, state: &State) {
+        match self.models.follow(state) {
+            Some(Turn::To(model)) => controller().change([choose(model)]),
+            Some(Turn::Back(model)) => {
+                tray::tell("음성 모델을 열지 못해 앞의 모델로 돌아갑니다");
+                controller().change([choose(model)]);
+            }
+            None => {}
+        }
+    }
+
     fn hear(&mut self, event: Event) {
         match &event {
             Event::State(state) => {
@@ -621,12 +707,7 @@ impl Desk {
                     // 새로 올린 것도 말하지 않으면 내놓는다.
                     self.yields = Some(Instant::now() + YIELD_AFTER);
                 }
-                if let Some(model) = self.models.follow(state) {
-                    if matches!(state.engine, Engine::Failed(_)) {
-                        tray::tell("음성 모델을 열지 못해 앞의 모델로 돌아갑니다");
-                    }
-                    controller().change([Change::Model(model)]);
-                }
+                self.follow_models(state);
             }
             Event::Level(level) => {
                 if self.talk.is_some() {
@@ -804,8 +885,11 @@ impl Desk {
     /// 다 적었으면 작은 창을 치우고, 적지 못한 글이 있으면 남긴다.
     fn finish(&mut self, talk: &Talk, whole: &str) {
         self.ghost.show(None);
+        // 말한 글은 모두 적었는데, 정리한 글로 바꾸기 전에 사용자가 손댔다.
+        let arranged = !talk.typist.typed().is_empty() && !whole.starts_with(talk.typist.typed());
         let why = match (talk.refused, talk.typist.is_stopped()) {
             (true, _) => "이 앱에는 글을 적을 수 없습니다",
+            (_, true) if arranged => "글이 바뀌어 정리한 글로 바꾸지 않았습니다",
             (_, true) => "커서가 옮겨져 나머지를 적지 않았습니다",
             _ if talk.typist.typed() != whole => "앱이 답하지 않아 글을 마무리하지 못했습니다",
             _ => "",
@@ -921,6 +1005,25 @@ mod tests {
         let rows = model_rows(&state);
         assert!(rows.len() >= 2 && rows.iter().all(|row| !row.checked && matches!(row.choice, Choice::Get(_))));
         assert!(rows.iter().any(|row| row.text.starts_with(&catalog::DEFAULT.title())));
+        let [writer] = &writer_rows(&state, true)[..] else { panic!("more than one language model is offered") };
+        assert!(!writer.checked && matches!(writer.choice, Choice::Get(model) if model == catalog::DEFAULT_WRITER));
+    }
+
+    #[test]
+    fn a_received_model_is_chosen_for_its_own_work() {
+        let mut state = State::new(Settings::default());
+        for model in [catalog::DEFAULT, catalog::DEFAULT_WRITER] {
+            state.model_mut(model).file.installed = true;
+        }
+        let chosen = |rows: Vec<Row<Choice>>| rows.into_iter().find(|row| row.checked).map(|row| row.choice);
+        assert!(matches!(chosen(model_rows(&state)), Some(Choice::Model(model)) if model == catalog::DEFAULT));
+        assert!(
+            matches!(chosen(writer_rows(&state, false)), Some(Choice::Model(model)) if model == catalog::DEFAULT_WRITER)
+        );
+        let told = |readying| writer_rows(&state, readying)[0].text.ends_with("\t준비하는 중");
+        assert_eq!([told(true), told(false)], [true, false]);
+        assert_eq!(choose(catalog::DEFAULT), Change::Model(catalog::DEFAULT));
+        assert_eq!(choose(catalog::DEFAULT_WRITER), Change::Writer(catalog::DEFAULT_WRITER));
     }
 
     #[test]
@@ -933,12 +1036,18 @@ mod tests {
         let mut models = Models { wanted: Some(bad), worked: Some(good) };
         assert_eq!(models.follow(&state), None, "it is not received yet");
         state.model_mut(bad).file.installed = true;
-        assert_eq!(models.follow(&state), Some(bad));
+        assert_eq!(models.follow(&state), Some(Turn::To(bad)));
         (state.settings.model, state.engine) = (bad, failed());
-        assert_eq!(models.follow(&state), Some(good));
+        assert_eq!(models.follow(&state), Some(Turn::Back(good)));
         // 돌아간 모델도 열리지 않으면 되풀이하지 않는다.
         assert_eq!(models.follow(&state), None);
         state.settings.model = good;
+        assert_eq!(models.follow(&state), None);
+
+        // 쓰던 모델을 다시 열지 못한 상태에서 다른 모델을 골랐다. 남아 있는 실패를 새 모델의 것으로 보지 않는다.
+        let mut models = Models { wanted: Some(bad), worked: Some(good) };
+        assert_eq!(models.follow(&state), Some(Turn::To(bad)));
+        state.settings.model = bad;
         assert_eq!(models.follow(&state), None);
     }
 
