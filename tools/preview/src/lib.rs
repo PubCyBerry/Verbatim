@@ -365,8 +365,8 @@ fn start() {
         web_sys::console::error_1(&info.to_string().into());
         log(&info.to_string());
     }));
-    if window().location().hash().is_ok_and(|hash| hash == "#shots") {
-        return shots::show();
+    if let Some(only) = window().location().hash().unwrap_or_default().strip_prefix("#shots") {
+        return shots::show(only.trim_start_matches('='));
     }
     if window().location().hash().is_ok_and(|hash| hash == "#design") {
         return design::show();

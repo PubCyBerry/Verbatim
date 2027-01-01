@@ -57,28 +57,77 @@ pub fn open() -> Result<()> {
 
 /// 모든 페이지와 창을 색, 글자 크기, 방향마다 PNG로 `dir`에 저장한다.
 pub fn shots(dir: &Path) -> Result<()> {
-    let page = build()?;
     fs::create_dir_all(dir)?;
-    let profile = root().join("target/preview/chrome");
-    let content = output(
-        Command::new(chrome()?)
-            // GPU로 그리면 같은 글자도 실행할 때마다 색이 조금씩 다르다.
-            .args(["--headless=new", "--disable-gpu", "--no-first-run", "--dump-dom"])
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg(format!("file:///{}#shots", page.display().to_string().replace('\\', "/").trim_start_matches('/'))),
-    )?;
+    draw("", |name| dir.join(format!("{name}.png")))
+}
+
+/// 안내 문서의 그림을 지금의 화면으로 바꾼다. 움직이는 그림은 바꾸지 않는다.
+pub fn docs() -> Result<()> {
+    const PAGES: [(&str, &str); 5] = [
+        ("home", "home"),
+        ("dictionary", "dictionary"),
+        ("models", "models"),
+        ("settings", "settings"),
+        ("record", "speakers"),
+    ];
+    const KEYBOARD: [(&str, &str); 2] = [("듣는 중 5000 ms", "voice"), ("한글 9000 ms", "typing")];
+    let docs = root().join("docs");
+    let drawn = |page: &str| format!("{page}-light-1.0-tall");
+    draw(&PAGES.map(|(page, _)| drawn(page)).join(","), |name| {
+        let (_, picture) = PAGES.iter().find(|(page, _)| drawn(page) == name).expect("only these were asked for");
+        docs.join(format!("screen-{picture}.png"))
+    })?;
+    let path = root().join("target/preview/keyboard.html");
+    run(Command::new(env!("CARGO"))
+        .args(["run", "--package", "verbatim-core", "--example", "keyboard", "--"])
+        .arg(&path)
+        .current_dir(root()))?;
+    let sheet = fs::read_to_string(&path)?;
+    for (caption, picture) in KEYBOARD {
+        let (_, rest) = sheet.split_once(&format!("<figcaption>{caption}</figcaption>")).context(caption)?;
+        let (svg, _) = rest.split_once("</figure>").context(caption)?;
+        let style = "margin:0;font-family:'Noto Sans KR','Malgun Gothic',sans-serif";
+        fs::write(&path, format!("<meta charset=utf-8><body style=\"{style}\">{svg}"))?;
+        let image = docs.join(format!("keyboard-{picture}.png"));
+        output(
+            chrome()?
+                .args(["--window-size=360,750", "--force-device-scale-factor=1.5", "--hide-scrollbars"])
+                .arg(format!("--screenshot={}", image.display()))
+                .arg(address(&path)),
+        )?;
+    }
+    Ok(())
+}
+
+/// `only`에 쉼표로 나눠 적은 그림을 `place`가 정한 파일로 저장한다. 비어 있으면 모두 그린다.
+fn draw(only: &str, place: impl Fn(&str) -> PathBuf) -> Result<()> {
+    let page = build()?;
+    let content = output(chrome()?.arg("--dump-dom").arg(format!("{}#shots={only}", address(&page))))?;
     let (images, faults) = read(&content);
     ensure!(!images.is_empty(), "Chrome drew nothing");
     for (name, png) in &images {
-        fs::write(dir.join(format!("{name}.png")), unbase64(png).with_context(|| format!("{name} is broken"))?)?;
+        fs::write(place(name), unbase64(png).with_context(|| format!("{name} is broken"))?)?;
     }
-    println!("{} images in {}", images.len(), dir.display());
+    println!("{} images", images.len());
     ensure!(faults.is_empty(), "the screen broke the rules of Stage:\n{}", faults.join("\n"));
     Ok(())
 }
 
+/// 브라우저에서 `path`를 여는 주소.
+fn address(path: &Path) -> String {
+    format!("file:///{}", path.display().to_string().replace('\\', "/").trim_start_matches('/'))
+}
+
+/// 창을 띄우지 않는 Chrome. GPU로 그리면 같은 글자도 실행할 때마다 색이 조금씩 다르다.
+fn chrome() -> Result<Command> {
+    let mut command = Command::new(installed()?);
+    command.args(["--headless=new", "--disable-gpu", "--no-first-run"]);
+    command.arg(format!("--user-data-dir={}", root().join("target/preview/chrome").display()));
+    Ok(command)
+}
+
 /// 설치된 Chrome. `CHROME`에 적은 경로가 먼저다.
-fn chrome() -> Result<PathBuf> {
+fn installed() -> Result<PathBuf> {
     if let Some(path) = env::var_os("CHROME") {
         return Ok(path.into());
     }

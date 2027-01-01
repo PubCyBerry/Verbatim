@@ -8,6 +8,7 @@
 cargo xtask preview           # target/preview.html을 만들어 기본 브라우저로 엶
 cargo xtask preview --build   # 만들기만 함
 cargo xtask preview --shots <폴더>   # 모든 페이지와 창을 PNG로 저장
+cargo xtask preview --docs    # 문서의 그림을 지금의 화면으로 바꿈
 ```
 
 `target/preview.html`은 필요한 것이 모두 들어 있는 파일 하나라서, 다른 PC에서 만든 것을 옮겨도 그대로 열립니다. 화면의 코드를 고쳤으면 다시 만든 뒤 브라우저에서 새로 고칩니다.
@@ -24,7 +25,7 @@ cargo xtask preview --shots <폴더>   # 모든 페이지와 창을 PNG로 저�
 
 ## 문서의 그림
 
-`README.md`와 `docs/guides/`의 그림(`docs/screen-*`)은 이 도구의 화면을 밝은 모드와 글자 크기 1.0으로 저장한 것입니다. `docs/screen-speaking.gif`는 홈에서 마이크 버튼을 누른 뒤의 화면을 이어 찍은 것입니다. 음성 키보드의 그림(`docs/keyboard-*.png`)은 `cargo run -p verbatim-core --example keyboard`로 만든 HTML의 "듣는 중"과 "한글"입니다. 글과 기록의 시각, 길이, 속도는 지어낸 것이고, 모델의 비교 값은 앱에 들어 있는 값입니다. 화면을 만드는 규칙은 [디자인](../../docs/standards/design.md)에 있습니다.
+`README.md`와 `docs/guides/`의 그림(`docs/screen-*.png`과 `docs/keyboard-*.png`)은 `cargo xtask preview --docs`로 다시 만듭니다. 화면이 바뀌었으면 릴리스한 뒤에 실행하고, 그림의 설명(`alt`)이 그대로 맞는지 봅니다. 앱의 화면은 이 도구로 밝은 모드와 글자 크기 1.0으로 그리고, 음성 키보드는 `cargo run -p verbatim-core --example keyboard`로 만든 HTML의 "듣는 중"과 "한글"을 찍습니다. `docs/screen-speaking.gif`는 홈에서 마이크 버튼을 누른 뒤의 화면을 이어 찍은 것이고, 이 명령으로 바뀌지 않습니다. 글과 기록의 시각, 길이, 속도는 지어낸 것이고, 모델의 비교 값은 앱에 들어 있는 값입니다. 화면을 만드는 규칙은 [디자인](../../docs/standards/design.md)에 있습니다.
 
 ## 쓰는 방법
 
