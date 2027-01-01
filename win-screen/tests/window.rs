@@ -9,7 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use verbatim_core::ipc::Command;
+use verbatim_core::{
+    appearance::Appearance,
+    ipc::{Command, Event},
+};
 use verbatim_screen::{
     Calendar,
     sample::{App, Case},
@@ -19,16 +22,18 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
-            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+            BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
+            DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
         },
+        Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
         System::{
             ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX},
             Threading::GetCurrentProcess,
         },
         UI::WindowsAndMessaging::{
-            FindWindowW, GetClientRect, GetWindowRect, PostMessageW, SendMessageW, SetWindowPos, WM_DPICHANGED,
-            WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
+            FindWindowW, GetClientRect, GetWindowRect, IsIconic, PW_RENDERFULLCONTENT, PostMessageW, SW_MINIMIZE,
+            SW_RESTORE, SendMessageW, SetWindowPos, ShowWindowAsync, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
+            WM_LBUTTONUP, WM_MOUSEWHEEL,
         },
     },
     core::HSTRING,
@@ -67,12 +72,17 @@ struct Shown {
 
 impl Shown {
     fn open() -> Self {
+        Self::open_in(Appearance::System)
+    }
+
+    fn open_in(appearance: Appearance) -> Self {
         assert!(env::var_os("GITHUB_ACTIONS").is_some(), "this test shows a window, so it runs only in CI");
         let (asked_in, asked) = mpsc::channel();
         let (closed_in, closed) = mpsc::channel();
         let window = Window::open(TITLE, Told { asked: asked_in, closed: closed_in });
         let app = App::new(Case::Usual, WindowsCalendar.now());
         app.start().into_iter().for_each(|event| window.send(event));
+        window.send(state(&app, appearance));
         window.show();
         let handle = until(|| unsafe { FindWindowW(None, &HSTRING::from(TITLE)).ok() });
         let shown = Self { window, app, asked, closed, handle };
@@ -96,17 +106,22 @@ impl Shown {
         (room.right, room.bottom)
     }
 
-    /// 화면에 실제로 보이는 창의 안쪽. 점마다 파랑, 초록, 빨강, 빈칸의 차례다.
+    fn place(&self) -> RECT {
+        let mut place = RECT::default();
+        unsafe { GetWindowRect(self.handle, &mut place).unwrap() };
+        place
+    }
+
+    /// 제목 줄과 테두리까지 창에 그려진 것. 실행기의 콘솔 창에 가려져 있어도 읽힌다. 점마다 파랑, 초록, 빨강, 빈칸의 차례다.
     fn seen(&self) -> Vec<u8> {
-        let (width, height) = self.size();
-        let mut from = POINT::default();
+        let place = self.place();
+        let (width, height) = (place.right - place.left, place.bottom - place.top);
         let mut pixels = vec![0; (width * height * 4) as usize];
         unsafe {
-            assert!(ClientToScreen(self.handle, &mut from).as_bool());
             let screen = GetDC(None);
             let (paper, sheet) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, width, height));
             let before = SelectObject(paper, sheet.into());
-            BitBlt(paper, 0, 0, width, height, Some(screen), from.x, from.y, SRCCOPY).unwrap();
+            assert!(PrintWindow(self.handle, paper, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool());
             SelectObject(paper, before);
             let mut kind = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -119,8 +134,8 @@ impl Shown {
                 },
                 ..Default::default()
             };
-            let place = Some(pixels.as_mut_ptr().cast());
-            GetDIBits(paper, sheet, 0, height as u32, place, &mut kind, DIB_RGB_COLORS);
+            let out = Some(pixels.as_mut_ptr().cast());
+            GetDIBits(paper, sheet, 0, height as u32, out, &mut kind, DIB_RGB_COLORS);
             let _ = DeleteObject(sheet.into());
             let _ = DeleteDC(paper);
             ReleaseDC(None, screen);
@@ -155,6 +170,13 @@ impl Shown {
         self.window.close();
         self.closed.recv_timeout(PATIENCE).expect("the window closes");
     }
+}
+
+/// 화면 모드를 고른 앱의 상태.
+fn state(app: &App, appearance: Appearance) -> Event {
+    let mut state = app.snapshot();
+    state.settings.appearance = appearance;
+    Event::State(Box::new(state))
 }
 
 fn until<T>(mut ready: impl FnMut() -> Option<T>) -> T {
@@ -253,8 +275,7 @@ fn a_monitor_with_another_scale_redraws_a_window_of_the_same_size() {
     let shown = Shown::open();
     let (before, size) = (shown.settle(), shown.size());
     let send = |dpi: usize| unsafe {
-        let mut place = RECT::default();
-        GetWindowRect(shown.handle, &mut place).unwrap();
+        let place = shown.place();
         SendMessageW(
             shown.handle,
             WM_DPICHANGED,
@@ -270,5 +291,40 @@ fn a_monitor_with_another_scale_redraws_a_window_of_the_same_size() {
     // 되돌아오면 처음과 같다.
     send(own);
     assert!(changed(&before, &shown.settle()) < 0.001, "the first scale did not come back");
+    shown.close();
+}
+
+#[test]
+#[ignore = "shows a window"]
+fn the_title_and_the_window_follow_the_chosen_mode() {
+    let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let shown = Shown::open_in(Appearance::Dark);
+    // 제목 줄의 가운데와 창의 안쪽 왼쪽 위.
+    let brightness = || {
+        let (pixels, place, mut from) = (shown.settle(), shown.place(), POINT::default());
+        assert!(unsafe { ClientToScreen(shown.handle, &mut from) }.as_bool());
+        let (left, top) = (from.x - place.left, from.y - place.top);
+        let at = |x: i32, y: i32| pixels[((y * (place.right - place.left) + x) * 4) as usize];
+        let (title, inside) = (at(left + shown.size().0 / 2, top - 12), at(left + 2, top + 2));
+        println!("title {title}, inside {inside}");
+        (title, inside)
+    };
+    let (title, inside) = brightness();
+    assert!(title < 100 && inside == 0, "the window did not open dark");
+
+    shown.window.send(state(&shown.app, Appearance::Light));
+    let (title, inside) = brightness();
+    assert!(title > 150 && inside == 255, "the window did not turn light");
+
+    // 최소화한 동안 바뀐 것은 다시 보일 때 이미 바뀌어 있다.
+    let turn = |how| unsafe { ShowWindowAsync(shown.handle, how).unwrap() };
+    turn(SW_MINIMIZE);
+    thread::sleep(Duration::from_secs(1));
+    shown.window.send(state(&shown.app, Appearance::Dark));
+    thread::sleep(Duration::from_millis(200));
+    turn(SW_RESTORE);
+    until(|| (!unsafe { IsIconic(shown.handle) }.as_bool()).then_some(()));
+    let (title, inside) = brightness();
+    assert!(title < 100 && inside == 0, "the restored window is not dark");
     shown.close();
 }
