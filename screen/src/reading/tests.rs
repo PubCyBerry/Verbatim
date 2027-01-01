@@ -157,7 +157,7 @@ fn text_is_laid_under_the_head() {
     assert!(rig.find("오늘 9:00").is_some(), "{:?}", rig.texts());
     assert_eq!(
         rig.names(),
-        ["내일 봐요.", "네, 좋아요.", "뒤로", "더 보기", "모두 복사", "오늘 9:00, 5초, RTFx 10", "이어서 말하기"]
+        ["뒤로", "오늘 9:00, 5초, RTFx 10", "모두 복사", "더 보기", "내일 봐요.", "네, 좋아요.", "이어서 말하기"]
     );
 }
 
@@ -192,7 +192,7 @@ fn a_tap_on_a_segment_opens_it() {
     assert_eq!(rig.names(), facts);
     assert!(rig.screen.back(ms(rig.now)));
     rig.settle();
-    assert_eq!(rig.names()[0], "내일 봐요.");
+    assert_eq!(rig.names()[0], "뒤로");
 }
 
 #[test]

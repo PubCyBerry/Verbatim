@@ -125,6 +125,34 @@ pub struct Placed {
     pub node: Node,
     pub clicks: bool,
     pub holds: bool,
+    /// 지금 글을 적고 있는 칸인지 여부. 그 자리에 온 시스템의 입력란이 스스로 읽히므로 화면은 알리지 않는다.
+    pub typing: bool,
+}
+
+/// 눈으로 보는 차례로 늘어놓는다. 그리는 차례로는 글의 위에 떠 있는 머리의 버튼이 긴 글을 다 읽은 뒤에 온다.
+///
+/// `fixed`는 스크롤되지 않는지 여부다. 위쪽에 고정된 것, 스크롤되는 것, 아래쪽에 고정된 것의 차례로 읽는다. 그 안에서는 적힌 차례를 따르되,
+/// 뚜렷하게 위에 있거나 같은 줄의 왼쪽에 있는 것을 먼저 읽는다.
+fn by_sight(nodes: Vec<(bool, Placed)>, height: f32) -> Vec<Placed> {
+    let mut parts: [Vec<Placed>; 3] = Default::default();
+    for (fixed, new) in nodes {
+        let part = &mut parts[if !fixed {
+            1
+        } else if new.rect.y < height / 2.0 {
+            0
+        } else {
+            2
+        }];
+        let at = part.iter().position(|old| goes_before(new.rect, old.rect)).unwrap_or(part.len());
+        part.insert(at, new);
+    }
+    parts.into_iter().flatten().collect()
+}
+
+fn goes_before(a: Rect, b: Rect) -> bool {
+    // 누르는 자리를 넓혀 조금 겹친 것은 겹치지 않은 것으로 본다.
+    let same_row = (a.center().1 - b.center().1).abs() < a.h.min(b.h) / 2.0;
+    if same_row { a.x + a.w <= b.x + 1.0 } else { a.center().1 < b.y && a.y + a.h <= b.center().1 }
 }
 
 /// 페이지, 막대, 창을 가리키는 번호. 닫았다가 다시 열면 번호가 다르다.
@@ -1026,8 +1054,8 @@ impl Screen {
         let top = self.board(self.scrolls()).map_or(0.0, |board| board.scroll.at(now));
         if laid || top != self.read_at {
             self.read_at = top;
-            self.read(now);
             self.edit(now);
+            self.read(now);
         }
         self.carry(now);
         // 고르기는 배치하면서 시작하고, 그때의 자리는 스크롤한 만큼을 이미 넣은 것이다.
@@ -1343,7 +1371,7 @@ impl Screen {
         for board in places.into_iter().filter(|_| self.heard).filter_map(|place| self.board(place)) {
             let items = board.surface.items().map(|(item, _)| item).enumerate();
             let covers: Vec<_> = items.filter(|(_, item)| item.pinned && item.solid).collect();
-            nodes.extend(board.surface.items().enumerate().filter_map(|(place, (item, layer))| {
+            let found = board.surface.items().enumerate().filter_map(|(place, (item, layer))| {
                 let node = item.node.clone()?;
                 let rect = board.rect(item, now);
                 // 앞에 있는 머리나 아래의 막대에 다 가려진 것은 읽지 않는다. 패널의 바탕은 내용의 뒤에 있다.
@@ -1355,8 +1383,10 @@ impl Screen {
                     return None;
                 }
                 let (clicks, holds) = (item.act.is_some() || item.field.is_some(), item.hold.is_some());
-                Some(Placed { key: layer.0 as i32, rect, node, clicks, holds })
-            }));
+                let typing = self.editing == Some((board.place, item.id));
+                Some((item.pinned, Placed { key: layer.0 as i32, rect, node, clicks, holds, typing }))
+            });
+            nodes.extend(by_sight(found.collect(), self.shape.height));
         }
         self.nodes = nodes;
     }
