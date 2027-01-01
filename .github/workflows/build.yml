@@ -11,6 +11,10 @@ on:
         description: 형식, lint, 시험을 실행할지 여부. false면 APK만 빌드함
         type: boolean
         default: true
+      apk:
+        description: release APK를 빌드할지 여부
+        type: boolean
+        default: true
       release-signing:
         description: 릴리스 서명 키로 서명할지 여부. false면 시험용 키로 서명함
         type: boolean
@@ -104,6 +108,7 @@ jobs:
 
   apk:
     name: release APK
+    if: inputs.apk
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

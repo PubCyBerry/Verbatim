@@ -1,0 +1,41 @@
+name: main
+
+# 따로 통과한 PR이 합쳐져 깨지는 것을 병합한 뒤 바로 알아차린다. PR의 검사는 통과한 뒤에 main이 바뀌어도 다시 돌지 않는다.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# 잇달아 병합하면 마지막 내용만 끝까지 검사한다. 의존성의 빌드 결과를 저장하는 ci.yml의 실행은 취소하지 않는다.
+concurrency:
+  group: main
+  cancel-in-progress: true
+
+jobs:
+  # PR의 검사가 통과시킨 내용 그대로 병합됐으면 다시 검사하지 않는다.
+  same:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      same: ${{ steps.find.outputs.same }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/passed-before.sh | tee -a "$GITHUB_OUTPUT"
+
+  # APK와 Windows는 PR의 검사와 릴리스에서 본다.
+  build:
+    needs: same
+    # 같은지 알아내지 못했으면 검사한다.
+    if: ${{ !cancelled() && needs.same.outputs.same != 'true' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      apk: false
