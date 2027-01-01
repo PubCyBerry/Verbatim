@@ -993,6 +993,8 @@ mod tests {
     #[test]
     fn the_app_steps_aside_only_for_whoever_just_pressed_the_microphone() {
         let (controller, _dir) = controller();
+        // 켤 때 모델을 여는 스레드가 아래에서 바꾼 상태를 덮지 않게 기다린다.
+        controller.settle();
         let now = Some(Instant::now());
         controller.view.update(|s| s.engine = Engine::NoModel);
         assert!(!controller.goes_back(now), "the model is received in the app");
@@ -1008,6 +1010,8 @@ mod tests {
     #[test]
     fn whoever_comes_from_the_keyboard_is_guided_the_next_time() {
         let (controller, _dir) = controller();
+        // 켤 때 모델을 여는 스레드가 아래에서 바꾼 상태를 덮지 않게 기다린다.
+        controller.settle();
         let guides = || controller.view.read(|s| s.guide);
         controller.view.update(|s| (s.engine, s.guide) = (Engine::NoModel, true));
         controller.ask_when_opened(true);
