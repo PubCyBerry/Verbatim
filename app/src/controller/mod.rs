@@ -6,6 +6,7 @@ mod again;
 mod choosing;
 mod compare;
 mod dividing;
+mod editing;
 mod ending;
 mod engine;
 mod gpu;
