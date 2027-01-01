@@ -17,9 +17,9 @@ use std::{
 
 use verbatim_core::{
     ipc::{Command, Event},
-    paint::{Face, Letters, Ruler},
+    paint::{Face, Letters, Metrics, Ruler},
 };
-use verbatim_screen::{Next, Order, Screen, Shape, Time, Touch, TouchKind, Widths};
+use verbatim_screen::{Field, Next, Order, Screen, Shape, Time, Touch, TouchKind, Widths};
 use windows::{
     Win32::{
         Foundation::{DXGI_STATUS_OCCLUDED, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -35,7 +35,7 @@ use windows::{
                 DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice1,
                 IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
             },
-            Gdi::ValidateRect,
+            Gdi::{HDC, ValidateRect},
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -49,6 +49,7 @@ use windows::{
 
 use crate::{
     canvas::Canvas,
+    field,
     fonts::{Fonts, family},
     gpu::{Gpu, PLAIN},
     system::{Taste, WindowsCalendar},
@@ -249,6 +250,8 @@ struct State {
 enum Later {
     Ask(Command),
     Copy(String),
+    Edit(Option<(Field, Metrics)>),
+    Carry(f32, f32),
     Show,
     Close,
 }
@@ -352,12 +355,14 @@ impl State {
                 Order::Ask(command) => later.push(Later::Ask(command)),
                 Order::Measure(texts) => self.measure(texts),
                 Order::Copy(text) => later.push(Later::Copy(text)),
-                // 진동은 PC에 없다. 입력란과 글 고르기는 아직 만들지 않았다.
-                Order::Feel(_)
-                | Order::Edit(_)
-                | Order::CarryField(..)
-                | Order::Select(_)
-                | Order::SlideSelection(_) => {}
+                Order::Edit(field) => {
+                    let Some(surface) = &mut self.surface else { continue };
+                    let field = field.map(|field| (field.clone(), surface.canvas.metrics(field.face)));
+                    later.push(Later::Edit(field));
+                }
+                Order::CarryField(x, y) => later.push(Later::Carry(x, y)),
+                // 진동은 PC에 없다. 글 고르기는 아직 만들지 않았다.
+                Order::Feel(_) | Order::Select(_) | Order::SlideSelection(_) => {}
             }
         }
         any
@@ -455,6 +460,22 @@ impl State {
                 self.screen.wheel(-notches * NOTCH * self.density, now);
                 self.next = Next::Vsync;
             }
+            WM_COMMAND if (first.0 >> 16) as u32 == EN_CHANGE => {
+                let now = self.now();
+                if let Some(text) = field::changed() {
+                    self.screen.typed(&text, now);
+                    self.next = Next::Vsync;
+                }
+            }
+            WM_CTLCOLOREDIT => {
+                let colors = self.screen.colors();
+                return Some(field::paint(HDC(first.0 as *mut _), colors.ink, colors.surface));
+            }
+            field::SUBMIT => {
+                let now = self.now();
+                self.screen.submitted(now);
+                self.next = Next::Vsync;
+            }
             WM_KEYDOWN => {
                 let (key, now) = (first.0 as u16, self.now());
                 match key {
@@ -476,17 +497,22 @@ impl State {
 /// 상태를 빌려 `work`를 하고, 돌려준 뒤에 나머지를 한다. 이미 빌린 중이면 `None`.
 fn with<T>(work: impl FnOnce(&mut State, &mut Vec<Later>) -> T) -> Option<T> {
     let mut later = Vec::new();
-    let (done, window) = STATE.with(|state| {
+    let (done, window, family, surface) = STATE.with(|state| {
         let mut state = state.try_borrow_mut().ok()?;
         let state = state.as_mut()?;
-        Some((work(state, &mut later), state.window))
+        let done = work(state, &mut later);
+        Some((done, state.window, state.family.clone(), state.screen.colors().surface))
     })?;
+    field::recolor(surface);
     for later in later {
         // SAFETY: 창은 이 스레드가 만들었고, 닫은 뒤에는 상태가 없어 여기에 오지 않는다.
         unsafe {
             match later {
                 Later::Ask(command) => tell(|host| host.ask(command)),
                 Later::Copy(text) => tell(|host| host.copy(text)),
+                // 입력란을 만들지 못하면 글을 적지 못할 뿐 창은 그대로 쓴다.
+                Later::Edit(field) => drop(field::apply(window, &family, field)),
+                Later::Carry(x, y) => field::carry((x, y)),
                 Later::Show => {
                     let _ = ShowWindow(window, if IsIconic(window).as_bool() { SW_RESTORE } else { SW_SHOW });
                     let _ = SetForegroundWindow(window);
@@ -531,6 +557,10 @@ extern "system" fn procedure(window: HWND, message: u32, first: WPARAM, second: 
                 });
                 return LRESULT(0);
             }
+            WM_SETFOCUS => {
+                field::refocus();
+                return LRESULT(0);
+            }
             WM_DESTROY => {
                 PostQuitMessage(0);
                 return LRESULT(0);
@@ -564,7 +594,7 @@ fn run(title: &HSTRING, host: Rc<dyn Host>, notes: &Notes, receiver: mpsc::Recei
         };
         // 창을 다시 열면 이미 있다.
         RegisterClassExW(&kind);
-        let (style, any) = (WS_OVERLAPPEDWINDOW, CW_USEDEFAULT);
+        let (style, any) = (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT);
         let window = CreateWindowExW(
             Default::default(),
             class,
@@ -618,6 +648,7 @@ fn run(title: &HSTRING, host: Rc<dyn Host>, notes: &Notes, receiver: mpsc::Recei
     pump();
     notes.window.store(0, Ordering::Release);
     HOST.set(None);
+    field::close();
     STATE.set(None);
     Ok(())
 }
