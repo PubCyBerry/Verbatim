@@ -11,9 +11,9 @@ mod checks;
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 
-use adb::{Device, Reader};
+use adb::{Bars, Device, Reader};
 use checks::Screen;
 
 fn main() -> Result<()> {
@@ -24,6 +24,13 @@ fn main() -> Result<()> {
         [serial, apk, only] => (serial, apk, Some(only)),
         _ => bail!("usage: verbatim-device <serial> <apk> [name of a screen], or verbatim-device --read <serial>"),
     };
+    let screens: Vec<Screen> =
+        checks::SCREENS.into_iter().filter(|screen| only.is_none_or(|only| screen.name == only)).collect();
+    ensure!(
+        !screens.is_empty(),
+        "no screen has that name. The names are {:?}",
+        checks::SCREENS.map(|screen| screen.name)
+    );
     let device = Device::new(serial)?;
     device.install(Path::new(apk))?;
     let version: u32 = device.shell("getprop ro.build.version.sdk")?.trim().parse().context("the SDK version")?;
@@ -47,7 +54,11 @@ fn main() -> Result<()> {
         );
         note(format!("new back {new}, leaving the app"), found);
     }
-    for screen in checks::SCREENS.into_iter().filter(|screen| only.is_none_or(|only| screen.name == only)) {
+    for bars in [Bars::Gestures, Bars::Buttons] {
+        note(format!("{bars:?}, the last row"), checks::last_row(&device, bars));
+    }
+    device.restore_bars()?;
+    for screen in screens {
         device.resize(screen)?;
         for (what, check) in checks::ALL {
             let found = device.turn(screen, 0).and_then(|()| check(&device, version, screen));

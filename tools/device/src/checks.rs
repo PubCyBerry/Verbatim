@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 
-use crate::adb::{Area, Device, Entry, Seen};
+use crate::adb::{Area, Bars, Device, Entry, Seen};
 
 /// 내비게이션 막대나 작업 표시줄의 가장 큰 높이(dp).
 const BAR: i32 = 80;
@@ -47,11 +47,12 @@ impl Screen {
 /// 이름과, 어긋난 것을 모두 돌려주는 확인.
 type Check = (&'static str, fn(&Device, u32, Screen) -> Result<Vec<String>>);
 
-pub const ALL: [Check; 4] = [
+pub const ALL: [Check; 5] = [
     ("letters", |device, version, screen| turning(device, version, screen, false)),
     ("voice", |device, version, screen| turning(device, version, screen, true)),
     ("carrying the ring", |device, _, screen| carrying(device, screen)),
     ("going back", |device, _, _| going_back(device)),
+    ("erasing everything", |device, _, screen| if screen.is_large() { erasing(device) } else { Ok(Vec::new()) }),
 ];
 
 /// 키보드를 연 채로 가로로 돌렸다가 세운다. 그때마다 어긋난 것을 적는다.
@@ -126,14 +127,20 @@ fn carrying(device: &Device, screen: Screen) -> Result<Vec<String>> {
         let (_, height) = screen.turned(rotation);
         let [left, top, right, bottom] = device.settle()?.ring.context("the ring")?;
         // 가운데는 마이크다. 왼쪽 테두리의 버튼을 잡는다.
-        let (x, y) = (left + (right - left) / 8, (top + bottom) / 2);
-        device.shell(&format!("input swipe {x} {y} {x} {} 900", screen.px(60)))?;
+        let (x, grip, tall) = (left + (right - left) / 8, (bottom - top) / 2, bottom - top);
+        // 올려 둔 자리는 기억되므로, 먼저 내려 두어야 실제로 올라갔는지 알 수 있다.
+        device.shell(&format!("input swipe {x} {} {x} {} 900", top + grip, height - screen.px(BAR) - grip))?;
+        let low = device.settle()?.ring.context("the ring")?[1];
+        device.shell(&format!("input swipe {x} {} {x} {} 900", low + grip, screen.px(60)))?;
         let seen = device.settle()?;
         println!("{} carried, rotation={rotation}: {seen:?}", screen.name);
         let ring = seen.ring.context("the ring")?;
         // 낮은 화면에서는 고리가 이미 위아래로 거의 꽉 찬다.
         if ring[1] > screen.px(ABOVE).max(height - ring[3] + screen.px(ABOVE)) {
             wrong.push(format!("rotation {rotation}: the ring stops at {} of {height}", ring[1]));
+        }
+        if ring[1] >= low && height - tall > 2 * screen.px(ABOVE) {
+            wrong.push(format!("rotation {rotation}: the ring stays at {low} when it is carried up"));
         }
         wrong.extend(seen.wrong(screen, height).into_iter().map(|one| format!("rotation {rotation}, carried: {one}")));
     }
@@ -153,6 +160,54 @@ fn going_back(device: &Device) -> Result<Vec<String>> {
         wrong.push("going back with the keyboard open left the app".to_owned());
     }
     Ok(wrong)
+}
+
+/// 내비게이션 막대가 자판의 맨 아랫줄을 가리지 않는지 본다. 막대의 창은 키보드의 창 위에 놓인다.
+pub fn last_row(device: &Device, bars: Bars) -> Result<Vec<String>> {
+    device.reset_screen()?;
+    device.use_bars(bars)?;
+    device.open_keyboard(false)?;
+    let [_, height, density] = device.screen()?;
+    // Android 13은 키의 아래쪽을 화면의 끝보다 위에서 잘라 알려 주므로, 윗줄의 키와 높이가 같은 것으로 보고 아래쪽을 셈한다. 가려진 키는 자리가
+    // 0이다. 화면의 크기를 바꾸면 위쪽의 자리도 맞지 않으므로 기기의 크기에서만 본다.
+    let keys = device.page_and_keys()?;
+    let (space, shift) = (button(&keys, "Space").unwrap_or_default(), button(&keys, "Shift")?);
+    let (end, bar) = (space[1] + shift[3] - shift[1], height - 48 * density / 160);
+    println!("{bars:?}: the last row ends at {end} and the bar starts at {bar}");
+    // 줄의 높이를 나누어 떨어지지 않게 나눈 만큼은 어긋날 수 있다.
+    let seen = space[1] > 0 && end <= bar + 4 * density / 160;
+    Ok(if seen { Vec::new() } else { vec![format!("the bar covers the last row of keys: {space:?}")] })
+}
+
+/// 우리 앱의 입력란에 우리 키보드로 글을 치고, 모두 선택해 지운다. Ctrl 키는 큰 화면에만 있다. 앱과 키보드가 같은 프로세스라 다른 앱의 입력란과 다르게 움직인다.
+fn erasing(device: &Device) -> Result<Vec<String>> {
+    device.open_app_to_type()?;
+    device.press(button(&device.page()?, "Dictionary")?)?;
+    device.press(button(&device.page()?, "Add word")?)?;
+    if !device.waits_for_keyboard(true)? {
+        return Ok(vec!["the keyboard did not open in our own app".to_owned()]);
+    }
+    let keys = device.page_and_keys()?;
+    // 단어를 적는 칸은 두 칸 가운데 위의 것이다. 글이 있으면 그 글이, 없으면 칸의 이름이 나온다.
+    let typed = || -> Result<String> {
+        let page = device.page_and_keys()?;
+        let field = page.into_iter().filter(|entry| entry.field).min_by_key(|entry| entry.area[1]);
+        Ok(field.context("the field")?.name)
+    };
+    for key in ["1", "2"] {
+        device.press(button(&keys, key)?)?;
+    }
+    if !typed()?.starts_with("12") {
+        return Ok(vec!["the typed text is not in the field".to_owned()]);
+    }
+    let all = button(&keys, "ㅁ").or_else(|_| button(&keys, "a"))?;
+    for key in [button(&keys, "Control")?, all, button(&keys, "Delete")?] {
+        device.press(key)?;
+    }
+    Ok(match typed()? == "Word" {
+        true => Vec::new(),
+        false => vec!["the text stays after all of it is selected and erased".to_owned()],
+    })
 }
 
 /// 이름이 `name`인 버튼의 자리. 자리나 차례로 고르면 화면이 바뀐 뒤에 받아쓰기나 내려받기를 시작시킬 수 있다.

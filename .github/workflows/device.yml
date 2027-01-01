@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [33, 35]
+        api: [33, 34, 35]
     env:
       IMAGE: system-images;android-${{ matrix.api }};default;x86_64
       # 정하지 않으면 기기를 만드는 프로그램과 켜는 프로그램이 서로 다른 폴더를 본다.
