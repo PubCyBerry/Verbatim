@@ -281,6 +281,35 @@ fn the_clip_of_a_lowered_ring_leaves_the_words_below_it_alone() {
     found.check();
 }
 
+/// 끌어다 두지 않은 고리는 앱의 아래 끝에 있고, 거기에서 입력란을 가릴 때만 그 바로 위로 올라간다. 둘레에 글을 둘 자리가 모자라도 옮기지 않는다.
+#[test]
+fn the_ring_moves_only_for_the_field_itself() {
+    let mut ways = [0; 2];
+    for (i, size) in sizes().into_iter().enumerate() {
+        for side in [None, Some(Side::Left), Some(Side::Right)] {
+            let case = Case { side, ..Case::new(size, i as u64) };
+            let (shape, dp) = (case.shape(), case.dp);
+            let (mut scene, mut now) = (case.scene(true, true), 1_000);
+            case.wait(&mut scene, &mut now, 900);
+            // 꼭 맞닿는 높이에서는 소수의 끝자리로 갈리므로 3 dp 비켜 잰다.
+            for up in (3..size.height as u32).step_by(8) {
+                let (top, bottom) = place_editor(&mut scene, up as f32, now);
+                case.wait(&mut scene, &mut now, 1_500);
+                let (ring, foot) = (scene.fan().area(), scene.height() - shape.insets[2]);
+                let most = shape.screen - shape.top - shape.insets[2] - 10.0 * dp - ring.h;
+                // 고리의 위쪽은 둥글어 24 dp까지 겹쳐도 가리지 않는다.
+                let covers = bottom > foot - ring.h + 12.0 * dp;
+                let under = if covers { foot - top + 10.0 * dp } else { 12.0 * dp };
+                let under = under.clamp(12.0 * dp, most.max(12.0 * dp));
+                let is = foot - ring.y - ring.h;
+                assert!((is - under).abs() < 0.5, "{} {} {up} {case:?}", is / dp, under / dp);
+                ways[usize::from(covers)] += 1;
+            }
+        }
+    }
+    assert!(ways.iter().all(|&count| count > 1_000), "{ways:?}");
+}
+
 /// 고리의 둘레에 나오는 알림과 알약은 입력란을 덮지 않는다. 입력란이 어디에 있든, 고리를 어디에 두었든 그렇다.
 #[test]
 fn what_floats_around_the_ring_stays_off_the_field() {
