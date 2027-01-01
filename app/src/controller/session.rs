@@ -484,6 +484,9 @@ impl Controller {
         }
         self.show_tape(&mut sessions);
         self.finish(sessions);
+        if let Some(record) = taped {
+            self.want_redivide(record);
+        }
     }
 
     /// 마이크가 켜져 있는지 여부.
@@ -1809,7 +1812,7 @@ impl Controller {
     }
 
     /// 기록 `id`의 화자를 `edit`으로 바꾸고, 바뀌었는지 돌려준다. 저장하지 못했으면 알리고 `None`이다.
-    fn edit_speakers(&self, id: u64, edit: impl Fn(&mut Record) -> bool) -> Option<bool> {
+    pub(super) fn edit_speakers(&self, id: u64, edit: impl Fn(&mut Record) -> bool) -> Option<bool> {
         let keep = self.view.settings().keep;
         let mut sessions = self.sessions.lock().unwrap();
         let live = sessions.live.as_ref().is_some_and(|live| live.record.id == id);
@@ -1881,11 +1884,16 @@ impl Controller {
 
     /// 기록 `id`의 지금 구간. 지웠으면 비어 있다.
     pub(super) fn segments_of(&self, id: u64) -> Vec<Segment> {
+        self.record_of(id).map(|record| record.segments).unwrap_or_default()
+    }
+
+    /// 기록 `id`의 지금 내용. 아직 저장하지 않은 받아쓰기도 돌려준다. 지웠으면 `None`.
+    pub(super) fn record_of(&self, id: u64) -> Option<Record> {
         let open = {
             let sessions = self.sessions.lock().unwrap();
-            sessions.all().find(|d| d.record.id == id).map(|d| d.record.segments.clone())
+            sessions.all().find(|d| d.record.id == id).map(|d| d.record.clone())
         };
-        open.or_else(|| Some(self.records.lock().unwrap().load(id)?.segments)).unwrap_or_default()
+        open.or_else(|| self.records.lock().unwrap().load(id))
     }
 
     /// 말하고 있거나, 말한 글에 할 일이 남았는지 여부.
@@ -2073,7 +2081,7 @@ pub(super) mod tests {
     }
 
     /// 화면을 열고, 화면이 받는 알림을 모은다.
-    fn notices(controller: &Controller) -> Arc<Mutex<Vec<String>>> {
+    fn notices(controller: &'static Controller) -> Arc<Mutex<Vec<String>>> {
         let notices = Arc::new(Mutex::new(Vec::new()));
         let sink = notices.clone();
         controller.view.attach(Box::new(move |event| {
@@ -2276,7 +2284,7 @@ pub(super) mod tests {
     }
 
     /// 기록 화면을 열어 두고, 화면이 받는 기록을 모은다.
-    fn opened(controller: &Controller) -> Arc<Mutex<Vec<Record>>> {
+    fn opened(controller: &'static Controller) -> Arc<Mutex<Vec<Record>>> {
         let records = Arc::new(Mutex::new(Vec::new()));
         let sink = records.clone();
         controller.view.attach(Box::new(move |event| {

@@ -146,6 +146,8 @@ words! {
         ja: "録音を最初からもう一度聞きます",
         zh: "从头重新听录音",
     }
+    /// 날짜의 옆에 작게 적는다.
+    redividing { ko: "화자 정리 중", en: "Checking speakers", ja: "話者を整理中", zh: "正在整理说话人" }
     dividing_now { ko: "화자를 나누는 중입니다", en: "Labeling speakers", ja: "話者を分けています", zh: "正在区分说话人" }
     divides_last {
         ko: "화자는 끝난 뒤에 나눕니다",

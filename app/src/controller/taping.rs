@@ -671,7 +671,7 @@ mod tests {
     }
 
     /// 화면을 열고, 화면이 받는 알림을 모은다.
-    fn notices(controller: &Controller) -> Arc<Mutex<Vec<String>>> {
+    fn notices(controller: &'static Controller) -> Arc<Mutex<Vec<String>>> {
         let notices = Arc::new(Mutex::new(Vec::new()));
         let sink = notices.clone();
         controller.view.attach(Box::new(move |event| {

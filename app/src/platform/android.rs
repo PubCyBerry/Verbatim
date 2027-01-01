@@ -544,7 +544,9 @@ pub fn battery_status() -> BatteryStatus {
             let arguments = [(&name).into(), JValue::Int(0)];
             env.call_method(&status, "getIntExtra", "(Ljava/lang/String;I)I", &arguments)?.i()
         };
-        Ok(BatteryStatus { plugged: extra("plugged")? != 0, milli_volts: extra("voltage")? })
+        let (level, scale) = (extra("level")?, extra("scale")?);
+        let percent = (level * 100).checked_div(scale).and_then(|percent| u8::try_from(percent).ok());
+        Ok(BatteryStatus { plugged: extra("plugged")? != 0, milli_volts: extra("voltage")?, percent })
     });
     read.unwrap_or_default()
 }

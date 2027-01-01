@@ -489,6 +489,7 @@ impl Controller {
             self.end();
             *self.backlog.lock().unwrap() = None;
             self.view.update(|s| (s.recording, s.held, s.replaying, s.unheard) = (false, false, false, None));
+            self.redivide();
         });
         *current = Some(Recording { stop, thread });
         Some(first)

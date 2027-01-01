@@ -6,10 +6,35 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     moves::{HAND, Move},
-    record::Record,
+    record::{Record, Source},
     speaker::{self, SpeakerTurn},
     state::Segment,
 };
+
+/// 앱이 저절로 화자를 다시 나눌 때, 녹음이 이보다 길면(ms) 충전하는 동안에만 한다. Galaxy S25에서 걸리는 시간을 재기 전에 어림으로 정했다.
+pub const SHORT_MS: u64 = 30 * 60_000;
+
+/// 충전하지 않을 때 배터리가 이보다 적으면(%) 미룬다.
+pub const LOW_BATTERY: u8 = 20;
+
+/// 기기가 뜨거운 정도가 이 이상이면 충전 중에도 미룬다. Android의 `THERMAL_STATUS_MODERATE`다.
+pub const HOT: i32 = 2;
+
+/// 기기의 전원과 온도.
+#[derive(Clone, Copy, Debug)]
+pub struct Power {
+    pub plugged: bool,
+    /// 남은 배터리(%). 모르면 `None`.
+    pub percent: Option<u8>,
+    /// 기기가 발열 때문에 성능을 낮춘 정도. 모르면 음수.
+    pub heat: i32,
+}
+
+/// 앱이 `length_ms`짜리 녹음의 화자를 지금 저절로 다시 나눠도 되는지 여부.
+pub fn may_start(length_ms: u64, power: Power) -> bool {
+    let charged = power.percent.is_none_or(|percent| percent >= LOW_BATTERY);
+    power.heat < HOT && (power.plugged || length_ms <= SHORT_MS && charged)
+}
 
 /// 화자를 다시 나누기 전의 화자.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +48,15 @@ pub struct Divided {
 }
 
 impl Record {
+    /// 말을 마친 뒤 앱이 저절로 화자를 다시 나눠도 되는 기록인지 여부.
+    ///
+    /// 말하는 동안에는 짧은 구간마다 구하므로 한 사람이 둘로 나뉘기도 한다. 음성 파일의 기록은 처음부터 녹음 전체에서 구했다. 사용자가
+    /// 이름을 붙였거나 화자를 고쳤으면 건드리지 않는다.
+    pub fn divides_by_itself(&self) -> bool {
+        let untouched = self.names.is_empty() && self.own.is_none() && self.moves.is_empty();
+        self.source == Source::App && self.file.is_none() && untouched && self.summary().speakers > 1
+    }
+
     /// 녹음에서 다시 구한 화자를 넣는다. 사람 수가 몇 명에서 몇 명이 되었는지 돌려주고, 바뀐 것이 없으면 `None`이다.
     ///
     /// 번호는 가장 많이 겹치는 사람의 것을 따르므로 이름과 "나"가 이어진다. 짝이 없는 사람의 이름과, 그 사람의 말로 손수 바꾼
@@ -118,6 +152,32 @@ mod tests {
 
     fn speakers(record: &Record) -> Vec<i32> {
         record.segments.iter().map(|segment| segment.turns[0].speaker).collect()
+    }
+
+    #[test]
+    fn a_long_recording_waits_for_the_charger() {
+        let on = |plugged, percent, heat| Power { plugged, percent, heat };
+        for (length_ms, power, may) in [
+            (SHORT_MS, on(false, Some(80), 0), true),
+            (SHORT_MS + 1, on(false, Some(80), 0), false),
+            (SHORT_MS + 1, on(true, Some(5), 1), true),
+            (60_000, on(false, Some(LOW_BATTERY - 1), 0), false),
+            (60_000, on(false, None, -1), true),
+            (60_000, on(true, Some(100), HOT), false),
+        ] {
+            assert_eq!(may_start(length_ms, power), may, "{length_ms} {power:?}");
+        }
+    }
+
+    #[test]
+    fn only_an_untouched_talk_of_several_people_is_divided_by_itself() {
+        let talk = record(&[1, 2, 1]);
+        assert!(talk.divides_by_itself());
+        assert!(!record(&[1, 1]).divides_by_itself());
+        assert!(!Record { names: vec![(1, "지은".to_owned())], ..talk.clone() }.divides_by_itself());
+        assert!(!Record { own: Some(1), ..talk.clone() }.divides_by_itself());
+        assert!(!Record { source: Source::Keyboard, ..talk.clone() }.divides_by_itself());
+        assert!(!Record { file: Some(crate::import::Origin::default()), ..talk }.divides_by_itself());
     }
 
     #[test]

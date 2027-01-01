@@ -599,6 +599,7 @@ impl Controller {
             drop((source, work));
             self.release_import();
             self.fill_sounds();
+            self.redivide();
         });
     }
 
