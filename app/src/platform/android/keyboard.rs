@@ -990,9 +990,8 @@ impl Keyboard {
         if edits.is_empty() {
             return Ok(Written::Kept);
         }
-        if self.composing.is_empty() && self.typing.as_ref().is_some_and(|typing| typing.composed().is_empty()) {
-            self.loosen(env)?;
-        }
+        // `typing`은 이미 쓴 뒤의 모습이므로 그것을 보고 가리지 않는다. 다시 열린 뒤 처음 쓸 때 늘 먼저 푼다.
+        self.loosen(env)?;
         self.blank = false;
         self.completion.write(uptime());
         let Some(mut typing) = self.typing.take() else { return Ok(Written::Lost) };
@@ -1003,7 +1002,7 @@ impl Keyboard {
         Ok(written)
     }
 
-    /// 다시 열린 입력란에 남아 있을 수 있는 밑줄을 푼다. 조합하는 글이 없을 때, 글을 넣거나 지우기 직전에 부른다.
+    /// 다시 열린 입력란에 남아 있을 수 있는 밑줄을 푼다. 글을 넣거나 지우기 직전에 부른다.
     fn loosen(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         if self.resuming.must_loosen()
             && let Some(connection) = self.connection(env)?
@@ -3554,7 +3553,8 @@ impl Keyboard {
         } else if let Some(carried) = carried.as_ref().filter(|_| self.scene.keys().composed().is_empty()) {
             self.scene.keys().take_over(carried.composition.clone());
         }
-        if again && !resumes {
+        // 이어 갈 말한 글의 밑줄은 풀지 않는다. 풀면 그 글이 남고 확정한 글이 뒤에 한 번 더 적힌다.
+        if again && !resumes && !(spoken && stays) {
             self.resuming.let_go();
         }
         let early = resumes.then(|| {
