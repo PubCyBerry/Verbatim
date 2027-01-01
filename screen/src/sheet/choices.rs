@@ -9,7 +9,7 @@ use verbatim_core::{
     ipc::Command,
     keys::{Gestures, Grip, Hangul, Pace, Switch},
     record::Keep,
-    say::{self, terms},
+    say::{self, Locale, OFFERED, terms},
     settings::{Change, Settings},
     state::State,
 };
@@ -47,6 +47,20 @@ pub fn language() -> Choices<Option<String>> {
             .collect(),
         read: |state| state.settings.language.clone(),
         change: |_, value| Change::Language(value),
+        asks: |_, _| None,
+        picked: None,
+        closes: None,
+    }
+}
+
+/// 화면 언어. 확인한 번역만 고를 수 있다.
+pub fn locale() -> Choices<Option<Locale>> {
+    let phone = (None, say::settings::follow_phone().to_owned());
+    Choices {
+        title: terms::locale(),
+        options: [phone].into_iter().chain(OFFERED.iter().map(|&one| (Some(one), one.name().to_owned()))).collect(),
+        read: |state| state.settings.locale,
+        change: |_, value| Change::Locale(value),
         asks: |_, _| None,
         picked: None,
         closes: None,

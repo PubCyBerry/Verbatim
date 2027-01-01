@@ -37,6 +37,7 @@ const TOUCHABLE: f32 = 44.0;
 const OVERLAP: f32 = 2.0;
 /// 글을 옮겨 영어로도 보는 페이지와 창. 이름은 `sample.rs`의 것이다.
 const ENGLISH: &[&str] = &[
+    "locale",
     "segment",
     "speaker",
     "move",
@@ -816,6 +817,34 @@ fn large_screens_keep_the_words_in_a_column() {
     }
 }
 
+/// 열어 둔 화면에서 언어를 바꾸면, 처음부터 그 언어로 연 화면과 글이 같아야 한다. 만들어 둔 글을 다시 만들지 않으면 앞의 언어가 남는다.
+#[test]
+fn an_open_page_follows_the_chosen_language() {
+    let texts = |phone: &mut Phone| phone.inks().0.into_iter().map(|ink| (ink.item, ink.text)).collect::<BTreeSet<_>>();
+    let choose = |phone: &mut Phone| {
+        phone.ask(Command::Change(Change::Locale(Some(Locale::English))));
+        phone.wait(Time::from_secs(2), false);
+    };
+    // 말하는 동안 글이 자라는 페이지와, 모델마다 받아쓰는 페이지는 두 화면의 때가 다르다.
+    for (key, ..) in pages(0).into_iter().filter(|(key, ..)| !["dictation", "compare"].contains(key)) {
+        let made = |key| {
+            let mut phone = Phone::new(Case::Crowded, 1.0, SIZES[0]);
+            open(&mut phone, key);
+            phone
+        };
+        let mut open_one = say::within(Locale::Korean, || made(key));
+        let before = say::within(Locale::Korean, || texts(&mut open_one));
+        let (turned, fresh) = say::within(Locale::English, || {
+            choose(&mut open_one);
+            let mut fresh = made(key);
+            choose(&mut fresh);
+            (texts(&mut open_one), texts(&mut fresh))
+        });
+        assert_eq!(turned, fresh, "{key}");
+        assert_ne!(before, turned, "{key}");
+    }
+}
+
 /// 자판을 나누는 설정은 나눌 수 있는 화면에만 나온다.
 #[test]
 fn only_large_screens_offer_to_split_the_keyboard() {
@@ -891,6 +920,7 @@ fn every_page_and_window_is_listed() {
         Window::Same { .. } => 25,
         Window::Grip => 26,
         Window::Ending => 27,
+        Window::Locale => 30,
         Window::Ended => 28,
         Window::Trim(_) => 29,
         Window::CostsData(_) => 30,

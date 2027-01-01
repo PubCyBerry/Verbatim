@@ -21,6 +21,7 @@ use verbatim_core::{
     ipc::{Command, Event},
     paint::{Color, Rect, Ruler},
     say::{self, Locale},
+    settings::Change,
     spring::FADE_OUT,
 };
 use verbatim_screen::{
@@ -240,6 +241,10 @@ impl Preview {
                 match order {
                     Order::Ask(command) => {
                         self.later.push(Later::Log(format!("{command:?}")));
+                        // 고르지 않으면 "영어"를 켰는지에 따른다. 앱에서는 휴대폰의 언어가 그 자리에 있다.
+                        if let Command::Change(Change::Locale(chosen)) = &command {
+                            say::choose(chosen.unwrap_or(Options::read().locale()));
+                        }
                         let events = self.app.ask(command, date);
                         answered |= !events.is_empty();
                         self.apply(events);

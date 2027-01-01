@@ -23,9 +23,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::refine::words::fit_josa;
 
-/// 모든 글을 옮겼는지 여부. 옮기는 동안 휴대폰의 언어를 따르면 한 화면에 두 언어가 섞이므로, 그동안은 한국어로 적는다.
-const FINISHED: bool = false;
-
 /// 번역을 확인해 사용자에게 보여도 되는 언어. 나머지는 고를 수 없고, 휴대폰의 언어여도 쓰지 않는다.
 pub const OFFERED: &[Locale] = &[Locale::Korean, Locale::English];
 
@@ -44,6 +41,16 @@ pub enum Locale {
 
 impl Locale {
     pub const ALL: [Self; 4] = [Self::Korean, Self::English, Self::Japanese, Self::Chinese];
+
+    /// 그 언어로 적은 이름. 화면의 언어를 읽지 못하는 사람도 자기 언어를 찾을 수 있게 옮기지 않는다.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Korean => "한국어",
+            Self::English => "English",
+            Self::Japanese => "日本語",
+            Self::Chinese => "简体中文",
+        }
+    }
 
     /// `ko-KR` 같은 태그의 언어. 옮기지 않은 언어면 `None`.
     fn of(tag: &str) -> Option<Self> {
@@ -65,8 +72,7 @@ impl Locale {
 
 /// 화면의 글을 적을 언어. `chosen`은 사용자가 고른 것이고, `tags`는 휴대폰의 언어 목록이다.
 pub fn pick(chosen: Option<Locale>, tags: &[String]) -> Locale {
-    let usual = if FINISHED { Locale::of_phone(tags, OFFERED) } else { Locale::Korean };
-    chosen.filter(|locale| OFFERED.contains(locale)).unwrap_or(usual)
+    chosen.filter(|locale| OFFERED.contains(locale)).unwrap_or_else(|| Locale::of_phone(tags, OFFERED))
 }
 
 /// 프로세스에 하나만 둔다. 앱의 화면, 음성 키보드, 알림이 늘 같은 언어를 쓰고, 시간의 길이처럼 설정을 모르는 곳에서도 글을 만든다.
@@ -272,10 +278,10 @@ mod tests {
     fn the_choice_of_the_user_comes_before_the_phone() {
         assert_eq!(pick(Some(Locale::Korean), &tags(&["en-US"])), Locale::Korean);
         assert_eq!(pick(Some(Locale::English), &tags(&["ko-KR"])), Locale::English);
-        let phone = if FINISHED { Locale::English } else { Locale::Korean };
-        assert_eq!(pick(None, &tags(&["en-US"])), phone);
+        assert_eq!(pick(None, &tags(&["en-US"])), Locale::English);
+        assert_eq!(pick(None, &tags(&["ko-KR", "en-US"])), Locale::Korean);
         for hidden in Locale::ALL.into_iter().filter(|locale| !OFFERED.contains(locale)) {
-            assert_eq!(pick(Some(hidden), &tags(&["en-US"])), phone);
+            assert_eq!(pick(Some(hidden), &tags(&["ko-KR"])), Locale::Korean);
         }
     }
 
