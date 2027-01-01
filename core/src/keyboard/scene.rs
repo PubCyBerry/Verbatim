@@ -499,7 +499,7 @@ pub struct Scene {
     copied: bool,
     pastes: bool,
     /// 복사한 것을 붙여넣기 전에 보여 주는 글.
-    preview: Option<Preview>,
+    pub(super) preview: Option<Preview>,
     pub(super) clip: Clip,
     /// 자동 완성 서비스의 제안이 있는지 여부.
     pub(super) has_offers: bool,
@@ -3622,10 +3622,11 @@ impl Scene {
         self.with_keys(now, |keys| keys.cancel(now));
     }
 
-    /// 키보드가 닫힌 지 오래됐다. 자판이 기억하는 입력란의 글과 제안하던 낱말을 버린다.
+    /// 키보드가 닫힌 지 오래됐다. 자판이 기억하는 입력란의 글, 제안하던 낱말, 복사한 글의 미리 보기를 버린다.
     pub fn forget_text(&mut self) {
         self.keys.forget_text();
         self.suggested.clear();
+        self.set_preview(None);
     }
 
     /// 시스템이 이 손가락만 취소했다. 손바닥이 닿은 것으로 본 것이다.
