@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.18.0](https://github.com/PubCyBerry/Verbatim/compare/v0.17.0...v0.18.0) (2027-01-01)
+
+
+### Features
+
+* **app:** Windows에서 단축키와 듣는 방법을 고르는 창 추가 ([ef4ed91](https://github.com/PubCyBerry/Verbatim/commit/ef4ed91a0e41c199e2050fb577859b21b669e98b)), refs [#710](https://github.com/PubCyBerry/Verbatim/issues/710)
+* **app:** Windows에서 정리한 글을 되돌리는 버튼 추가 ([b518b6c](https://github.com/PubCyBerry/Verbatim/commit/b518b6c032ef6b0ae7653801e18b3653158fce79)), refs [#710](https://github.com/PubCyBerry/Verbatim/issues/710)
+* **app:** Windows의 메뉴와 알림을 네 언어로 적기 ([e7bb9da](https://github.com/PubCyBerry/Verbatim/commit/e7bb9da938881c14ca5f2c7c758867ee87e67b88)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **app:** 말을 마친 기록의 화자를 저절로 다시 나누는 기능 ([bf584d6](https://github.com/PubCyBerry/Verbatim/commit/bf584d65b25f86bd4c76c1052e7fdb839fb25f7a))
+* **history:** 사전의 단어로 들린 말을 기록에서 점선으로 보이고 바꾸기 ([5940f4e](https://github.com/PubCyBerry/Verbatim/commit/5940f4e540d75436cf41d265749f437e9af09526)), refs [#719](https://github.com/PubCyBerry/Verbatim/issues/719)
+* **keyboard:** 녹음을 허용하면 쓰던 앱으로 돌아가 바로 듣기 ([f1a4a4c](https://github.com/PubCyBerry/Verbatim/commit/f1a4a4cfdd85f3d8e5c18f69750689b0cc28a0d1)), refs [#906](https://github.com/PubCyBerry/Verbatim/issues/906)
+* **keyboard:** 버튼의 바로 옆을 두 번 두드리면 가운데로 되돌리기 ([c7dc831](https://github.com/PubCyBerry/Verbatim/commit/c7dc831697383405582655044a91244e847a7bde))
+* **keyboard:** 위의 줄의 빈 곳을 두 번 두드려 버튼을 그쪽으로 옮기기 ([151c61a](https://github.com/PubCyBerry/Verbatim/commit/151c61a2ab3392bd379d749e692e6aa27443ed64))
+* **screen:** 넓은 화면에서 기록의 목록과 글을 나란히 놓음 ([d92f32f](https://github.com/PubCyBerry/Verbatim/commit/d92f32fe8da0ddeddfdc62ca176884430bdc4d61)), refs [#714](https://github.com/PubCyBerry/Verbatim/issues/714)
+* **screen:** 넓은 화면에서 막대를 왼쪽에 붙이고 마이크를 파형으로 옮김 ([9a4257e](https://github.com/PubCyBerry/Verbatim/commit/9a4257e9f5076478905c5d1b73dad039e9ef2b6a)), refs [#714](https://github.com/PubCyBerry/Verbatim/issues/714)
+* **tools:** 다른 PC의 GPU에서 모델이 맞게 실행되는지 확인하는 프로그램 ([5fb9774](https://github.com/PubCyBerry/Verbatim/commit/5fb9774faf322a998c8205eb55dea2126d0e36af)), refs [#740](https://github.com/PubCyBerry/Verbatim/issues/740)
+* **win-screen:** 앱의 창에서 글을 적는 칸 추가 ([030b617](https://github.com/PubCyBerry/Verbatim/commit/030b6179ec63085c35d7d8fab92964ebad55b294)), refs [#713](https://github.com/PubCyBerry/Verbatim/issues/713)
+
+
+### Bug Fixes
+
+* **app:** Windows의 화면 언어를 따라 처음 언어를 정하기 ([1d986fb](https://github.com/PubCyBerry/Verbatim/commit/1d986fb54c531dac4b9de4123f7507f3e3718a5d)), refs [#668](https://github.com/PubCyBerry/Verbatim/issues/668)
+* **app:** 같은 말이 또 나오거나 비슷한 단어가 여럿일 때 제안이 빠지던 문제 수정 ([2645b99](https://github.com/PubCyBerry/Verbatim/commit/2645b99c125d9207d509dfb9eeb683027007c9d3)), refs [#719](https://github.com/PubCyBerry/Verbatim/issues/719)
+* **app:** 글을 골라 두고 되돌려도 고른 글을 지우지 않음 ([ae4f07f](https://github.com/PubCyBerry/Verbatim/commit/ae4f07f1859435a721acd8d2b1a2674e4d6bbbe1)), refs [#710](https://github.com/PubCyBerry/Verbatim/issues/710)
+* **app:** 단축키를 고르는 창이 화면을 넘지 않고, 어떻게 닫혀도 단축키가 돌아오게 함 ([0f7dedc](https://github.com/PubCyBerry/Verbatim/commit/0f7dedc5f2b64b6c0b6da7fd7957d18d016dca28)), refs [#710](https://github.com/PubCyBerry/Verbatim/issues/710)
+* **app:** 음성 키보드에서 앱을 연 사람에게 안내를 띄우지 않기 ([faa78ca](https://github.com/PubCyBerry/Verbatim/commit/faa78cad4450bbb91ed47254df22ea951d3f602c)), refs [#674](https://github.com/PubCyBerry/Verbatim/issues/674)
+* **app:** 이어서 말한 기록의 메뉴에 눌러도 아무 일이 없는 자르기가 남던 문제 수정 ([acfe0b4](https://github.com/PubCyBerry/Verbatim/commit/acfe0b4a078d3722e8548d96b5501b7eec3ee2d0)), refs [#959](https://github.com/PubCyBerry/Verbatim/issues/959)
+* **app:** 저절로 나눈 화자를 넣기 전에 기다리는 동안 화자 구분 모델이 메모리에 남던 문제 수정 ([15b0313](https://github.com/PubCyBerry/Verbatim/commit/15b0313e089380c2db515bf51feb73cc472b3968)), refs [#893](https://github.com/PubCyBerry/Verbatim/issues/893)
+* **app:** 조사가 달라지는 낱말은 되돌려도 다음에 또 저절로 바뀌던 문제 수정 ([cad47ea](https://github.com/PubCyBerry/Verbatim/commit/cad47ea86cfe129898f380b3d48207c1d7a862e3)), refs [#977](https://github.com/PubCyBerry/Verbatim/issues/977)
+* **app:** 키보드가 닫힌 뒤에 오는 입력란의 자리를 받지 않음 ([33c0894](https://github.com/PubCyBerry/Verbatim/commit/33c0894c86970b30330c3d37069507f759f4e6f6))
+* **core:** 앱이 바꾼 낱말이 있는 기록도 다시 정리하기 ([8f4be24](https://github.com/PubCyBerry/Verbatim/commit/8f4be249b7e7e3c35e13fb5d1a7415cecb156346)), refs [#693](https://github.com/PubCyBerry/Verbatim/issues/693)
+* **keyboard:** 긴 글을 적던 칸에서 화면을 돌리면 듣기가 멈출 수 있던 문제 수정 ([d516fdd](https://github.com/PubCyBerry/Verbatim/commit/d516fdd28c4701da38633fc4f49bf835174d6b73))
+* **keyboard:** 늦게 열린 앞의 그림이 새로 복사한 그림의 자리를 덮지 않게 하기 ([a88faa4](https://github.com/PubCyBerry/Verbatim/commit/a88faa4218ad07a8837e5f4e964af06354c1cdd8))
+* **keyboard:** 다른 앱에서 복사한 그림도 붙여넣기 버튼에 작게 보여 주기 ([5a5fe73](https://github.com/PubCyBerry/Verbatim/commit/5a5fe73ca4eb6699188770db02519c9b47552b2c))
+* **keyboard:** 말하는 동안 파형이 줄의 끝까지 차고 완료가 버튼 하나의 폭이게 되돌림 ([a0fdc69](https://github.com/PubCyBerry/Verbatim/commit/a0fdc69fc96a77104e14254abcc7d86abf6fa116))
+* **keyboard:** 버튼이 옮겨 온 자리를 바로 눌러 듣기가 시작되던 문제 수정 ([14c6812](https://github.com/PubCyBerry/Verbatim/commit/14c68127e38f9e9bab741663ceea9d708ffe7135))
+* **keyboard:** 새로 나온 버튼이 0.5초 동안 눌리지 않던 것을 0.3초로 줄이기 ([4da4ded](https://github.com/PubCyBerry/Verbatim/commit/4da4deda33564c1176d67e2d6ed6d66a4c902f23))
+* **keyboard:** 위의 줄의 버튼이 반대쪽으로 순간이동하지 않고 미끄러져 가게 함 ([cd26895](https://github.com/PubCyBerry/Verbatim/commit/cd26895adf5f60e37be25db82b6ee97743be3dcf))
+* **refine:** 여러 명이 말한 기록에서 뜻이 있는 "이제"와 "그"까지 빼던 문제 수정 ([c9b9f3d](https://github.com/PubCyBerry/Verbatim/commit/c9b9f3d653d6eb232a6b928dd77910b68d0130c4)), refs [#608](https://github.com/PubCyBerry/Verbatim/issues/608)
+* **screen:** NPU와 음성 키보드가 없는 기기에서 둘을 말하지 않게 함 ([cfda877](https://github.com/PubCyBerry/Verbatim/commit/cfda8774a53acc08c0f02f239899d0bfe08cb777)), refs [#713](https://github.com/PubCyBerry/Verbatim/issues/713)
+* **screen:** 안내의 밝은 면이 다음 단계로 갈 때 높이도 함께 움직이게 하기 ([ec3602a](https://github.com/PubCyBerry/Verbatim/commit/ec3602ad65b5ff546072433d1db1ee8a2adb7ab6)), refs [#674](https://github.com/PubCyBerry/Verbatim/issues/674)
+* **win-screen:** 칸이 움직이는 동안 앱이 끝날 수 있던 것과 안내 글이 돌아오지 않던 것 수정 ([2e8dfb7](https://github.com/PubCyBerry/Verbatim/commit/2e8dfb7f36fa0368347b2f93578e9d8228419085)), refs [#713](https://github.com/PubCyBerry/Verbatim/issues/713)
+
+
+### Performance Improvements
+
+* **diar:** attention을 8프레임씩 끝까지 계산해 화자 구분을 빠르게 함 ([2965e18](https://github.com/PubCyBerry/Verbatim/commit/2965e181abda1a5d02f2e923bff3dca49450bb1b))
+
 ## [0.17.0](https://github.com/PubCyBerry/Verbatim/compare/v0.16.0...v0.17.0) (2027-01-01)
 
 
