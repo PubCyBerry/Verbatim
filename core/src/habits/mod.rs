@@ -2,8 +2,6 @@
 //!
 //! 세는 함수는 모두 [`Permit`]을 받는다. 칸과 기록을 확인해야만 만들 수 있어, 확인하지 않고 세는 코드는 컴파일되지 않는다.
 
-#[cfg(test)]
-mod compare;
 mod counts;
 mod file;
 mod plain;
@@ -11,8 +9,8 @@ mod plain;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use counts::Lent;
-use counts::{Counts, Way};
-pub use file::{File, Old, Version};
+use counts::{Counts, Place};
+pub use file::{File, Old};
 pub(crate) use plain::is_plain;
 
 use crate::{
@@ -82,8 +80,6 @@ struct Inner {
     changed: bool,
     /// 세지 않는지 여부.
     paused: bool,
-    /// 더 새로운 앱이 쓴 파일이 있어 저장하지 않는지 여부.
-    frozen: bool,
     /// 기록에서 빌린 차례.
     turn: u64,
 }
@@ -96,15 +92,8 @@ impl Default for Habits {
 
 impl Habits {
     fn new(counts: Counts, key: Key) -> Self {
-        Self(Arc::new(Mutex::new(Inner {
-            counts,
-            manner: Manner::default(),
-            key,
-            changed: false,
-            paused: false,
-            frozen: false,
-            turn: 0,
-        })))
+        let manner = Manner::default();
+        Self(Arc::new(Mutex::new(Inner { counts, manner, key, changed: false, paused: false, turn: 0 })))
     }
 
     /// 저장한 통계.
@@ -119,13 +108,6 @@ impl Habits {
     pub fn migrate(old: Old, key: Key) -> Self {
         let habits = Self::new(Counts::migrate(old, &key), key);
         habits.touch();
-        habits
-    }
-
-    /// 더 새로운 앱이 쓴 파일을 그대로 두는 빈 통계.
-    pub fn frozen(key: Key) -> Self {
-        let habits = Self::new(Counts::default(), key);
-        habits.lock().frozen = true;
         habits
     }
 
@@ -144,7 +126,8 @@ impl Habits {
         let mut kept = Vec::new();
         if !inner.paused {
             let Inner { counts, key, changed, .. } = &mut *inner;
-            counts.read(key, Way::Spoken(source, id), text, |word| kept.push(word.to_owned()));
+            let place = if source == Source::App { Place::App(id) } else { Place::Field };
+            counts.read(key, place, text, |word| kept.push(word.to_owned()));
             *changed = true;
         }
         kept
@@ -158,7 +141,7 @@ impl Habits {
         }
         let Inner { counts, key, changed, .. } = &mut *inner;
         *changed = true;
-        counts.learn(key, Way::Typed, word, previous, exact)
+        counts.learn(key, Place::Field, word, previous, exact)
     }
 
     /// 입력란을 떠났다.
@@ -232,14 +215,14 @@ impl Habits {
         self.lock().counts.since()
     }
 
-    /// 모두 잊는다. 번호가 `since`까지인 기록에서는 더 빌리지 않는다. 더 새로운 앱이 쓴 파일도 덮어쓴다.
+    /// 모두 잊는다. 번호가 `since`까지인 기록에서는 더 빌리지 않는다.
     pub fn clear(&self, since: u64) {
         let mut inner = self.lock();
         inner.counts.clear(since);
         inner.manner = Manner::default();
         // 다른 스레드가 지우기 전의 기록에서 낱말을 꺼내고 있으면, 늦게 끝나도 빌리지 않게 한다.
         inner.turn += 1;
-        (inner.changed, inner.frozen) = (true, false);
+        inner.changed = true;
     }
 
     /// `true`면 세지 않는다. 이미 센 것은 그대로 둔다.
@@ -261,8 +244,8 @@ impl Habits {
     /// 저장할 것이 바뀌었으면 돌려준다. 저장하지 못했으면 [`Self::touch`]를 부른다.
     pub fn take_changed(&self) -> Option<File> {
         let mut inner = self.lock();
-        let wanted = std::mem::take(&mut inner.changed) && !inner.frozen;
-        wanted.then(|| File { manner: inner.manner.clone(), ..inner.counts.file(&inner.key) })
+        let changed = std::mem::take(&mut inner.changed);
+        changed.then(|| File { manner: inner.manner.clone(), ..inner.counts.file(&inner.key) })
     }
 
     /// 다음에 다시 저장하게 한다.

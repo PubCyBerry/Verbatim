@@ -8,7 +8,7 @@ use std::{
 };
 
 use verbatim_core::{
-    habits::{File, Habits, Old, Version},
+    habits::{File, Habits, Old},
     keyed::Key,
     keys::{Memory, Shared},
     lessons::Lessons,
@@ -43,9 +43,6 @@ fn open_habits(dir: &Path, key: Key, old: Option<Old>) -> Habits {
     let path = dir.join(HABITS);
     if !path.exists() {
         return old.map_or_else(|| Habits::restore(File::default(), key), |old| Habits::migrate(old, key));
-    }
-    if read::<Version>(&path).is_some_and(Version::is_newer) {
-        return Habits::frozen(key);
     }
     Habits::restore(read(&path).unwrap_or_default(), key)
 }
@@ -316,16 +313,5 @@ mod tests {
             assert!(read_file(HABITS).contains("회의") && read_file(HABITS).contains("자료"), "{stop}");
             assert!(!read_file(LEARNED).contains("회의") && read_file(LEARNED).contains("👍"), "{stop}");
         }
-    }
-
-    #[test]
-    fn a_file_of_a_newer_app_is_not_written_over() {
-        let dir = tempdir().unwrap();
-        let newer = r#"{"version":99,"words":{"changed":true}}"#;
-        fs::write(dir.path().join(HABITS), newer).unwrap();
-        let learned = Learned::open(dir.path());
-        say(&learned.memory, 1, "받아쓴 글");
-        learned.save().unwrap();
-        assert_eq!(fs::read_to_string(dir.path().join(HABITS)).unwrap(), newer);
     }
 }

@@ -25,13 +25,13 @@ impl User {
     fn say(&mut self, text: &str, times: usize) {
         for _ in 0..times {
             self.said += 1;
-            self.counts.read(&key(), Way::Spoken(Source::App, self.said), text, |_| {});
+            self.counts.read(&key(), Place::App(self.said), text, |_| {});
         }
     }
 
     /// 한 입력란에서 손으로 적고 떠난다.
     fn write(&mut self, word: &str, previous: &str) -> bool {
-        let kept = self.counts.learn(&key(), Way::Typed, word, previous, true);
+        let kept = self.counts.learn(&key(), Place::Field, word, previous, true);
         self.counts.leave();
         kept
     }
@@ -99,7 +99,7 @@ fn repeating_at_one_time_counts_once() {
     let mut user = User::said("받아쓰기 받아쓰기 받아쓰기 받아쓰기", 1);
     assert!(user.words().is_empty());
     for _ in 0..3 {
-        assert!(!user.counts.learn(&key(), Way::Typed, "안경집", "", true));
+        assert!(!user.counts.learn(&key(), Place::Field, "안경집", "", true));
     }
     user.counts.leave();
     assert!(user.write("안경집", ""));
@@ -108,39 +108,28 @@ fn repeating_at_one_time_counts_once() {
 #[test]
 fn a_dictation_that_goes_on_after_the_keyboard_is_still_the_same_one() {
     let mut user = User::default();
-    for (source, id) in [(Source::App, 1), (Source::Keyboard, 2), (Source::Keyboard, 3), (Source::App, 1)] {
-        let text = if source == Source::App { "이펭 축제" } else { "다른 말씀" };
-        user.counts.read(&key(), Way::Spoken(source, id), text, |_| {});
+    for (place, text) in [
+        (Place::App(1), "이펭 축제"),
+        (Place::Field, "다른 말씀"),
+        (Place::Field, "다른 말씀"),
+        (Place::App(1), "이펭 축제"),
+    ] {
+        user.counts.read(&key(), place, text, |_| {});
         user.counts.leave();
     }
     assert_eq!(user.words(), ["말씀", "다른"]);
 }
 
 #[test]
-fn a_word_said_and_typed_again_in_one_field_counts_once() {
-    let spoken = |id| Way::Spoken(Source::Keyboard, id);
-    for typed_first in [false, true] {
-        let mut user = User::default();
-        let mut ways = [spoken(1), Way::Typed];
-        if typed_first {
-            ways.reverse();
-        }
-        for way in ways {
-            assert!(!user.counts.learn(&key(), way, "안경집", "", true), "{way:?}");
-        }
-        // 조사만 바꾸어 다시 쳐도 조사를 뗀 말은 같다.
-        assert!(!user.counts.learn(&key(), Way::Typed, "안경집에서", "", true));
-        assert!(user.words().is_empty());
-        user.counts.leave();
-        assert!(user.write("안경집", ""));
-    }
-    // 잘못 받아써서 지우고 다시 말했다. 받아쓰기의 번호는 다르다.
+fn a_word_written_again_in_one_field_counts_once() {
     let mut user = User::default();
-    for id in 1..4 {
-        assert!(!user.counts.learn(&key(), spoken(id), "안경집", "", false));
+    // 조사만 바꾸어 다시 써도 조사를 뗀 말은 같다.
+    for word in ["안경집", "안경집", "안경집에서"] {
+        assert!(!user.counts.learn(&key(), Place::Field, word, "", true));
     }
+    assert!(user.words().is_empty());
     user.counts.leave();
-    assert!(user.counts.learn(&key(), spoken(4), "안경집", "", false));
+    assert!(user.write("안경집", ""));
     // 앱에서 말한 것은 입력란과 상관이 없다.
     let mut user = User::said("안경집", 1);
     assert!(user.write("안경집", ""));
@@ -267,21 +256,19 @@ fn counts_are_restored_from_the_file() {
     user.say("한 번만 쓴 말", 1);
     user.counts.forget(&key(), "안녕하세요");
     let again = user.reopen();
-    // 횟수는 한 번 쓴 것을 1로 맞춰 저장한다.
     let words = |counts: &Counts| {
-        let unit = counts.unit.0;
-        let rounded = |count: f32| (count / unit * 10.0).round();
+        let rounded = |count: f32| (count * 10.0).round();
         let word = |word: &Word| {
             let mut next: Vec<_> = word.next.iter().map(|(next, count)| (next.clone(), rounded(*count))).collect();
             next.sort_by(|a, b| a.0.cmp(&b.0));
-            (word.word.clone(), rounded(word.count), word.typed, next)
+            (word.word.clone(), rounded(word.count), next)
         };
         let mut first: Vec<_> = counts.first.iter().map(|(word, _)| word.clone()).collect();
         first.sort();
         (counts.list.iter().map(word).collect::<Vec<_>>(), first)
     };
     assert_eq!(words(&again), words(&user.counts));
-    assert!(again.first.len() == 1 && (again.all - user.counts.all / user.counts.unit.0).abs() < 0.1);
+    assert!(again.first.len() == 1 && (again.all - user.counts.all).abs() < 0.1);
     assert_eq!((again.once, again.hidden), (user.counts.once, user.counts.hidden));
 }
 
@@ -468,17 +455,11 @@ fn forms_with_different_particles_are_gathered() {
 #[test]
 fn what_was_used_lately_passes_what_was_used_long_ago() {
     let mut user = User::said("회사", 12);
-    for _ in 0..(HALF as usize * 3) {
-        user.counts.fade();
-    }
+    (0..HALF as usize * 3).for_each(|_| user.counts.fade());
     user.say("회식", 4);
     assert_eq!(user.known("회", ""), ["회식", "회사"]);
-    // 값이 커져 나눈 뒤에도 비율은 그대로다.
-    for _ in 0..(HALF as usize * 11) {
-        user.counts.fade();
-    }
-    assert!(user.counts.unit.0 <= LARGEST && user.counts.all.is_finite());
-    assert_eq!(user.known("회", ""), ["회식", "회사"]);
+    let all: f32 = user.counts.list.iter().map(|word| word.count).sum();
+    assert!((user.counts.all - all).abs() < 0.01);
 }
 
 #[test]
@@ -497,8 +478,8 @@ fn a_word_seldom_said_next_is_not_offered() {
 fn what_is_sent_counts_again_but_not_a_word_that_may_be_a_password() {
     let mut user = User::default();
     for _ in 0..5 {
-        user.counts.learn(&key(), Way::Typed, "마라탕", "", true);
-        user.counts.learn(&key(), Way::Typed, "correcthorse", "", true);
+        user.counts.learn(&key(), Place::Field, "마라탕", "", true);
+        user.counts.learn(&key(), Place::Field, "correcthorse", "", true);
         user.counts.send();
     }
     assert_eq!(user.words(), ["마라탕"]);
@@ -507,7 +488,7 @@ fn what_is_sent_counts_again_but_not_a_word_that_may_be_a_password() {
 
 #[test]
 fn a_broken_count_does_not_spoil_the_rest() {
-    let file = r#"{"version":1,"words":[["회사",-5],["회의",1e30]],"typed":[1],"first":[[9,1],[0,2]]}"#;
+    let file = r#"{"version":1,"words":[["회사",-5],["회의",1e30]],"first":[[9,1],[0,2]]}"#;
     let counts = Counts::restore(serde_json::from_str(file).unwrap(), &key());
     assert!(counts.all.is_finite() && counts.list.iter().all(|word| (0.0..=1e6).contains(&word.count)));
     assert_eq!(counts.first.len(), 1);

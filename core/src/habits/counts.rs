@@ -13,7 +13,6 @@ use crate::{
         Text, lexicon,
         words::{Best, Own, SHOWN, Strokes, from, rank, write},
     },
-    record::Source,
     refine::words::split_josa,
 };
 
@@ -31,8 +30,6 @@ const UNLISTED: u8 = 3;
 const OWN: f32 = 8.0;
 /// 낱말을 이만큼 쓸 때마다 앞에서 센 횟수가 반이 된다.
 const HALF: f32 = 5000.0;
-/// 새로 세는 값이 이보다 커지면 모두 함께 나눈다.
-const LARGEST: f32 = 1024.0;
 /// 앱의 낱말 목록을 이만큼의 낱말을 쓴 글로 본다. 그보다 많이 쓰면 사용자가 쓴 비율이 더 무겁다.
 const LISTED: f32 = 200.0;
 /// 다 적은 뒤에 다음 낱말을 제안하는 가장 낮은 확률. 맞지 않는 제안이 늘 떠 있지 않게 한다.
@@ -54,8 +51,6 @@ const MOST_HERE: usize = 4000;
 struct Word {
     word: String,
     count: f32,
-    /// 글자로 남은 뒤에 손으로 친 횟수.
-    typed: u16,
     next: Vec<(String, f32)>,
     strokes: Vec<u8>,
 }
@@ -90,22 +85,13 @@ impl Once {
     }
 }
 
-/// 낱말을 쓴 방법. 한 입력란이나 한 받아쓰기에서 되풀이한 것을 한 번으로 세려고 나눈다.
+/// 낱말을 쓴 곳. 한곳에서 되풀이한 것은 한 번으로 센다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Way {
-    Typed,
-    /// 말한 곳과 받아쓰기의 번호.
-    Spoken(Source, u64),
-}
-
-/// 한 번 쓸 때 더하는 값.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Unit(f32);
-
-impl Default for Unit {
-    fn default() -> Self {
-        Self(1.0)
-    }
+pub enum Place {
+    /// 키보드를 연 입력란. 말한 것과 친 것을 가리지 않는다.
+    Field,
+    /// 앱에서 한 받아쓰기의 번호.
+    App(u64),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -116,8 +102,6 @@ pub struct Counts {
     all: f32,
     /// 문장의 처음에 쓴 낱말.
     first: Vec<(String, f32)>,
-    /// 지금 한 번 쓸 때 더하는 값. 쓸수록 커져서 앞에서 센 것이 상대적으로 줄어든다. 낱말마다 마지막으로 쓴 때를 적지 않아도 된다.
-    unit: Unit,
     once: Once,
     /// 앱에 든 낱말 목록에서 제안하지 않을 낱말. 사용자가 제안을 길게 눌러 지운 것이다.
     hidden: Vec<String>,
@@ -127,14 +111,12 @@ pub struct Counts {
     barred: Vec<u64>,
     /// 이 번호의 기록까지는 빌리지 않는다. 배운 낱말을 지운 때다.
     since: u64,
-    /// 이번에 보낼 글에서 적은 것. 지우고 다시 적은 것을 두 번 적은 것으로 세지 않게 한다.
-    typed: Vec<u64>,
-    /// 이번에 보낼 글에서 키보드로 말한 것. 말한 낱말을 지우고 다시 친 것을 두 번 쓴 것으로 세지 않게 한다.
-    heard: Vec<u64>,
-    /// 지금 입력란에서 적은, 앱의 목록에 없는 로마자. 글을 보낸 뒤에도 남긴다. 로그인이 실패하면 앱이 칸을 비우고 같은 비밀번호를 다시 적게 한다.
+    /// 이번에 보낼 글에서 이미 센 것.
+    sent: Vec<u64>,
+    /// 지금 입력란에서 이미 센, 앱의 목록에 없는 로마자. 글을 보낸 뒤에도 남긴다. 로그인이 실패하면 앱이 칸을 비우고 같은 비밀번호를 다시 적게 한다.
     guarded: Vec<u64>,
-    /// 앱과 음성 키보드의 마지막 받아쓰기의 번호와 거기에서 말한 것. 앱의 받아쓰기는 그사이에 키보드로 말한 뒤에도 이어 쓸 수 있어 따로 둔다.
-    spoken: [(u64, Vec<u64>); 2],
+    /// 앱에서 한 마지막 받아쓰기의 번호와 거기에서 이미 센 것.
+    app: (u64, Vec<u64>),
 }
 
 impl Counts {
@@ -144,15 +126,13 @@ impl Counts {
 
     /// 입력란을 떠났다. 같은 표기를 다음에 적으면 한 번 더 쓴 것으로 센다.
     pub fn leave(&mut self) {
-        self.typed.clear();
-        self.heard.clear();
+        self.sent.clear();
         self.guarded.clear();
     }
 
     /// 앱이 입력란을 비웠다. 글을 보낸 것이므로 다음에 적는 것은 다른 때에 쓴 것이다.
     pub fn send(&mut self) {
-        self.typed.clear();
-        self.heard.clear();
+        self.sent.clear();
     }
 
     /// 오래된 해시를 버린다. `day`는 1970년부터 센 날수다.
@@ -184,37 +164,22 @@ impl Counts {
     }
 
     /// `what`을 이번까지 서로 다른 때에 `wanted`번 썼으면 해시를 지우고 `true`를, 모자라면 해시를 남기고 `false`를 돌려준다.
-    fn met(&mut self, key: &Key, way: Way, what: [&str; 2], wanted: u8) -> bool {
+    fn met(&mut self, key: &Key, place: Place, what: [&str; 2], wanted: u8) -> bool {
         let hash = stage(key, what, 0);
-        // 같은 입력란에서 말하고 친 것과, 잘못 받아써서 다시 말한 것은 한 번 쓴 것이다. 앱에서 말한 것은 입력란과 상관이 없다.
-        let across = match way {
-            Way::Typed => self.heard.contains(&hash),
-            Way::Spoken(Source::Keyboard, _) => {
-                [&self.heard, &self.typed, &self.guarded].into_iter().any(|here| here.contains(&hash))
-            }
-            Way::Spoken(Source::App, _) => false,
-        };
-        let here = match way {
-            Way::Typed if wanted == UNLISTED => &mut self.guarded,
-            Way::Typed => &mut self.typed,
-            Way::Spoken(source, id) => {
-                let last = &mut self.spoken[source as usize];
-                if last.0 != id {
-                    *last = (id, Vec::new());
+        let here = match place {
+            Place::Field if wanted == UNLISTED => &mut self.guarded,
+            Place::Field => &mut self.sent,
+            Place::App(id) => {
+                if self.app.0 != id {
+                    self.app = (id, Vec::new());
                 }
-                &mut last.1
+                &mut self.app.1
             }
         };
         if here.contains(&hash) || here.len() >= MOST_HERE {
             return false;
         }
         here.push(hash);
-        if matches!(way, Way::Spoken(Source::Keyboard, _)) && self.heard.len() < MOST_HERE {
-            self.heard.push(hash);
-        }
-        if across {
-            return false;
-        }
         let before = (1..wanted).rev().find(|&times| self.once.take(stage(key, what, times))).unwrap_or(0);
         if before + 1 == wanted {
             return true;
@@ -232,17 +197,17 @@ impl Counts {
     /// 낱말 하나와, 조사를 뗀 말을 한 번씩 센다. `exact`가 아니면 이미 배운 표기를 바꾸지 않는다. `previous`가 비었으면 문장의 처음이다.
     ///
     /// 낱말을 글자로 두었으면 `true`를 돌려준다.
-    pub fn learn(&mut self, key: &Key, way: Way, word: &str, previous: &str, exact: bool) -> bool {
+    pub fn learn(&mut self, key: &Key, place: Place, word: &str, previous: &str, exact: bool) -> bool {
         // "공일공 일이삼사"처럼 띄어 적은 번호.
         if !learnable(word) || is_number(previous) && starts_number(word) {
             return false;
         }
         self.fade();
-        let kept = self.count(key, way, word, exact);
+        let kept = self.count(key, place, word, exact);
         // "회의는"과 "회의를"이 따로 모이면 어느 것도 자주 쓴 낱말이 되지 못한다.
         let stem = split_josa(word).0;
         if stem != word && learnable(stem) {
-            self.count(key, way, stem, false);
+            self.count(key, place, stem, false);
         }
         if !kept {
             return false;
@@ -250,54 +215,49 @@ impl Counts {
         let find = |counts: &Self, word: &str| Strokes::of(word).and_then(|strokes| counts.find(strokes.get()).ok());
         let Some(to) = find(self, word) else { return false };
         if previous.is_empty() {
-            self.join(key, way, None, to);
+            self.join(key, place, None, to);
         } else if let Some(from) = find(self, previous) {
-            self.join(key, way, Some(from), to);
+            self.join(key, place, Some(from), to);
         }
         true
     }
 
-    /// 지금부터 쓰는 것을 앞에서 쓴 것보다 조금 더 무겁게 센다.
+    /// 앞에서 센 횟수를 조금 줄여, 지금부터 쓰는 것을 더 무겁게 본다.
     fn fade(&mut self) {
-        self.unit.0 *= 2_f32.powf(1.0 / HALF);
-        if self.unit.0 > LARGEST {
-            let unit = std::mem::take(&mut self.unit).0;
-            for word in &mut self.list {
-                word.count /= unit;
-                word.next.iter_mut().for_each(|(_, count)| *count /= unit);
-            }
-            self.first.iter_mut().for_each(|(_, count)| *count /= unit);
-            self.all = self.list.iter().map(|word| word.count).sum();
+        let less = 0.5_f32.powf(1.0 / HALF);
+        for word in &mut self.list {
+            word.count *= less;
+            word.next.iter_mut().for_each(|(_, count)| *count *= less);
         }
+        self.first.iter_mut().for_each(|(_, count)| *count *= less);
+        self.all *= less;
     }
 
     /// 낱말 하나를 한 번 쓴 것으로 센다. 글자로 두었으면 `true`를 돌려준다.
-    fn count(&mut self, key: &Key, way: Way, word: &str, exact: bool) -> bool {
+    fn count(&mut self, key: &Key, place: Place, word: &str, exact: bool) -> bool {
         let Some(strokes) = Strokes::of(word) else { return false };
-        let more = self.unit.0;
         if let Ok(at) = self.find(strokes.get()) {
-            self.all += more;
+            self.all += 1.0;
             let known = &mut self.list[at];
-            known.count += more;
-            known.typed = known.typed.saturating_add((way == Way::Typed).into());
-            if exact && known.word != word && self.met(key, way, [word, ""], wanted(word)) {
+            known.count += 1.0;
+            if exact && known.word != word && self.met(key, place, [word, ""], wanted(word)) {
                 self.respell(at, word);
             }
             return true;
         }
-        if !self.met(key, way, [word, ""], wanted(word)) {
+        if !self.met(key, place, [word, ""], wanted(word)) {
             return false;
         }
         self.make_room(key);
         let at = self.find(strokes.get()).unwrap_or_else(|at| at);
-        let count = f32::from(TRUSTED) * more;
+        let count = f32::from(TRUSTED);
         self.all += count;
         self.list.insert(at, Word { word: word.to_owned(), count, strokes: strokes.get().to_vec(), ..Word::default() });
         true
     }
 
     /// 낱말 `from`의 뒤나 문장의 처음에 `to`를 적었다. 방금 적은 표기가 아니라 배운 표기를 잇는다.
-    fn join(&mut self, key: &Key, way: Way, from: Option<usize>, to: usize) {
+    fn join(&mut self, key: &Key, place: Place, from: Option<usize>, to: usize) {
         let word = std::mem::take(&mut self.list[to].word);
         let first = match from {
             // 같은 낱말을 이어 적었으면 앞의 낱말도 비어 있다.
@@ -305,13 +265,12 @@ impl Counts {
             Some(from) => std::mem::take(&mut self.list[from].word),
             None => String::new(),
         };
-        let unit = self.unit.0;
         let next = from.map_or(&mut self.first, |from| &mut self.list[from].next);
         if let Some((_, count)) = next.iter_mut().find(|(known, _)| *known == word) {
-            *count += unit;
-        } else if self.met(key, way, if from.is_some() { [&first, &word] } else { [START, &word] }, TRUSTED) {
+            *count += 1.0;
+        } else if self.met(key, place, if from.is_some() { [&first, &word] } else { [START, &word] }, TRUSTED) {
             let next = from.map_or(&mut self.first, |from| &mut self.list[from].next);
-            follow(next, &word, f32::from(TRUSTED) * unit, if from.is_some() { FOLLOWERS } else { MOST_FIRST });
+            follow(next, &word, f32::from(TRUSTED), if from.is_some() { FOLLOWERS } else { MOST_FIRST });
         }
         if let Some(from) = from {
             self.list[from].word = first;
@@ -389,9 +348,9 @@ impl Counts {
     }
 
     /// 받아쓴 글의 낱말을 모두 센다. 글자로 둔 낱말을 `kept`에 넘긴다.
-    pub fn read(&mut self, key: &Key, way: Way, text: &str, mut kept: impl FnMut(&str)) {
+    pub fn read(&mut self, key: &Key, place: Place, text: &str, mut kept: impl FnMut(&str)) {
         spoken_words(text, |word, previous| {
-            if self.learn(key, way, word, previous, false) {
+            if self.learn(key, place, word, previous, false) {
                 kept(word);
             }
         });
@@ -426,7 +385,7 @@ impl Counts {
         for (form, word) in from(&own.0, start, |(form, _)| form) {
             if form.starts_with(start) && word != typed {
                 let known = self.find(form).map_or(0.0, |at| self.list[at].count);
-                rank(&mut best, score(context.chance(word, known + OWN * self.unit.0, None)), word);
+                rank(&mut best, score(context.chance(word, known + OWN, None)), word);
             }
         }
         for known in from(&self.list, start, |word| &word.strokes).filter(|known| known.word != typed) {
@@ -435,7 +394,7 @@ impl Counts {
         // 한 번만 말해 글자로 남지 않은 낱말도 기록에 있는 동안에는 제안한다.
         for (form, word) in from(&self.lent.0, start, |(form, _)| form) {
             if word != typed && self.find(form).is_err() {
-                rank(&mut best, score(context.chance(word, self.unit.0, None)), word);
+                rank(&mut best, score(context.chance(word, 1.0, None)), word);
             }
         }
         for (word, level) in lexicon::starting(start).filter(|_| listed) {
@@ -448,7 +407,7 @@ impl Counts {
             // 글자로 남지 않은 낱말도 목록에 있으면 해시로 알아본다. 한 번만 써도 다음부터 앞에 나온다.
             let count = match at {
                 Some(at) => self.list[at].count,
-                None if self.once.has(stage(key, [word, ""], 1)) => self.unit.0,
+                None if self.once.has(stage(key, [word, ""], 1)) => 1.0,
                 None => 0.0,
             };
             rank(&mut best, score(context.chance(shown, count, Some(level))), shown);
@@ -460,7 +419,7 @@ impl Counts {
     pub fn file(&self, key: &Key) -> File {
         let number = |word: &str| Strokes::of(word).and_then(|s| self.find(s.get()).ok()).map(|at| at as u32);
         // 소수 둘째 자리까지 적는다.
-        let saved = |count: f32| (count / self.unit.0 * 100.0).round() / 100.0;
+        let saved = |count: f32| (count * 100.0).round() / 100.0;
         let mut next = Vec::new();
         for (from, word) in self.list.iter().enumerate() {
             let start = next.len();
@@ -475,7 +434,6 @@ impl Counts {
             version: VERSION,
             check: check(key),
             words: self.list.iter().map(|word| (word.word.clone(), saved(word.count))).collect(),
-            typed: self.list.iter().map(|word| word.typed).collect(),
             next,
             first,
             once: [self.once.young.clone(), self.once.old.clone()],
@@ -490,9 +448,7 @@ impl Counts {
     /// 저장한 것. `key`가 저장할 때와 다르면 해시는 버린다.
     pub fn restore(file: File, key: &Key) -> Self {
         let mut counts = Self { hidden: file.hidden, since: file.since, ..Self::default() };
-        let typed = |i: usize| file.typed.get(i).copied().unwrap_or_default();
-        let word = |(i, (word, count)): (usize, &(String, f32))| Some(Word { typed: typed(i), ..entry(word, *count)? });
-        counts.put_list(file.words.iter().enumerate().filter_map(word).collect());
+        counts.put_list(file.words.iter().filter_map(|(word, count)| entry(word, *count)).collect());
         for (from, to, count) in file.next {
             let word = |at: u32| file.words.get(at as usize).map(|(word, _)| word);
             let (Some(from), Some(to)) = (word(from), word(to)) else { continue };
@@ -620,16 +576,15 @@ impl<'a> Context<'a> {
     /// 사용자가 쓴 비율과 목록의 비율을 섞고, 앞의 낱말 뒤에 쓴 비율을 다시 섞는다. 앞의 낱말 뒤에 온 낱말이 여러 가지일수록 다음에도 다른
     /// 낱말이 올 수 있으므로 앞의 낱말을 덜 믿는다(Witten-Bell).
     fn chance(&self, word: &str, count: f32, level: Option<u8>) -> f32 {
-        let unit = self.counts.unit.0;
         let korean = word.chars().next().is_some_and(|c| !c.is_ascii());
         let listed = level.map_or(0.0, |level| lexicon::share(level, korean));
-        let alone = (count / unit + LISTED * listed) / (self.counts.all / unit + LISTED);
+        let alone = (count + LISTED * listed) / (self.counts.all + LISTED);
         if self.next.is_empty() {
             return alone;
         }
-        let after = self.next.iter().find(|(next, _)| next == word).map_or(0.0, |(_, count)| count / unit);
+        let after = self.next.iter().find(|(next, _)| next == word).map_or(0.0, |(_, count)| *count);
         let doubt = self.next.len() as f32 + 1.0;
-        (after + doubt * alone) / (self.all / unit + doubt)
+        (after + doubt * alone) / (self.all + doubt)
     }
 }
 
