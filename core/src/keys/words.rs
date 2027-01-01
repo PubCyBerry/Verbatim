@@ -70,7 +70,7 @@ pub(crate) fn write(best: &Best, typed: &str, out: &mut Vec<Text>) {
                 let word = word.as_bytes();
                 bytes.get_mut(..word.len())?.copy_from_slice(word);
                 bytes[0] = first.to_ascii_uppercase() as u8;
-                Text::new(str::from_utf8(&bytes[..word.len()]).ok()?).filter(|word| **word != *typed)
+                Text::new(str::from_utf8(&bytes[..word.len()]).ok()?)
             }
             None => Text::new(word),
         }
@@ -87,9 +87,9 @@ pub(crate) fn from<'a, 's, T>(
     list[first..].iter().take_while(move |item| strokes(item).starts_with(start))
 }
 
-/// 점수가 높은 순서로 남긴다. 점수가 같으면 먼저 온 것이 앞이다.
+/// 점수가 높은 순서로 남긴다. 점수가 같으면 먼저 온 것이 앞이다. 대소문자만 다른 낱말은 점수가 높은 표기 하나만 남긴다.
 pub(crate) fn rank<'a>(best: &mut Best<'a>, score: u32, word: &'a str) {
-    let known = best.iter().position(|(_, other)| *other == word);
+    let known = best.iter().position(|(_, other)| other.eq_ignore_ascii_case(word));
     if known.is_some_and(|i| best[i].0 >= score) {
         return;
     }

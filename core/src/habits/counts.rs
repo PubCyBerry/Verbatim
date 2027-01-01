@@ -577,7 +577,11 @@ impl<'a> Choice<'a> {
         };
         let count = known.map_or_else(once, |known| known.count) + if own { OWN } else { 0.0 };
         let chance = self.chance(word, count, level);
-        if word != self.typed && chance >= least {
+        // "Me"를 적었으면 "me"는 "Me"로 바뀌어 적던 글과 같아진다.
+        let capital = self.typed.starts_with(|c: char| c.is_ascii_uppercase());
+        let done = word == self.typed
+            || capital && word.eq_ignore_ascii_case(self.typed) && word.get(1..) == self.typed.get(1..);
+        if !done && chance >= least {
             rank(&mut self.best, score(chance), word);
         }
     }
