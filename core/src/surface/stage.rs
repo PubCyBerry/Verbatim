@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use verbatim_core::paint::{LayerId, Painter, Pose, Ruler};
+use crate::paint::{LayerId, Painter, Pose, Ruler};
 
 /// 부팅 뒤의 시각(CLOCK_MONOTONIC). 프레임을 그릴 때는 그 프레임이 화면에 나올 시각이다.
 pub type Time = Duration;

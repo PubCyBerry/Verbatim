@@ -110,7 +110,7 @@ tags: [design, ui]
 `screen/`에서 면 위에 놓인 것은 면과 하나로 움직인다. 창 위의 내용, 카드 위의 줄, 줄 위의 스위치와 버튼이 그렇다.
 
 - 놓인 면을 `Item::on`에 적는다. `Row`, `Stack::block`, 창(`Panel`), 대화 상자(`Confirm`)는 스스로 적으므로, 면을 직접 그릴 때만 적으면 된다.
-- 옮겨 가기, 나타남, 눌림, 사라짐은 면에만 정한다. `layers.rs`가 면의 모습을 한 번 셈해 그 위의 것에 이어 붙인다. 그 위의 것은 면에서의 자리만 갖고, 면이 그대로 있는데 혼자 생기거나 자리를 바꿀 때만 스스로 움직인다.
+- 옮겨 가기, 나타남, 눌림, 사라짐은 면에만 정한다. `core/src/surface.rs`가 면의 모습을 한 번 셈해 그 위의 것에 이어 붙인다. 그 위의 것은 면에서의 자리만 갖고, 면이 그대로 있는데 혼자 생기거나 자리를 바꿀 때만 스스로 움직인다.
 - 같은 움직임을 두 곳에 적어 맞추지 않는다. 한쪽을 빠뜨리거나 도중에 내용이 바뀌면 어긋난다.
 - 늦게 온 내용도 면을 따라간다. 이미 있던 것을 다시 나타나게 하지 않는다. `Id`가 바뀌면 다른 항목이 되므로, 내용이 바뀌어도 같은 것은 이름을 그대로 둔다.
 - 누르는 자리와 화면 낭독기의 자리는 `Item::rect`이고, 움직이는 동안에도 다 움직인 뒤의 자리다.
@@ -250,8 +250,8 @@ tags: [design, ui]
 제어부(app)      Event를 보내고 Order를 받는다
 Screen           페이지와 창을 배치하고 손가락과 시각을 나눠 준다        screen/src/screen.rs
 Page -> Item     보이는 것의 자리, 모습, 누르면 하는 일, 읽을 이름       screen/src/page.rs, item.rs, pages/
-Surface          항목마다 층 하나. 달라진 것만 다시 그린다               screen/src/layers.rs
-Stage, Painter   층을 갖고 있고 그리는 곳. Android, Windows(win-screen), PC의 미리 보기      screen/src/stage.rs, core/src/paint.rs
+Surface          항목마다 층 하나. 달라진 것만 다시 그린다               core/src/surface.rs
+Stage, Painter   층을 갖고 있고 그리는 곳. Android, Windows(win-screen), PC의 미리 보기      core/src/surface/stage.rs, core/src/paint.rs
 ```
 
 | 하려는 일 | 방법 |

@@ -1,22 +1,58 @@
 //! 항목의 목록을 층으로 옮긴다. 달라진 것만 다시 그리고, 나머지는 자리만 바꾼다.
 
+pub mod item;
+pub mod mark;
+pub mod stage;
+
 use std::{
     collections::{HashMap, HashSet},
     time::Duration,
 };
 
-use verbatim_core::{
+use self::{
+    item::{Enter, Id, Item, Look, Press},
+    mark::Mark,
+    stage::{Next, ROOT, Stage, Time},
+};
+use crate::{
     flow::{Track, Way},
     paint::{Color, LayerId, Pose, Rect},
     spring::{DIM, FADE_IN, FADE_OUT, GLIDE, LIT, PRESSED, PRESSED_WIDE, Place, SNAP, TOUCH},
 };
 
-use crate::{
-    item::{Enter, Id, Item, Look, Press},
-    mark::Mark,
-    nav::Turn,
-    stage::{Next, ROOT, Stage, Time},
-};
+/// 페이지가 바뀌는 방향.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// 옆의 탭. 오른쪽 탭으로 가면 `true`.
+    Side(bool),
+    /// 줄을 눌러 그 안으로.
+    Deeper,
+    Shallower,
+    /// 마이크 버튼에서 올라온 받아쓰는 화면.
+    Rise,
+    Sink,
+    /// 이 줄이 펼쳐진 페이지.
+    Unfold(Id),
+    Fold(Id),
+    /// 보던 것을 버리고 돌아간다.
+    Drop,
+}
+
+impl Turn {
+    pub fn back(self) -> Self {
+        match self {
+            Self::Side(right) => Self::Side(!right),
+            Self::Rise => Self::Sink,
+            Self::Unfold(row) => Self::Fold(row),
+            _ => Self::Shallower,
+        }
+    }
+
+    /// 새 페이지가 지금 페이지 위로 오는지 여부. 아니면 지금 페이지가 걷히면서 아래의 페이지가 드러난다.
+    pub fn covers(self) -> bool {
+        matches!(self, Self::Side(_) | Self::Deeper | Self::Rise | Self::Unfold(_))
+    }
+}
 
 /// 페이지가 바뀔 때 옮겨 가는 거리(dp). 방향을 알 수 있을 만큼만 움직인다.
 const SHIFT: f32 = 32.0;
@@ -34,7 +70,7 @@ const SNAPS: Way = Way::Spring(SNAP);
 
 /// 배치를 다시 한 까닭. 무엇이 움직여야 하는지가 다르다.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Cause {
+pub enum Cause {
     /// 처음 보여 준다. 항목은 움직이지 않고 페이지째 움직인다.
     Open,
     /// 창을 연다. 항목이 저마다 나타난다.
@@ -52,7 +88,7 @@ pub(crate) enum Cause {
 
 /// 새 배치와 함께 알아야 하는 것.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct News {
+pub struct News {
     pub cause: Cause,
     /// 내용에서 화면에 보이는 위와 아래.
     pub view: (f32, f32),
@@ -62,7 +98,7 @@ pub(crate) struct News {
 
 /// 층의 번호를 차례로 준다.
 #[derive(Debug)]
-pub(crate) struct Ids(u32);
+pub struct Ids(u32);
 
 impl Default for Ids {
     fn default() -> Self {
@@ -71,7 +107,7 @@ impl Default for Ids {
 }
 
 impl Ids {
-    pub fn next(&mut self) -> LayerId {
+    pub fn give(&mut self) -> LayerId {
         self.0 += 1;
         LayerId(self.0)
     }
@@ -120,8 +156,8 @@ struct Drawn {
 
 /// 항목 하나와 그 층.
 #[derive(Debug)]
-struct Entry {
-    item: Item,
+struct Entry<A> {
+    item: Item<A>,
     layer: LayerId,
     /// 놓인 면. [`Item::on`]이 화면에 있을 때만 있다.
     on: Option<Id>,
@@ -138,9 +174,9 @@ struct Entry {
     over: Option<LayerId>,
 }
 
-impl Entry {
+impl<A> Entry<A> {
     /// `at`은 면이 있으면 면에서, 없으면 내용이나 화면에서 잰 자리다.
-    fn new(item: Item, layer: LayerId, on: Option<Id>, at: (f32, f32)) -> Self {
+    fn new(item: Item<A>, layer: LayerId, on: Option<Id>, at: (f32, f32)) -> Self {
         let moves = Moves::rest(at.0, at.1);
         let press = Track::rest(1.0);
         Self { item, layer, on, moves, rides: false, press, drawn: None, placed: None, flat: false, over: None }
@@ -285,20 +321,20 @@ fn upon(pose: Pose, own: Pose) -> Pose {
 
 /// 넓은 줄을 눌렀을 때 드러나는 면.
 #[derive(Debug)]
-struct Glow {
+struct Glow<A> {
     of: Id,
-    entry: Entry,
+    entry: Entry<A>,
 }
 
 /// 페이지, 막대, 창 하나의 층들. 스크롤되는 것은 층 하나에 모아 그 층만 옮긴다.
 #[derive(Debug)]
-pub(crate) struct Surface {
+pub struct Surface<A> {
     layer: LayerId,
     inside: LayerId,
-    entries: Vec<Entry>,
+    entries: Vec<Entry<A>>,
     /// 사라지고 있는 것.
-    ghosts: Vec<Entry>,
-    glow: Option<Glow>,
+    ghosts: Vec<Entry<A>>,
+    glow: Option<Glow<A>>,
     moves: Moves,
     /// 스크롤되는 내용만 옮긴 거리.
     slide: Track,
@@ -318,11 +354,11 @@ pub(crate) struct Surface {
     clipped: Option<Rect>,
 }
 
-impl Surface {
+impl<A> Surface<A> {
     pub fn new(ids: &mut Ids) -> Self {
         Self {
-            layer: ids.next(),
-            inside: ids.next(),
+            layer: ids.give(),
+            inside: ids.give(),
             entries: Vec::new(),
             ghosts: Vec::new(),
             glow: None,
@@ -345,16 +381,16 @@ impl Surface {
     }
 
     /// 보이는 항목과 그 층의 번호. 뒤에 있는 것부터.
-    pub fn items(&self) -> impl DoubleEndedIterator<Item = (&Item, LayerId)> {
+    pub fn items(&self) -> impl DoubleEndedIterator<Item = (&Item<A>, LayerId)> {
         self.entries.iter().map(|entry| (&entry.item, entry.layer))
     }
 
     /// 층마다의 지금 모습. 면의 움직임은 여기에서 한 번만 셈하고, 그 위의 것은 면에서의 자리만 갖는다.
     fn poses(&self, now: Time) -> HashMap<LayerId, Pose> {
         let all = || self.entries.iter().chain(&self.ghosts);
-        let faces: HashMap<Id, &Entry> = all().map(|entry| (entry.item.id, entry)).collect();
+        let faces: HashMap<Id, &Entry<A>> = all().map(|entry| (entry.item.id, entry)).collect();
         let glow = self.glow.as_ref().map(|glow| &glow.entry);
-        let pose = |entry: &Entry| {
+        let pose = |entry: &Entry<A>| {
             let (mut pose, mut on) = (entry.pose(now), entry.on);
             // 카드 위의 줄 위의 스위치처럼 겹겹이 놓인다.
             while let Some(face) = on.and_then(|id| faces.get(&id)) {
@@ -371,21 +407,21 @@ impl Surface {
     }
 
     /// 지금 그리는 항목과 그 모습. 사라지고 있는 것까지 뒤에 있는 것부터 있다. 스크롤한 만큼은 넣지 않는다.
-    pub fn shown(&self, now: Time) -> Vec<(&Item, Pose, bool)> {
+    pub fn shown(&self, now: Time) -> Vec<(&Item<A>, Pose, bool)> {
         let slide = self.slide.at(now).at.round();
         let poses = self.poses(now);
-        let pose = |entry: &Entry| {
+        let pose = |entry: &Entry<A>| {
             let own = poses[&entry.layer];
             let (x, y) = if let Look::Live(live) = &entry.item.look { live.shift(now).0 } else { (0.0, 0.0) };
             let slide = if entry.item.pinned { 0.0 } else { slide };
             Pose { x: own.x + x.round(), y: own.y + y.round() + slide, ..own }
         };
-        let leaves = |entry: &Entry| self.ghosts.iter().any(|ghost| ghost.layer == entry.layer);
+        let leaves = |entry: &Entry<A>| self.ghosts.iter().any(|ghost| ghost.layer == entry.layer);
         self.in_order().into_iter().map(|entry| (&entry.item, pose(entry), leaves(entry))).collect()
     }
 
     /// 새로 배치한 항목을 받는다.
-    pub fn set(&mut self, items: Vec<Item>, News { cause, view, scrolled }: News, ids: &mut Ids, now: Time) {
+    pub fn set(&mut self, items: Vec<Item<A>>, News { cause, view, scrolled }: News, ids: &mut Ids, now: Time) {
         // 보던 것이 화면의 같은 높이에 남도록, 있던 것을 모두 스크롤한 만큼 옮긴다.
         let glow = self.glow.iter_mut().map(|glow| &mut glow.entry);
         for entry in self.entries.iter_mut().chain(&mut self.ghosts).chain(glow).filter(|entry| !entry.item.pinned) {
@@ -399,14 +435,14 @@ impl Surface {
         // 새 배치에서 항목마다의 자리와, 전부터 있던 면.
         let places: HashMap<Id, Rect> = items.iter().map(|item| (item.id, item.rect)).collect();
         let stood: HashSet<Id> = self.entries.iter().map(|entry| entry.item.id).collect();
-        let mut old: Vec<Option<Entry>> = std::mem::take(&mut self.entries).into_iter().map(Some).collect();
+        let mut old: Vec<Option<Entry<A>>> = std::mem::take(&mut self.entries).into_iter().map(Some).collect();
         let moves = matches!(cause, Cause::Change | Cause::Raise | Cause::Drag | Cause::Drop(_));
         let seen = |rect: Rect, pinned: bool| pinned || rect.y < view.1 && rect.y + rect.h > view.0;
         for item in items {
             let on = item.on.filter(|id| *id != item.id && places.contains_key(id));
             let corner = on.map_or((0.0, 0.0), |id| (places[&id].x, places[&id].y));
             let to = (item.rect.x - corner.0, item.rect.y - corner.1);
-            let same = |entry: &Entry| entry.item.id == item.id;
+            let same = |entry: &Entry<A>| entry.item.id == item.id;
             let known = old.iter_mut().find(|entry| entry.as_ref().is_some_and(same)).and_then(Option::take);
             // 사라지던 것이 돌아오면 그 자리와 투명도에서 되돌아온다.
             let back = || {
@@ -418,7 +454,7 @@ impl Surface {
                 Some(ghost)
             };
             let Some(mut entry) = known.or_else(back) else {
-                let mut entry = Entry::new(item, ids.next(), on, to);
+                let mut entry = Entry::new(item, ids.give(), on, to);
                 // 면도 새로 생겼으면 면이 나타나는 대로 따라 나타난다.
                 let alone = on.is_none_or(|id| stood.contains(&id));
                 if moves && alone && seen(entry.item.rect, entry.item.pinned) {
@@ -585,7 +621,7 @@ impl Surface {
             );
             face.pinned = pinned;
             // 줄이 눌리고 옮겨 가는 대로 따라간다.
-            let mut glow = Entry::new(face, ids.next(), Some(id), (0.0, GLOW_INSET * density));
+            let mut glow = Entry::new(face, ids.give(), Some(id), (0.0, GLOW_INSET * density));
             glow.moves.alpha = Track::new(0.0, 1.0, Way::Ease(LIT), now);
             self.dead.extend(self.glow.replace(Glow { of: id, entry: glow }).map(|glow| glow.entry.layer));
         }
@@ -629,14 +665,14 @@ impl Surface {
         // 면을 따라 사라지던 것은 면과 함께 없앤다.
         loop {
             let faces: HashSet<Id> = self.entries.iter().chain(&self.ghosts).map(|entry| entry.item.id).collect();
-            let alone = |ghost: &mut Entry| ghost.rides && ghost.on.is_none_or(|id| !faces.contains(&id));
+            let alone = |ghost: &mut Entry<A>| ghost.rides && ghost.on.is_none_or(|id| !faces.contains(&id));
             let before = self.dead.len();
             self.dead.extend(self.ghosts.extract_if(.., alone).map(|ghost| ghost.layer));
             if self.dead.len() == before {
                 break;
             }
         }
-        let dark = |glow: &mut Glow| glow.entry.moves.alpha.target() == 0.0 && glow.entry.is_gone(now);
+        let dark = |glow: &mut Glow<A>| glow.entry.moves.alpha.target() == 0.0 && glow.entry.is_gone(now);
         self.dead.extend(self.glow.take_if(dark).map(|glow| glow.entry.layer));
 
         let (mut next, poses) = (Next::Rest, self.poses(now));
@@ -665,16 +701,16 @@ impl Surface {
 
     /// 놓인 차례가 바뀌었으면 다시 적는다. 스크롤되는 것보다 앞에 적은 고정된 항목은 그 뒤에, 나머지는 그 위에 놓는다.
     /// 보이는 것과 사라지는 것을 뒤에 있는 것부터.
-    fn in_order(&self) -> Vec<&Entry> {
+    fn in_order(&self) -> Vec<&Entry<A>> {
         let mut order: Vec<_> = self.entries.iter().collect();
         let mut rest: Vec<_> = self.ghosts.iter().collect();
         // 뒤에 있던 것이 없는 것은 차례대로 맨 뒤에 놓는다.
         let mut bottom = 0;
         while !rest.is_empty() {
-            let place = |ghost: &&Entry| order.iter().position(|entry| Some(entry.layer) == ghost.over);
+            let place = |ghost: &&Entry<A>| order.iter().position(|entry| Some(entry.layer) == ghost.over);
             let found = rest.iter().enumerate().find_map(|(index, ghost)| Some((index, place(ghost)? + 1)));
             // 뒤에 있던 것도 사라지는 중이면 그것부터 놓는다.
-            let waits = |ghost: &&Entry| rest.iter().any(|other| Some(other.layer) == ghost.over);
+            let waits = |ghost: &&Entry<A>| rest.iter().any(|other| Some(other.layer) == ghost.over);
             let first = rest.iter().position(|ghost| !waits(ghost)).unwrap_or(0);
             let (index, at) = found.unwrap_or((first, bottom));
             order.insert(at, rest.remove(index));
@@ -686,7 +722,7 @@ impl Surface {
     fn arrange(&mut self, size: (f32, f32), height: f32, stage: &mut dyn Stage) {
         let (mut behind, mut inside, mut above) = (Vec::new(), Vec::new(), Vec::new());
         let glow = self.glow.as_ref().map(|glow| (glow.of, glow.entry.layer));
-        let drawn = |entry: &&Entry| !entry.item.look.is_empty();
+        let drawn = |entry: &&Entry<A>| !entry.item.look.is_empty();
         for entry in self.in_order().into_iter().filter(drawn) {
             let list = match entry.item.pinned {
                 false => &mut inside,
@@ -721,9 +757,32 @@ impl Surface {
 }
 
 #[cfg(test)]
-impl Surface {
-    /// 그리는 차례대로 항목의 이름.
-    pub(crate) fn names(&self) -> Vec<&'static str> {
-        self.in_order().into_iter().map(|entry| entry.item.id.0).collect()
+mod tests {
+    use super::*;
+
+    impl<A> Surface<A> {
+        /// 그리는 차례대로 항목의 이름.
+        fn names(&self) -> Vec<&'static str> {
+            self.in_order().into_iter().map(|entry| entry.item.id.0).collect()
+        }
+    }
+
+    #[test]
+    fn what_leaves_fades_in_front_of_what_it_was_in_front_of() {
+        let item = |name: &'static str| -> Item<()> {
+            let look = Look::paint(|painter| painter.fill(Rect::new(0.0, 0.0, 10.0, 10.0), 0.0, Color(0xff00_0000)));
+            Item::new(Id::one(name), Rect::new(0.0, 0.0, 10.0, 10.0), look).pinned()
+        };
+        let mut ids = Ids::default();
+        let mut surface = Surface::<()>::new(&mut ids);
+        let news = |cause| News { cause, view: (0.0, 100.0), scrolled: 0.0 };
+        let mut set = |surface: &mut Surface<()>, names: &[&'static str], cause| {
+            surface.set(names.iter().map(|name| item(name)).collect(), news(cause), &mut ids, Time::ZERO);
+            surface.names()
+        };
+        assert_eq!(set(&mut surface, &["veil", "chip", "text", "top"], Cause::Open), ["veil", "chip", "text", "top"]);
+        // 바탕을 덮는 것의 앞에 있던 것은 사라지는 동안에도 그 앞에 있다.
+        assert_eq!(set(&mut surface, &["veil", "top", "new"], Cause::Change), ["veil", "chip", "text", "top", "new"]);
+        assert_eq!(set(&mut surface, &["new"], Cause::Change), ["veil", "chip", "text", "top", "new"]);
     }
 }
