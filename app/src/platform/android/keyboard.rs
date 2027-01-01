@@ -115,8 +115,8 @@ struct Keyboard {
     buzzer: Option<Buzzer>,
     scene: Scene,
     shape: Shape,
-    /// 휴대폰을 옆으로 돌리는 것을 보고 있으면 그것. 자이로가 없는 기기에서는 안이 비어 있다.
-    flicks: Option<Option<Motion>>,
+    /// 휴대폰을 옆으로 돌리는 것을 보고 있으면 그때의 화면의 방향과 센서. 자이로가 없는 기기에서는 센서가 `None`이다.
+    flicks: Option<(i32, Option<Motion>)>,
     /// 앱 내부 저장소.
     folder: PathBuf,
     /// 마지막에 음성 판을 썼는지 여부.
@@ -570,7 +570,10 @@ fn watch_flicks(rotation: i32) -> Option<Motion> {
         if let Some(side) = flicks.feed(at / 1_000_000, upright(rotation, turning)) {
             post(0, move |env| {
                 with_keyboard(env, |keyboard, env| {
-                    keyboard.scene.flick(side, uptime());
+                    // 그사이에 화면을 돌려 들었으면 어느 쪽인지 알 수 없다.
+                    if keyboard.view.rotation(env)? == Some(rotation) {
+                        keyboard.scene.flick(side, uptime());
+                    }
                     keyboard.follow(env)
                 });
                 Ok(())
@@ -3240,14 +3243,22 @@ impl Keyboard {
 
     // 화면 --------------------------------------------------------------------
 
-    /// 자이로는 음성 판이 보이는 동안에만 읽는다.
+    /// 자이로는 음성 판이 보이는 동안에만 읽는다. 화면의 방향을 아직 모르면 다음에 다시 보고, 거꾸로 돌려 들었으면 새 방향으로 다시 읽는다.
     fn watch_flicks(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         let watches = !self.closed && self.scene.watches_flicks();
-        if watches == self.flicks.is_some() {
-            return Ok(());
+        let rotation = if watches { self.view.rotation(env)? } else { None };
+        if rotation != self.flicks.as_ref().map(|(rotation, _)| *rotation) {
+            self.stop_flicks();
+            self.flicks = rotation.map(|rotation| (rotation, watch_flicks(rotation)));
         }
-        self.flicks = if watches { Some(watch_flicks(self.view.rotation(env)?)) } else { None };
         Ok(())
+    }
+
+    /// 센서를 끄고 스레드가 끝나기를 기다리는 일은 다른 스레드에서 한다. 판을 바꾸는 순간이라 메인 스레드가 기다리면 화면이 멈칫한다.
+    fn stop_flicks(&mut self) {
+        if let Some((_, Some(motion))) = self.flicks.take() {
+            thread::spawn(move || drop(motion));
+        }
     }
 
     /// 화면이 시킨 일을 하고, 바뀐 화면을 그리게 하고, 다음에 깨어날 시각을 정한다.
@@ -3263,7 +3274,10 @@ impl Keyboard {
             let Swiped { dx, dy, ms, switched, rolled } = swiped;
             info!("Verbatim", "space swiped: dx={dx:.0} dy={dy:.0} dp, {ms} ms, switched={switched} rolled={rolled}");
         }
-        self.watch_flicks(env)?;
+        if let Err(e) = self.watch_flicks(env) {
+            // 글자를 넣는 일은 이어 간다.
+            error!("Verbatim", "keyboard: flick: {}", describe(env, e));
+        }
         let orders = self.scene.take_orders();
         let typed = orders.iter().filter(|order| matches!(order, Order::Type(_))).count();
         // 한 번에 하는 일을 묶어야 앱이 중간의 모습을 그리지 않는다.
@@ -4597,7 +4611,8 @@ fn close(env: &mut JNIEnv, closing: Closing) {
         controller().set_keyboard(None);
     }
     with_keyboard(env, |keyboard, env| {
-        (keyboard.closed, keyboard.armed, keyboard.flicks) = (true, None, None);
+        (keyboard.closed, keyboard.armed) = (true, None);
+        keyboard.stop_flicks();
         let [near, far, space] = keyboard.scene.hand_measures();
         info!("Verbatim", "keyboard: hand near={near:?} far={far:?} space={space:?}");
         keyboard.forget_sending();

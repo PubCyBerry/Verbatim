@@ -186,10 +186,10 @@ impl View {
         Ok(at[1] as f32)
     }
 
-    /// 화면이 돌아간 방향(`Surface.ROTATION_*`).
-    pub fn rotation(&self, env: &mut JNIEnv) -> JniResult<i32> {
+    /// 화면이 돌아간 방향(`Surface.ROTATION_*`). 아직 창에 붙지 않아 모르면 `None`이다.
+    pub fn rotation(&self, env: &mut JNIEnv) -> JniResult<Option<i32>> {
         let display = env.call_method(&self.view, "getDisplay", "()Landroid/view/Display;", &[])?.l()?;
-        if display.is_null() { Ok(0) } else { env.call_method(&display, "getRotation", "()I", &[])?.i() }
+        if display.is_null() { Ok(None) } else { env.call_method(&display, "getRotation", "()I", &[])?.i().map(Some) }
     }
 
     /// 화면 낭독기에 읽을 것이 바뀌었음을 알린다.
