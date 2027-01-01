@@ -191,8 +191,6 @@ pub fn parse(extras: &Extras) -> Option<Request> {
     let changes = [
         text("model").and_then(Model::transcriber_by_id).map(Change::Model),
         text("writer").and_then(Model::writer_by_id).map(Change::Writer),
-        // 모르는 이름이면 다시 받아쓰지 않는다.
-        text("second").map(|id| Change::Second(Model::transcriber_by_id(id))),
         language.map(Change::Language),
         int("threads").and_then(|v| usize::try_from(v).ok()).filter(|&v| v > 0).map(Change::Threads),
         flag("clean").map(Change::Clean),

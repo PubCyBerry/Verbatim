@@ -25,7 +25,7 @@ use verbatim_engine::{
     error, info,
 };
 
-use super::{Controller, engine::millis, second::ROOM_TO_OPEN, turn::Turn, writer::SPARE_MEMORY};
+use super::{Controller, engine::millis, rescue::ROOM_TO_OPEN, turn::Turn, writer::SPARE_MEMORY};
 use crate::{
     platform,
     sound::{Ended, SoundSource, Step as Read},
@@ -76,8 +76,7 @@ impl SoundSource for Recorded {
 
 /// 녹음을 다시 받아쓰는 동안만 열어 두는 음성 모델.
 ///
-/// 지금 쓰는 모델은 닫지 않는다. 그래서 도중에 말해도 바로 받아쓰고, 끝난 뒤에 되돌릴 것이 없다. 대신 말이 끝난 구간을 다시 받아쓰는 모델은
-/// 닫아 둔다.
+/// 지금 쓰는 모델은 닫지 않는다. 그래서 도중에 말해도 바로 받아쓰고, 끝난 뒤에 되돌릴 것이 없다.
 #[derive(Default)]
 pub(super) struct Chosen {
     /// 열려 있거나 여는 중인지 여부.
@@ -193,7 +192,7 @@ impl Controller {
     pub(super) fn open_chosen(&'static self, model: Model) -> Result<(), &'static str> {
         self.show_import(Step::Opening);
         self.importer.chosen.held.store(true, Ordering::SeqCst);
-        self.finish_second();
+        self.finish_rescue();
         if !self.files.installed(model) {
             return Err(say::app::chosen_missing());
         }

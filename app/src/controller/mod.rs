@@ -15,7 +15,7 @@ mod playing;
 mod recording;
 mod redivide;
 mod rehear;
-mod second;
+mod rescue;
 mod sending;
 mod session;
 mod taping;
@@ -59,7 +59,6 @@ use self::{
     gpu::Gpus,
     import::Importer,
     recording::{Backlog, Recording},
-    second::Second,
     session::{Fixed, Sessions},
     taping::Taping,
     writer::Desk,
@@ -99,8 +98,8 @@ pub struct Controller {
     reload_queued: AtomicBool,
     /// 쓰는 동안에는 닫히지 않는다. 쓰기 lock은 바꿔 넣을 때만 잡고, 모델을 정리하는 동안에는 잡지 않는다.
     engine: RwLock<Option<Engine>>,
-    /// 말이 끝난 구간을 다시 받아쓰는 모델. `engine`이 열린 뒤에 열고 함께 닫는다.
-    second: Second,
+    /// 글이 나오지 않은 구간을 받아쓰려고 모델을 하나 더 여는 동안 잡는다.
+    rescuing: Mutex<()>,
     /// 처음 모델의 글을 얻고 다시 받아쓰기 시작한 마지막 구간의 번호.
     rewriting: AtomicI32,
     /// 번호가 이보다 작은 구간은 다시 받아쓰지 않는다. 모델이 열리기 전에 정한 것을 연 뒤에 넘긴다.
@@ -246,7 +245,7 @@ impl Controller {
             jobs,
             reload_queued: AtomicBool::new(false),
             engine: RwLock::new(None),
-            second: Second::default(),
+            rescuing: Mutex::default(),
             rewriting: AtomicI32::new(-1),
             plain_before: AtomicI32::new(0),
             labeler: RwLock::new(None),
@@ -421,7 +420,7 @@ impl Controller {
             || self.records.is_poisoned()
             || self.sessions.is_poisoned()
             || self.engine.is_poisoned()
-            || self.second.is_broken()
+            || self.rescuing.is_poisoned()
             || self.importer.chosen.is_broken()
             || self.redividing.is_poisoned()
             || self.labeler.is_poisoned()
@@ -795,8 +794,6 @@ impl Controller {
         let reloads = reopen || after.model != before.model || after.device != before.device || threads_changed;
         if reloads {
             self.reload();
-        } else if (after.settles, after.second) != (before.settles, before.second) {
-            self.sync_second();
         }
         if !reloads && after.word_timestamps != before.word_timestamps {
             let supports_words = self.engine.read().unwrap().as_ref().is_some_and(|e| e.supports_words);

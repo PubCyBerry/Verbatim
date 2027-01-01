@@ -132,12 +132,10 @@ impl Controller {
         let options = AsrOptions { retry: true, joined: before::USUAL, affordable: usize::MAX, ..options };
         spawn("verbatim-rehear", move || {
             let count = pieces.len();
-            let second = self.usable_second().and_then(|model| self.open_second(model));
             let results = hear_all(&pieces, &options, |pcm, options| {
-                let result = self.run_again(second.as_ref(), &abort, pcm, options).filter(|_| !abort.is_set())?;
+                let result = self.run_import(None, &abort, pcm, options).filter(|_| !abort.is_set())?;
                 result.failure().is_none().then_some(result)
             });
-            drop(second);
             let write = |(take, result): (&Take, Transcript)| {
                 let old = said.iter().find(|segment| segment.id == take.id)?;
                 let segment = self.write_segment(result, options.language.clone(), Source::Keyboard);

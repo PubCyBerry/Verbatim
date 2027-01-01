@@ -6,7 +6,7 @@ use verbatim_core::{
     keys::Gestures,
     paint::{Colors, Rect},
     settings::{Change, Settings},
-    state::{Engine, FileState, Ready, Second, State, Transfer, Wait, WordSource},
+    state::{Engine, FileState, Ready, State, Transfer, Wait, WordSource},
 };
 
 use super::*;
@@ -492,42 +492,6 @@ fn the_aligner_row_follows_its_file() {
     // 받은 뒤 받아쓰기를 끝낼 때까지 모델을 다시 열지 않아도 받으라고 하지 않는다.
     let installed = names(FileState { installed: true, ..FileState::default() });
     assert!(!has(&installed, "지금 모델은 정렬 모델이") && !has(&installed, "받기 "), "{installed:?}");
-}
-
-#[test]
-fn the_text_is_settled_by_a_better_model_when_there_is_one() {
-    const SETTLE: &str = "확정은 더 정확한 모델로";
-    let accurate = catalog::ACCURATE;
-    let page = |state: &State| {
-        let mut rig = Rig::new(PageName::Settings, state.clone(), Shape { height: 4_000.0, ..SHAPE }, 1.0);
-        rig.settle();
-        rig
-    };
-    let row = |rig: &Rig| rig.screen.nodes().iter().find(|placed| placed.node.name.starts_with(SETTLE)).cloned();
-    let on = |rig: &Rig| row(rig).unwrap().node.on;
-    // 받아 두지 않았으면 그 모델의 창을 연다.
-    let mut state = full();
-    let mut rig = page(&state);
-    assert_eq!(on(&rig), None);
-    assert!(rig.screen.perform(row(&rig).unwrap().key, Gesture::Click, rig.now));
-    rig.settle();
-    rig.named("받기 1.40 GB");
-    // 받아 두었으면 켜고 끈다.
-    state.settings.settles = false;
-    state.model_mut(accurate).file.installed = true;
-    let mut rig = page(&state);
-    assert_eq!(on(&rig), Some(false));
-    assert!(rig.screen.perform(row(&rig).unwrap().key, Gesture::Click, rig.now));
-    assert!(rig.screen.take_orders().contains(&Order::Ask(Command::Change(Change::Settles(true)))));
-    // 쓰지 못하는 까닭은 켜 두었을 때만 적는다.
-    state.second = Second::Short;
-    let short = |state: &State| row(&page(state)).unwrap().node.name.contains("메모리가 모자라");
-    assert!(!short(&state));
-    state.settings.settles = true;
-    assert!(short(&state) && on(&page(&state)) == Some(true));
-    // 가장 정확한 모델을 쓰고 있으면 줄이 없다.
-    state.settings.model = accurate;
-    assert!(row(&page(&state)).is_none());
 }
 
 #[test]

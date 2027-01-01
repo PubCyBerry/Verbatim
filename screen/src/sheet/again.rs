@@ -59,11 +59,10 @@ fn models(state: &State) -> Vec<Model> {
     catalog::ALL.into_iter().filter(|&model| state.model(model).file.installed).collect()
 }
 
-/// 처음에 골라 두는 모델. 말이 끝나면 다시 받아쓰는 모델이 있으면 그 모델이고, 없으면 지금 쓰는 모델이다.
+/// 처음에 골라 두는 모델. 지금 쓰는 모델이다.
 fn usual(state: &State) -> Option<Model> {
     let models = models(state);
-    let wanted = state.second_model().unwrap_or(state.settings.model);
-    models.iter().copied().find(|&model| model == wanted).or(models.first().copied())
+    models.iter().copied().find(|&model| model == state.settings.model).or(models.first().copied())
 }
 
 /// `length_ms`의 녹음을 받아쓰는 데 걸리는 시간의 어림. 시간을 잰 기기와 칩이 다르거나 재지 않은 모델이면 `None`.

@@ -204,19 +204,6 @@ words! {
         zh: "未下载，因此用 CPU 运行",
     }
     use_model { ko: "사용하기", en: "Use this model", ja: "使用する", zh: "使用" }
-    /// 말하는 동안에는 지금 모델로 보여 주고, 끝난 말은 더 정확한 모델로 한 번 더 듣는다.
-    settle_with {
-        ko: "확정은 더 정확한 모델로",
-        en: "Finalize with a more accurate model",
-        ja: "確定はより正確なモデルで",
-        zh: "用更准确的模型定稿",
-    }
-    settle_note {
-        ko: "말하는 동안에는 고른 모델로 보여 주고, 말이 끝나면 받아 둔 더 정확한 모델로 한 번 더 듣습니다",
-        en: "Your model shows text as you speak. When you pause, the more accurate one you downloaded listens again",
-        ja: "話している間は選んだモデルで表示し、話し終わるとダウンロード済みのより正確なモデルでもう一度聞き取ります",
-        zh: "说话时用所选模型显示，说完后用已下载的更准确的模型再听一遍",
-    }
     parameters { ko: "파라미터", en: "Parameters", ja: "パラメータ", zh: "参数" }
     memory { ko: "메모리", en: "Memory", ja: "メモリ", zh: "内存" }
     model_card { ko: "모델 카드", en: "Model card", ja: "モデルカード", zh: "模型卡" }

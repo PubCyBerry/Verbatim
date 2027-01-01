@@ -25,27 +25,6 @@ words! {
         zh: "结尾可能缺失或有误",
     }
 
-    // 말이 끝나면 다시 받아쓰는 모델
-    second_ready {
-        ko: "쉬지 않고 이어 말한 문장은 바꾸지 않을 수 있습니다",
-        en: "Sentences spoken without a pause may not be transcribed again",
-        ja: "間を空けずに話した文は、もう一度文字起こしされないことがあります",
-        zh: "连续说出的句子可能不会重新转写",
-    }
-    second_short {
-        ko: "메모리가 모자라 지금은 쓰지 않습니다",
-        en: "Off for now because there isn't enough memory",
-        ja: "メモリが足りないため、今は使用していません",
-        zh: "内存不足，暂时不使用",
-    }
-    second_slow {
-        ko: "너무 오래 걸려 지금은 쓰지 않습니다",
-        en: "Off for now because it takes too long",
-        ja: "時間がかかりすぎるため、今は使用していません",
-        zh: "耗时过长，暂时不使用",
-    }
-    second_failed { ko: "모델을 열지 못했습니다", en: "Couldn't load the model", ja: "モデルを読み込めませんでした", zh: "无法加载模型" }
-
     // 언어 모델로 정리하기
     tidy_title { ko: "언어 모델로 더 정리하기", en: "More cleanup with a language model", ja: "言語モデルでさらに整理", zh: "用语言模型进一步整理" }
     tidy_detail {

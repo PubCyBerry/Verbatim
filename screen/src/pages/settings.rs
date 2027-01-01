@@ -8,7 +8,6 @@ use verbatim_core::{
     record::{Keep, describe_tape},
     say::{self, Locale, terms},
     settings::Change,
-    state::{Second, State},
 };
 
 use crate::{
@@ -35,7 +34,6 @@ const ENDING: u64 = 15;
 const AUTOFILL: u64 = 16;
 const LOCALE: u64 = 17;
 const APPEARANCE: u64 = 18;
-const SETTLE: u64 = 19;
 
 #[derive(Default)]
 pub struct Settings {
@@ -58,11 +56,10 @@ impl Page for Settings {
         stack.group(say::settings::display(), rows, living, room);
 
         let language = catalog::language_label(settings.language.as_deref());
-        let mut rows = vec![
+        let rows = vec![
             Row::new(MODEL, say::settings::model()).value(settings.model.label()).opens(Act::Open(PageName::Models)),
             Row::new(LANGUAGE, terms::language()).value(language).opens(Act::Show(Window::Language)),
         ];
-        rows.extend(settle(state));
         stack.group(terms::dictation(), rows, living, room);
 
         let mut rows = vec![Row::new(CLEAN, terms::auto_format()).switch(settings.clean)];
@@ -123,29 +120,10 @@ impl Page for Settings {
             CLEAN => (settings.clean, Change::Clean),
             DROP_STOP => (settings.drop_stop, Change::DropStop),
             TAPE => (settings.tape, Change::Tape),
-            SETTLE => (settings.settles, Change::Settles),
             _ => return Vec::new(),
         };
         flip(!on, Command::Change(change(!on)))
     }
-}
-
-/// 말이 끝난 글을 더 정확한 모델로 확정하는 줄. 지금 쓰는 모델보다 정확한 것을 받아 두지 않았으면 받는 곳을 열고, 목록에도 없으면 두지 않는다.
-fn settle(state: &State) -> Option<Row> {
-    state.more_accurate().next()?;
-    let row = Row::new(SETTLE, say::home::settle_with());
-    let model = catalog::ACCURATE;
-    if state.most_accurate().is_none() {
-        let row = row.detail(say::home::settle_note());
-        return Some(match state.model(model).file.transfer {
-            Some(transfer) => row.progress(transfer),
-            None => row.value(terms::download()).opens(Act::Show(Window::Model(model))),
-        });
-    }
-    let on = state.settings.settles;
-    // 켜 두었지만 쓰지 못하면 설명 대신 까닭을 적는다.
-    let stuck = on && matches!(state.second, Second::Short | Second::Slow | Second::Failed);
-    Some(row.detail(if stuck { state.second.note() } else { say::home::settle_note() }).switch(on))
 }
 
 #[cfg(test)]

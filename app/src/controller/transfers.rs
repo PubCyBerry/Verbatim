@@ -410,7 +410,6 @@ impl Controller {
             }
             Item::Model(model) => match self.view.read(|s| s.engine.clone()) {
                 Engine::Ready(ready) => {
-                    self.sync_second();
                     if model == catalog::ALIGNER && ready.words == WordSource::AlignerMissing {
                         self.reload();
                     }
@@ -453,7 +452,7 @@ impl Controller {
             self.delete_file(model);
             return self.view.update(|s| self.refresh_models(s));
         }
-        self.finish_second();
+        self.finish_rescue();
         // 이 모델만 쓰던 NPU용 파일은 남겨 두면 지울 곳을 찾기 어렵다.
         let npu = self.view.read(|s| s.npu_left_by(model)).map(|(npu, _)| npu);
         self.delete_and_reopen(self.transcribes_with(model), || {
@@ -463,7 +462,6 @@ impl Controller {
                 self.forget_checks(npu);
             }
         });
-        self.sync_second();
     }
 
     /// 다시 놓아 저장한 가중치만 지운다. 열려 있는 전사 모델은 다시 열면서 바로 다시 만들게 되므로 지우지 않는다.
@@ -472,7 +470,7 @@ impl Controller {
             self.close_writer();
             // 읽어 둔 지시문도 같은 폴더에 있다.
             self.prefs.forget_instruction(model);
-        } else if self.transcribes_with(model) || self.view.read(|s| s.second_model()) == Some(model) {
+        } else if self.transcribes_with(model) {
             return self.view.notice(say::app::model_in_use());
         }
         self.files.delete_packed(model);
