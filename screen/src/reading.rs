@@ -923,7 +923,8 @@ impl Reading {
 
     /// 위아래에서 글을 가리는 면. 글보다 뒤에, 머리의 버튼보다 앞에 적는다.
     pub fn edges(area: Area, room: &Room, items: &mut Vec<Item>) {
-        let (canvas, edge, width) = (room.colors.canvas, room.dp(EDGE), room.width);
+        let (canvas, edge, left) = (room.colors.canvas, room.dp(EDGE), room.insets[3]);
+        let width = room.width - left;
         let clear = canvas.fade(0.0);
         let head = Look::paint(|painter| {
             painter.fill(Rect::new(0.0, 0.0, width, area.top), 0.0, canvas);
@@ -934,7 +935,7 @@ impl Reading {
             painter.fill(Rect::new(0.0, 0.0, width, area.bottom), 0.0, canvas);
         });
         let mut push = |id: &'static str, top: f32, height: f32, look: Look| {
-            let item = Item::new(Id::one(id), Rect::new(0.0, top, width, height), look).pinned();
+            let item = Item::new(Id::one(id), Rect::new(left, top, width, height), look).pinned();
             items.push(Item { solid: true, bleed: edge, glides: false, enter: Enter::None, ..item });
         };
         push("head", 0.0, area.top, head);

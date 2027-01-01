@@ -17,7 +17,7 @@ use crate::{
     data::{Calendar, Data},
     dock::{self, Dock},
     guide::Guide,
-    item::{Act, Drag, Field, Grab, Id, Item, Node, Order},
+    item::{Act, Drag, Field, Grab, Id, Item, Look, Node, Order},
     nav::Turn,
     page::{Lines, Measured, Page, PageName, Plan, Room, Window},
     pages,
@@ -47,6 +47,9 @@ const CALM: Duration = Duration::from_millis(25);
 
 /// 손을 댄 뒤 이만큼은 주사율대로 그린다. 던진 스크롤이 멎고 페이지가 바뀌는 시간보다 길다.
 const LIVELY: Duration = Duration::from_secs(3);
+
+/// 글과 나란히 놓는 목록의 폭(dp).
+const LIST: f32 = 340.0;
 
 /// 기기가 정하는 화면의 모양. 길이의 단위는 px이다.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -251,6 +254,15 @@ struct Gone {
     level: Level,
 }
 
+/// 페이지의 전환.
+struct Turning {
+    turn: Turn,
+    /// 떠나는 페이지. 목록과 글이 나란히 있다가 함께 떠나면 둘이다.
+    gone: Vec<Gone>,
+    /// 전환하기 전부터 보이던 곳. 그대로 있는 것은 움직이지 않는다.
+    stays: Vec<Place>,
+}
+
 /// 사라지는 것이 놓이는 높이.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level {
@@ -304,8 +316,8 @@ pub struct Screen {
     toast_board: Board,
     windows: Vec<(Box<dyn Page>, Board)>,
     gone: Vec<Gone>,
-    /// 다음 프레임에 보여 줄 페이지의 전환과 떠나는 페이지.
-    turning: Option<(Turn, Gone)>,
+    /// 다음 프레임에 보여 줄 페이지의 전환.
+    turning: Option<Turning>,
     /// 글을 적고 있는 칸과, 앱에 마지막으로 알린 모습.
     editing: Option<(Place, Id)>,
     /// 다음에 배치한 뒤 적고 있는 칸이 보이도록 스크롤할지 여부.
@@ -323,7 +335,7 @@ pub struct Screen {
     /// 글을 고르는 동안, 마지막으로 알린 스크롤한 자리.
     selecting: Option<f32>,
     nodes: Vec<Placed>,
-    /// `nodes`를 만들 때 스크롤한 자리.
+    /// `nodes`를 만들 때 스크롤한 자리를 모두 더한 것.
     read_at: f32,
     ids: Ids,
     last_place: Place,
@@ -502,7 +514,7 @@ impl Screen {
     }
 
     /// 화면의 크기나 색, 글꼴이 바뀌었다.
-    pub fn resize(&mut self, shape: Shape, _: Time) {
+    pub fn resize(&mut self, shape: Shape, now: Time) {
         // 모양이 그대로인데 다시 불리면 손으로 민 자리를 되돌리지 않는다.
         self.reveals |= self.shape != shape;
         if (self.shape.width, self.shape.height) != (shape.width, shape.height) {
@@ -513,7 +525,12 @@ impl Screen {
         // 모드가 바뀌면 색만 바뀐다.
         let Shape { insets, typing, dark, .. } = shape;
         let only_covered = Shape { insets, typing, dark, ..self.shape } == shape;
+        let seen = self.seen();
         self.shape = shape;
+        if self.seen() != seen {
+            self.turn(Turn::Side(true), Vec::new(), seen.clone(), now);
+            self.reappear(&seen, now);
+        }
         // 글자의 크기나 글꼴도 바뀌었을 수 있다. 바뀌지 않았으면 배치한 글이 폭을 이미 갖고 있다.
         self.measured.clear();
         self.change(if only_covered { Cause::Change } else { Cause::Still });
@@ -557,7 +574,7 @@ impl Screen {
     }
 
     fn down(&mut self, pointer: i32, at: (f32, f32), now: Time) {
-        let scrolls = self.scrolls();
+        let scrolls = self.scrolls_at(at.0);
         let caught = self.board_mut(scrolls).is_some_and(|board| board.scroll.stop(now));
         let (mut on, mut grab, mut act) = (None, None, None);
         'search: for place in self.places().into_iter().rev() {
@@ -637,7 +654,7 @@ impl Screen {
             }
             finger.doing = match grabbed {
                 Some((place, id, _)) => Doing::Dragging(place, id),
-                None if !across => Doing::Scrolling(self.scrolls()),
+                None if !across => Doing::Scrolling(self.scrolls_at(finger.from.0)),
                 None => Doing::Nothing,
             };
             // 누른 것인지 알아보느라 기다린 만큼만 뺀다. 프레임이 늦으면 멀리 민 것이 한 번에 오므로, 지금 자리에서 시작하면 그만큼 사라진다.
@@ -777,14 +794,14 @@ impl Screen {
         self.board_mut(place).is_some_and(|board| board.scroll.goes(by, now) && board.scroll.glide(by, now))
     }
 
-    /// 마우스 휠을 굴렸다. `by`는 내용이 올라가는 거리(px)다.
-    pub fn wheel(&mut self, by: f32, now: Time) {
+    /// 마우스를 `x`에 두고 휠을 굴렸다. `by`는 내용이 올라가는 거리(px)다.
+    pub fn wheel(&mut self, x: f32, by: f32, now: Time) {
         self.touched = now;
         // 누른 채로 굴리면 손가락으로 미는 것과 겹친다.
         if self.finger.as_ref().is_some_and(|finger| finger.doing != Doing::Nothing) {
             self.cancel_touch(now);
         }
-        let (place, still) = (self.scrolls(), self.shape.reduced);
+        let (place, still) = (self.scrolls_at(x), self.shape.reduced);
         if let Some(board) = self.board_mut(place) {
             if still {
                 board.scroll.jump(board.scroll.at(now) + by);
@@ -921,23 +938,34 @@ impl Screen {
         if self.pages.len() < 2 {
             return false;
         }
+        let seen = self.seen();
         let left = self.pages.pop().expect("there are at least two");
-        let below = self.pages.last_mut().expect(HOME);
-        let (acts, place) = (below.page.returned(), below.board.place);
-        self.turn(turn(left.turn), left.board, now);
-        self.run(acts, place, now);
+        self.turn(turn(left.turn), vec![left], seen.clone(), now);
+        self.reappear(&seen, now);
         true
     }
 
-    /// 페이지를 바꾼 뒤에 부른다. `left`는 떠나는 페이지의 판.
-    fn turn(&mut self, turn: Turn, left: Board, now: Time) {
-        while self.close(now) {}
+    /// 페이지를 바꾼 뒤에 부른다. `closed`는 닫은 페이지이고 `stays`는 바꾸기 전에 보이던 곳이다.
+    fn turn(&mut self, turn: Turn, closed: Vec<Open>, stays: Vec<Place>, now: Time) {
+        let seen = self.seen();
+        let mut left: Vec<Board> = closed.into_iter().map(|open| open.board).collect();
+        // 아래에 남을 페이지의 판은 떼어 낸다. 돌아오면 층은 새로 만들고, 스크롤한 자리는 그대로 둔다.
+        for open in self.pages.iter_mut().filter(|open| !seen.contains(&open.board.place)) {
+            let mut new = Board::new(open.board.place, Cause::Open, &mut self.ids);
+            (new.scroll, new.height) = (open.board.scroll, open.board.height);
+            left.push(std::mem::replace(&mut open.board, new));
+        }
+        left.retain(|board| stays.contains(&board.place));
         let level = if turn.covers() { Level::Under } else { Level::Over };
-        let gone = Gone { surface: left.surface, top: left.scroll.at(now), height: left.height, level };
+        let gone =
+            |board: Board| Gone { surface: board.surface, top: board.scroll.at(now), height: board.height, level };
+        let gone = left.into_iter().map(gone).collect();
         // 빠르게 바꾸면 앞의 전환을 보여 주기 전일 수 있다.
-        if let Some((turn, mut before)) = self.turning.replace((turn, gone)) {
-            before.surface.go(turn, None, self.shape.density, now);
-            self.gone.push(before);
+        if let Some(Turning { turn, gone, .. }) = self.turning.replace(Turning { turn, gone, stays }) {
+            for mut before in gone {
+                before.surface.go(turn, None, self.shape.density, now);
+                self.gone.push(before);
+            }
         }
         // 마이크를 누른 채 페이지가 바뀌면 그 손가락을 떼는 것까지 알려야 한다.
         self.finger = self.finger.take().filter(|finger| finger.at_once.is_some());
@@ -945,6 +973,14 @@ impl Screen {
             self.unselect(now);
         }
         self.change(Cause::Change);
+    }
+
+    /// 가려져 있다가 다시 보이는 페이지에 알린다. `stays`는 바꾸기 전부터 보이던 곳이다.
+    fn reappear(&mut self, stays: &[Place], now: Time) {
+        for place in self.seen().into_iter().filter(|place| !stays.contains(place)) {
+            let acts = self.page(place).map(|(page, _)| page.returned()).unwrap_or_default();
+            self.run(acts, place, now);
+        }
     }
 
     /// `row`가 있으면 그 줄을 펼쳐서 연다.
@@ -956,26 +992,22 @@ impl Screen {
             return;
         }
         let turn = row.map_or_else(|| name.turn(from.name, from.turn), Turn::Unfold);
-        let left = if name.tab() == name && self.pages.len() > 1 {
-            // 탭은 홈 바로 위에 연다. 그 사이의 페이지는 보이지 않으므로 바로 없앤다.
-            self.pages.split_off(1).pop().expect("there are at least two").board
-        } else {
-            self.replace_board()
+        let (seen, list) = (self.seen(), self.list());
+        let kept = match (name, list) {
+            // 탭은 홈 바로 위에 연다.
+            _ if name.tab() == name && !(name == PageName::History && list.is_some()) => 1,
+            // 옆에 있는 목록은 그대로 두고 글만 바꾼다.
+            (PageName::History | PageName::Record(_), Some(list)) => list + 1,
+            _ => self.pages.len(),
         };
-        if name != PageName::Home {
+        let closed = self.pages.split_off(kept);
+        if name != PageName::Home && self.page_name() != name {
             let page = pages::open(name, &self.data);
             let board = self.new_board(Cause::Open);
             self.pages.push(Open { name, page, board, turn });
         }
-        self.turn(turn, left, now);
-    }
-
-    /// 아래에 남을 지금 페이지의 판을 떼어 낸다. 돌아오면 층은 새로 만들고, 스크롤한 자리는 그대로 둔다.
-    fn replace_board(&mut self) -> Board {
-        let old = &mut self.pages.last_mut().expect(HOME).board;
-        let mut new = Board::new(old.place, Cause::Open, &mut self.ids);
-        (new.scroll, new.height) = (old.scroll, old.height);
-        std::mem::replace(old, new)
+        while self.close(now) {}
+        self.turn(turn, closed, seen, now);
     }
 
     fn new_board(&mut self, cause: Cause) -> Board {
@@ -1080,7 +1112,9 @@ impl Screen {
             next = next.sooner(if board.scroll.moves(now) { Next::Vsync } else { soon });
         };
         ghosts(&mut self.gone, Level::Under, &mut order, stage);
-        show(&mut self.pages.last_mut().expect(HOME).board, &mut order, stage);
+        let seen = self.seen();
+        let pages = self.pages.iter_mut().map(|open| &mut open.board);
+        pages.filter(|board| seen.contains(&board.place)).for_each(|board| show(board, &mut order, stage));
         ghosts(&mut self.gone, Level::Over, &mut order, stage);
         show(&mut self.dock_board, &mut order, stage);
         self.windows.iter_mut().for_each(|(_, board)| show(board, &mut order, stage));
@@ -1092,12 +1126,15 @@ impl Screen {
             self.order = Some(order);
         }
         let top = self.board(self.scrolls()).map_or(0.0, |board| board.scroll.at(now));
-        if laid || top != self.read_at {
-            self.read_at = top;
+        let tops =
+            self.places().into_iter().filter_map(|place| self.board(place)).map(|board| board.scroll.at(now)).sum();
+        if laid || tops != self.read_at {
+            self.read_at = tops;
             self.edit(now);
             self.read(now);
         }
-        self.handled = self.finger.is_some() || self.pages.last().expect(HOME).board.scroll.moves(now);
+        let scrolls = |&place: &Place| self.board(place).is_some_and(|board| board.scroll.moves(now));
+        self.handled = self.finger.is_some() || self.seen().iter().any(scrolls);
         self.carry(now);
         // 고르기는 배치하면서 시작하고, 그때의 자리는 스크롤한 만큼을 이미 넣은 것이다.
         for order in &self.orders {
@@ -1147,16 +1184,17 @@ impl Screen {
         let pages = self.pages.iter_mut().map(|open| &mut open.board);
         let fixed = [&mut self.dock_board, &mut self.toast_board];
         let boards = pages.chain(fixed).chain(self.windows.iter_mut().map(|(_, board)| board));
-        let gone = self.gone.iter_mut().chain(self.turning.as_mut().map(|(_, gone)| gone));
+        let gone = self.gone.iter_mut().chain(self.turning.iter_mut().flat_map(|turning| &mut turning.gone));
         boards.map(|board| &mut board.surface).chain(gone.map(|gone| &mut gone.surface)).for_each(Surface::forget);
     }
 
     /// 새 페이지를 배치한 뒤 두 페이지를 함께 움직인다.
     fn start_turn(&mut self, now: Time) {
-        let Some((turn, mut gone)) = self.turning.take() else { return };
+        let Some(Turning { turn, gone, stays }) = self.turning.take() else { return };
         let (density, height) = (self.shape.density, self.shape.height);
-        let Board { surface, scroll, .. } = &mut self.pages.last_mut().expect(HOME).board;
-        let top = scroll.at(now);
+        let seen = self.seen();
+        let new = |board: &&mut Board| seen.contains(&board.place) && !stays.contains(&board.place);
+        let mut boards: Vec<_> = self.pages.iter_mut().map(|open| &mut open.board).filter(new).collect();
         // 줄의 글과 펼친 글의 첫 줄을 겹쳐 두고 함께 옮긴다.
         let row = |surface: &Surface, top: f32, id: Id| {
             let (item, _) = surface.items().find(|(item, _)| item.id == id)?;
@@ -1166,31 +1204,46 @@ impl Screen {
         let first = |surface: &Surface, top: f32| {
             surface.items().map(|(item, _)| item).find(|item| !item.pinned).map(|item| item.rect.y - top)
         };
-        let away = match turn {
-            Turn::Unfold(id) => row(&gone.surface, gone.top, id).zip(first(surface, top)),
-            Turn::Fold(id) => row(surface, top, id).zip(first(&gone.surface, gone.top)),
+        let away = match (turn, gone.last(), boards.last()) {
+            (Turn::Unfold(id), Some(old), Some(new)) => {
+                row(&old.surface, old.top, id).zip(first(&new.surface, new.scroll.at(now)))
+            }
+            (Turn::Fold(id), Some(old), Some(new)) => {
+                row(&new.surface, new.scroll.at(now), id).zip(first(&old.surface, old.top))
+            }
             _ => None,
         };
         let away = away.map(|(row, text)| row - text);
-        if !self.shape.reduced {
-            match (turn, away) {
-                (Turn::Unfold(id), Some(away)) => gone.surface.send(id, -away, now),
-                (Turn::Fold(id), Some(away)) => surface.bring(id, -away, now),
-                _ => {}
+        for Board { surface, .. } in boards.iter_mut().filter(|_| !self.shape.reduced) {
+            if let (Turn::Fold(id), Some(away)) = (turn, away) {
+                surface.bring(id, -away, now);
             }
             surface.come(turn, away, density, now);
         }
-        gone.surface.go(turn, away, density, now);
-        self.gone.push(gone);
+        for mut gone in gone {
+            if let (Turn::Unfold(id), Some(away)) = (turn, away) {
+                gone.surface.send(id, -away, now);
+            }
+            gone.surface.go(turn, away, density, now);
+            self.gone.push(gone);
+        }
     }
 
     /// 다시 배치해야 하면 배치한다.
     fn lay(&mut self, place: Place, now: Time, stage: &mut dyn Stage) -> bool {
         let Shape { width, height, density, mut insets, typing, reduced, .. } = self.shape;
-        // 페이지는 가려지는 폭만 비우면 되고, 막대가 어디에 있는지 모른다.
-        let rail = dock::beside(&self.shape, self.page_name());
-        insets[3] += rail;
-        let colors = self.colors();
+        // 페이지는 가려지는 폭만 비우면 되고, 막대와 목록이 어디에 있는지 모른다.
+        let rail = insets[3]..insets[3] + dock::beside(&self.shape, self.page_name());
+        insets[3] = rail.end;
+        let (mut colors, mut beside, edge) = (self.colors(), None, self.edge());
+        let list = self.list().map(|list| self.pages[list].board.place);
+        if list == Some(place) {
+            // 목록의 바탕은 왼쪽의 막대와 이어진다.
+            std::mem::swap(&mut colors.canvas, &mut colors.surface);
+            (insets[1], beside) = (width - edge, Some(self.page_name()));
+        } else if list.is_some() && self.windows.iter().all(|(_, board)| board.place != place) {
+            (insets[3], beside) = (edge, Some(PageName::History));
+        }
         let (page, board): (&mut dyn Page, &mut Board) = if place == DOCK {
             (&mut self.dock, &mut self.dock_board)
         } else if place == TOAST {
@@ -1198,7 +1251,7 @@ impl Screen {
         } else if let Some((page, board)) = self.windows.iter_mut().find(|(_, board)| board.place == place) {
             (&mut **page, board)
         } else {
-            let open = self.pages.last_mut().expect(HOME);
+            let Some(open) = self.pages.iter_mut().find(|open| open.board.place == place) else { return false };
             (&mut *open.page, &mut open.board)
         };
         let top = board.scroll.at(now);
@@ -1215,6 +1268,7 @@ impl Screen {
             at_end,
             insets,
             rail,
+            beside,
             typing,
             editing,
             density,
@@ -1227,7 +1281,7 @@ impl Screen {
             orders: &mut self.orders,
         };
         let mut again = false;
-        let items = loop {
+        let mut items = loop {
             let Plan { items, height: all, scrolled, clip, wake, name } = page.lay(&self.data, &mut room);
             (board.clip, board.wake, board.name) = (clip, wake, name);
             board.surface.clip = clip;
@@ -1248,6 +1302,12 @@ impl Screen {
             }
             (again, room.top, room.at_end) = (true, board.laid_at, board.scroll.at_end(now));
         };
+        if list == Some(place) {
+            let mut ground = Item::new(Id::one("ground"), Rect::new(0.0, 0.0, edge, height), Look::none()).pinned();
+            (ground.back, ground.solid) = (Some((0.0, colors.canvas)), true);
+            items.insert(0, ground);
+            items.push(dock::brim(0.0..edge, &room));
+        }
         let cause = if reduced { Cause::Still } else { cause };
         let news = News { cause, view: (board.laid_at, board.laid_at + height), scrolled: board.laid_at - top };
         board.surface.set(items, news, &mut self.ids, now);
@@ -1351,10 +1411,43 @@ impl Screen {
         moves
     }
 
+    /// 글의 왼쪽에 나란히 보이는 목록이 몇 번째 페이지인지. 넓은 화면의 기록 탭에만 있고, 글을 열지 않았으면 목록만 보인다.
+    fn list(&self) -> Option<usize> {
+        let name = self.page_name();
+        let wide = name.tab() == PageName::History && dock::beside(&self.shape, name) > 0.0;
+        self.pages.iter().position(|open| open.name == PageName::History).filter(|_| wide)
+    }
+
+    /// 나란히 보이는 목록의 오른쪽 끝.
+    fn edge(&self) -> f32 {
+        let Shape { insets, density, .. } = self.shape;
+        insets[3] + dock::beside(&self.shape, self.page_name()) + (LIST * density).round()
+    }
+
+    /// 지금 보이는 페이지.
+    fn seen(&self) -> Vec<Place> {
+        let last = self.pages.len() - 1;
+        let list = self.list().filter(|&list| list < last);
+        list.into_iter().chain([last]).map(|at| self.pages[at].board.place).collect()
+    }
+
     /// 지금 보이는 곳. 뒤의 것이 위에 온다.
     fn places(&self) -> Vec<Place> {
-        let page = self.pages.last().expect(HOME).board.place;
-        [page, DOCK].into_iter().chain(self.windows.iter().map(|(_, board)| board.place)).chain([TOAST]).collect()
+        self.seen()
+            .into_iter()
+            .chain([DOCK])
+            .chain(self.windows.iter().map(|(_, board)| board.place))
+            .chain([TOAST])
+            .collect()
+    }
+
+    /// 맨 위의 페이지가 이 기록의 글인지 여부.
+    fn reads(&self, record: u64) -> bool {
+        match self.page_name() {
+            PageName::Record(id) => id == record,
+            PageName::Dictation => self.data.state.session.as_ref().is_some_and(|session| session.record == record),
+            _ => false,
+        }
     }
 
     /// 위아래로 밀면 스크롤되는 곳.
@@ -1362,15 +1455,23 @@ impl Screen {
         self.windows.last().map_or(self.pages.last().expect(HOME).board.place, |(_, board)| board.place)
     }
 
+    /// 화면의 `x`에서 위아래로 밀면 스크롤되는 곳.
+    fn scrolls_at(&self, x: f32) -> Place {
+        let list = self.list().filter(|_| self.windows.is_empty() && x < self.edge());
+        list.map_or_else(|| self.scrolls(), |list| self.pages[list].board.place)
+    }
+
     fn board(&self, place: Place) -> Option<&Board> {
-        let pages = self.pages.last().map(|open| &open.board);
+        let seen = self.seen();
+        let pages = self.pages.iter().map(|open| &open.board).filter(move |board| seen.contains(&board.place));
         let fixed = [&self.dock_board, &self.toast_board];
         let mut boards = pages.into_iter().chain(fixed).chain(self.windows.iter().map(|(_, board)| board));
         boards.find(|board| board.place == place)
     }
 
     fn boards_mut(&mut self) -> impl Iterator<Item = &mut Board> {
-        let pages = self.pages.last_mut().map(|open| &mut open.board);
+        let seen = self.seen();
+        let pages = self.pages.iter_mut().map(|open| &mut open.board).filter(move |board| seen.contains(&board.place));
         let fixed = [&mut self.dock_board, &mut self.toast_board];
         pages.into_iter().chain(fixed).chain(self.windows.iter_mut().map(|(_, board)| board))
     }
@@ -1380,6 +1481,7 @@ impl Screen {
     }
 
     fn page(&mut self, place: Place) -> Option<(&mut dyn Page, &Data)> {
+        let seen = self.seen();
         let page: &mut dyn Page = if place == DOCK {
             &mut self.dock
         } else if place == TOAST {
@@ -1387,7 +1489,8 @@ impl Screen {
         } else if let Some((page, _)) = self.windows.iter_mut().find(|(_, board)| board.place == place) {
             &mut **page
         } else {
-            &mut *self.pages.last_mut().filter(|open| open.board.place == place)?.page
+            let mut pages = self.pages.iter_mut().filter(|open| seen.contains(&open.board.place));
+            &mut *pages.find(|open| open.board.place == place)?.page
         };
         Some((page, &self.data))
     }
@@ -1440,6 +1543,11 @@ impl Screen {
                     self.change(Cause::Change);
                 }
                 Act::Show(window) => {
+                    // 옆에 펼친 기록을 목록에서 길게 눌렀으면, 지울 때 그 글도 닫아야 한다.
+                    let window = match window {
+                        Window::Listed(record) if self.reads(record) => Window::More(record),
+                        window => window,
+                    };
                     if self.selecting.is_some() {
                         self.unselect(now);
                     }

@@ -277,7 +277,11 @@ impl Paper {
         let mut back = icon_button(Id::one("back"), Icon::Left, name, (left, top), true, Act::Back, room).pinned();
         let (fill, ink, icon) = (room.colors.surface, room.colors.ink, room.dp(ICON_L));
         back.look = Look::Live(Rc::new(Arrow { turn: *turn, size, icon, fill, ink }));
-        items.push(back);
+        // 목록이 옆에 있으면 돌아갈 곳이 없다. 측정값을 그 자리부터 적는다.
+        let listed = room.beside.is_some();
+        if !listed {
+            items.push(back);
+        }
         let end = if source.live {
             let language = catalog::spoken(data.state.settings.language.as_deref());
             let chip = chip(language, right, top, room);
@@ -308,7 +312,8 @@ impl Paper {
             }
             left
         };
-        self.measured(source, (left + size, end), (left, right), data, room, items)
+        let start = if listed { left } else { left + size };
+        self.measured(source, (start, end), (left, right), data, room, items)
     }
 
     /// 듣는 동안에는 실행 장치를, 그 뒤에는 받아쓴 시각과 길이를 평균 RTFx와 함께 보여 준다. 고친 곳이 있으면 눌러서 말한 그대로의
@@ -366,6 +371,8 @@ impl Paper {
             rows
         };
         let bar = room.insets[0] + room.dp(ABOVE_BAR);
+        // 가운데에 맞추지 않고 왼쪽 끝에서 시작한다.
+        let flush = middle.0 == whole.0;
         let mut rows = fit(middle.1 - middle.0 - gap * 2.0);
         let below = rows.len() > lines.len();
         let (from, to) = if below { whole } else { middle };
@@ -385,7 +392,7 @@ impl Paper {
         let each = tall / lines.len().max(1) as f32;
         let look = Look::paint(|painter| {
             for (i, line) in lines.iter().enumerate() {
-                let mut x = (wide - width(line)) / 2.0;
+                let mut x = if flush { 0.0 } else { (wide - width(line)) / 2.0 };
                 let baseline = each * i as f32 + (each - metrics.line) / 2.0 + metrics.baseline;
                 for (text, color) in line {
                     let range = 0..text.letters.units().len();
@@ -395,7 +402,8 @@ impl Paper {
             }
         });
         let top = if below { bar + room.dp(BAR) } else { bar + room.dp((BAR - BUTTON) / 2.0) };
-        let rect = Rect::new(((from + to - wide) / 2.0).max(from), top, wide, tall);
+        let left = if flush { from } else { ((from + to - wide) / 2.0).max(from) };
+        let rect = Rect::new(left, top, wide, tall);
         // 듣기가 끝나거나, 듣는 동안 RTFx가 붙어 가운데에 맞춘 글이 옮겨지면 다른 항목이 되어 서로 겹치며 바뀐다.
         let number = u64::from(source.live) + 2 * u64::from(source.live && audio_ms > 0);
         let mut item = Item::new(Id("measured", number), rect, look).pinned();

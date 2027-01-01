@@ -48,7 +48,7 @@ impl Record {
 impl Page for Record {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         // 막대가 왼쪽에 있으면 아래에는 가리는 것이 없다.
-        let foot = room.insets[2] + if room.rail > 0.0 { room.dp(S5) } else { room.dp(FOOT) };
+        let foot = room.insets[2] + if room.rail.is_empty() { room.dp(FOOT) } else { room.dp(S5) };
         let record = data.known(self.id);
         self.paper.ready = record.is_some();
         let file: Option<&Origin> = record.and_then(|record| record.file.as_ref());
