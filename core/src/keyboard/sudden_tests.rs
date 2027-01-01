@@ -746,7 +746,6 @@ fn a_snug_window_is_only_as_tall_as_what_is_drawn() {
             phone.scene.resize(Shape { width, screen, insets: [0.0, 0.0, 48.0], ..SHAPE });
             phone.scene.lay();
             assert_eq!(phone.scene.headroom(), 0.0, "{case}");
-            let mut tallest = 0.0_f32;
             for act in 0..5 {
                 match act {
                     1 | 3 => click(&mut phone.scene, Target::Board, phone.now),
@@ -770,12 +769,30 @@ fn a_snug_window_is_only_as_tall_as_what_is_drawn() {
                             "{case} {act} {frame}: {mark:?} {top} {height}"
                         );
                     }
-                    tallest = tallest.max(height - top);
                 }
                 assert_eq!(phone.scene.headroom() > 0.0, phone.scene.voice(), "{case} {act}");
+                assert!(phone.scene.voice() || phone.scene.height() < screen * 0.6, "{case} {act}");
             }
-            assert!(tallest < screen * 0.6, "{case}: {tallest}");
-            println!("{case}: {tallest} of {screen}");
         }
+    }
+}
+
+/// 고리는 어느 크기의 화면에서나 상태 막대의 바로 아래까지 올라간다. 창을 어떻게 두는지와 상관없다.
+#[test]
+fn the_ring_reaches_the_top_of_any_screen() {
+    for (width, screen) in
+        [(360.0, 780.0), (411.0, 915.0), (673.0, 841.0), (800.0, 1280.0), (824.0, 1318.0), (1280.0, 800.0)]
+    {
+        let highest = |snug: bool| {
+            let mut phone = Phone::new(true, true, false);
+            phone.scene.set_snug(snug);
+            phone.scene.resize(Shape { width, screen, insets: [0.0, 0.0, 24.0], ..SHAPE });
+            phone.scene.lay();
+            phone.scene.most_clearance()
+        };
+        let (usual, snug) = (highest(false), highest(true));
+        assert_eq!(usual, snug, "{width}x{screen}");
+        // 고리의 지름과 위아래에 남기는 자리를 뺀 나머지를 모두 쓴다.
+        assert!(usual > screen - 24.0 - 40.0 - 260.0, "{width}x{screen}: {usual}");
     }
 }

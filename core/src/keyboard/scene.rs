@@ -117,9 +117,6 @@ const LIFTS: [f32; 2] = [12.0, 76.0];
 /// 고리를 가장 높이 올렸을 때 화면의 위 끝과의 사이(dp). 상태 막대를 가리지 않는다.
 const CEILING: f32 = 40.0;
 
-/// 창을 필요한 만큼만 두는 기기에서 고리를 띄운 창의 가장 큰 높이. 화면의 높이에 대한 비율이다.
-const SNUG: f32 = 0.4;
-
 /// 시스템이 뒤로 가기 손짓을 받지 않게 해 주는 가장 큰 높이(dp).
 const CLAIMED: f32 = 200.0;
 
@@ -1003,16 +1000,13 @@ impl Scene {
     }
 
     /// 고리의 아래에 두는 가장 큰 높이. 화면의 거의 맨 위까지 올릴 수 있다. 가로로 든 휴대폰은 화면이 낮아 조금만 띄운다.
-    fn most_clearance(&self) -> f32 {
+    pub(super) fn most_clearance(&self) -> f32 {
         if self.low() {
             return self.dp(LIFTS[1]);
         }
         let ring = 2.0 * (self.ring_room().h / 2.0).min(self.dp(RING));
-        let most = match self.snug {
-            true => self.screen() * SNUG - self.dp(SHADE),
-            false => self.screen() - self.dp(CEILING),
-        };
-        (most - self.shape.insets[2] - ring).max(self.dp(LIFT))
+        let most = self.screen() - self.shape.insets[2] - self.dp(CEILING) - ring;
+        most.max(self.dp(LIFT))
     }
 
     /// 쓸 수 있는 화면의 높이. 시스템이 키보드의 창에 내주는 높이가 더 작으면 그만큼이다. 창을 필요한 만큼만 두면 그 높이는 이 값으로 정한 것이므로
@@ -1110,8 +1104,8 @@ impl Scene {
         }
         let room = self.ring_room();
         let top = room.center().1 - (room.h / 2.0).min(self.dp(RING)) - self.rise(self.most_clearance());
-        // 고리를 조금만 띄우는 화면에서는 알림을 고리의 위에 적을 자리도 둔다.
-        let above = if self.low() || self.snug { SHADE + BUBBLE + 8.0 } else { SHADE };
+        // 낮은 화면에서는 알림을 고리의 위에 적을 자리도 둔다.
+        let above = if self.low() { SHADE + BUBBLE + 8.0 } else { SHADE };
         (self.dp(above) - top).max(0.0).ceil()
     }
 
