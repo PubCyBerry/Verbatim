@@ -17,6 +17,7 @@ use super::{
     tidying::{Answer, Ear, Step, Tidying},
 };
 use crate::{
+    fix,
     keys::{Cursor, Editor, Keys},
     state::{Segment, SegmentState},
 };
@@ -1458,6 +1459,16 @@ impl Said {
     }
 }
 
+/// 앱이 바꾼 낱말의 앞에 붙는 글자. 되돌리면 없어진다.
+const SWAPPED: char = 'q';
+
+/// 마지막 낱말을 앱이 바꾼 것으로 한다.
+fn swap_last(segment: &mut Segment) {
+    let said = segment.text.clone();
+    let Some((at, word)) = said.split_whitespace().enumerate().last() else { return };
+    fix::swap(segment, &said, [(at..at + 1, format!("{SWAPPED}{word}").as_str())], fix::By::Context);
+}
+
 /// 언어 모델이 다듬은 글. 뺄 말을 빼고 말끝을 고친다.
 fn tidied(text: &str) -> String {
     text.replace("음, ", "").replace('나', "다")
@@ -1584,7 +1595,11 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
             let language = Some("ko".to_owned());
             // 중간 결과를 끄면 최종 결과가 올 때까지 글이 없다.
             let text = if partials || state == SegmentState::Done { text } else { String::new() };
-            call(keyboard, Call::Hear(Box::new(Segment { id, state, text, language, ..Segment::default() })));
+            let mut segment = Segment { id, state, text, language, ..Segment::default() };
+            if state == SegmentState::Done && id % 3 == 1 {
+                swap_last(&mut segment);
+            }
+            call(keyboard, Call::Hear(Box::new(segment)));
         };
         let letter = |typed: &mut Vec<(char, bool)>| {
             let letter = char::from_u32(0xd4c0 + typed.len() as u32).expect("a letter");
@@ -2080,6 +2095,8 @@ fn play(seed: u32, app: App, field: Field, mix: Mix) -> Result<(), String> {
                 return wrong("the text is not parted from the next word", &text);
             }
         }
+        // 되돌린 글에는 앱이 바꾼 낱말도 없다.
+        let plain = plain.replace(SWAPPED, "");
         if !unread
             && let Some(back) = keyboard.untidy()
             && !stops(plain.strip_suffix(&app.shows(around.1)).unwrap_or(&plain))
