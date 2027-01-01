@@ -9,7 +9,7 @@ use super::{
     sudden_tests::{EVENTS, START, Seen, What, clashes, dice, name},
 };
 use crate::{
-    keys::{Editor, Memory, Side},
+    keys::{Code, Editor, Layer, Memory, Side},
     say::{Locale, within},
     sizes::{SIZES, Size, random},
 };
@@ -70,6 +70,7 @@ impl Case {
     fn scene(&self, voice: bool, floats: bool) -> Scene {
         let mut scene = Scene::new(Memory::default());
         self.fit(&mut scene);
+        scene.set_split([self.font < 2.0; 2]);
         scene.set_emojis(true);
         scene.set_grounded(!floats);
         scene.open(Editor::from_editor(1, 4), "", START, Enter::Send, voice);
@@ -404,5 +405,32 @@ fn a_screen_that_changes_midway_keeps_what_was_going_on() {
             found.add(faults, &case);
         });
     }
+    found.check();
+}
+
+/// Ctrl을 누른 판도 나누든 나누지 않든 어느 화면에서나 들어간다.
+#[test]
+fn the_control_board_fits_every_large_screen() {
+    let control = Code::Layer(Layer::Control);
+    let (mut found, mut boards) = (Found::default(), 0);
+    for (i, size) in sizes().into_iter().enumerate() {
+        for (split, side) in [false, true]
+            .into_iter()
+            .flat_map(|split| [None, Some(Side::Left), Some(Side::Right)].map(|side| (split, side)))
+        {
+            let case = Case { side, ..Case::new(size, i as u64) };
+            let (mut scene, mut now) = (case.scene(false, true), 1_000);
+            scene.set_split([split; 2]);
+            scene.lay();
+            case.wait(&mut scene, &mut now, 900);
+            let Some(at) = scene.keys().board().keys().iter().position(|key| key.code == control) else { continue };
+            boards += 1;
+            scene.press(Target::Key(at), now);
+            let seen = case.wait(&mut scene, &mut now, 900);
+            assert_eq!(scene.keys().board().layer, Layer::Control);
+            found.add(case.faults(&scene, &seen, now), &format!("{split} {case:?}"));
+        }
+    }
+    assert!(boards > 50, "{boards}");
     found.check();
 }

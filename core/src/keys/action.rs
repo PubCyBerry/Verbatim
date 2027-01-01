@@ -2,6 +2,8 @@
 
 use std::{fmt, ops::Deref};
 
+use super::Shortcut;
+
 /// 할당하지 않고 넘기는 짧은 글.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Text {
@@ -76,6 +78,10 @@ pub enum Action {
     Cursor(i8),
     /// 보내기나 찾기처럼 입력란이 정한 일을 한다.
     Submit,
+    /// 고른 글을 지운다. 고른 글이 없으면 커서 뒤의 글자 하나를 지운다. `KEYCODE_FORWARD_DEL`을 보낸다.
+    EraseNext,
+    /// 모두 고르기, 복사, 잘라내기, 되돌리기, 다시 하기. 붙여넣기는 [`Self::Paste`]로 한다.
+    Shortcut(Shortcut),
     /// 복사한 글을 붙여넣게 한다. 앱이 직접 읽어 넣으므로 키보드는 그 글을 읽지 않는다. `performContextMenuAction(paste)`.
     Paste,
     /// 받아쓰기를 시작한다. 이미 듣고 있으면 멈춘다. 마이크 키를 누른 순간에 나온다.

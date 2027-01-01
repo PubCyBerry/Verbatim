@@ -31,6 +31,34 @@ pub enum Layer {
     Emoji,
     /// 받아쓰면서 쓰는 문장 부호와 지우기. 위의 두 줄은 비어 있고 화면이 마이크 버튼을 그린다.
     Voice,
+    /// Ctrl을 누른 QWERTY. [`Shortcut`]이 있는 글자만 쓸 수 있다.
+    Control,
+}
+
+/// Ctrl과 함께 누르는 글자가 하는 일.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+}
+
+impl Shortcut {
+    pub const ALL: [Self; 6] = [Self::SelectAll, Self::Copy, Self::Cut, Self::Paste, Self::Undo, Self::Redo];
+
+    pub fn letter(self) -> char {
+        match self {
+            Self::SelectAll => 'a',
+            Self::Copy => 'c',
+            Self::Cut => 'x',
+            Self::Paste => 'v',
+            Self::Undo => 'z',
+            Self::Redo => 'y',
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +71,9 @@ pub enum Code {
     Skip,
     Shift,
     Delete,
+    /// 커서의 오른쪽 글자를 지운다. 누르고 있으면 되풀이한다.
+    DeleteNext,
+    Shortcut(Shortcut),
     Space,
     Enter,
     /// 이 판으로 바꾼다.
@@ -80,11 +111,15 @@ impl Hangul {
     }
 }
 
-/// 자판을 둘로 나누는 방법.
+/// 태블릿처럼 넓은 화면의 자판. 모든 크기는 널리 쓰이는 태블릿 자판을 12.4인치에서 재서 맞췄다(dp).
+///
+/// 나눈 판은 두 손의 엄지가 닿게 양쪽 끝에 여섯 칸씩 놓고, 나누지 않은 판은 열한 칸을 이어 놓는다. 키의 크기는 둘이 같다.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Split {
+pub struct Wide {
     /// 판의 너비가 글자 키 몇 개만큼인지.
-    pub columns: f32,
+    columns: f32,
+    /// 가운데를 비우고 둘로 나눴는지 여부.
+    pub split: bool,
 }
 
 /// 왼쪽과 오른쪽 가운데 하나.
@@ -96,17 +131,28 @@ pub enum Side {
     Right,
 }
 
-impl Split {
-    /// 글자 키의 가장 넓은 너비(dp). 12.4인치 태블릿에서 12 mm쯤이다.
-    const WIDEST: f32 = 60.0;
-    /// 한쪽에 놓는 키의 너비. 왼쪽의 기호 판에는 반 칸을 더 쓰는 줄이 있다.
+impl Wide {
+    /// 글자 키 하나가 차지하는 너비와, 줄 하나의 높이. 숫자 줄도 높이가 같다.
+    const PITCH: f32 = 56.7;
+    pub const ROW: f32 = 63.05;
+    /// 나누지 않은 판의 너비(칸).
+    const WHOLE: f32 = 11.0;
+    /// 한쪽에 놓는 키의 너비(칸).
     const HALF: f32 = 6.0;
-    /// 두 쪽과 그 사이가 겹치지 않는 가장 좁은 너비.
+    /// 두 쪽과 그 사이가 겹치지 않는 가장 좁은 너비(칸).
     const LEAST: f32 = 2.0 * Self::HALF + 1.0;
+    /// 나눈 판의 양옆에 두는 여백. 가로로 들면 엄지가 화면의 끝보다 안쪽에 있다.
+    const EDGE: f32 = 7.5;
+    const EDGE_LANDSCAPE: f32 = 58.8;
 
-    /// 너비가 `width`(dp)인 판을 나눈다.
-    pub fn new(width: f32) -> Self {
-        Self { columns: (width / Self::WIDEST).max(Self::LEAST) }
+    /// 너비가 `room`(dp)인 곳에 놓을 판과 그 너비(dp).
+    pub fn new(room: f32, landscape: bool, split: bool) -> (Self, f32) {
+        if !split {
+            return (Self { columns: Self::WHOLE, split }, room.min(Self::WHOLE * Self::PITCH));
+        }
+        let edge = if landscape { Self::EDGE_LANDSCAPE } else { Self::EDGE };
+        let width = (room - 2.0 * edge).max(room.min(Self::LEAST * Self::PITCH));
+        (Self { columns: (width / Self::PITCH).max(Self::LEAST), split }, width)
     }
 }
 
@@ -185,10 +231,12 @@ impl Board {
         LETTER_ROW / Self::height(number_row)
     }
 
-    fn blank(layer: Layer, number_row: bool) -> Self {
-        let row = Self::letter_row(number_row);
+    /// `row`는 글자 줄의 높이다. 판의 높이를 1로 본다.
+    fn blank(layer: Layer, number_row: bool, row: f32) -> Self {
         let heights = match layer {
-            Layer::Letters(_) | Layer::Symbols | Layer::More if number_row => [1.0 - 4.0 * row, row, row, row, row],
+            Layer::Letters(_) | Layer::Symbols | Layer::More | Layer::Control if number_row => {
+                [1.0 - 4.0 * row, row, row, row, row]
+            }
             // 위쪽은 화면이 그린다. 키가 있는 줄은 글자 판의 아랫줄과 같은 자리에 둔다.
             Layer::Voice => [0.5 - row, 0.5 - row, row, row, 0.0],
             Layer::Emoji => [(1.0 - row) / 3.0, (1.0 - row) / 3.0, (1.0 - row) / 3.0, row, 0.0],
@@ -206,14 +254,24 @@ impl Board {
 
     /// `number_row`면 글자 판과 기호 판의 맨 위에 숫자 줄을 둔다.
     pub fn new(layer: Layer, kind: Kind, number_row: bool) -> Self {
-        let mut board = Self::blank(layer, number_row);
-        let extra = board.rows - 4;
-        let (lines, side) = match layer {
+        Self::of(layer, kind, number_row, Self::letter_row(number_row))
+    }
+
+    /// 글자 판과 기호 판의 세 줄과, 마지막 줄의 끝에 두는 키.
+    fn lines(layer: Layer, number_row: bool) -> ([&'static str; 3], Code) {
+        match layer {
             Layer::Letters(Language::Hangul) => (HANGUL, Code::Shift),
-            Layer::Letters(Language::Latin) => (LATIN, Code::Shift),
             Layer::Symbols if number_row => (SYMBOLS, Code::Layer(Layer::More)),
             Layer::Symbols => ([DIGITS, SYMBOLS[1], SYMBOLS[2]], Code::Layer(Layer::More)),
             Layer::More => (if number_row { MORE } else { MORE_LOW }, Code::Layer(Layer::Symbols)),
+            _ => (LATIN, Code::Shift),
+        }
+    }
+
+    fn of(layer: Layer, kind: Kind, number_row: bool, row: f32) -> Self {
+        let mut board = Self::blank(layer, number_row, row);
+        let extra = board.rows - 4;
+        match layer {
             Layer::Pad => {
                 board.pad(kind);
                 return board;
@@ -229,7 +287,9 @@ impl Board {
                 board.voice();
                 return board;
             }
-        };
+            _ => {}
+        }
+        let (lines, side) = Self::lines(layer, number_row);
         if extra == 1 {
             board.chars(0, DIGITS, None);
         }
@@ -273,7 +333,7 @@ impl Board {
             ('ㅈ', &["9"]),
             ('ㅇ', &["0"]),
         ];
-        let mut board = Self::blank(Layer::Letters(Language::Hangul), false);
+        let mut board = Self::blank(Layer::Letters(Language::Hangul), false, 0.25);
         for (i, (key, hold)) in KEYS.into_iter().enumerate() {
             // ㅇ은 맨 아랫줄의 가운데에 있다.
             let (row, column) = if i == 9 { (3, 1) } else { (i / 3, i % 3) };
@@ -291,36 +351,41 @@ impl Board {
         board
     }
 
-    /// 양쪽 끝에 나눠 놓은 판. 두 손의 엄지로 친다.
+    /// 넓은 화면에 놓는 판. 나누면 양쪽 끝에, 나누지 않으면 오른쪽 절반을 왼쪽 절반에 이어 놓는다.
     ///
-    /// 키의 차례와 줄은 나누지 않은 판과 같다. 오른쪽 끝에는 지우기, 엔터, shift가 위에서부터 있다. 두 손이 모두 누르는 가운데의 `b`와 `ㅠ`는 양쪽에
-    /// 둔다.
-    pub fn split(layer: Layer, kind: Kind, number_row: bool, split: Split) -> Self {
-        const STAGGER: f32 = 0.5;
-        let (lines, side) = match layer {
-            Layer::Letters(Language::Hangul) => (HANGUL, Code::Shift),
-            Layer::Letters(Language::Latin) => (LATIN, Code::Shift),
-            Layer::Symbols if number_row => (SYMBOLS, Code::Layer(Layer::More)),
-            Layer::Symbols => ([DIGITS, SYMBOLS[1], SYMBOLS[2]], Code::Layer(Layer::More)),
-            Layer::More => (if number_row { MORE } else { MORE_LOW }, Code::Layer(Layer::Symbols)),
-            Layer::Pad | Layer::Emoji | Layer::Voice => return Self::new(layer, kind, number_row).doubled(split),
+    /// 키의 차례와 줄은 휴대폰의 판과 같다. 오른쪽 끝에는 지우기, 엔터, shift가 위에서부터 있다. 컴퓨터의 자판처럼 아랫줄로 갈수록 글자가 오른쪽으로
+    /// 밀린다.
+    pub fn wide(layer: Layer, kind: Kind, number_row: bool, wide: Wide) -> Self {
+        let row = if number_row { 0.2 } else { 0.25 };
+        if matches!(layer, Layer::Pad | Layer::Emoji | Layer::Voice) {
+            return Self::of(layer, kind, number_row, row).doubled(wide);
+        }
+        let (lines, side) = Self::lines(layer, number_row);
+        let mut board = Self::blank(layer, number_row, row);
+        (board.split, board.columns) = (wide.split, wide.columns);
+        // 오른쪽 절반이 시작하는 자리와, 왼쪽 절반의 줄마다 밀린 정도. 이어 놓은 판에서는 오른쪽도 함께 밀린다.
+        let (right, stagger) = match wide.split {
+            true => (wide.columns - Wide::HALF, [0.5, 1.0, 1.5]),
+            false => (5.0, [0.0, 0.6, 1.0]),
         };
-        let mut board = Self::blank(layer, number_row);
-        (board.split, board.columns) = (true, split.columns);
-        let (right, extra) = (split.columns - Split::HALF, board.rows - 4);
+        let extra = board.rows - 4;
         if extra == 1 {
             board.halves(0, DIGITS, 5, [0.0, right]);
+            board.put(0, right + 5.0, 1.0, Code::DeleteNext, &[]);
         }
-        board.halves(extra, lines[0], 5, [0.0, right]);
+        board.halves(extra, lines[0], 5, [stagger[0], right]);
         board.put(extra, right + 5.0, 1.0, Code::Delete, &[]);
-        // 기호 판은 가운데 줄에 하나가 더 있다. 오른쪽의 넷을 글자 판과 같은 자리에 두려고 왼쪽에 여섯을 둔다.
+        // 기호 판은 가운데 줄에 하나가 더 있다. 나눈 판에서는 오른쪽의 넷을 글자 판과 같은 자리에 두고, 이어 놓은 판에서는 엔터를 줄인다.
         let middle = lines[1].chars().count();
-        board.halves(extra + 1, lines[1], middle - 4, [STAGGER, right + STAGGER]);
-        board.put(extra + 1, right + STAGGER + 4.0, 2.0 - STAGGER, Code::Enter, &[]);
-        board.put(extra + 2, 0.0, 1.0, side, &[]);
-        board.halves(extra + 2, lines[2], 5, [1.0, right + 1.0]);
-        let both = lines[2].chars().nth(4).expect("the row has seven keys");
-        board.put(extra + 2, right, 1.0, Code::Char(both), hold(both));
+        let (start, rest) = match (wide.split, middle) {
+            (true, _) => (stagger[1] + 9.0 - middle as f32, right + 0.5),
+            (false, 9) => (stagger[1], right + stagger[1]),
+            (false, _) => (0.0, 6.0),
+        };
+        board.halves(extra + 1, lines[1], middle - 4, [start, rest]);
+        board.put(extra + 1, rest + 4.0, right + 6.0 - rest - 4.0, Code::Enter, &[]);
+        board.put(extra + 2, 0.0, stagger[2], side, &[]);
+        board.halves(extra + 2, lines[2], 4, [stagger[2], right]);
         let (comma, stops) = marks(kind);
         // 기호 판에는 쉼표가 바로 옆에 있다.
         let comma = if comma == ',' && layer == Layer::Symbols { '~' } else { comma };
@@ -329,18 +394,35 @@ impl Board {
         board.put(extra + 2, right + 5.0, 1.0, side, &[]);
         board.hint_top(extra);
 
-        let letters = matches!(layer, Layer::Letters(_));
-        let domain = if kind == Kind::Url && !letters { 1.25 } else { 0.0 };
-        board.put(extra + 3, 0.0, 1.25, first(layer, kind), &[]);
-        board.put(extra + 3, 1.25, 1.0, Code::Language, &[]);
-        board.put(extra + 3, 2.25, 3.75, Code::Space, &[]);
-        board.put(extra + 3, right, 4.0 - domain, Code::Space, &[]);
-        if domain > 0.0 {
-            board.put(extra + 3, right + 4.0 - domain, domain, Code::Domain, &[]);
+        let control = if layer == Layer::Control { Code::Letters } else { Code::Layer(Layer::Control) };
+        let first = if layer == Layer::Control { Code::Layer(Layer::Symbols) } else { first(layer, kind) };
+        let domain = if kind == Kind::Url && matches!(layer, Layer::Symbols | Layer::More) { 1.25 } else { 0.0 };
+        board.put(extra + 3, 0.0, 1.0, control, &[]);
+        board.put(extra + 3, 1.0, 1.0, first, &[]);
+        let space = if wide.split { right } else { 2.0 };
+        if wide.split {
+            board.put(extra + 3, 2.0, Wide::HALF - 2.0, Code::Space, &[]);
         }
+        board.put(extra + 3, space, right + 3.0 - domain - space, Code::Space, &[]);
+        if domain > 0.0 {
+            board.put(extra + 3, right + 3.0 - domain, domain, Code::Domain, &[]);
+        }
+        board.put(extra + 3, right + 3.0, 1.0, Code::Language, &[]);
         board.put(extra + 3, right + 4.0, 1.0, Code::Left, &[]);
         board.put(extra + 3, right + 5.0, 1.0, Code::Right, &[]);
+        if layer == Layer::Control {
+            board.name_shortcuts();
+        }
         board
+    }
+
+    /// Ctrl과 함께 쓰는 글자를 그 일로 바꾼다. 길게 눌러 고르는 것은 없다.
+    fn name_shortcuts(&mut self) {
+        for key in &mut self.keys[..self.len] {
+            key.hold = &[];
+            let named = Shortcut::ALL.into_iter().find(|shortcut| key.code == Code::Char(shortcut.letter()));
+            key.code = named.map_or(key.code, Code::Shortcut);
+        }
     }
 
     /// 앞의 `left`개를 `starts`의 첫 자리부터, 나머지를 둘째 자리부터 놓는다.
@@ -352,11 +434,11 @@ impl Board {
     }
 
     /// 오른쪽 끝에는 천지인을, 왼쪽 끝에는 숫자와 자주 쓰는 부호를 놓은 판.
-    pub fn split_cheonjiin(kind: Kind, split: Split) -> Self {
-        const WIDTH: f32 = Split::HALF;
+    pub fn split_cheonjiin(kind: Kind, wide: Wide) -> Self {
+        const WIDTH: f32 = Wide::HALF;
         let whole = Self::cheonjiin(kind);
-        let mut board = Self { columns: split.columns, split: true, len: 0, keys: [BLANK; MOST], ..whole.clone() };
-        board.copy(&whole, split.columns - WIDTH, WIDTH);
+        let mut board = Self { columns: wide.columns, split: true, len: 0, keys: [BLANK; MOST], ..whole.clone() };
+        board.copy(&whole, wide.columns - WIDTH, WIDTH);
         board.copy(&Self::digits(), 0.0, WIDTH);
         board
     }
@@ -366,7 +448,7 @@ impl Board {
         const WIDTH: f32 = COLUMNS / 4.0;
         const HALF: f32 = WIDTH / 2.0;
         const SIDE: f32 = 3.0 * WIDTH;
-        let mut board = Self::blank(Layer::Letters(Language::Hangul), false);
+        let mut board = Self::blank(Layer::Letters(Language::Hangul), false, 0.25);
         for (i, c) in DIGITS.chars().enumerate() {
             let (row, column) = if i == 9 { (3, 1) } else { (i / 3, i % 3) };
             board.put(row, column as f32 * WIDTH, WIDTH, Code::Char(c), &[]);
@@ -385,13 +467,13 @@ impl Board {
     }
 
     /// 숫자판을 양쪽 끝에 하나씩 놓은 것. 어느 손으로 쥐고 있든 엄지가 닿는다. 이모지 판과 음성 판은 그대로다.
-    fn doubled(self, split: Split) -> Self {
-        const WIDTH: f32 = Split::HALF;
-        if self.layer != Layer::Pad {
+    fn doubled(self, wide: Wide) -> Self {
+        const WIDTH: f32 = Wide::HALF;
+        if self.layer != Layer::Pad || !wide.split {
             return self;
         }
-        let mut board = Self { columns: split.columns, split: true, len: 0, keys: [BLANK; MOST], ..self.clone() };
-        for start in [0.0, split.columns - WIDTH] {
+        let mut board = Self { columns: wide.columns, split: true, len: 0, keys: [BLANK; MOST], ..self.clone() };
+        for start in [0.0, wide.columns - WIDTH] {
             board.copy(&self, start, WIDTH);
         }
         board
@@ -428,9 +510,9 @@ impl Board {
         let Some(at) = keys.iter().position(|key| key.code == Code::Language) else { return self };
         let gone = keys[at].rect;
         let row = |key: &Key| key.rect.y == gone.y;
-        let Some(space) = keys.iter().find(|key| row(key) && key.code == Code::Space).map(|key| key.rect) else {
-            return self;
-        };
+        let near = |rect: Rect| (rect.center().0 - gone.center().0).abs();
+        let spaces = keys.iter().filter(|key| row(key) && key.code == Code::Space).map(|key| key.rect);
+        let Some(space) = spaces.min_by(|a, b| near(*a).total_cmp(&near(*b))) else { return self };
         let fixed = keys.iter().any(|key| row(key) && matches!(key.code, Code::Stroke(_)));
         for key in self.keys[..self.len].iter_mut().filter(|key| row(key)) {
             let Rect { x, w, .. } = &mut key.rect;
@@ -469,7 +551,7 @@ impl Board {
         let inside = |key: &&Key| key.rect.y < y && y < key.rect.y + key.rect.h;
         let nearest = self.keys().iter().filter(inside).min_by(|a, b| gap(a).total_cmp(&gap(b)))?;
         // 화면의 끝에서 첫 키까지는 가운데의 빈 곳이 아니다.
-        let outer = x < nearest.rect.x && nearest.rect.x * self.columns < 1.0 || x > 1.0;
+        let outer = x < nearest.rect.x && nearest.rect.x * self.columns < 1.5 || x > 1.0;
         let far = self.split && !outer && gap(nearest) * self.columns > NEAR;
         (!far).then_some(nearest)
     }
@@ -949,26 +1031,32 @@ mod tests {
     const LETTERS: [Layer; 4] =
         [Layer::Letters(Language::Hangul), Layer::Letters(Language::Latin), Layer::Symbols, Layer::More];
 
-    /// 8.8인치의 세로, 12.4인치의 세로와 가로.
-    fn splits() -> [Split; 3] {
-        [634.0, 818.0, 1312.0].map(Split::new)
+    /// 8.8인치의 세로, 12.4인치의 세로와 가로에 나눠 놓은 것.
+    fn splits() -> [Wide; 3] {
+        [(634.0, false), (818.0, false), (1312.0, true)].map(|(room, landscape)| Wide::new(room, landscape, true).0)
     }
 
-    fn split_boards() -> impl Iterator<Item = Board> {
-        splits().into_iter().flat_map(|split| {
+    /// 나누지 않은 것까지.
+    fn wides() -> [Wide; 4] {
+        let [small, tall, landscape] = splits();
+        [small, tall, landscape, Wide::new(818.0, false, false).0]
+    }
+
+    fn wide_boards() -> impl Iterator<Item = Board> {
+        wides().into_iter().flat_map(|wide| {
             KINDS.into_iter().flat_map(move |kind| {
                 let boards = LETTERS
                     .into_iter()
-                    .chain([Layer::Pad])
-                    .flat_map(move |layer| [false, true].map(|numbers| Board::split(layer, kind, numbers, split)));
-                boards.chain([Board::split_cheonjiin(kind, split)])
+                    .chain([Layer::Pad, Layer::Control])
+                    .flat_map(move |layer| [false, true].map(|numbers| Board::wide(layer, kind, numbers, wide)));
+                boards.chain(wide.split.then(|| Board::split_cheonjiin(kind, wide)))
             })
         })
     }
 
     #[test]
-    fn split_keys_stay_inside_and_never_overlap() {
-        for board in split_boards() {
+    fn wide_keys_stay_inside_and_never_overlap() {
+        for board in wide_boards() {
             for (i, key) in board.keys().iter().enumerate() {
                 let Rect { x, y, w, h } = key.rect;
                 assert!(x >= -1e-4 && y >= 0.0 && x + w <= 1.0001 && y + h <= 1.0001, "{:?} {key:?}", board.layer);
@@ -985,7 +1073,7 @@ mod tests {
 
     #[test]
     fn nothing_is_pressed_between_the_halves() {
-        for board in split_boards() {
+        for board in wide_boards().filter(|board| board.split) {
             for (i, j) in (0..=400).flat_map(|i| (0..=20).map(move |j| (i, j))) {
                 let (x, y) = (i as f32 / 400.0, (j as f32 + 0.4) / 21.0);
                 let gap = |key: &Key| (key.rect.x - x).max(x - key.rect.x - key.rect.w) * board.columns;
@@ -993,6 +1081,8 @@ mod tests {
                 let row = |key: &&Key| key.rect.y + 1e-3 < y && y < key.rect.y + key.rect.h - 1e-3;
                 let nearest = board.keys().iter().filter(row).map(gap).fold(f32::MAX, f32::min);
                 match board.at(x, y) {
+                    // 화면의 왼쪽 끝에서 첫 글자까지는 빈 곳이 아니다.
+                    Some(key) if x < key.rect.x && key.rect.x * board.columns < 1.5 => {}
                     Some(key) => {
                         assert!(gap(key) <= nearest.max(0.0) + 1e-3 && gap(key) <= NEAR + 1e-3, "({x}, {y}) {key:?}")
                     }
@@ -1000,40 +1090,35 @@ mod tests {
                 }
             }
         }
-        // 가운데와, 숫자 줄의 오른쪽에 비어 있는 자리.
-        let latin = Board::split(Layer::Letters(Language::Latin), Kind::Text, true, splits()[1]);
+        let latin = Board::wide(Layer::Letters(Language::Latin), Kind::Text, true, splits()[1]);
         assert!((0..5).all(|row| latin.at(0.5, latin.top(row) + 0.01).is_none()));
-        assert_eq!(latin.at(0.98, 0.05), None);
         // 화면의 왼쪽 끝을 스친 손가락은 첫 글자를 누른다.
         assert_eq!(latin.at(0.0, latin.top(2) + 0.05).unwrap().code, Code::Char('a'));
         assert_eq!(latin.at(-0.1, -0.1).unwrap().code, Code::Char('1'));
     }
 
     #[test]
-    fn splitting_keeps_every_key_and_its_order() {
+    fn a_wide_board_keeps_every_key_and_its_order() {
         for (layer, kind, numbers) in LETTERS
             .into_iter()
             .flat_map(|layer| KINDS.into_iter().flat_map(move |kind| [(layer, kind, false), (layer, kind, true)]))
         {
             let whole = Board::new(layer, kind, numbers);
-            for split in splits().map(|split| Board::split(layer, kind, numbers, split)) {
-                assert_eq!((split.rows, split.heights), (whole.rows, whole.heights));
+            for split in wides().map(|wide| Board::wide(layer, kind, numbers, wide)) {
+                assert_eq!(split.rows, whole.rows);
                 for key in whole.keys() {
                     let there = split.keys().iter().find(|other| other.code == key.code && other.hold == key.hold);
                     assert!(there.is_some(), "{layer:?} {kind:?} {key:?}");
                 }
-                // 글자의 줄마다 왼쪽에서 오른쪽으로 읽으면 나누지 않은 판과 차례가 같다. 가운데의 하나는 양쪽에 있다.
+                // 글자의 줄마다 왼쪽에서 오른쪽으로 읽으면 휴대폰의 판과 차례가 같다.
                 for row in 0..whole.rows - 1 {
                     let read = |board: &Board| {
                         let mut keys: Vec<&Key> =
                             board.keys().iter().filter(|key| (key.rect.y - board.top(row)).abs() < 1e-4).collect();
                         keys.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
-                        let mut codes: Vec<char> = keys
-                            .iter()
-                            .filter_map(|key| if let Code::Char(c) = key.code { Some(c) } else { None })
-                            .collect();
-                        codes.dedup();
-                        codes
+                        let codes =
+                            keys.iter().filter_map(|key| if let Code::Char(c) = key.code { Some(c) } else { None });
+                        codes.collect::<Vec<char>>()
                     };
                     let (split, whole) = (read(&split), read(&whole));
                     assert_eq!(split[..whole.len()], whole, "{layer:?} {kind:?} {row}");
@@ -1043,15 +1128,18 @@ mod tests {
     }
 
     #[test]
-    fn split_boards_share_the_places_of_their_keys() {
-        for (split, kind, numbers) in splits()
+    fn wide_boards_share_the_places_of_their_keys() {
+        for (split, kind, numbers) in wides()
             .into_iter()
             .flat_map(|split| KINDS.into_iter().flat_map(move |kind| [(split, kind, false), (split, kind, true)]))
         {
-            let boards = LETTERS.map(|layer| Board::split(layer, kind, numbers, split));
+            let boards = LETTERS.map(|layer| Board::wide(layer, kind, numbers, split));
             for code in [Code::Delete, Code::Enter, Code::Language, Code::Left, Code::Right] {
-                let places = boards.each_ref().map(|board| board.find(code).unwrap().rect);
-                assert!(places.iter().all(|rect| *rect == places[0]), "{code:?}");
+                // 나누지 않은 기호 판은 가운데 줄에 기호가 하나 더 있어 엔터가 그만큼 좁다.
+                let end = |rect: Rect| (rect.x + rect.w, if code == Code::Enter { 0.0 } else { rect.x });
+                let places = boards.each_ref().map(|board| end(board.find(code).unwrap().rect));
+                let near = |a: (f32, f32)| (a.0 - places[0].0).abs() < 1e-4 && (a.1 - places[0].1).abs() < 1e-4;
+                assert!(places.into_iter().all(near), "{code:?}");
             }
             for board in &boards {
                 let count = |code| board.keys().iter().filter(|key| key.code == code).count();
@@ -1060,21 +1148,85 @@ mod tests {
                     Layer::Symbols => Code::Layer(Layer::More),
                     _ => Code::Layer(Layer::Symbols),
                 };
-                assert_eq!((count(Code::Space), count(side)), (2, 2), "{:?}", board.layer);
+                assert_eq!((count(Code::Space), count(side)), (1 + usize::from(split.split), 2), "{:?}", board.layer);
             }
         }
     }
 
+    /// 널리 쓰이는 자판을 12.4인치 태블릿에서 잰 키의 가운데(화면의 왼쪽에서 잰 dp)와 견준다. 손에 익은 자리를 눌러도 같은 글자가 들어간다.
     #[test]
-    fn split_keys_are_wide_enough_and_near_the_edges() {
-        for (width, least) in [(634.0, 48.0), (818.0, 59.9), (1312.0, 59.9)] {
-            let split = Split::new(width);
-            let board = Board::split(Layer::Letters(Language::Hangul), Kind::Text, true, split);
-            for key in board.keys() {
-                let (left, right) = (key.rect.x * width, (1.0 - key.rect.x - key.rect.w) * width);
-                assert!(key.rect.w * width >= least, "{key:?}");
-                assert!(left.min(right) + key.rect.w * width <= 361.0, "{key:?}");
+    fn split_keys_are_where_hands_expect_them() {
+        type Places<'a> = [(Code, usize, f32); 23];
+        let hangul = |c| Code::Char(c);
+        // 세로와 가로. 코드와, 같은 키가 여럿이면 왼쪽에서 몇 번째인지.
+        let tall: Places = [
+            (hangul('1'), 0, 38.9),
+            (hangul('5'), 0, 265.9),
+            (hangul('6'), 0, 502.4),
+            (Code::DeleteNext, 0, 785.7),
+            (hangul('ㅂ'), 0, 67.1),
+            (hangul('ㅛ'), 0, 502.4),
+            (Code::Delete, 0, 785.7),
+            (hangul('ㅁ'), 0, 95.4),
+            (hangul('ㅗ'), 0, 530.7),
+            (Code::Enter, 0, 771.6),
+            (Code::Shift, 0, 53.0),
+            (hangul('ㅋ'), 0, 123.6),
+            (hangul('ㅍ'), 0, 293.9),
+            (hangul('ㅠ'), 0, 502.4),
+            (hangul('.'), 0, 729.2),
+            (Code::Shift, 1, 785.7),
+            (Code::Layer(Layer::Control), 0, 38.9),
+            (Code::Layer(Layer::Symbols), 0, 95.3),
+            (Code::Space, 1, 559.1),
+            (Code::Language, 0, 672.3),
+            (Code::Left, 0, 729.2),
+            (Code::Right, 0, 785.7),
+            (hangul('ㅔ'), 0, 729.2),
+        ];
+        let landscape: [(Code, usize, f32); 12] = [
+            (hangul('1'), 0, 90.2),
+            (Code::DeleteNext, 0, 1227.6),
+            (hangul('ㅂ'), 0, 118.4),
+            (hangul('ㅁ'), 0, 146.7),
+            (hangul('ㅗ'), 0, 973.0),
+            (Code::Enter, 0, 1213.5),
+            (Code::Shift, 0, 104.3),
+            (hangul('ㅋ'), 0, 174.9),
+            (hangul('ㅠ'), 0, 944.8),
+            (Code::Layer(Layer::Control), 0, 90.2),
+            (Code::Space, 1, 1001.2),
+            (Code::Language, 0, 1114.7),
+        ];
+        for (width, turned, places) in [(824.0, false, &tall[..]), (1318.0, true, &landscape[..])] {
+            // 화면은 판의 양옆에 3 dp를 먼저 비운다.
+            let (wide, across) = Wide::new(width - 6.0, turned, true);
+            let board = Board::wide(Layer::Letters(Language::Hangul), Kind::Text, true, wide);
+            for &(code, nth, expected) in places {
+                let mut keys: Vec<f32> =
+                    board.keys().iter().filter(|key| key.code == code).map(|key| key.rect.center().0).collect();
+                keys.sort_by(f32::total_cmp);
+                let middle = (width - across) / 2.0 + keys[nth] * across;
+                assert!((middle - expected).abs() < 2.0, "{code:?}: {middle} {expected}");
             }
+        }
+    }
+
+    /// Ctrl을 누른 판에는 여섯 가지 일이 있고, 나머지 키는 자리가 그대로다.
+    #[test]
+    fn control_names_six_letters() {
+        for (wide, numbers) in wides().into_iter().flat_map(|wide| [(wide, false), (wide, true)]) {
+            let [latin, control] = [Layer::Letters(Language::Latin), Layer::Control]
+                .map(|layer| Board::wide(layer, Kind::Text, numbers, wide));
+            let rects = |board: &Board| board.keys().iter().map(|key| key.rect).collect::<Vec<_>>();
+            assert_eq!(rects(&latin), rects(&control));
+            for shortcut in Shortcut::ALL {
+                let letter = latin.find(Code::Char(shortcut.letter())).unwrap();
+                assert_eq!(control.find(Code::Shortcut(shortcut)).unwrap().rect, letter.rect);
+            }
+            assert!(control.keys().iter().all(|key| key.hold.is_empty()));
+            let at = latin.find(Code::Layer(Layer::Control)).unwrap().rect;
+            assert_eq!(control.find(Code::Letters).unwrap().rect, at);
         }
     }
 
@@ -1100,7 +1252,7 @@ mod tests {
     #[test]
     fn both_thumbs_reach_every_digit() {
         for (split, kind) in splits().into_iter().flat_map(|split| KINDS.map(|kind| (split, kind))) {
-            let (whole, board) = (Board::new(Layer::Pad, kind, false), Board::split(Layer::Pad, kind, false, split));
+            let (whole, board) = (Board::new(Layer::Pad, kind, false), Board::wide(Layer::Pad, kind, false, split));
             assert_eq!(board.keys().len(), 2 * whole.keys().len());
             for key in whole.keys() {
                 let mut twins = board.keys().iter().filter(|other| other.code == key.code && other.hold == key.hold);
@@ -1109,7 +1261,7 @@ mod tests {
                 assert_eq!((left.y, left.h, right.y, right.h), (key.rect.y, key.rect.h, key.rect.y, key.rect.h));
             }
             // 가장 좁은 화면에서는 가운데의 빈 폭이 한 칸이라, 어디를 눌러도 가까운 키에 닿는다.
-            assert_eq!(board.at(0.5, 0.5).is_none(), split.columns > Split::LEAST);
+            assert_eq!(board.at(0.5, 0.5).is_none(), split.columns > Wide::LEAST);
         }
     }
 }

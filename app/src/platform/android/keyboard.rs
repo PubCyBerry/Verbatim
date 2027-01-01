@@ -60,7 +60,7 @@ use verbatim_core::{
         trail::{self, Sent, Trail},
         watching::Watching,
     },
-    keys::{Action, Carried, Cursor, Editor, Gestures, Hangul, Side, Standing, Swiped},
+    keys::{Action, Carried, Cursor, Editor, Gestures, Hangul, Shortcut, Side, Standing, Swiped},
     lessons::Change as WordChange,
     manner,
     phrases::{self, Phrase},
@@ -451,6 +451,50 @@ fn read_near(env: &mut JNIEnv, connection: &JObject, method: &str, length: usize
 fn put(env: &mut JNIEnv, connection: &JObject, method: &str, text: &str) -> JniResult<()> {
     let text = env.new_string(text)?;
     call(env, connection, method, "(Ljava/lang/CharSequence;I)Z", &[(&text).into(), JValue::Int(1)])
+}
+
+/// 모두 고르거나, 복사하거나, 되돌리는 것처럼 앱이 스스로 하는 일을 시킨다.
+///
+/// 되돌리기와 다시 하기는 시스템의 편집 명령에 있지만 받지 않는 앱이 많고, 받았는지도 알 수 없다. 외장 키보드의 Ctrl+Z와 Ctrl+Shift+Z는 글을
+/// 적는 곳이 대개 안다.
+fn edit(env: &mut JNIEnv, connection: &JObject, shortcut: Shortcut) -> JniResult<()> {
+    // android.R.id.selectAll, cut, copy, paste
+    const SELECT_ALL: i32 = 0x0102_001f;
+    const CUT: i32 = SELECT_ALL + 1;
+    const COPY: i32 = CUT + 1;
+    const PASTE: i32 = COPY + 1;
+    // KeyEvent.META_CTRL_ON | META_CTRL_LEFT_ON, META_SHIFT_ON | META_SHIFT_LEFT_ON
+    const CTRL: i32 = 0x3000;
+    const SHIFT: i32 = 0x41;
+    let id = match shortcut {
+        Shortcut::SelectAll => SELECT_ALL,
+        Shortcut::Cut => CUT,
+        Shortcut::Copy => COPY,
+        Shortcut::Paste => PASTE,
+        Shortcut::Undo => return press_z(env, connection, CTRL),
+        Shortcut::Redo => return press_z(env, connection, CTRL | SHIFT),
+    };
+    call(env, connection, "performContextMenuAction", "(I)Z", &[JValue::Int(id)])
+}
+
+/// `meta`와 함께 Z를 눌렀다 뗀다.
+fn press_z(env: &mut JNIEnv, connection: &JObject, meta: i32) -> JniResult<()> {
+    // KeyEvent.KEYCODE_Z, KeyCharacterMap.VIRTUAL_KEYBOARD, KeyEvent.FLAG_SOFT_KEYBOARD | FLAG_KEEP_TOUCH_MODE
+    const Z: i32 = 54;
+    const VIRTUAL: i32 = -1;
+    const FLAGS: i32 = 0x6;
+    let at = JValue::Long(uptime() as i64);
+    for action in [0, 1] {
+        let [action, code, repeat, meta, device, scan, flags] =
+            [action, Z, 0, meta, VIRTUAL, 0, FLAGS].map(JValue::Int);
+        let event = env.new_object(
+            "android/view/KeyEvent",
+            "(JJIIIIIII)V",
+            &[at, at, action, code, repeat, meta, device, scan, flags],
+        )?;
+        call(env, connection, "sendKeyEvent", "(Landroid/view/KeyEvent;)Z", &[(&event).into()])?;
+    }
+    Ok(())
 }
 
 fn remove_before(env: &mut JNIEnv, connection: &JObject, length: usize) -> JniResult<()> {
@@ -952,7 +996,13 @@ impl Keyboard {
         match &action {
             // 보내면 칸이 비므로 그 전에 읽는다.
             _ if is_enter(&action) => self.look_at_fixes(env)?,
-            Action::Commit(_) | Action::Compose(_) | Action::Delete(_) | Action::Erase | Action::Paste => {
+            Action::Commit(_)
+            | Action::Compose(_)
+            | Action::Delete(_)
+            | Action::Erase
+            | Action::EraseNext
+            | Action::Shortcut(_)
+            | Action::Paste => {
                 self.watching.touch(uptime());
             }
             _ => {}
@@ -974,24 +1024,26 @@ impl Keyboard {
         self.scene.set_undo(false);
         self.scene.set_tidied(false, uptime());
         let Some(connection) = self.connection(env)? else { return Ok(()) };
-        // KeyEvent.KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_DEL
+        // KeyEvent.KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_DEL, KEYCODE_FORWARD_DEL
         const LEFT: i32 = 21;
         const RIGHT: i32 = 22;
         const DELETE: i32 = 67;
+        const DELETE_NEXT: i32 = 112;
         match action {
             Action::Commit(text) => self.put(env, &connection, "commitText", &text),
             Action::Compose(text) => self.put(env, &connection, "setComposingText", &text),
             Action::Finish => call(env, &connection, "finishComposingText", "()Z", &[]),
             Action::Delete(length) => remove_before(env, &connection, length.into()),
             Action::Erase => self.press(env, DELETE),
+            Action::EraseNext => self.press(env, DELETE_NEXT),
+            Action::Shortcut(shortcut) => edit(env, &connection, shortcut),
             Action::Cursor(step) => {
                 let (method, key) =
                     if step < 0 { ("getTextBeforeCursor", LEFT) } else { ("getTextAfterCursor", RIGHT) };
-                if self.text_near(env, method, 1)?.is_some_and(|text| text.is_empty()) {
-                    Ok(())
-                } else {
-                    self.press(env, key)
-                }
+                // 고른 글이 있으면 그 끝으로 옮겨 간다. 고른 것을 알리지 않는 앱이 있어 직접 묻는다.
+                let bare = self.text_near(env, method, 1)?.is_some_and(|text| text.is_empty());
+                let ends = bare && self.selection(env)?.is_none_or(|text| text.is_empty());
+                if ends { Ok(()) } else { self.press(env, key) }
             }
             Action::Submit if let Some(action) = self.action => {
                 call(env, &connection, "performEditorAction", "(I)Z", &[JValue::Int(action)])
@@ -4136,12 +4188,23 @@ extern "system" fn on_update_selection(
 ) {
     let arguments = [old_start, old_end, start, end, composed_start, composed_end].map(JValue::Int);
     run_parent(&mut env, &service, "onUpdateSelection", "(IIIIII)V", &arguments);
-    with_keyboard(&mut env, |keyboard, env| {
-        keyboard.trail.told(end);
-        keyboard.select(env, Cursor { start, end, composed: composed_end })?;
-        keyboard.let_go();
-        Ok(())
-    });
+    let select = move |env: &mut JNIEnv| {
+        with_keyboard(env, |keyboard, env| {
+            keyboard.trail.told(end);
+            keyboard.select(env, Cursor { start, end, composed: composed_end })?;
+            keyboard.let_go();
+            Ok(())
+        });
+    };
+    // 이 앱의 칸은 키보드와 같은 스레드에 있다. Android 13에서는 키보드가 글을 바꾸는 도중에 바로 알려 오므로, 하던 일이 끝난 뒤에 받는다.
+    if KEYBOARD.with(|keyboard| keyboard.try_borrow_mut().is_err()) {
+        post(0, move |env| {
+            select(env);
+            Ok(())
+        });
+    } else {
+        select(&mut env);
+    }
 }
 
 /// 앱이 커서의 자리를 알려 주기를 기다리는 시간(ms). 자리를 알려 준 적이 있거나 멈춰 있던 앱에서만 기다린다. 오지 않으면 받아쓰던 칸으로 본다.

@@ -464,9 +464,9 @@ fn choices_stay_on_the_board() {
     ];
     for layer in layers {
         for kind in [Kind::Text, Kind::Email, Kind::Number, Kind::Phone, Kind::Date] {
-            let split = Split::new(634.0);
+            let wide = Wide::new(634.0, false, true).0;
             let boards = [false, true]
-                .map(|numbers| [Board::new(layer, kind, numbers), Board::split(layer, kind, numbers, split)])
+                .map(|numbers| [Board::new(layer, kind, numbers), Board::wide(layer, kind, numbers, wide)])
                 .concat();
             for key in boards.iter().flat_map(Board::keys).filter(|key| !key.hold.is_empty()) {
                 let popup = Popup::new(*key, 0);
@@ -1457,6 +1457,7 @@ fn hiding_the_language_key_widens_the_space_bar() {
         for kind in [Kind::Text, Kind::Email, Kind::Url, Kind::Password] {
             let mut boards = vec![Board::new(layer, kind, true), Board::new(layer, kind, false)];
             boards.push(Board::cheonjiin(kind));
+            boards.push(Board::wide(layer, kind, true, Wide::new(818.0, false, false).0));
             for board in boards {
                 let bare = board.clone().without_language();
                 assert_eq!((bare.keys().len(), bare.find(Code::Language)), (board.keys().len() - 1, None));
@@ -1487,7 +1488,7 @@ fn hiding_the_language_key_widens_the_space_bar() {
 fn split_keys() -> Keys {
     let mut keys = Keys::new(Shared::default());
     keys.resize(818.0, 254.0);
-    keys.set_split(Some(Split::new(818.0)));
+    keys.set_wide(Some(Wide::new(818.0, false, true).0));
     keys
 }
 
@@ -1498,11 +1499,11 @@ fn press(keys: &mut Keys, code: Code, nth: usize, now: u64) -> Vec<Action> {
 }
 
 #[test]
-fn both_halves_type_the_same_letters() {
-    let run = |sides: [usize; 3]| {
+fn both_halves_have_a_space_bar() {
+    let run = |sides: [usize; 2]| {
         let mut keys = split_keys();
         let mut done = Vec::new();
-        for (i, (code, nth)) in [Code::Char('ㅇ'), Code::Char('ㅠ'), Code::Space].into_iter().zip(sides).enumerate() {
+        for (i, (code, nth)) in [Code::Char('ㅇ'), Code::Space].into_iter().zip(sides).enumerate() {
             let now = 1000 + 200 * i as u64;
             done.extend(press(&mut keys, code, nth, now));
             let (x, y) = keys.board().keys().iter().filter(|key| key.code == code).nth(nth).unwrap().rect.center();
@@ -1510,8 +1511,8 @@ fn both_halves_type_the_same_letters() {
         }
         done
     };
-    assert_eq!(run([0, 0, 0]), run([0, 1, 1]));
-    assert!(!run([0, 0, 0]).is_empty());
+    assert_eq!(run([0, 0]), run([0, 1]));
+    assert!(!run([0, 0]).is_empty());
 }
 
 #[test]
@@ -1542,6 +1543,120 @@ fn arrows_move_the_cursor_while_they_are_held() {
     let moved = press(&mut keys, Code::Right, 0, 5200);
     assert_eq!(moved.last(), Some(&Action::Cursor(1)));
     assert!(moved.contains(&Action::Finish), "{moved:?}");
+}
+
+/// 나눈 판에서 한/영 키를 빼면 오른쪽의 띄어쓰기만 넓어진다.
+#[test]
+fn only_the_near_space_bar_takes_the_place_of_the_language_key() {
+    let board = Board::wide(Layer::Letters(Language::Hangul), Kind::Text, true, Wide::new(818.0, false, true).0);
+    let spaces = |board: &Board| {
+        board.keys().iter().filter(|key| key.code == Code::Space).map(|key| key.rect).collect::<Vec<_>>()
+    };
+    let (before, after) = (spaces(&board), spaces(&board.clone().without_language()));
+    assert_eq!(before[0], after[0]);
+    assert!(before[1].x == after[1].x && after[1].w > before[1].w * 1.3);
+    assert_eq!(board.find(Code::Left), board.clone().without_language().find(Code::Left));
+}
+
+#[test]
+fn the_next_letter_is_deleted_while_the_key_is_held() {
+    let mut keys = split_keys();
+    keys.set_number_row(true);
+    assert_eq!(press(&mut keys, Code::DeleteNext, 0, 1000), [Action::EraseNext]);
+    let next = keys.wake().unwrap();
+    assert_eq!(keys.tick(next), [Action::EraseNext]);
+    let (x, y) = keys.board().find(Code::DeleteNext).unwrap().rect.center();
+    assert_eq!(keys.up(0, x, y, next + 10), []);
+    assert_eq!(keys.wake(), None);
+}
+
+/// 톡 누르면 다음 키 하나까지, 누르고 있으면 뗄 때까지 켜져 있다.
+#[test]
+fn control_lasts_for_one_key_or_while_it_is_held() {
+    let control = Code::Layer(Layer::Control);
+    let hangul = Layer::Letters(Language::Hangul);
+    let tap = |keys: &mut Keys, finger: i32, code: Code, now: u64| {
+        let (x, y) = keys.board().find(code).unwrap().rect.center();
+        let mut done = keys.down(finger, x, y, now).to_vec();
+        done.extend_from_slice(keys.up(finger, x, y, now + 50));
+        done
+    };
+    let orders = [
+        (Shortcut::SelectAll, Action::Shortcut(Shortcut::SelectAll)),
+        (Shortcut::Undo, Action::Shortcut(Shortcut::Undo)),
+        (Shortcut::Paste, Action::Paste),
+    ];
+    for (shortcut, action) in orders {
+        let mut keys = split_keys();
+        // 조합하던 글자는 보이는 대로 확정하고 시킨다.
+        tap(&mut keys, 0, Code::Char('ㅎ'), 500);
+        assert_eq!(tap(&mut keys, 0, control, 1000), []);
+        assert_eq!((keys.board().layer, keys.language()), (Layer::Control, Language::Hangul));
+        let done = tap(&mut keys, 0, Code::Shortcut(shortcut), 1200);
+        assert_eq!((done.first(), done.last()), (Some(&Action::Finish), Some(&action)), "{done:?}");
+        assert_eq!(keys.board().layer, hangul);
+    }
+    // 쓸 수 없는 글자는 적지 않고, Ctrl을 다시 누르면 꺼진다.
+    let mut keys = split_keys();
+    tap(&mut keys, 0, control, 1000);
+    assert_eq!(tap(&mut keys, 0, Code::Char('q'), 1200), []);
+    assert_eq!(keys.board().layer, hangul);
+    tap(&mut keys, 0, control, 2000);
+    tap(&mut keys, 0, Code::Letters, 2200);
+    assert_eq!(keys.board().layer, hangul);
+    // 누르고 있는 동안에는 여러 번 쓸 수 있다.
+    let (x, y) = keys.board().find(control).unwrap().rect.center();
+    keys.down(7, x, y, 3000);
+    for (at, shortcut) in [(3200, Shortcut::SelectAll), (3400, Shortcut::Copy)] {
+        assert_eq!(tap(&mut keys, 0, Code::Shortcut(shortcut), at), [Action::Shortcut(shortcut)]);
+        assert_eq!(keys.board().layer, Layer::Control);
+    }
+    keys.up(7, x, y, 3600);
+    assert_eq!(keys.board().layer, hangul);
+    // 누르고 있다가 그만두면 꺼진다.
+    keys.down(7, x, y, 3700);
+    keys.up(7, x, y, 4050);
+    assert_eq!(keys.board().layer, hangul);
+    // 누르자마자 일하는 키도 키 하나로 센다. 켜진 채로 남으면 다음에 치려던 글자가 잘라내기가 된다.
+    keys.set_number_row(true);
+    let (x, y) = keys.board().find(control).unwrap().rect.center();
+    for code in [Code::Left, Code::Right, Code::Delete, Code::DeleteNext, Code::Space, Code::Enter] {
+        tap(&mut keys, 0, control, 4000);
+        tap(&mut keys, 0, code, 4200);
+        assert_eq!(keys.board().layer, hangul, "{code:?}");
+        keys.down(7, x, y, 5000);
+        tap(&mut keys, 0, code, 5200);
+        assert_eq!(keys.board().layer, Layer::Control, "{code:?}");
+        keys.up(7, x, y, 5400);
+        assert_eq!(keys.board().layer, hangul, "{code:?}");
+    }
+    // shift와 함께 누른 Z는 다시 실행이다. shift는 Ctrl을 끄지 않는다.
+    for code in [control, Code::Shift] {
+        tap(&mut keys, 0, code, 6000);
+    }
+    let redo = tap(&mut keys, 0, Code::Shortcut(Shortcut::Undo), 6200);
+    assert_eq!(redo.last(), Some(&Action::Shortcut(Shortcut::Redo)));
+    assert_eq!((keys.board().layer, keys.shift()), (hangul, Shift::Off));
+}
+
+/// 모두 고른 것을 앱이 알려 주지 않아도, 지우기는 고른 글을 지우는 키로 보낸다. 커서 앞의 글을 지우라고 하면 고른 글이 그대로 남는다.
+#[test]
+fn a_text_selected_by_control_is_erased_before_the_app_tells() {
+    let mut keys = split_keys();
+    let tap = |keys: &mut Keys, code: Code, now: u64| {
+        let (x, y) = keys.board().find(code).unwrap().rect.center();
+        let mut done = keys.down(0, x, y, now).to_vec();
+        done.extend_from_slice(keys.up(0, x, y, now + 50));
+        done
+    };
+    for (i, c) in "ㄱㅏㄴㅏ".chars().enumerate() {
+        tap(&mut keys, Code::Char(c), 1000 + 200 * i as u64);
+    }
+    tap(&mut keys, Code::Layer(Layer::Control), 2000);
+    tap(&mut keys, Code::Shortcut(Shortcut::SelectAll), 2200);
+    assert!(keys.suggestions().is_empty());
+    assert_eq!(tap(&mut keys, Code::Delete, 2400), [Action::Erase]);
+    assert_eq!(tap(&mut keys, Code::Delete, 2600), [Action::Erase]);
 }
 
 /// 조합하는 중에 다시 열린 적이 없는 입력란에서 부르는 일의 순서. 다시 열리는 입력란에서만 다르게 부른다.
@@ -1986,4 +2101,69 @@ fn endings_are_not_counted_outside_messengers_or_where_nothing_is_learned() {
     phone.type_keys(SAID);
     send(&mut phone);
     assert!(!has_manner(&phone));
+}
+
+/// 숫자 줄이 있는 나눈 자판과, 키 하나를 톡 누르는 방법.
+fn control_keys() -> (Keys, impl Fn(&mut Keys, Code, u64) -> Vec<Action>) {
+    let mut keys = split_keys();
+    keys.set_number_row(true);
+    let tap = |keys: &mut Keys, code: Code, now: u64| {
+        let (x, y) = keys.board().find(code).unwrap_or_else(|| panic!("{code:?}")).rect.center();
+        let mut done = keys.down(0, x, y, now).to_vec();
+        done.extend_from_slice(keys.up(0, x, y, now + 50));
+        done
+    };
+    (keys, tap)
+}
+
+/// 복사는 글을 바꾸지 않는다. 앞의 글을 잊으면 문장의 가운데에서 대문자가 켜진다.
+#[test]
+fn copying_does_not_capitalize() {
+    let (mut keys, tap) = control_keys();
+    keys.set_helps(true, false);
+    let text = "see you at the ";
+    let end = text.len() as i32;
+    keys.open(Editor::from_editor(0x4001, 0), text, Cursor { start: end, end, composed: -1 });
+    if keys.language() != Language::Latin {
+        tap(&mut keys, Code::Language, 500);
+    }
+    assert_eq!(keys.shift(), Shift::Off);
+    tap(&mut keys, Code::Layer(Layer::Control), 1000);
+    tap(&mut keys, Code::Shortcut(Shortcut::Copy), 1200);
+    assert_eq!(keys.shift(), Shift::Off);
+}
+
+/// 켜진 Ctrl을 다시 누르고 있어도 Ctrl이다. 글자를 적으면 고른 글이 없어진다.
+#[test]
+fn control_held_again_still_means_control() {
+    let (mut keys, tap) = control_keys();
+    tap(&mut keys, Code::Layer(Layer::Control), 1000);
+    let (x, y) = keys.board().find(Code::Letters).unwrap().rect.center();
+    keys.down(7, x, y, 2000);
+    let done = tap(&mut keys, Code::Shortcut(Shortcut::Copy), 2400);
+    assert_eq!(done, [Action::Shortcut(Shortcut::Copy)]);
+    keys.up(7, x, y, 2700);
+    assert_eq!(keys.board().layer, Layer::Letters(Language::Hangul));
+}
+
+/// 시킨 뒤에 알림이 오지 않아도 친 글자는 그대로 조합되고 지워진다. 늦게 온 알림은 다시 읽게 한다.
+#[test]
+fn letters_are_composed_after_an_order() {
+    for shortcut in Shortcut::ALL {
+        let (mut keys, tap) = control_keys();
+        for (i, c) in "ㄱㅏㄴㅏ".chars().enumerate() {
+            tap(&mut keys, Code::Char(c), 1000 + 200 * i as u64);
+        }
+        tap(&mut keys, Code::Layer(Layer::Control), 2000);
+        tap(&mut keys, Code::Shortcut(shortcut), 2200);
+        let mut done = Vec::new();
+        for (i, c) in "ㅎㅏㄴ".chars().enumerate() {
+            done.extend(tap(&mut keys, Code::Char(c), 2400 + 200 * i as u64));
+        }
+        let text = |s: &str| Action::Compose(Text::new(s).unwrap());
+        assert_eq!(done, [text("ㅎ"), text("하"), text("한")], "{shortcut:?}");
+        assert!(keys.selected(Cursor { start: 1, end: 1, composed: 1 }), "{shortcut:?}");
+        assert_eq!(keys.sync("한"), [], "{shortcut:?}");
+        assert_eq!(tap(&mut keys, Code::Delete, 3400), [text("하")], "{shortcut:?}");
+    }
 }
