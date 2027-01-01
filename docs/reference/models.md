@@ -29,6 +29,7 @@ description: 음성 모델과 언어 모델의 목록, 용량, 오류율, 메모
 - 오류율은 transcribe.cpp의 `catalog/`에 실린 Q8_0 측정값
 - 메모리 사용량은 Android 15 x86_64 에뮬레이터에서 한국어 26초 샘플을 전사하는 동안 앱 프로세스가 쓴 메모리의 최댓값(peak RSS). 1 GB를 1,000,000,000바이트로 센 값으로, 앱의 모델 목록과 같음. 적힌 값은 transcribe.cpp로 실행해 잰 것이고, `nn/`으로 실행한 peak RSS는 없음. `nn/`으로 S25에서 전사한 뒤의 RSS는 [측정 기록](../benchmarks/2026-12-27-s25-speed-and-memory.md)에 있음
 - 화자 구분 모델은 [nvidia/Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)의 Q8_0 변환본, 99M, 109 MB
+- 모델 목록에 나오는 전사 시간은 S25에서 `nn/`으로 21.5초 음성을 전사한 시간을 1분으로 바꾼 값([측정 기록](../benchmarks/2026-12-27-s25-speed-and-memory.md#모델과-실행-장치별-속도)). 한꺼번에 전사한 값이라, 오래 이어서 전사해 기기가 뜨거워지면 더 걸림. `nn/`으로 재지 않은 모델은 "재지 않음"으로 나옴
 - 모델 목록에 나오는 글자 오류율은 모델 카드에 적힌 값으로, 위 표와 다른 자료로 잰 것. TinyASR은 견줄 수 있는 값이 없어 "재지 않음"으로 나옴
 - 단어 타임스탬프를 직접 내는 모델은 Cohere Transcribe 2, Cohere Transcribe 2 Nano, TinyASR. 다른 모델은 Cohere Transcribe 2 Nano를 정렬 모델로 씀
 - Whisper는 입력을 30초 창에 채워 처리하므로 짧은 구간도 처리 시간이 30초 구간과 비슷함. S25의 CPU에서는 음성 2.4초에 RTFx 0.14(transcribe.cpp로 실행한 사용자 측정, 6스레드)
