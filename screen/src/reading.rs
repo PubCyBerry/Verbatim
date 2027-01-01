@@ -474,8 +474,20 @@ impl Reading {
             self.selected = false;
             room.order(Order::Select(None));
         }
-        if self.selected || !(self.stale || resized || self.waiting.is_some()) {
+        if self.selected {
             return 0.0;
+        }
+        let top = room.top + kept + area.top - self.origin;
+        let view = View {
+            top,
+            height: room.height - area.top - area.bottom,
+            above: self.origin - area.top,
+            below: self.tail(room) + room.dp(BELOW),
+            at_end: self.follow_end && room.at_end,
+        };
+        if !(self.stale || resized || self.waiting.is_some()) {
+            // 글이 그대로여도 화면이 낮아지면 끝을 보던 사람은 끝에 머문다. 아니면 그 뒤로 나오는 글이 화면의 밖에 있다.
+            return if view.at_end { view.within(top, self.story.borrow().height()) - top } else { 0.0 };
         }
         let blocks = match self.waiting.take() {
             Some(blocks) if !self.stale => blocks,
@@ -497,14 +509,6 @@ impl Reading {
             self.waiting = Some(blocks);
             return 0.0;
         }
-        let top = room.top + kept + area.top - self.origin;
-        let view = View {
-            top,
-            height: room.height - area.top - area.bottom,
-            above: self.origin - area.top,
-            below: self.tail(room) + room.dp(BELOW),
-            at_end: self.follow_end && room.at_end,
-        };
         let now = room.now;
         let scrolled = story.show(blocks, &mut Known(room.ruler, room.measured), face, width, view, now);
         self.laid = Some((width, metrics));

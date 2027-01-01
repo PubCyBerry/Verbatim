@@ -33,6 +33,8 @@ pub struct FakeStage {
     pub scale: f32,
     /// 로마자를 어림하지 않고 [`latin`]의 폭으로 잴지 여부. 글이 들어가는지 볼 때 켠다.
     pub exact: bool,
+    /// 글꼴의 번호. 기기에서처럼 글자의 크기를 바꿀 때 함께 바꾼다.
+    pub fonts: u32,
 }
 
 impl FakeStage {
@@ -86,7 +88,7 @@ impl Ruler for FakeStage {
     fn metrics(&mut self, face: Face) -> Metrics {
         let kind = face.style.value();
         let (em, line) = (kind.size * self.scale, kind.line * self.scale);
-        Metrics { em, line, baseline: (line + em * 0.7) / 2.0, fonts: 0 }
+        Metrics { em, line, baseline: (line + em * 0.7) / 2.0, fonts: self.fonts }
     }
 
     fn widths(&mut self, text: &Letters, face: Face, out: &mut Vec<f32>) {
