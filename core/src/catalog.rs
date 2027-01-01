@@ -861,9 +861,6 @@ pub static ALL: [Model; 9] = [
 /// 처음 쓰는 모델. Galaxy S25에서 가장 빠르고 에너지를 가장 적게 쓰며, 정렬 모델로도 쓰는 가장 작은 모델이다.
 pub const DEFAULT: Model = Model(&COHERE_NANO_Q8_0);
 
-/// 말이 끝난 글을 확정하는 데 권하는 모델. 가장 정확한 둘 가운데 파일이 작은 것이다.
-pub const ACCURATE: Model = Model(&COHERE_Q4_K_M);
-
 /// 단어 타임스탬프를 직접 내지 못하는 모델의 전사 결과를 음성에 맞춰 정렬하는 모델.
 /// Cohere Transcribe 2 계열 가운데 가장 작은 것을 쓴다.
 pub const ALIGNER: Model = Model(&COHERE_NANO_Q8_0);

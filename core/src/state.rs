@@ -618,8 +618,6 @@ pub struct State {
     pub total_wall_ms: u64,
     /// 앱 프로세스가 지금 쓰는 메모리(RSS). 구간을 전사한 뒤에 다시 잰다. 재기 전에는 0.
     pub memory_bytes: u64,
-    /// 말이 끝난 구간을 다시 받아쓰는 모델의 상태.
-    pub second: Second,
     /// 지난 실행이 남긴 기록을 아직 읽고 있는지 여부. 그동안에는 화면에 기록의 목록을 보내지 않는다.
     pub reading_records: bool,
 }
@@ -645,32 +643,6 @@ impl Unheard {
             Self::Slow => models::microphone_opening(),
             Self::Taken => models::microphone_taken(),
             Self::Blocked => models::microphone_blocked(),
-        }
-    }
-}
-
-/// 말이 끝난 구간을 다시 받아쓰는 모델을 마지막으로 쓴 결과. 쓰지 못한 구간은 전사 모델의 글로 확정한다.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Second {
-    #[default]
-    Closed,
-    Ready,
-    /// 마지막으로 쓰려 할 때 메모리가 모자라 열지 않았다. 다음에 다시 연다.
-    Short,
-    /// 다시 받아쓰는 데 너무 오래 걸려 더 쓰지 않는다.
-    Slow,
-    Failed,
-}
-
-impl Second {
-    /// 설정의 줄에서 이름 아래에 적는 글. 알릴 것이 없으면 비어 있다.
-    pub fn note(self) -> &'static str {
-        match self {
-            Self::Closed => "",
-            Self::Ready => models::second_ready(),
-            Self::Short => models::second_short(),
-            Self::Slow => models::second_slow(),
-            Self::Failed => models::second_failed(),
         }
     }
 }
@@ -745,7 +717,6 @@ impl State {
             total_audio_ms: 0,
             total_wall_ms: 0,
             memory_bytes: 0,
-            second: Second::default(),
             reading_records: false,
         }
     }
@@ -763,28 +734,6 @@ impl State {
 
     pub fn model_mut(&mut self, model: Model) -> &mut ModelState {
         self.models.iter_mut().find(|m| m.model == model).expect("the list holds every model")
-    }
-
-    /// 말이 끝난 구간을 다시 받아쓸 모델. 쓰지 않거나 쓸 수 없으면 `None`.
-    pub fn second_model(&self) -> Option<Model> {
-        match self.settings.second {
-            Some(model) => {
-                Some(model).filter(|&model| self.settings.model != model && self.model(model).file.installed)
-            }
-            None => self.most_accurate().filter(|_| self.settings.settles),
-        }
-    }
-
-    /// 받아 둔 것 가운데 지금 쓰는 모델보다 정확한 것. 여럿이면 가장 정확한 것이고, 정확한 정도가 같으면 메모리를 덜 쓰는 것이다.
-    pub fn most_accurate(&self) -> Option<Model> {
-        let better = self.more_accurate().filter(|&model| self.model(model).file.installed);
-        better.min_by(|a, b| a.error_rate.total_cmp(&b.error_rate).then(a.memory_bytes.cmp(&b.memory_bytes)))
-    }
-
-    /// 목록에서 지금 쓰는 모델보다 정확한 것. 정확한 정도를 재지 않은 모델은 잰 모델보다 정확하다고 보지 않는다.
-    pub fn more_accurate(&self) -> impl Iterator<Item = Model> {
-        let used = self.settings.model.error_rate;
-        catalog::ALL.into_iter().filter(move |model| model.error_rate > 0.0 && (used <= 0.0 || model.error_rate < used))
     }
 
     /// 화자 구분을 켜 두었는데 모델이 없어 받으라고 할지 여부. 직접 지웠으면 권하지 않는다.
@@ -988,7 +937,6 @@ impl State {
         let aligning = || self.ready().is_some_and(|ready| ready.words == WordSource::Aligner);
         let kept = model.writer.is_some()
             || self.settings.model == model
-            || self.second_model() == Some(model)
             || model.is_diarizer() && self.settings.diarize
             || model == catalog::ALIGNER && aligning();
         let file = &self.model(model).file;
@@ -1049,46 +997,6 @@ impl State {
 mod tests {
     use super::*;
     use crate::refine::Kind;
-    use crate::settings::Change;
-
-    /// 받아 둔 것 가운데 가장 정확한 것으로 확정한다. 지금 쓰는 모델보다 정확해야 한다.
-    #[test]
-    fn the_most_accurate_model_on_the_device_settles_the_text() {
-        let by_id = |id| Model::transcriber_by_id(id).unwrap();
-        let [nano, large, small, qwen, tiny] =
-            ["nano-q8_0", "2b-q8_0", "2b-q4_k_m", "qwen3-asr-0.6b-q8_0", "tinyasr-ko"].map(by_id);
-        let second = |used: Model, here: &[Model]| {
-            let mut state = State::new(Settings { model: used, settles: true, ..Settings::default() });
-            here.iter().for_each(|&model| state.model_mut(model).file.installed = true);
-            state.second_model()
-        };
-        assert_eq!(second(nano, &[nano]), None);
-        assert_eq!(second(nano, &[nano, qwen, tiny]), None);
-        assert_eq!(second(nano, &[nano, large]), Some(large));
-        // 정확한 정도가 같으면 메모리를 덜 쓰는 것이다.
-        assert_eq!(second(nano, &[nano, large, small]), Some(small));
-        assert_eq!(second(qwen, &[qwen, nano]), Some(nano));
-        // 이미 가장 정확하다.
-        assert_eq!(second(large, &[large, small, nano]), None);
-        // 정확한 정도를 재지 않은 모델은 잰 모델로 확정한다.
-        assert_eq!(second(tiny, &[tiny, nano]), Some(nano));
-
-        let mut state = State::new(Settings { model: nano, settles: true, ..Settings::default() });
-        for model in [nano, small] {
-            state.model_mut(model).file.installed = true;
-        }
-        // 확정하는 데 쓰는 모델의 가중치는 지울 수 있는 것으로 보이지 않는다.
-        state.model_mut(small).file.packed_bytes = 5;
-        assert_eq!(state.spare_bytes(small), None);
-        state.settings.settles = false;
-        assert_eq!((state.spare_bytes(small), state.second_model()), (Some(5), None));
-        // 자동 시험이 정한 모델은 덜 정확해도 쓴다.
-        state.model_mut(qwen).file.installed = true;
-        state.settings.apply(Change::Second(Some(qwen)));
-        assert_eq!(state.second_model(), Some(qwen));
-        state.settings.apply(Change::Second(None));
-        assert_eq!(state.second_model(), None);
-    }
 
     #[test]
     fn only_words_said_after_the_microphone_was_turned_on_are_asked_about() {

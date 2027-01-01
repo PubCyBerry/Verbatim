@@ -355,10 +355,8 @@ impl SoundSource for Ahead {
 struct Work {
     controller: &'static Controller,
     record: u64,
-    /// 전사 모델이 아닌 모델로 받아쓸 때 그 모델. 녹음을 다시 받아쓰려고 고른 것이거나, 파일이면 말이 끝난 구간을 다시 받아쓰는 모델이다.
+    /// 녹음을 다시 받아쓸 모델. 고른 파일이면 `None`이고, 지금 쓰는 모델로 받아쓴다.
     chosen: Option<Model>,
-    /// `chosen`을 사용자가 골랐는지 여부. 아니면 열지 못했을 때 전사 모델로 받아쓴다.
-    picked: bool,
     listener: Option<SoundListener>,
     /// 아직 `listener`에 넣지 않은 소리.
     unheard: Vec<f32>,
@@ -386,17 +384,6 @@ impl Work {
         // 여러 구간을 묶으면 한 번에 전사하는 말에 두 언어가 길게 들어갈 수 있어 나눈다.
         let split = model.language_split;
         AsrOptions { split, words: true, retry: true, affordable: usize::MAX, ..options }
-    }
-
-    /// 확정하는 모델을 더 쓸 수 없으면 닫고 전사 모델로 이어 받아쓴다. 사용자가 고른 모델이면 다른 모델의 글을 섞지 않으므로 `false`를
-    /// 돌려준다.
-    fn go_on_without(&mut self) -> bool {
-        if self.picked || self.chosen.is_none() {
-            return false;
-        }
-        self.controller.close_chosen();
-        (self.chosen, self.short) = (None, None);
-        true
     }
 
     fn halt(&mut self, halt: &Halt) {
@@ -450,7 +437,7 @@ impl Desk for Work {
             // 오래 쓰지 않아 닫아 두었으면 연다.
             controller.wake();
             let short = controller.is_chosen_short();
-            if stays_short(&mut self.short, short, Instant::now()) && !self.go_on_without() {
+            if stays_short(&mut self.short, short, Instant::now()) {
                 controller.view.notice(say::app::again_cut());
                 return false;
             }
@@ -467,9 +454,7 @@ impl Desk for Work {
             let Some(free) = free else { return false };
             if let Some(model) = self.chosen.filter(|&model| free && controller.needs_chosen(model)) {
                 // 말하는 글과 저장소와 CPU를 다투지 않게 쉴 때만 연다. 오래 걸릴 수 있어, 연 뒤에 처음부터 다시 본다.
-                if let Err(why) = controller.open_chosen(model)
-                    && !self.go_on_without()
-                {
+                if let Err(why) = controller.open_chosen(model) {
                     controller.view.notice(why);
                     return false;
                 }
@@ -555,8 +540,7 @@ impl Controller {
             let mut work = Work {
                 controller: self,
                 record,
-                chosen: chosen.or_else(|| self.usable_second()),
-                picked: chosen.is_some(),
+                chosen,
                 listener,
                 unheard: Vec::new(),
                 tape: None,
@@ -922,39 +906,6 @@ mod tests {
         assert_eq!(read(&mut cut, &mut desk), (Finish::Ended(Ended::Cut), 12 * SAMPLE_RATE as u64));
         // 말하는 도중에 끊겨도 거기까지의 말을 쓴다.
         assert!(desk.written.last().is_some_and(|&(_, end)| end <= 12 * SAMPLE_RATE as u64), "{:?}", desk.written);
-    }
-
-    /// 확정하는 모델을 쓸 수 없게 되면 전사 모델로 끝까지 받아쓴다. 사용자가 고른 모델이면 그만둔다.
-    #[test]
-    fn a_file_goes_on_without_the_model_that_was_not_picked() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = |name: &str| dir.path().join(name);
-        let (files, external) = (folder("files"), folder("external"));
-        let dirs = platform::Dirs { files, external, models: folder("models"), native_libs: folder("libs") };
-        let controller = Controller::start(dirs, "1.0.0");
-        controller.settle();
-        let goes_on = |chosen: Option<Model>, picked: bool| {
-            // 기기에 없는 모델이라 열지 못한다.
-            assert!(controller.open_chosen(catalog::DEFAULT).is_err() && !controller.chosen_is_closed());
-            let mut work = Work {
-                controller,
-                record: 1,
-                chosen,
-                picked,
-                listener: None,
-                unheard: Vec::new(),
-                tape: None,
-                told: false,
-                short: Some(Instant::now()),
-            };
-            let goes_on = work.go_on_without();
-            (goes_on, work.chosen, work.short.is_some(), controller.chosen_is_closed())
-        };
-        let model = Some(catalog::DEFAULT);
-        assert_eq!(goes_on(model, false), (true, None, false, true));
-        assert_eq!(goes_on(model, true), (false, model, true, false));
-        // 전사 모델까지 쓸 수 없으면 더 바꿀 것이 없다.
-        assert_eq!(goes_on(None, false), (false, None, true, false));
     }
 
     #[test]

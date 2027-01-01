@@ -44,7 +44,6 @@ $adb = ".toolchain\android-sdk\platform-tools\adb.exe"
 | `--ez recheck` | `true`면 이 모델에 저장해 둔 "NPU 결과 검증" 결과를 지우고 다시 검증 |
 | `--es rewrite`, `--es text` | 언어 모델에 지시(`rewrite`)와 고칠 글(`text`)을 넘김. 둘을 함께 쓰고, `--es autotest` 없이 씀 |
 | `--es joined` | 바로 앞에 한 말까지 합쳐 함께 듣는 시간(초). `off`면 구간마다 따로 들음. 정하지 않으면 15. 함께 들은 길이는 `partial`과 `segment` 줄의 `before`에 찍힘 |
-| `--es second` | 말이 끝나면 다시 받아쓸 모델. 값은 `--es model`과 같고, 그 밖의 값이면 다시 받아쓰지 않음. 적지 않으면 앱의 설정을 따르므로, 한 모델만 잴 때는 `none`을 적음. 걸린 시간은 `second pass` 줄에 찍힘 |
 | `--es writer`, `--ez think` | `--es rewrite`에 쓰는 언어 모델(`gemma-4-e2b-q4_0`, `lfm3-1.7b-q4_0`, `qwen3-1.7b-q4_k_m`, `raon-1-nano-q4_k_m`)과 답하기 전에 생각할지 여부. 앱 설정에 저장됨 |
 | `--ez prepare`, `--ei stopAfter` | `--es rewrite`에서 묻기 전에 모델을 열고 지시문을 읽어 둘지 여부와, 물은 뒤 멈출 때까지의 초 수 |
 | `--ei bench` | 성능 측정. 내장 한국어 샘플의 5.4초 구간과 21.5초 구간을 이 초 수 이상 번갈아 전사하면서 배터리 전류를 100 ms마다 기록. `--es autotest` 없이 씀 |

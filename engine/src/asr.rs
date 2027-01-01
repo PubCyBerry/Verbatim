@@ -179,37 +179,10 @@ impl Transcript {
         }
     }
 
-    /// 이 결과를 다른 모델로 다시 받아써 볼 만한지 여부.
-    ///
-    /// 말이 없던 음성이면 다른 모델이 없는 말을 지어낼 수 있다.
-    pub fn may_be_rewritten(&self) -> bool {
-        self.usable() && !self.text.trim().is_empty()
-    }
-
-    /// 한글 낱말과 로마자 낱말이 둘 이상씩 있는지 여부. 모델이 언어를 알려 주지 않으면 이것으로 두 언어를 섞어 말했는지 짐작한다.
-    pub fn mixes_scripts(&self) -> bool {
-        let words = |starts: fn(char) -> bool| {
-            self.text
-                .split_whitespace()
-                .filter(|word| word.chars().find(|c| c.is_alphanumeric()).is_some_and(starts))
-                .count()
-        };
-        words(is_hangul) >= 2 && words(|c| c.is_ascii_alphabetic()) >= 2
-    }
-
-    /// 같은 음성을 다른 모델로 다시 받아쓴 `again`으로 바꾼다. `spent_ms`는 거기에 든 시간이다. 바꿨는지 여부도 돌려준다.
-    ///
-    /// 다시 받아쓰지 못했거나, 글이 없거나 크게 짧거나, 이 결과는 온전한데 `again`이 도중에 끊겼으면 바꾸지 않는다. 두 언어를 이어 말한 글에서 한
-    /// 언어가 빠졌을 때도 바꾸지 않는다.
+    /// 글이 나오지 않은 이 결과를, 같은 음성을 다른 모델로 다시 받아쓴 `again`으로 바꾼다. `spent_ms`는 거기에 든 시간이다. 바꿨는지 여부도
+    /// 돌려준다. 다시 받아쓰지 못했거나 글이 없으면 바꾸지 않는다.
     pub fn rewritten(self, again: Self, spent_ms: u64) -> (Self, bool) {
-        let cut = again.truncated() && !self.truncated();
-        // 긴 말을 정상으로 마치고도 글을 거의 다 빠뜨리는 모델이 있다.
-        let (length, before) = (spoken_length(&again.text), spoken_length(&self.text));
-        let lost = !self.truncated() && before > LONG_TEXT && 2 * length < before;
-        let scripts = |text: &str| (text.contains(is_hangul), text.contains(|c: char| c.is_ascii_alphabetic()));
-        let ((korean, latin), (korean_again, latin_again)) = (scripts(&self.text), scripts(&again.text));
-        let one_sided = self.mixed && (korean && !korean_again || latin && !latin_again);
-        let better = again.usable() && !again.text.trim().is_empty() && !cut && !lost && !one_sided;
+        let better = again.usable() && !again.text.trim().is_empty();
         let times = Self {
             wall_ms: self.wall_ms + spent_ms,
             retry_ms: self.retry_ms + spent_ms,
@@ -364,10 +337,6 @@ pub fn may_have_english(pcm: &[f32], said: &Transcript, options: &AsrOptions) ->
         && english::is_suspected(&said.text)
         && missed::contrast(pcm) >= QUIET
 }
-
-/// 이보다 긴 글만 다시 받아쓴 글과 길이를 견준다. 한글 20자다. 짧은 글은 "음" 같은 말만 빠져도 크게 짧아진다.
-const LONG_TEXT: usize = 40;
-
 fn is_hangul(c: char) -> bool {
     matches!(c, '가'..='힣' | 'ㄱ'..='ㅣ')
 }
@@ -1016,65 +985,17 @@ mod tests {
         let first = Transcript::written("회의는 끝났습니다", 4_000, 60);
         let again = Transcript { mixed: true, ..Transcript::written("회의는 끝났습니다. See you.", 4_000, 60) };
         assert!(first.rewritten(again, 1).0.mixed);
-        // 처음 모델이 다시 들어 채운 말을 다른 모델이 빠뜨렸으면 바꾸지 않는다.
-        let mixed =
-            || Transcript { mixed: true, ..Transcript::written("회의는 끝났읍니다. See you.", 4_000, 60) };
-        assert!(!mixed().rewritten(Transcript::written("회의는 끝났습니다.", 4_000, 60), 1).1);
-        assert!(mixed().rewritten(Transcript::written("회의는 끝났습니다. See you.", 4_000, 60), 1).1);
     }
 
     #[test]
-    fn a_worse_text_does_not_replace_the_first() {
-        let first = || Transcript::written("온전한 글", 2_000, 100);
-        let ended = |stop| Transcript { stop, ..Transcript::written("다른 글", 2_000, 100) };
-        for again in [
-            Transcript::EMPTY,
-            Transcript::written(" ", 2_000, 100),
-            ended(Some(Stop::Aborted)),
-            ended(Some(Stop::Limit)),
-            ended(Some(Stop::Repeated)),
-        ] {
+    fn an_unusable_text_does_not_replace_the_first() {
+        let first = || Transcript::written("", 2_000, 100);
+        let aborted = Transcript { stop: Some(Stop::Aborted), ..Transcript::written("다른 글", 2_000, 100) };
+        for again in [Transcript::EMPTY, Transcript::written(" ", 2_000, 100), aborted] {
             let (result, changed) = first().rewritten(again, 300);
-            assert_eq!((result.text.as_str(), result.status(), changed), ("온전한 글", "ok", false));
+            assert_eq!((result.text.as_str(), result.status(), changed), ("", "ok", false));
             assert_eq!((result.wall_ms, result.retry_ms), (400, 300));
         }
-        // 처음 글도 끊겼으면 바꾼다.
-        let cut = Transcript { stop: Some(Stop::Repeated), ..first() };
-        let (result, changed) = cut.rewritten(ended(Some(Stop::Limit)), 300);
-        assert_eq!((result.text.as_str(), result.status(), changed), ("다른 글", "limit", true));
-    }
-
-    #[test]
-    fn a_text_that_lost_most_of_the_words_does_not_replace_the_first() {
-        let replaced = |first: &str, again: &str| {
-            let [first, again] = [first, again].map(|text| Transcript::written(text, 20_000, 100));
-            first.rewritten(again, 1).1
-        };
-        let long = "내일 오후 세 시에 본관 회의실에서 만나서 자료를 함께 보고 정하기로 했습니다.";
-        assert!(!replaced(long, "감사합니다."));
-        assert!(!replaced("We will meet at the main hall tomorrow and go over the papers.", "Thank you."));
-        assert!(replaced(long, "내일 세 시에 본관 회의실에서 만나 자료를 보고 정합니다."));
-        // 되풀이하다가 끊긴 글은 길어도 온전하지 않다.
-        for stop in [Stop::Repeated, Stop::Limit] {
-            let first = Transcript { stop: Some(stop), ..Transcript::written(long, 20_000, 100) };
-            assert!(first.rewritten(Transcript::written("감사합니다.", 20_000, 100), 1).1);
-        }
-        // 짧은 글은 견주지 않는다.
-        assert!(replaced("음 그러니까 그 네.", "네."));
-        // 숫자로 적으면 글자가 적다.
-        assert!(replaced(
-            "공일공 일이삼사 오육칠팔 그리고 공일공 팔칠육오 사삼이일",
-            "010-1234-5678 그리고 010-8765-4321"
-        ));
-        assert!(replaced("one hundred twenty three thousand four hundred fifty six", "123,456"));
-    }
-
-    #[test]
-    fn a_mix_of_languages_is_guessed_from_the_letters() {
-        let mixes = |text: &str| Transcript::written(text, 1, 1).mixes_scripts();
-        assert!(mixes("오늘 회의는 여기까지 하고 Let's meet again tomorrow."));
-        assert!(!mixes("오늘은 Galaxy에서 시험합니다."));
-        assert!(!mixes("오늘 회의는 여기까지 합니다.") && !mixes("See you tomorrow.") && !mixes(""));
     }
 
     #[test]
@@ -1135,12 +1056,5 @@ mod tests {
         // 온전하면 다시 듣지 않는다. 멈추라고 한 것과 실패한 것도 그대로 돌려준다.
         assert!(kept(&written("응."), &written("음.")));
         assert!(!ended("", Stop::Aborted).is_doubtful(&spoken) && !Transcript::EMPTY.is_doubtful(&spoken));
-    }
-
-    #[test]
-    fn silence_is_not_written_again() {
-        assert!(Transcript::written("글", 1, 1).may_be_rewritten());
-        assert!(!Transcript::written(" ", 1, 1).may_be_rewritten());
-        assert!(!Transcript::EMPTY.may_be_rewritten());
     }
 }

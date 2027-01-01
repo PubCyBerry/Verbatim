@@ -1585,8 +1585,7 @@ fn the_model_that_transcribes_again_is_chosen_with_its_time() {
         let on = rig.screen.nodes().iter().filter(|placed| placed.node.on == Some(true));
         on.map(|placed| placed.node.name.clone()).collect::<Vec<_>>()
     };
-    let settles = |settles| State { settings: Settings { settles, ..Settings::default() }, ..state() };
-    let mut rig = recorded(Window::Again(RECORD), settles(false), &models);
+    let mut rig = recorded(Window::Again(RECORD), state(), &models);
     let first = chosen(&rig);
     assert!(first.len() == 1 && first[0].starts_with(&catalog::DEFAULT.title()), "{first:?}");
     assert!(first[0].contains(", 약 "), "{first:?}");
@@ -1606,10 +1605,6 @@ fn the_model_that_transcribes_again_is_chosen_with_its_time() {
     rig.screen.apply(Event::Record(Box::new(written)), rig.now);
     rig.settle();
     assert_eq!(marked(&rig), [format!("{}, 지금 기록을 받아쓴 모델", untimed.title())]);
-
-    // 말이 끝나면 다시 받아쓰는 모델이 있으면 그 모델을 골라 둔다.
-    let rig = recorded(Window::Again(RECORD), settles(true), &models);
-    assert!(chosen(&rig)[0].starts_with(&catalog::ACCURATE.title()));
 }
 
 /// 시간은 Galaxy S25에서 쟀다.

@@ -32,9 +32,6 @@ pub struct Settings {
     pub version: u32,
     #[serde(deserialize_with = "model_or_default")]
     pub model: Model,
-    /// 말이 끝난 구간을 `model`보다 정확한 모델로 다시 받아써 확정할지 여부. 켜 두어도 그런 모델을 받아 두지 않았으면 `model`의 글로
-    /// 확정한다. 쓸 모델은 [`State::second_model`](crate::state::State::second_model)이 고른다.
-    pub settles: bool,
     /// 언어 코드. `None`이면 한국어와 영어 가운데서 자동으로 정한다.
     pub language: Option<String>,
     /// 자동 포맷을 쓸지 여부. 끄면 말한 그대로 적는다. 음성 키보드에서는 말이 끝난 뒤 언어 모델로도 정리하며, 할 수 있는지는
@@ -108,10 +105,6 @@ pub struct Settings {
     /// VAD의 음성 확률(0~1)이 이 값 이상이면 음성으로 본다.
     #[serde(skip)]
     pub vad_threshold: f32,
-    /// 확정할 때 쓸 모델. 정하지 않았으면 받아 둔 것 가운데 가장 정확한 것을 쓴다. 전에는 이것을 골라 저장했으므로
-    /// [`upgrade`](Self::upgrade)에서 한 번 읽는다.
-    #[serde(skip_serializing, deserialize_with = "model_or_none")]
-    pub second: Option<Model>,
     /// 답하기 전에 생각할지 모델이 권하는 것과 다르게 정한 언어 모델. key는 모델의 id.
     #[serde(skip)]
     pub thinks: BTreeMap<String, bool>,
@@ -122,8 +115,6 @@ impl Default for Settings {
         Self {
             version: VERSION,
             model: catalog::DEFAULT,
-            settles: false,
-            second: None,
             language: Some("ko".to_owned()),
             clean: true,
             refine: Rules::ALL,
@@ -163,9 +154,6 @@ impl Default for Settings {
 #[serde(rename_all = "camelCase")]
 pub enum Change {
     Model(Model),
-    Settles(bool),
-    /// 확정할 때 쓸 모델을 정하고 켠다. `None`이면 끈다. 자동 시험에서만 쓴다.
-    Second(Option<Model>),
     Language(Option<String>),
     Clean(bool),
     Refine(Rules),
@@ -203,8 +191,6 @@ impl Settings {
     pub fn apply(&mut self, change: Change) {
         match change {
             Change::Model(v) => self.model = v,
-            Change::Settles(v) => self.settles = v,
-            Change::Second(v) => (self.second, self.settles) = (v, v.is_some()),
             Change::Language(v) => self.language = v,
             Change::Clean(v) => self.clean = v,
             Change::Refine(v) => self.refine = v,
@@ -252,11 +238,6 @@ impl Settings {
         if self.version < 2 {
             self.number_row = Self::default().number_row;
         }
-        // 확정할 모델을 직접 고르던 앱에서 고른 것이 있으면 켜 둔 것이다.
-        if self.version < 4 {
-            self.settles = self.second.is_some();
-        }
-        self.second = None;
         self.version = VERSION;
         self.gestures = self.gestures.fitted();
         self
@@ -406,25 +387,6 @@ mod tests {
         assert_eq!((read.writer, read.model), (catalog::DEFAULT_WRITER, catalog::DEFAULT));
     }
 
-    /// 전에 확정할 모델을 골라 두었으면 켠 채로 옮기고, 그 뒤에는 켜고 끈 것을 지킨다.
-    #[test]
-    fn settling_is_kept_as_it_was_switched() {
-        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upgrade();
-        for (second, settles) in [("null", false), (r#""removed-model""#, false), (r#""2b-q8_0""#, true)] {
-            let old = format!(r#"{{"version":3,"second":{second}}}"#);
-            assert_eq!(read(&old), Settings { settles, ..Settings::default() }, "{old}");
-        }
-        assert_eq!(read(r#"{"version":3}"#), Settings { settles: false, ..Settings::default() });
-        for on in [true, false] {
-            let mut settings = Settings::default();
-            settings.apply(Change::Settles(on));
-            let json = serde_json::to_string(&settings).unwrap();
-            assert_eq!(read(&json).settles, on);
-            // 옛 값이 남아 있어도 다시 읽지 않는다.
-            assert_eq!(read(&json.replacen('{', r#"{"second":"2b-q8_0","#, 1)).settles, on);
-        }
-    }
-
     #[test]
     fn the_silence_threshold_follows_the_speech_threshold() {
         let config = |vad_threshold| Settings { vad_threshold, ..Settings::default() }.vad_config();
@@ -460,8 +422,6 @@ mod tests {
         let expected = Settings {
             version: 0,
             model: catalog::ALIGNER,
-            settles: Settings::default().settles,
-            second: None,
             language: Some("en".to_owned()),
             clean: false,
             refine: Rules::ALL,
@@ -631,14 +591,22 @@ mod tests {
     fn what_the_app_decides_by_itself_is_neither_read_nor_kept() {
         let saved = r#"{"version":3,"clean":false,"partials":false,"word_timestamps":"no","diarize":false,"threads":2,
             "vad_threshold":null,"min_silence_ms":1500,"cheonjiin_left":true,"thinks":{"lfm3-1.7b-q4_0":false},
-            "split_tall":true,"split_wide":false}"#;
+            "split_tall":true,"split_wide":false,"settles":true,"second":"2b-q8_0"}"#;
         let read = serde_json::from_str::<Settings>(saved).unwrap().upgrade();
         assert_eq!(read, Settings { clean: false, split_tall: true, ..Settings::default() });
         assert_eq!(read.splits(), [true, false]);
         let json = serde_json::to_string(&read).unwrap();
-        for name in
-            ["partials", "word_timestamps", "diarize", "threads", "vad_threshold", "silence", "thinks", "second"]
-        {
+        for name in [
+            "partials",
+            "word_timestamps",
+            "diarize",
+            "threads",
+            "vad_threshold",
+            "silence",
+            "thinks",
+            "second",
+            "settles",
+        ] {
             assert!(!json.contains(name), "{name}: {json}");
         }
     }
