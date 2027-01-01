@@ -307,9 +307,12 @@ impl Fades {
             }
         }
         leaving.retain(|old| !still && old.alpha(now) > 0.0);
-        for old in leaving.iter().filter(|old| picks(old.part)) {
-            let (fade, center) = (old.alpha(now), (0.0, 0.0));
-            replay(&old.marks, &mut Faded { canvas, fade, scale: 1.0, center });
+        // 늘 있는 버튼은 옮겨 가며 그 줄의 다른 것을 덮고 있었다. 함께 사라질 때도 위에 그린다.
+        for row in [true, false] {
+            for old in leaving.iter().filter(|old| picks(old.part) && is_in_row(old.part) == row) {
+                let (fade, center) = (old.alpha(now), (0.0, 0.0));
+                replay(&old.marks, &mut Faded { canvas, fade, scale: 1.0, center });
+            }
         }
     }
 }

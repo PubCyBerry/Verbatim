@@ -230,7 +230,7 @@ impl Scene {
         let twin = self.mic_twin().map(|twin| (twin, TWIN));
         for (button, name) in twin.into_iter().chain([(mic, "")]) {
             // 막대가 돌아오는 쪽만 막대에 자리를 내어 준다.
-            let lands = !self.docked() && (name == TWIN) == self.from_left;
+            let lands = (name == TWIN) == self.from_left;
             let room = if lands { room * (1.0 - self.shown.at(now)) } else { room };
             // 나눈 자판에서는 완료와 자리가 같다. 그것이 사라진 뒤에 나타난다.
             let room = if self.paired() { room * (1.0 - self.fades.borrow().going(Part::Done, now)) } else { room };
