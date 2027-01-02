@@ -95,25 +95,6 @@ pub fn dress(env: &mut JNIEnv, view: &JObject, face: Face) -> JniResult<()> {
     Ok(())
 }
 
-/// 밑선에서 글자의 가운데까지의 높이. 글자의 크기에 대한 비율이다.
-///
-/// 글꼴이 알려 주는 위아래 폭은 다른 나라의 글자까지 담느라 한글의 가운데와 다르다. 그래서 실제로 칠해지는 자리를 읽는다. `paint`의 크기는 그대로 둔다.
-pub fn middle(env: &mut JNIEnv, paint: &JObject) -> JniResult<f32> {
-    // 자리를 정수로 알려 주므로 크게 재서 나눈다.
-    const LARGE: f32 = 1000.0;
-    let size = env.call_method(paint, "getTextSize", "()F", &[])?.f()?;
-    env.call_method(paint, "setTextSize", "(F)V", &[JValue::Float(LARGE)])?;
-    let (letter, ink) = (env.new_string("가")?, env.new_object("android/graphics/Rect", "()V", &[])?);
-    let form = "(Ljava/lang/String;IILandroid/graphics/Rect;)V";
-    let arguments = [(&letter).into(), JValue::Int(0), JValue::Int(1), (&ink).into()];
-    env.call_method(paint, "getTextBounds", form, &arguments)?;
-    env.call_method(paint, "setTextSize", "(F)V", &[JValue::Float(size)])?;
-    let (top, bottom) = (env.get_field(&ink, "top", "I")?.i()?, env.get_field(&ink, "bottom", "I")?.i()?);
-    let middle = -(top + bottom) as f32 / 2.0 / LARGE;
-    // 글자를 그리지 못하는 글꼴이면 보통의 값을 쓴다.
-    Ok(if bottom > top && (0.2..0.6).contains(&middle) { middle } else { tokens::MIDDLE })
-}
-
 /// 화면은 이 구조체보다 오래 남아 번호가 같으면 앞서 잰 폭을 다시 쓰므로, 프로세스에서 같은 번호를 두 번 쓰지 않는다.
 fn next_generation() -> u32 {
     static NEXT: AtomicU32 = AtomicU32::new(1);
@@ -239,7 +220,7 @@ impl Fonts {
         }
 
         let line = (kind.line * em / kind.size).round();
-        let baseline = (line / 2.0 + middle(env, &paint)? * em).round();
+        let baseline = (line / 2.0 + tokens::MIDDLE * em).round();
         let metrics = Metrics { em, line, baseline, fonts: self.generation };
         Ok(Font { paint: env.new_global_ref(paint)?, color: Color(0xff00_0000), metrics })
     }

@@ -911,9 +911,9 @@ impl Phone {
         let Some(column) = first(&["group"]).or_else(|| first(&["heading", "title"])) else { return found };
         let left = column.rect.x;
         let Shape { width, insets, .. } = self.shape;
-        // 창의 제목은 내용의 폭을 다 쓴다. 가려지는 폭이 왼쪽과 오른쪽에서 다르면 여백도 다르다.
+        // 창의 제목과 묶음은 내용의 폭을 다 쓴다. 가려지는 폭이 왼쪽과 오른쪽에서 다르면 여백도 다르다.
         let right = match column.item.id.0 {
-            "title" if self.over => left + column.rect.w,
+            "title" | "group" if self.over => left + column.rect.w,
             _ => width + insets[3] - insets[1] - left,
         };
         for Laid { item, rect, .. } in laid.iter().filter(|laid| !APART.contains(&laid.item.id.0)) {
