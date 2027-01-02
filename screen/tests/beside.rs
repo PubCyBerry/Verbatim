@@ -6,7 +6,7 @@ use verbatim_core::ipc::Event;
 use verbatim_core::paint::Rect;
 use verbatim_core::tokens::{LIST, RAIL};
 use verbatim_screen::{
-    Act, Calendar, Laid, Order, PageName, Placed, Screen, Shape, Touch, TouchKind,
+    Act, Calendar, Gesture, Laid, Order, PageName, Placed, Screen, Shape, Touch, TouchKind,
     fake::{FakeCalendar, FakeStage},
     sample::{App, Case},
 };
@@ -146,10 +146,18 @@ fn the_newest_record_opens_by_itself_and_closes_when_the_list_is_alone() {
 /// 앱이 펼친 기록이라도 고르거나 만졌으면 좁아져도 남는다.
 #[test]
 fn a_record_that_was_touched_stays_when_the_list_goes() {
-    let ways: [fn(&mut Rig); 3] = [
+    let ways: [fn(&mut Rig); 5] = [
         |rig| rig.tap(rig.rows()[0].center()),
         |rig| rig.tap((EDGE + 200.0, 700.0)),
         |rig| rig.screen.wheel(EDGE + 200.0, 60.0, rig.at()),
+        // 화면 낭독기로 누르고 민다.
+        |rig| {
+            let key = rig.named("더 보기").unwrap().key;
+            assert!(rig.screen.perform(key, Gesture::Click, rig.at()));
+            rig.wait(600);
+            assert!(rig.screen.back(rig.at()));
+        },
+        |rig| _ = rig.screen.scroll(true, rig.at()),
     ];
     for touch in ways {
         let mut rig = Rig::new(WIDE);
