@@ -79,6 +79,9 @@ pub struct AsrOptions {
     pub joined: usize,
     /// CPU로 실행할 때 `before`까지 합쳐 이만큼(샘플 수)을 넘지 않는다. NPU는 짧게 들어도 걸리는 시간이 거의 같으므로 보지 않는다.
     pub affordable: usize,
+    /// 음성의 앞에 붙인, 구간이 시작하기 전에 난 소리의 샘플 수. 함께 받아쓰지만 구간의 길이에는 넣지 않는다. 단어의 시각은 붙인 소리의
+    /// 처음부터 센다.
+    pub lead: usize,
 }
 
 /// 전사 결과.
@@ -210,6 +213,15 @@ impl Transcript {
         let at = self.languages.partition_point(|(from, _)| *from < start_ms);
         self.languages.splice(at..at, [(start_ms, other.to_owned()), (end_ms, after)]);
         self.mixed = true;
+    }
+
+    /// 앞에 붙인 소리([`AsrOptions::lead`])를 뗀 음성에 맞게 시각을 바꾼다.
+    pub(crate) fn without_lead(&mut self, lead: usize) {
+        let ms = samples_to_ms(lead) as i64;
+        for word in &mut self.words {
+            (word.start_ms, word.end_ms) = ((word.start_ms - ms).max(0), (word.end_ms - ms).max(0));
+        }
+        self.languages.iter_mut().for_each(|(at, _)| *at = (*at - ms).max(0));
     }
 
     /// 말한 시간에 견줘 글이 너무 적은지 여부. 앞과 다른 언어로 말하면 앞의 끝만 이어 적고 멈추기도 한다.
@@ -678,7 +690,7 @@ impl Asr {
         let spoken = before::last(&options.before, pcm.len(), self.room(pcm.len(), options));
         let Some(near) = spoken.last() else { return self.transcribe_after(&[], pcm, options) };
         let started = Instant::now();
-        let followed = language_after(near, pcm.len(), options);
+        let followed = language_after(near, pcm.len() - options.lead, options);
         let follows = followed.is_some();
         // 지금 구간의 언어를 모르면 글은 쓰지 않고 언어만 먼저 들어 본다.
         let language = followed.unwrap_or_else(|| self.choose(pcm, options));
@@ -705,10 +717,9 @@ impl Asr {
 
     /// 말한 언어만 구한다. 처음 3초만 듣는 것이 더 빠르면 그것으로 정하고, 뚜렷하지 않으면 다 듣는다.
     fn choose(&mut self, pcm: &[f32], options: &AsrOptions) -> Option<String> {
-        let start = &pcm[..pcm.len().min(cohere::LONG)];
         // 도중에 바뀐 언어까지 찾아야 하면 처음만 들어서는 알 수 없다.
-        let enough = !self.may_split(options) && self.lengths.is_cheaper(start.len(), pcm.len());
-        let heard = if enough { self.choose_by(start, options) } else { None };
+        let start = if self.may_split(options) { None } else { beginning(pcm, options, &self.lengths) };
+        let heard = start.and_then(|start| self.choose_by(start, options));
         // 다른 언어의 점수가 더 높은데도 늘 쓰는 언어를 골랐으면 점수 차가 음수다.
         let clear = heard.filter(|chosen| chosen.lead.is_none_or(|lead| lead >= 0.0));
         clear.or_else(|| self.choose_by(pcm, options)).map(|chosen| chosen.language)
@@ -773,8 +784,8 @@ impl Asr {
         if !spoken.is_empty() {
             transcript.text = before::without_ending(&transcript.text).to_owned();
         }
-        transcript.audio_ms = samples_to_ms(current.len());
-        transcript.before_ms = samples_to_ms(said.1);
+        transcript.audio_ms = samples_to_ms(current.len() - options.lead);
+        transcript.before_ms = samples_to_ms(said.1 + options.lead);
         transcript.wall_ms = started.elapsed().as_millis() as u64;
         transcript
     }
@@ -784,6 +795,12 @@ impl Asr {
 fn is_tiny(path: &Path) -> bool {
     let mut start = [0; 2];
     File::open(path).and_then(|mut file| file.read_exact(&mut start)).is_ok() && inflate::is_gzip(&start)
+}
+
+/// 언어를 정하려고 먼저 들을 처음 3초. 다 듣는 것이 나으면 `None`이다. 앞에 붙인 소리가 있으면 처음은 말하기 전의 조용한 소리일 수 있다.
+fn beginning<'a>(pcm: &'a [f32], options: &AsrOptions, lengths: &Lengths) -> Option<&'a [f32]> {
+    let start = &pcm[..pcm.len().min(cohere::LONG)];
+    (options.lead == 0 && lengths.is_cheaper(start.len(), pcm.len())).then_some(start)
 }
 
 /// 앞 구간(`near`)과 함께 들을 때 쓸 언어. 모델이 언어를 정하게 하려면 `Some(None)`이고, 지금 구간만 먼저 들어 봐야 알 수 있으면 `None`이다.
@@ -841,6 +858,15 @@ fn to_words(words: Vec<transcript::Word>) -> Vec<Word> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sound_before_a_whisper_does_not_choose_its_language() {
+        // 5초를 속삭였고 그 앞의 조용한 3초를 붙였다.
+        let pcm = vec![0.0; 2 * cohere::LONG + cohere::LONG / 2];
+        let heard = |lead| beginning(&pcm, &AsrOptions { lead, ..AsrOptions::default() }, &Lengths::default());
+        assert_eq!(heard(0).map(<[f32]>::len), Some(cohere::LONG));
+        assert_eq!(heard(cohere::LONG), None);
+    }
 
     #[test]
     fn a_part_has_the_language_it_was_said_in() {

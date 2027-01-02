@@ -73,11 +73,11 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         first_id: i32,
         on_event: E,
     ) -> Self {
-        vad.reset();
+        vad.reset(config.whispers);
         worker.dictation_ended(false);
         let config = VadConfig { frame_samples: vad.frame_samples(), ..*config };
         Self {
-            idle_keep: ms_to_samples(config.pre_roll_ms) + 2 * config.frame_samples as u64,
+            idle_keep: ms_to_samples(config.pre_roll_ms) + Vad::LEAD,
             segmenter: VadSegmenter::new(&config),
             buffer: AudioBuffer::default(),
             vad,
@@ -142,27 +142,38 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
             VadEvent::Start { start, follows, .. } => {
                 let near = self.closed.filter(|(_, end)| start.saturating_sub(*end) <= ms_to_samples(NEAR_MS));
                 let id = |closed: Option<(i32, u64)>| closed.map(|(id, _)| id);
-                self.link = Link { follows: id(self.closed.filter(|_| follows)), near: id(near) };
+                self.link = Link { follows: id(self.closed.filter(|_| follows)), near: id(near), lead: 0 };
                 (self.id, self.next_id) = (self.next_id, self.next_id + 1);
+                self.vad.open();
                 self.last_partial_at = start;
                 self.worker.speech_started();
                 (self.on_event)(SessionEvent::Started { id: self.id, at: start });
             }
-            VadEvent::End { start, end, .. } => {
+            // 속삭임은 드문드문 찾아져 짧게 끝나도, 앞에 붙인 소리에 말이 있을 수 있다.
+            VadEvent::Discard { .. } if !self.vad.whispering() => {
+                self.worker.speech_dropped();
+                (self.on_event)(SessionEvent::Discarded(self.id));
+            }
+            VadEvent::End { start, end, .. } | VadEvent::Discard { start, end, .. } => {
                 let id = self.id;
-                let pcm = self.buffer.copy_range(start, end);
+                let pcm = self.hear(start, end);
                 self.buffer.drop_before(end);
                 let options = (self.wishes)().options;
-                let (audio_ms, language) = (samples_to_ms(pcm.len()), options.language.clone());
+                let (audio_ms, language) = (samples_to_ms(pcm.len() - self.link.lead), options.language.clone());
                 (self.on_event)(SessionEvent::Closed { id, audio_ms, language });
                 self.worker.submit_final(id, self.link, pcm, options);
                 self.closed = Some((id, end));
             }
-            VadEvent::Discard { .. } => {
-                self.worker.speech_dropped();
-                (self.on_event)(SessionEvent::Discarded(self.id));
-            }
         }
+    }
+
+    /// 구간의 음성. 속삭임이면 앞 구간이 끝난 뒤의 소리를 [`LEAD_MS`]까지 앞에 붙인다.
+    fn hear(&mut self, start: u64, end: u64) -> Vec<f32> {
+        let closed = self.closed.map_or(0, |(_, end)| end);
+        let pcm = self.buffer.copy_range(self.vad.hears_from(start, end).max(closed).min(start), end);
+        // 짧은 속삭임이 이어지면 구간의 앞쪽이 앞 구간과 겹쳐 그만큼 짧다.
+        self.link.lead = pcm.len().saturating_sub((end - start) as usize);
+        pcm
     }
 
     fn is_long(&self, now: u64) -> bool {
@@ -188,7 +199,7 @@ impl<'a, E: FnMut(SessionEvent)> DictationSession<'a, E> {
         if !partials || rests && options.language.is_some() {
             return;
         }
-        let pcm = self.buffer.copy_range(start, now);
+        let pcm = self.hear(start, now);
         if self.worker.offer_partial(self.id, self.link, pcm, options) {
             (self.last_partial_at, self.any_partial_at) = (now, now);
         }
@@ -216,13 +227,111 @@ mod tests {
         Wishes { options: AsrOptions { language: Some("ko".to_owned()), ..AsrOptions::default() }, partials: true }
     }
 
+    const LEAD_MS: u64 = Vad::LEAD * 1_000 / SAMPLE_RATE as u64;
+
+    /// 구간마다 음성 모델이 들은 소리의 길이, 그 가운데 앞에 붙인 것, 구간의 길이(ms)를 적는다.
+    ///
+    /// `moved`번째 조각부터는 다른 입력란에 말한다.
+    fn heard(pcm: &[f32], moved: usize, whispers: bool) -> Vec<(u64, u64, u64)> {
+        let (asked, told) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+        let (asks, tells) = (asked.clone(), told.clone());
+        let transcribe = move |pcm: &[f32], options: &AsrOptions| {
+            asks.lock().unwrap().push((samples_to_ms(pcm.len()), samples_to_ms(options.lead)));
+            Transcript::fake("ko", samples_to_ms(pcm.len() - options.lead), 1, false)
+        };
+        let worker = AsrWorker::new(transcribe, Abort::default(), move |event| {
+            if let AsrEvent::Final { pcm, .. } = event {
+                tells.lock().unwrap().push(samples_to_ms(pcm.len()));
+            }
+        });
+        let mut vad = Vad::new();
+        let wishes = || Wishes { partials: false, ..wishes() };
+        let config = VadConfig { whispers, ..Settings::default().vad_config() };
+        let mut session = DictationSession::new(&mut vad, &config, &worker, &wishes, 0, |_| {});
+        for (i, chunk) in pcm.chunks(CHUNK_SAMPLES).enumerate() {
+            if i == moved {
+                session.skip_to(7);
+            }
+            session.feed(chunk).unwrap();
+        }
+        session.finish();
+        while !worker.is_idle() {
+            std::thread::yield_now();
+        }
+        drop(worker);
+        let (asked, told) = (asked.lock().unwrap(), told.lock().unwrap());
+        asked.iter().zip(&*told).map(|(&(all, lead), &own)| (all, lead, own)).collect()
+    }
+
+    /// 모델의 확률만으로 나눈 구간을 [`heard`]와 같은 모양으로 적는다.
+    fn model_alone(pcm: &[f32]) -> Vec<(u64, u64, u64)> {
+        let mut model = verbatim_nn::audio::Vad::new();
+        let config = Settings::default().vad_config();
+        let (mut segmenter, mut events) = (VadSegmenter::new(&config), Vec::new());
+        for chunk in pcm.chunks(config.frame_samples) {
+            model.feed(chunk, |prob| events.extend(segmenter.accept(prob))).unwrap();
+        }
+        events.extend(segmenter.flush(pcm.len() as u64));
+        let own = |event| match event {
+            VadEvent::End { start, end, .. } => Some(samples_to_ms((end - start) as usize)),
+            _ => None,
+        };
+        events.into_iter().filter_map(own).map(|own| (own, 0, own)).collect()
+    }
+
+    #[test]
+    fn the_sound_before_a_whisper_is_heard_but_is_not_part_of_it() {
+        let mut seed = 1_u32;
+        let mut noise = |ms, loud: f32| -> Vec<f32> {
+            let next = |_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                loud * ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0)
+            };
+            (0..ms_to_samples(ms)).map(next).collect()
+        };
+        // 조용한 방에서 두 번 속삭인다.
+        let pcm =
+            [noise(10_000, 0.002), noise(2_000, 0.01), noise(2_000, 0.002), noise(2_000, 0.01), noise(1_000, 0.002)];
+        for moved in [usize::MAX, 13 * SAMPLE_RATE / CHUNK_SAMPLES] {
+            let heard = heard(&pcm.concat(), moved, true);
+            assert_eq!(heard.len(), 2, "{heard:?}");
+            assert!(heard.iter().all(|(all, lead, own)| all - lead == *own), "{heard:?}");
+            // 오래 말이 없었으면 정해 둔 만큼만, 앞 구간이 있으면 그 끝에서부터 듣는다.
+            assert_eq!(heard[0].1, LEAD_MS);
+            assert!((1_000..2_000).contains(&heard[1].1), "{heard:?}");
+        }
+        // 드문드문 찾아진 짧은 속삭임은 모아 듣고, 겹친 소리를 두 번 듣지 않는다.
+        for pause in [300, 650, 700] {
+            let burst = [noise(200, 0.02), noise(pause, 0.002)].concat();
+            let heard = heard(&[noise(9_000, 0.002), burst.repeat(6), noise(2_000, 0.002)].concat(), usize::MAX, true);
+            assert!(!heard.is_empty() && heard[0].1 > 1_000, "{pause} {heard:?}");
+            let all: u64 = heard.iter().map(|(all, ..)| all).sum();
+            assert!(all < LEAD_MS + 6 * (200 + u64::from(pause)), "{pause} {heard:?}");
+        }
+        // 속삭임을 찾지 않으면 모델이 찾은 구간뿐이다.
+        assert_eq!(heard(&pcm.concat(), usize::MAX, false), []);
+        assert_eq!(model_alone(&pcm.concat()), []);
+        // 숨소리 하나는 넘기지 않는다.
+        assert_eq!(heard(&[noise(9_000, 0.002), noise(500, 0.02), noise(2_000, 0.002)].concat(), usize::MAX, true), []);
+        // 보통 목소리는 그 구간만 듣는다. 말하기 전에 쉰 숨은 상관없다.
+        for (sample, breath) in
+            [Sample::Ko10, Sample::Ko26, Sample::En26].into_iter().flat_map(|s| [(s, 0.0), (s, 0.05)])
+        {
+            let before = [noise(5_000, 0.002), noise(500, breath), noise(700, 0.002)].concat();
+            let pcm = [before, samples::pcm(sample)].concat();
+            assert_eq!(heard(&pcm, usize::MAX, false), model_alone(&pcm));
+            let heard = heard(&pcm, usize::MAX, true);
+            assert!(!heard.is_empty() && heard.iter().all(|(_, lead, _)| *lead == 0), "{breath} {heard:?}");
+        }
+    }
+
     /// 전사한 음성의 길이를 글로 적는 가짜 엔진으로 샘플 하나를 처리하고, 생긴 일을 순서대로 적는다.
     fn run(sample: Sample, first_id: i32) -> (Vec<String>, i32) {
         let log = Arc::new(Mutex::new(Vec::new()));
         let results = log.clone();
         let transcribe = |pcm: &[f32], options: &AsrOptions| {
             let language = options.language.as_deref().unwrap_or("auto");
-            Transcript::fake(language, samples_to_ms(pcm.len()), 1, false)
+            Transcript::fake(language, samples_to_ms(pcm.len() - options.lead), 1, false)
         };
         let worker = AsrWorker::new(transcribe, Abort::default(), move |event| {
             if let AsrEvent::Final { id, result, .. } = event {

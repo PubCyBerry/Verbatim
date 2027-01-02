@@ -28,6 +28,7 @@ use verbatim_core::{
     settings::Settings,
     speaker::Word,
     state::{Engine, Segment, SegmentState, State, Unheard},
+    vad::VadConfig,
     work::Work,
 };
 use verbatim_engine::{
@@ -604,7 +605,7 @@ impl Controller {
             let partials = settings.partials && watched;
             Wishes { partials, options: self.options(settings, typing) }
         };
-        let vad_config = self.view.settings().vad_config();
+        let vad_config = vad_config(&self.view.settings(), kind);
         let first_id = self.next_segment.load(Ordering::Relaxed);
         let mut session = DictationSession::new(&mut vad, &vad_config, &engine.worker, &wishes, first_id, |event| {
             if typing && matches!(event, SessionEvent::Closed { .. }) {
@@ -843,6 +844,7 @@ impl Controller {
             before: Vec::new(),
             joined: 0,
             affordable: 0,
+            lead: 0,
         }
     }
 
@@ -928,6 +930,11 @@ impl Controller {
     }
 }
 
+/// 말을 찾는 방법. 속삭임은 가까이 대고 말하는 음성 키보드에서만 찾는다. 앱은 회의처럼 둘레에 사람이 있는 곳에서도 오래 녹음한다.
+fn vad_config(settings: &Settings, source: Source) -> VadConfig {
+    VadConfig { whispers: source == Source::Keyboard, ..settings.vad_config() }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, sync::Mutex, thread, time::Duration};
@@ -945,6 +952,13 @@ mod tests {
 
     use super::*;
     use crate::{autotest::hears_sample, platform::Dirs};
+
+    #[test]
+    fn only_the_keyboard_listens_for_whispers() {
+        let settings = Settings::default();
+        assert!(!settings.vad_config().whispers && !vad_config(&settings, Source::App).whispers);
+        assert!(vad_config(&settings, Source::Keyboard).whispers);
+    }
 
     fn controller() -> (&'static Controller, TempDir) {
         let dir = tempdir().unwrap();

@@ -31,6 +31,8 @@ pub struct VadConfig {
     pub soft_max_silence_ms: u32,
     /// 쉼이 없어도 이 길이에서 구간을 강제로 나눈다. 나누는 자리는 그 앞의 조용한 곳이다.
     pub max_speech_ms: u32,
+    /// 모델이 모르는 속삭임도 [`Whispers`]로 찾는지 여부. 둘레의 소리도 구간이 되므로 가까이 대고 말할 때만 켠다.
+    pub whispers: bool,
 }
 
 impl Default for VadConfig {
@@ -46,6 +48,7 @@ impl Default for VadConfig {
             soft_max_speech_ms: 15_000,
             soft_max_silence_ms: 150,
             max_speech_ms: 29_000,
+            whispers: false,
         }
     }
 }
@@ -67,8 +70,98 @@ pub enum VadEvent {
     Start { id: i32, start: u64, follows: bool },
     /// 구간이 닫혔다. 오디오 범위는 `start`부터 `end` 앞까지. `forced`는 최대 길이 때문에 나뉜 경우.
     End { id: i32, start: u64, end: u64, forced: bool },
-    /// [`VadConfig::min_speech_ms`]보다 짧아서 버려졌다.
-    Discard { id: i32 },
+    /// [`VadConfig::min_speech_ms`]보다 짧아서 버려졌다. 오디오 범위는 `start`부터 `end` 앞까지.
+    Discard { id: i32, start: u64, end: u64 },
+}
+
+/// 둘레의 소음보다 이만큼(dB) 크면 소리가 난 것이다.
+const LOUD_DB: f32 = 4.5;
+
+/// 이보다 작은 소리(dBFS)는 모두 같게 본다. 마이크가 막혔을 때의 무음과 견주면 방의 소음도 크다.
+const SILENT_DB: f32 = -70.0;
+
+/// 둘레의 소음과 속삭인 양을 보는 시간. 소음은 그동안의 가장 작은 소리다.
+const LOOK_MS: u32 = 5_000;
+
+/// 속삭임 같은 소리가 [`LOOK_MS`] 동안 이만큼 쌓여야 속삭임으로 본다. 말 사이의 숨소리 하나는 0.6초를 넘지 않는다.
+const ENOUGH_MS: u32 = 800;
+
+/// 이웃한 샘플이 닮지 않은 정도가 이보다 크면 성대가 울리지 않는 소리다. 둘레에서 남이 말하는 소리와 콧노래는 이보다 작다.
+const BREATHY: f32 = 0.2;
+
+/// 숨이 마이크에 부딪히는 낮은 소리를 걷어 내는 필터의 계수. 155 Hz쯤부터 아래를 줄인다.
+const LOW_CUT: f32 = 0.94;
+
+/// 속삭임으로 본 프레임의 확률. [`VadConfig::threshold`]보다 커야 한다.
+const WHISPERED: f32 = 0.5;
+
+/// 말 찾기 모델이 모르는 속삭임을 찾는다.
+///
+/// 속삭임은 성대가 울리지 않아 모델이 말로 보지 않는 사람이 많다. 둘레의 소음보다 크고 성대가 울리지 않는 소리를 속삭임으로 본다. 자판이나 종이
+/// 소리도 그렇지만, 음성 모델은 그런 구간에서 글을 적지 않는다. 크기만 보면 둘레에서 남이 말하는 소리까지 받아쓴다.
+#[derive(Debug, Default)]
+pub struct Whispers {
+    /// 낮은 소리를 걷어 내는 필터 둘의 앞 입력과 앞 출력.
+    filters: [(f32, f32); 2],
+    /// 고르게 한 크기(dBFS).
+    level: Option<f32>,
+    /// 지난 [`LOOK_MS`] 동안의 `level`과, 그 프레임이 속삭임 같았는지 여부.
+    recent: VecDeque<(f32, bool)>,
+    /// 최근에 난 소리의 세기와, 이웃한 샘플끼리 곱한 것. 성대가 울리는 소리는 이웃한 샘플이 닮아 둘이 거의 같다.
+    sound: (f32, f32),
+    /// `recent`에서 속삭임 같은 프레임의 샘플 수.
+    breathed: u64,
+}
+
+impl Whispers {
+    /// 프레임 하나와 모델의 확률을 받아, 말일 확률을 돌려준다.
+    pub fn accept(&mut self, frame: &[f32], prob: f32) -> f32 {
+        let (mut power, mut alike, mut last) = (0.0, 0.0, self.filters[1].1);
+        for &x in frame {
+            let y = self.filters.iter_mut().fold(x, |x, (input, output)| {
+                *output = x - *input + LOW_CUT * *output;
+                *input = x;
+                *output
+            });
+            (power, alike, last) = (power + y * y, alike + y * last, y);
+        }
+        let now = (10.0 * (power / frame.len() as f32).log10()).max(SILENT_DB);
+        let level = self.level.map_or(now, |level| level + 0.35 * (now - level));
+        self.level = Some(level);
+        let floor = self.recent.iter().map(|(level, _)| *level).fold(level, f32::min);
+        // 소리가 끝난 뒤에도 `level`은 천천히 내려온다. 그때의 소음은 세지 않는다.
+        if now - floor >= LOUD_DB {
+            self.sound.0 += 0.05 * (power - self.sound.0);
+            self.sound.1 += 0.05 * (alike - self.sound.1);
+        }
+        // 속삭이는 말에도 낮은 숨소리가 섞이므로, 조용해질 때까지는 이어 본다.
+        let was = self.recent.back().is_some_and(|(_, breathy)| *breathy);
+        let breathy = level - floor >= LOUD_DB && (was || self.is_unvoiced());
+        let samples = frame.len() as u64;
+        self.recent.push_back((level, breathy));
+        self.breathed += if breathy { samples } else { 0 };
+        if self.recent.len() as u64 * samples > ms_to_samples(LOOK_MS)
+            && let Some((_, true)) = self.recent.pop_front()
+        {
+            self.breathed -= samples;
+        }
+        if breathy && self.whispering() { prob.max(WHISPERED) } else { prob }
+    }
+
+    /// 구간이 열렸다. 그 전에 쉰 숨으로 구간을 속삭임으로 보지 않도록 소리를 새로 본다.
+    pub fn open(&mut self) {
+        self.sound = (0.0, 0.0);
+    }
+
+    /// 최근에 난 소리에서 성대가 울리지 않았는지 여부. 보통 말에도 "스"처럼 숨소리가 있지만 모음이 훨씬 세다.
+    pub fn is_unvoiced(&self) -> bool {
+        self.sound.0 - self.sound.1 > BREATHY * self.sound.0
+    }
+
+    /// 지금 속삭이는 중인지 여부. 숨소리 하나는 속삭임으로 보지 않는다.
+    pub fn whispering(&self) -> bool {
+        self.is_unvoiced() && self.breathed >= ms_to_samples(ENOUGH_MS)
+    }
 }
 
 /// 지금 열려 있는 구간.
@@ -247,10 +340,10 @@ impl VadSegmenter {
 
     fn close(&mut self, open: Open, speech_end: u64, now: u64, forced: bool) -> VadEvent {
         self.open = None;
-        if speech_end.saturating_sub(open.onset) < self.min_speech {
-            return VadEvent::Discard { id: open.id };
-        }
         let end = (speech_end + self.post_roll).min(now);
+        if speech_end.saturating_sub(open.onset) < self.min_speech {
+            return VadEvent::Discard { id: open.id, start: open.start, end };
+        }
         self.last_end = end;
         self.last_speech_end = Some(speech_end);
         VadEvent::End { id: open.id, start: open.start, end, forced }
@@ -340,7 +433,7 @@ mod tests {
         run.feed(0.0, 10);
         run.feed(0.9, 3);
         run.feed(0.0, 40);
-        assert!(matches!(run.events[..], [VadEvent::Start { id: 0, .. }, VadEvent::Discard { id: 0 }]));
+        assert!(matches!(run.events[..], [VadEvent::Start { id: 0, .. }, VadEvent::Discard { id: 0, .. }]));
     }
 
     #[test]
@@ -559,6 +652,72 @@ mod tests {
         run.feed(0.0, 50);
         run.flush(50 * FRAME);
         assert!(run.events.is_empty());
+    }
+
+    /// `ms`마다 성대가 울리는 소리(`voiced`)나 숨소리를 그 크기(dBFS)로 내고, 모델의 확률이 `prob`일 때의 구간(ms).
+    fn whispered(sounds: &[(u32, f32, bool)], prob: impl Fn(u64) -> f32) -> Vec<(u64, u64)> {
+        let (mut run, mut whispers, mut seed, mut at) = (Run::new(), Whispers::default(), 1_u32, 0_u32);
+        for &(ms, db, voiced) in sounds {
+            let loud = 10_f32.powf(db / 20.0);
+            for _ in 0..frames(ms) {
+                let sample = |_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    at += 1;
+                    let noise = (seed >> 8) as f32 / (1 << 23) as f32 - 1.0;
+                    let voice = (at as f32 * 300.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin();
+                    // 실효값을 같게 한다.
+                    loud * if voiced { voice * 2_f32.sqrt() } else { noise * 3_f32.sqrt() }
+                };
+                let frame: Vec<f32> = (0..CHUNK_SAMPLES).map(sample).collect();
+                let prob = whispers.accept(&frame, prob(run.segmenter.processed_samples()));
+                run.feed(prob, 1);
+            }
+        }
+        run.flush(run.segmenter.processed_samples());
+        run.ends().into_iter().map(|(start, end, _)| (start / 16, end / 16)).collect()
+    }
+
+    #[test]
+    fn a_whisper_the_model_does_not_know_is_found() {
+        // 조용한 방에서 12 dB 큰 속삭임. 보통 목소리보다 20 dB쯤 작다.
+        let said = [(2_000, -58.0), (1_500, -46.0), (1_500, -58.0), (2_000, -45.0), (1_500, -58.0)];
+        let found = whispered(&said.map(|(ms, db)| (ms, db, false)), |_| 0.02);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let (first, second) = (found[0], found[1]);
+        // 처음에는 충분히 들은 뒤에 열린다. 앞부분은 세션이 음성 모델에 함께 들려준다.
+        assert!(first.0 < 3_000 && first.1 > 3_400 && second.0 < 5_300 && second.1 > 6_900, "{found:?}");
+    }
+
+    #[test]
+    fn steady_sounds_and_voices_around_are_not_whispers() {
+        // 조용한 방, 선풍기, 막힌 마이크, 조금씩 커지는 소음, 둘레에서 남이 말하는 소리, 말 사이의 숨소리.
+        let louder: Vec<(u32, f32, bool)> = (0..20).map(|i| (1_000, -58.0 + i as f32 * 0.8, false)).collect();
+        let around = [(2_000, -58.0, false), (1_500, -40.0, true), (1_500, -58.0, false), (2_000, -35.0, true)];
+        let breaths = [
+            (2_000, -58.0, false),
+            (500, -40.0, false),
+            (5_000, -58.0, false),
+            (600, -40.0, false),
+            (2_000, -58.0, false),
+        ];
+        for sounds in [
+            &[(20_000, -60.0, false)][..],
+            &[(20_000, -35.0, false)],
+            &[(5_000, -200.0, false)],
+            &louder,
+            &around,
+            &breaths,
+        ] {
+            assert_eq!(whispered(sounds, |_| 0.02), [], "{sounds:?}");
+        }
+    }
+
+    #[test]
+    fn a_voice_the_model_knows_is_cut_by_the_model_alone() {
+        // 말끝의 울림이 커도 모델이 말이 끝났다고 보면 닫는다.
+        let said = [(1_000, -58.0, false), (2_000, -25.0, true), (900, -40.0, true), (3_000, -58.0, false)];
+        let found = whispered(&said, |at| if (16_000..48_000).contains(&at) { 0.95 } else { 0.01 });
+        assert!(found.len() == 1 && found[0].1 < 3_300, "{found:?}");
     }
 
     #[test]
