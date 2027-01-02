@@ -1428,7 +1428,7 @@ impl Keyboard {
     ///
     /// 마이크를 누를 때 앱이 멈춰 있으면 그때는 물어도 답이 없으므로, 듣지 않는 동안에도 받아 둔다.
     /// 고리를 띄운 동안에는 뒤로 가기를 먼저 받아 [`on_request_hide`]로 닫는다. Android 17의 시스템은 키보드에 알리지 않고 바로 밀어서, 옅어지게 할
-    /// 틈이 없다.
+    /// 틈이 없다. 새 방식의 뒤로 가기를 켜지 않은 Android 14까지는 등록되지 않고, 시스템이 바로 [`on_request_hide`]를 부른다.
     fn catch_back(&mut self, env: &mut JNIEnv) -> JniResult<()> {
         let catches = self.view.is_raised() && !self.closed;
         if catches == self.catches { Ok(()) } else { self.set_back(env, catches) }

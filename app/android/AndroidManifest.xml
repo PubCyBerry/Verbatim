@@ -35,7 +35,7 @@
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction"
-        android:enableOnBackInvokedCallback="true"
+        android:enableOnBackInvokedCallback="@bool/back"
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
