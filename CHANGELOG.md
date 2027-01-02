@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.23.0](https://github.com/PubCyBerry/Verbatim/compare/v0.22.0...v0.23.0) (2027-01-02)
+
+
+### Features
+
+* **keyboard:** 태블릿 자판의 글자와 그림을 키우고 굵기와 여백을 맞춤 ([1f50d19](https://github.com/PubCyBerry/Verbatim/commit/1f50d19e2d457cc93b2deb74981c7e1a9248160e)), refs [#1063](https://github.com/PubCyBerry/Verbatim/issues/1063) [#1070](https://github.com/PubCyBerry/Verbatim/issues/1070)
+* **nn:** 목소리를 견줄 수 있는 벡터로 바꾸는 CAM++ 실행 ([4a9fc37](https://github.com/PubCyBerry/Verbatim/commit/4a9fc37d58ea4871c1ed593dc9f9538e51c7d151)), refs [#1062](https://github.com/PubCyBerry/Verbatim/issues/1062)
+
+
+### Bug Fixes
+
+* **keyboard:** 버튼 세 개 방식에서 음성 키보드를 열면 흐려지던 내비게이션 버튼 ([287c2b4](https://github.com/PubCyBerry/Verbatim/commit/287c2b4222b507feb376b7b2bd276b9774456963)), refs [#1015](https://github.com/PubCyBerry/Verbatim/issues/1015)
+* **refine:** 둘째 문장의 앞쪽에서 "I mean"으로 고쳐 말하면 앱이 종료되던 문제 수정 ([2439bd9](https://github.com/PubCyBerry/Verbatim/commit/2439bd91c34484b70d4466160e0a2980ca612b63)), refs [#1082](https://github.com/PubCyBerry/Verbatim/issues/1082)
+
 ## [0.22.0](https://github.com/PubCyBerry/Verbatim/compare/v0.21.1...v0.22.0) (2027-01-02)
 
 
