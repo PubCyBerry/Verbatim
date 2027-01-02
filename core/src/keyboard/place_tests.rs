@@ -304,3 +304,55 @@ fn the_microphone_stops_where_it_was_last_sent() {
         }
     }
 }
+
+/// 나눈 자판에서는 마이크 버튼이 늘 바깥쪽 끝에 같은 폭으로 있다. 양쪽에서 한쪽으로 모으면 그쪽은 그대로 있고, 반대쪽으로 옮길 때도 줄이 비는
+/// 프레임이 없다.
+#[test]
+fn a_split_board_keeps_what_stays_and_is_never_empty() {
+    for board in BOARDS.iter().filter(|board| board.3) {
+        for (from, to) in PLACES.into_iter().flat_map(|from| PLACES.map(|to| (from, to))).filter(|(a, b)| a != b) {
+            let mut rig = Rig::new(board, from, "비어 있음");
+            let (strip, before) = (rig.scene.strip(), rig.frame());
+            let at = rig.spot(to).expect("the middle of the row is vacant");
+            rig.tap(at);
+            rig.tap(at);
+            let looks: Vec<_> = (0..60).map(|_| rig.frame()).collect();
+            let after = looks.last().unwrap();
+            let strong = |marks: &[(f32, f32, f32)]| marks.iter().map(|mark| mark.2).fold(0.0, f32::max);
+            for (frame, look) in looks.iter().enumerate() {
+                let case = format!("{} {from:?} {to:?} {frame}", board.0);
+                assert!(strong(&look.mics) > 0.3 && strong(&look.others) > 0.3, "{case}: {:?}", look.mics);
+                // 앞에도 뒤에도 있는 것은 그 자리에 그대로 있다.
+                let stays = |all: fn(&Look) -> &Vec<(f32, f32, f32)>| {
+                    let kept = all(&before).iter().filter(|mark| all(after).contains(mark));
+                    kept.for_each(|mark| assert!(all(look).contains(mark), "{case}: {mark:?} {:?}", all(look)));
+                };
+                stays(|look| &look.mics);
+                stays(|look| &look.others);
+                for mic in &look.mics {
+                    let (near, width) = ((mic.0 - strip.x).min(strip.x + strip.w - mic.1), mic.1 - mic.0);
+                    assert!(
+                        near < 8.0 && (width - (before.mics[0].1 - before.mics[0].0)).abs() < 0.1,
+                        "{case}: {mic:?}"
+                    );
+                }
+            }
+            let kept = before.mics.iter().filter(|mic| after.mics.contains(mic)).count();
+            assert_eq!(kept, usize::from(from.is_none() || to.is_none()), "{from:?} {to:?}");
+        }
+    }
+}
+
+/// 이모지 판을 연 자리를 다시 누르면 닫힌다.
+#[test]
+fn the_emoji_button_stays_where_it_was_pressed() {
+    for (board, place) in BOARDS.iter().flat_map(|board| PLACES.map(|place| (board, place))) {
+        let mut rig = Rig::new(board, place, "비어 있음");
+        let at = rig.scene.emojis_button().center();
+        for open in [true, false] {
+            rig.tap(at);
+            rig.wait(800);
+            assert_eq!(rig.scene.emojis_open(), open, "{} {place:?}", board.0);
+        }
+    }
+}
