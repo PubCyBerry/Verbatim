@@ -1093,33 +1093,50 @@ fn between(before: &str, after: &str) -> Phone {
 #[test]
 fn a_pick_in_the_middle_fits_what_is_behind() {
     for (after, text, next) in [
-        // 낱말의 가운데이다.
-        ("에 뒤", "엄마 생일에 뒤", ""),
         ("", "엄마 생일 ", "엄마 생일 축하해 "),
         ("\n뒤", "엄마 생일 \n뒤", "엄마 생일 축하해 \n뒤"),
-        // 뒤에 있던 칸을 지나간다.
+        // 뒤에 있던 칸을 그대로 쓴다.
         (" 뒤", "엄마 생일 뒤", "엄마 생일 축하해 뒤"),
-        (".", "엄마 생일.", "엄마 생일 축하해."),
+        // 낱말의 가운데이거나 부호의 앞이다.
+        ("에 뒤", "엄마 생일에 뒤", ""),
+        (".", "엄마 생일.", ""),
     ] {
         let mut phone = between("엄마 ", after);
         phone.type_keys("ㅅㅐㅇㅇㅣ");
         pick(&mut phone, "생일");
         assert_eq!(phone.text(), text, "{after:?}");
-        if next.is_empty() {
-            assert!(offered(&phone).is_empty(), "{:?}", offered(&phone));
-            continue;
-        }
         // 띄우지 않았어도 고른 낱말에 이어 적을 것은 내지 않는다.
-        assert_eq!(offered(&phone), [">축하해", "🎂"], "{after:?}");
-        pick(&mut phone, "축하해");
-        assert_eq!(phone.text(), next, "{after:?}");
+        if next.is_empty() {
+            assert!(offered(&phone).is_empty(), "{after:?} {:?}", offered(&phone));
+        } else {
+            assert_eq!(offered(&phone), [">축하해", "🎂"], "{after:?}");
+            pick(&mut phone, "축하해");
+            assert_eq!(phone.text(), next, "{after:?}");
+        }
     }
+    // 뒤에 칸이 있는 곳에서 고른 말에 조사나 부호를 바로 이어 적는다.
     let mut phone = between("엄마 생일", " 뒤");
     phone.type_keys("ㅇ<");
     pick(&mut phone, "🎂");
-    assert_eq!(phone.text(), "엄마 생일🎂 뒤");
-    phone.type_keys("ㅇㅏ");
-    assert_eq!(phone.text(), "엄마 생일🎂 아뒤");
+    mark(&mut phone, '.');
+    assert_eq!(phone.text(), "엄마 생일🎂. 뒤");
+}
+
+#[test]
+fn nothing_is_put_into_a_word_when_the_cursor_has_just_moved() {
+    for (before, after, next) in
+        [("엄마 생일", "에 뒤", false), ("엄마 생일 ", "뒤", false), ("엄마 생일", " 뒤", true)]
+    {
+        let mut phone = between(before, after);
+        phone.type_keys("ㅇ<");
+        // 다른 곳에 갔다가 돌아왔다. 아직 아무것도 치지 않았다.
+        let at = before.encode_utf16().count();
+        phone.touch(0, 0);
+        phone.touch(at, at);
+        let offered = offered(&phone);
+        assert_eq!(offered.contains(&">축하해".to_owned()), next, "{before}|{after} {offered:?}");
+        assert_eq!(offered.contains(&"🎂".to_owned()), next, "{before}|{after} {offered:?}");
+    }
 }
 
 #[test]

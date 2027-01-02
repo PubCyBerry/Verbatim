@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::{
     file::{File, Old, VERSION},
-    plain::{is_number, leads_to_secret, learnable, spells_number, spoken_words, starts_number},
+    plain::{is_number, learnable, may_follow, spells_number, spoken_words, starts_number},
 };
 use crate::{
     keyed::Key,
@@ -214,7 +214,7 @@ impl Counts {
         if !kept {
             return false;
         }
-        if spells_number(word) || spells_number(previous) || leads_to_secret(previous) {
+        if !may_follow(previous, word) {
             return true;
         }
         let find = |counts: &Self, word: &str| Strokes::of(word).and_then(|strokes| counts.find(strokes.get()).ok());
@@ -375,9 +375,7 @@ impl Counts {
     /// `previous`의 다음에 쓸 낱말. 비어 있으면 문장의 처음이고, 확률이 `least`보다 낮은 것은 뺀다.
     pub fn next_words(&self, key: &Key, own: &Own, previous: &str, least: f32, out: &mut Vec<Text>) {
         let mut choice = Choice::new(self, key, own, "", previous);
-        if !leads_to_secret(previous) {
-            choice.offer_next(least);
-        }
+        choice.offer_next(previous, least);
         write(&choice.best, "", out);
     }
 
@@ -515,7 +513,7 @@ impl Lent {
         for text in texts {
             spoken_words(text.as_ref(), |word, previous| {
                 words.extend([word, split_josa(word).0]);
-                if !leads_to_secret(previous) {
+                if may_follow(previous, word) {
                     *pairs.entry((previous, word)).or_insert(0) += 1;
                 }
             });
@@ -654,9 +652,9 @@ impl<'a> Choice<'a> {
     }
 
     /// 앞의 낱말 다음에 쓸 낱말.
-    fn offer_next(&mut self, least: f32) {
+    fn offer_next(&mut self, previous: &str, least: f32) {
         for (word, _) in self.next {
-            if let Some(strokes) = Strokes::of(word).filter(|_| !spells_number(word)) {
+            if let Some(strokes) = Strokes::of(word).filter(|_| may_follow(previous, word)) {
                 self.offer(strokes.get(), word, lexicon::level(word), least);
             }
         }

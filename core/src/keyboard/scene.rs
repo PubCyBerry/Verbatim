@@ -2870,6 +2870,12 @@ impl Scene {
     }
 
     /// 자판의 로직. 바꾼 뒤에는 [`Self::refresh`]로 화면을 맞춘다. 판은 바꾸지 않는다.
+    /// [`Keys::set_after`]와 같고, 달라진 제안을 보인다.
+    pub fn set_after(&mut self, after: Option<char>) {
+        self.keys.set_after(after);
+        self.suggest();
+    }
+
     pub fn keys(&mut self) -> &mut Keys {
         &mut self.keys
     }
