@@ -85,12 +85,10 @@ const SHAKE: u64 = 360;
 /// 듣기를 시킨 뒤 앱이 답하기를 기다리는 시간(ms).
 const ANSWER: u64 = 500;
 
-/// 자판의 위의 줄에서 오른쪽 끝에 있을 때의 마이크 버튼의 폭(dp).
+/// 글을 치는 동안 자판의 위의 줄에서 오른쪽 끝에 있을 때와, 나눈 자판의 양쪽에 있을 때의 마이크 버튼의 폭(dp).
 pub(super) const MIC: f32 = 52.0;
 
-/// 가운데에 있을 때의 마이크 버튼의 폭(dp).
-const MIC_WIDE: f32 = 120.0;
-/// 손이 정해졌을 때의 마이크 버튼의 폭(dp). 치든 안 치든 그대로다. 좁은 화면에서는 글이 들어갈 자리를 남기려고 [`MIC`]까지 줄인다.
+/// 마이크 버튼의 폭(dp). 왼쪽, 가운데, 오른쪽이 같다. 한쪽에 모았으면 치든 안 치든 그대로다. 좁은 화면에서는 글이 들어갈 자리를 남기려고 [`MIC`]까지 줄인다.
 const MIC_LONG: f32 = 2.0 * S10;
 /// 위의 줄의 버튼 하나의 폭(dp).
 const SEAT: f32 = 44.0;
@@ -585,7 +583,7 @@ pub struct Scene {
     /// 사용자가 버튼을 둔 쪽.
     side: Option<Side>,
     /// 위의 줄의 빈 곳을 한 번 두드려 고른 자리와 시각. 자리가 `None`이면 가운데다.
-    tapped: Option<(Option<Side>, u64)>,
+    tapped: Option<u64>,
     /// 두 번 두드려 버튼을 옮긴 시각.
     moved_at: Option<u64>,
     /// 빈 곳이 아닌 것을 마지막으로 누른 시각.
@@ -1507,7 +1505,8 @@ impl Scene {
         (self.dirty, self.renamed) = (true, true);
     }
 
-    /// 위의 줄의 빈 곳이면 버튼이 그리로 올 자리. 안의 `None`은 가운데다. 낱말의 제안이나 알릴 것이 나와 있거나, 버튼을 옮길 수 없는 판이면 없다.
+    /// 위의 줄의 빈 곳이면 거기에서 가장 가까운 자리. 안의 `None`은 가운데다. 버튼이 지금 어디에 있는지는 보지 않는다. 낱말의 제안이나 알릴 것이 나와
+    /// 있거나, 버튼을 옮길 수 없는 판이면 없다.
     pub(super) fn vacant(&self, x: f32, y: f32, now: u64) -> Option<Option<Side>> {
         let empty = match self.strip_row() {
             Row::Calm => true,
@@ -1515,32 +1514,34 @@ impl Scene {
             _ => false,
         };
         let moves = self.keys.gestures().moves && self.mic_above() && !self.low();
-        // 버튼이 곧 나오거나 방금 없어진 자리를 거듭 누르는 것은 두드린 것이 아니다.
-        let held = self.landing || self.held.iter().any(|(_, until)| now < *until);
-        let free = empty && moves && !held && self.strip().contains(x, y) && self.under(x, y, now).is_none();
-        let strip = self.strip();
-        // 버튼이 한쪽에 모여 있으면 빈 곳의 바깥쪽 절반은 반대쪽 끝이고, 버튼에 가까운 절반은 가운데다.
-        let near = (strip.w - self.taken_width()) / 2.0;
-        free.then(|| match self.side {
-            None => Some(if x < strip.center().0 { Side::Left } else { Side::Right }),
-            Some(Side::Left) => (x > strip.x + strip.w - near).then_some(Side::Right),
-            Some(Side::Right) => (x < strip.x + near).then_some(Side::Left),
-        })
+        // 되돌리기나 붙여넣기가 곧 나오거나 방금 없어진 자리를 거듭 누르는 것은 두드린 것이 아니다.
+        let held = |target| self.held.iter().any(|(held, until)| *held == target && now < *until);
+        let kept = (self.undo_placed() || held(Target::Undo)) && self.undo_button().contains(x, y)
+            || held(Target::Paste) && self.paste_button().contains(x, y);
+        let free = empty && moves && !kept && self.strip().contains(x, y) && self.under(x, y, now).is_none();
+        let away = |side: &Option<Side>| (self.mic_home_of(*side).center().0 - x).abs();
+        let places = [None, Some(Side::Left), Some(Side::Right)];
+        places.into_iter().min_by(|a, b| away(a).total_cmp(&away(b))).filter(|_| free)
     }
 
-    /// 위의 줄의 빈 곳을 두 번 두드리면 버튼을 그 자리로 옮긴다. 옮겼는지를 돌려준다.
+    /// 위의 줄의 빈 곳을 두 번 두드리면 둘째로 두드린 곳의 자리로 버튼을 옮긴다. 옮겼는지를 돌려준다.
     fn tap_vacant(&mut self, place: Option<Option<Side>>, now: u64) -> bool {
         let last = self.tapped.take();
-        let Some(side) = place.filter(|side| self.side != *side) else { return false };
-        let twice = last.is_some_and(|(other, at)| other == side && now < at + TWICE);
-        if twice {
-            self.move_to(side);
-            self.moved_at = Some(now);
-            self.orders.push(Order::Feel(Haptic::Tick));
-        } else {
-            self.tapped = Some((side, now));
+        let Some(side) = place else { return false };
+        if last.is_none_or(|at| now >= at + TWICE) {
+            self.tapped = Some(now);
+            return false;
         }
-        twice
+        // 글을 친 뒤에는 가운데의 마이크 버튼이 줄의 끝에 있다. 가운데를 두드렸으면 돌아온다.
+        let returns = side.is_none() && self.typing && !self.keys.board().split;
+        if side == self.side && !returns {
+            return false;
+        }
+        self.typing &= !returns;
+        self.move_to(side);
+        self.moved_at = Some(now);
+        self.orders.push(Order::Feel(Haptic::Tick));
+        true
     }
 
     /// 지금 버튼이 한쪽으로 모인 정도.
@@ -1601,24 +1602,17 @@ impl Scene {
         self.spread.set(self.sent.get().map(|value| value.target()));
     }
 
-    /// 위의 줄의 왼쪽 끝에 두는 버튼들의 폭.
-    fn seats(&self) -> f32 {
-        self.dp(SEAT) * if self.emojis_shown() { 2.0 } else { 1.0 }
-    }
-
-    /// 글을 치지 않을 때 마이크 버튼의 자리. 손이 정해지지 않았으면 가운데에 있다.
+    /// 글을 치지 않을 때 마이크 버튼의 자리. 손이 정해지지 않았으면 가운데에 있다. 어느 자리에서나 폭이 같다.
     pub(super) fn mic_home(&self) -> Rect {
         self.mic_home_of(self.strip_side())
     }
 
     pub(super) fn mic_home_of(&self, side: Option<Side>) -> Rect {
-        if let Some(side) = side {
-            return self.seat_from(side, self.board_width(), self.mic_long());
+        let (strip, w) = (self.strip(), self.mic_long());
+        match side {
+            Some(side) => self.seat_from(side, self.board_width(), w),
+            None => Rect { x: strip.x + (strip.w - w) / 2.0, w, ..strip },
         }
-        // 접는 휴대폰의 덮개처럼 좁은 화면에서는 왼쪽의 버튼에 닿지 않는 폭까지만 넓힌다.
-        let strip = self.strip();
-        let w = self.dp(MIC_WIDE).min(strip.w - 2.0 * self.seats());
-        Rect { x: strip.x + (strip.w - w) / 2.0, w, ..strip }
     }
 
     /// 듣는 동안의 파형의 자리. 버리기와 완료를 뺀 나머지를 모두 쓴다. 줄의 끝까지 쓰는 쪽은 아래 키의 끝에 맞춘다.
@@ -1672,7 +1666,7 @@ impl Scene {
                     Some(now) if self.shown.at(now) > 0.01 && !self.paired() => {
                         self.between(|side| side.map_or_else(|| self.mic_roaming(now), |_| self.mic_home_of(side)))
                     }
-                    Some(now) => self.slide(now)[1],
+                    Some(now) => self.slide(now)[2].map_or_else(|| self.mic_button(), |(mic, _)| mic),
                 };
                 self.pill(twin.unwrap_or_else(mic))
             }
@@ -3209,7 +3203,7 @@ impl Scene {
             self.slot = Slot::Button;
             self.flown.jump(0.0);
             // 버튼이 나타나는 중이면 지금 보이는 만큼에서 이어 간다.
-            let seen = self.fades.borrow().seen(Part::Mic, now).max(self.shown.at(now));
+            let seen = (self.fades.borrow().seen(Part::Mic, now) * self.mic_hopped()).max(self.shown.at(now));
             self.shown.jump(seen);
             self.lands = None;
         }
@@ -3514,8 +3508,10 @@ impl Scene {
             // 고리를 끄는 동안 닿은 다른 손가락과, 사라지는 고리에 닿은 손가락은 받지 않는다.
             return;
         }
-        // 한 번 더 두드린 손가락이 방금 그 자리로 온 버튼을 누르지 않게 한다.
-        if self.moved_at.is_some_and(|at| now < at + SETTLE) && self.strip().contains(x, y) {
+        // 이어서 두드린 손가락이 방금 그 자리로 온 버튼을 누르지 않게 한다. 빈 곳은 그대로 받아, 옮겨지는 도중에도 다른 곳으로 보낼 수 있다.
+        let arrived = self.moved_at.is_some_and(|at| now < at + SETTLE) && self.strip().contains(x, y);
+        if arrived && self.under(x, y, now).is_some() {
+            self.moved_at = Some(now);
             return;
         }
         let rests = self.fingers.is_empty() && self.pressed_at.is_none_or(|at| now >= at + PAUSE);

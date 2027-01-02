@@ -188,7 +188,7 @@ impl Scene {
             cell.set(value);
         };
         go(&clip.shown, shown, if shown { MORPH } else { LEAVE });
-        go(&clip.aside, row && !self.mic_centered(), MORPH);
+        go(&clip.aside, row && self.mic_roams() && !self.mic_centered(), MORPH);
     }
 
     /// [`Clip::vacated`]와 같다. 마이크 버튼이 옮겨 가지 않으면 늘 보인다.
