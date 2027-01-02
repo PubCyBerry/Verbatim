@@ -214,13 +214,25 @@ mod tests {
 
     use super::*;
 
-    /// 새 방식의 뒤로 가기를 부르지 않는 기기(삼성의 Android 13)에서는 예전 방식만 온다. 하나만 받으면 거기에서 앱 밖으로 나간다.
+    /// Android 14까지는 예전 방식만 온다. 하나만 받으면 거기에서 앱 밖으로 나간다.
     #[test]
     fn an_activity_hears_both_ways_to_go_back() {
         for class in CLASSES.iter().filter(|class| class.parent == "android/app/Activity") {
             let hears = |name: &str| class.methods.iter().any(|(method, _)| *method == name);
             assert_eq!(hears("onBackInvoked"), hears("onBackPressed"), "{}", class.name);
         }
+    }
+
+    /// 새 방식의 뒤로 가기는 Android 15부터만 켠다. 13에서 켜면 키보드를 바꾼 뒤 앱의 뒤로 가기가 듣지 않는다.
+    #[test]
+    fn the_new_way_back_starts_with_android_15() {
+        let manifest = include_str!("../../app/android/AndroidManifest.xml");
+        assert!(manifest.contains(r#"android:enableOnBackInvokedCallback="@bool/back""#));
+        let [old, new] = [
+            include_str!("../../app/android/res/values/back.xml"),
+            include_str!("../../app/android/res/values-v35/back.xml"),
+        ];
+        assert!(old.contains(r#"<bool name="back">false</bool>"#) && new.contains(r#"<bool name="back">true</bool>"#));
     }
 
     /// Java가 부르는 메서드가 Rust에 없으면 부르는 순간에 앱이 끝난다.
