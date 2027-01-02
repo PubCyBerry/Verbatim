@@ -94,6 +94,38 @@ pub enum When {
     AtEnd,
 }
 
+/// 답 `answer`에서 믿을 수 없는 물음표를 뗀 글. "밥 먹었어?"처럼 글만으로는 묻는 말인지 알 수 없는 문장에 모델이 새로 붙인 것이다.
+///
+/// 글의 끝은 비운다. 물은 말에 마침표를 붙이면 대답으로 읽힌다. 글의 가운데는 말한 글의 부호대로 둔다.
+pub fn unasked(said: &str, answer: &str) -> String {
+    const MARKS: [char; 3] = ['.', '?', '!'];
+    let trusted = |sentence: &str| {
+        let sentence = sentence.trim();
+        !has_hangul(sentence) || is_question(sentence) || FAVORS.iter().any(|end| sentence.ends_with(end))
+    };
+    let (mut out, mut rest) = (String::new(), answer);
+    while let Some(at) = rest.find(MARKS) {
+        // "먹었어?!"처럼 부호가 이어질 수 있다.
+        let (sentence, next) = rest.split_at(at);
+        let (marks, next) = next.split_at(next.find(|c| !MARKS.contains(&c)).unwrap_or(next.len()));
+        let last = sentence.split_whitespace().next_back().unwrap_or_default();
+        // 음성 모델이 소리를 듣고 적은 물음표는 둔다.
+        let heard = || said.contains(&format!("{last}?"));
+        let stopped = !next.is_empty() && said.contains(&format!("{last}."));
+        out += sentence;
+        match marks.contains('?') && !trusted(sentence) && !heard() {
+            true if stopped => out.push('.'),
+            true => {}
+            false => out += marks,
+        }
+        rest = next;
+    }
+    out + rest
+}
+
+/// 억양이 없어도 부탁하며 묻는 말의 끝.
+const FAVORS: [&str; 4] = ["줄 수 있어", "줄 수 있어요", "주실 수 있어", "주실 수 있어요"];
+
 /// 모델의 답 `answer`를 `said` 대신 넣을 때. 말한 낱말을 옮겨 적은 글이 아니거나 까닭 없이 뺀 낱말이 있으면 `None`이다.
 pub fn check(said: &str, answer: &str) -> Option<When> {
     let items: Vec<&str> = answer.lines().filter_map(item).collect();
@@ -119,12 +151,6 @@ pub fn check(said: &str, answer: &str) -> Option<When> {
     let (early, late) = (words(false)?, words(true)?);
     // "우유 샀어?"의 물음표가 없어지면 물은 말이 알린 말이 된다.
     let asks = |text: &str| text.matches(['?', '？']).count();
-    let told = |sentence: &str| {
-        sentence.ends_with('?') && has_hangul(sentence) && !is_question(sentence.trim_end_matches('?'))
-    };
-    if asks(answer) > asks(said) && answer.split_inclusive(['.', '?', '!', '\n']).map(str::trim).any(told) {
-        return None;
-    }
     if asks(answer) < late.iter().filter(|word| word.kept && asks(word.marks) > 0).count() {
         return None;
     }

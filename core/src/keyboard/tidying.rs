@@ -99,6 +99,7 @@ impl Answer {
         // 둘뿐인 것은 나누지 않는다.
         let sentence = polish::is_short_list(asked, answer) || polish::is_led_by_task(answer);
         let answer = if sentence { polish::unlist(asked, answer) } else { answer.to_owned() };
+        let answer = polish::unasked(asked, &answer);
         match polish::check(asked, &answer) {
             _ if answer == asked => Self::Same,
             Some(_) if !lines && answer.contains('\n') => Self::Refused,
@@ -960,7 +961,6 @@ mod tests {
             ("Do you know Kim?", "Do Kim?"),
             ("그 사람 말고 저 사람이에요.", "사람 말고 사람이에요."),
             ("우유 샀어?", "우유 샀어."),
-            ("내일 와.", "내일 와?"),
             ("Buy two apples and milk and bread.", "- Buy apples\n- milk\n- bread"),
             ("번호는 4 4 7 1이야.", "번호는 4 7 1이야."),
             ("회의실 3층 회의실 예약해 줘.", "회의실 예약해 줘."),
@@ -980,6 +980,58 @@ mod tests {
             ("우유 사 와. 빵도 사 와. 두유 사 와.", "두유 사 와."),
         ] {
             assert_eq!(Answer::check(said, answer, true), Answer::Refused, "{said}");
+        }
+    }
+
+    /// 묻는 말인지 글만으로 알 수 없으면 물음표만 떼고 나머지 정리는 넣는다.
+    #[test]
+    fn a_doubtful_question_mark_does_not_drop_the_rest() {
+        for (said, answer, put) in [
+            ("음 밥 먹었어.", "밥 먹었어?", "밥 먹었어"),
+            ("음 문 잠갔어. 불도 껐어.", "문 잠갔어? 불도 껐어.", "문 잠갔어. 불도 껐어."),
+            ("음 언제 와.", "언제 와?", "언제 와?"),
+            ("음 애들 데리러 가 줄 수 있어.", "애들 데리러 가 줄 수 있어?", "애들 데리러 가 줄 수 있어?"),
+            ("음 어디야? 밥 먹었어.", "어디야? 밥 먹었어?", "어디야? 밥 먹었어"),
+            ("음 밥 먹었어? 물 마셨어.", "밥 먹었어? 물 마셨어?", "밥 먹었어? 물 마셨어"),
+            ("음 밥 먹었어? 물 마셨어?", "밥 먹었어? 물 마셨어?", "밥 먹었어? 물 마셨어?"),
+            ("음 밥 먹었어.", "밥 먹었어??", "밥 먹었어"),
+            ("음 밥 먹었어. 물 마셨어.", "밥 먹었어?! 물 마셨어.", "밥 먹었어. 물 마셨어."),
+            ("음 언제 와.", "언제 와?!", "언제 와?!"),
+            ("음 3.5킬로야.", "3.5킬로야?", "3.5킬로야"),
+            ("음 그 영화 봤어 그 영화 재밌대.", "그 영화 봤어? 그 영화 재밌대.", "그 영화 봤어 그 영화 재밌대."),
+        ] {
+            assert_eq!(Answer::check(said, answer, true), Answer::Tidied(put.to_owned()), "{said}");
+        }
+    }
+
+    /// 묻는 말에 모델이 붙인 물음표를 남기는지와, 남기지 못해도 군말은 빼는지 본다.
+    #[test]
+    fn question_marks_are_kept_where_the_words_ask() {
+        #[rustfmt::skip]
+        const ASKS: [&str; 30] = [
+            "우리 몇 시에 만나?", "그게 뭐야?", "주말에 뭐 먹을래?", "반납은 언제까지예요?",
+            "오늘 마감 누구랑 해요?", "이거 환불은 어디서 해요?", "전등이 나갔는데 언제 와요?", "회의실 어디야?",
+            "왜 이렇게 늦었어?", "그 사람 이름이 뭐더라?", "몇 명이나 온대?", "누가 그랬어?",
+            "이거 얼마야?", "어느 쪽으로 가야 돼?", "무슨 영화 봤어?", "언제 끝나?",
+            "왜 전화 안 받았어?", "점심 뭐 먹었어?", "이 서류 누구한테 줘야 돼?", "주차는 어디에 해?",
+            "애들 데리러 가 줄 수 있어?", "저녁 같이 먹을래?", "도와줄까?", "준비됐나요?",
+            "Are you coming tonight?", "What time does it start?", "Did you eat?", "Where are you?",
+            "You coming?", "Can you send it today?",
+        ];
+        #[rustfmt::skip]
+        const MAY_TELL: [&str; 16] = [
+            "밥 먹었어", "우산 있어", "내일 시간 돼", "지금 통화 괜찮아",
+            "이 자리 비었어요", "벌써 도착했어", "이거 네 거야", "어제 잘 들어갔어",
+            "문 잠갔어", "회의 끝났어요", "이거 먹어도 돼", "너도 갈 거야",
+            "혹시 민수 봤어", "택배 왔어", "비 와", "많이 아파",
+        ];
+        for asked in ASKS {
+            let said = format!("음 {}.", asked.trim_end_matches('?'));
+            assert_eq!(Answer::check(&said, asked, true), Answer::Tidied(asked.to_owned()), "{asked}");
+        }
+        for bare in MAY_TELL {
+            let found = Answer::check(&format!("음 {bare}."), &format!("{bare}?"), true);
+            assert_eq!(found, Answer::Tidied(bare.to_owned()), "{bare}");
         }
     }
 
