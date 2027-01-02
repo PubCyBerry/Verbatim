@@ -217,16 +217,8 @@ impl Dock {
         let (wide, face) = (self.wide(), self.face(data));
         let Spots { ground, beside, mic, pill: whole, .. } = spots;
 
-        let top = whole.y + room.dp(OVER) - room.dp(VEIL);
-        let (left, below, canvas) = (room.insets[3], room.height - top, room.colors.canvas);
-        let veil = room.width - left;
-        let look = Look::paint(|painter| {
-            let filled = (below * FILLED).round();
-            painter.shade(Rect::new(0.0, 0.0, veil, filled), false, canvas.fade(0.0), canvas);
-            painter.fill(Rect::new(0.0, filled, veil, below - filled), 0.0, canvas);
-        });
         if wide || !beside {
-            items.push(fixed(Item::new(Id::one("veil"), Rect::new(left, top, veil, below), look)));
+            items.push(veil(room.insets[3]..room.width, room));
         }
 
         let aim = Aim { face, wide, tab: self.page.index(), pressed: self.touched };
@@ -314,8 +306,7 @@ impl Default for Dock {
 
 /// 막대의 자리.
 pub(crate) fn place(room: &Room) -> Rect {
-    let [_, right, bottom, left] = room.insets;
-    let between = room.width - left - right;
+    let (bottom, (left, between)) = (room.insets[2], room.floor());
     let (width, tall) = ((between - 2.0 * room.dp(BESIDE)).min(room.dp(MOST_BAR)), room.dp(BAR));
     Rect::new(left + ((between - width) / 2.0).round(), room.height - bottom - room.dp(BELOW) - tall, width, tall)
 }
@@ -326,6 +317,19 @@ pub(crate) fn beside(shape: &Shape, page: PageName) -> f32 {
     let room = width - insets[1] - insets[3] >= WIDE * density && height >= LARGE * density;
     let wide = room && width > height;
     if wide && page != PageName::Shortcut { (RAIL * density).round() } else { 0.0 }
+}
+
+/// 아래의 막대 뒤로 지나가는 글을 `across`에서 흐린다.
+pub(crate) fn veil(across: Range<f32>, room: &Room) -> Item {
+    let (left, width, canvas) = (across.start, across.end - across.start, room.colors.canvas);
+    let top = place(room).y - room.dp(VEIL);
+    let below = room.height - top;
+    let look = Look::paint(|painter| {
+        let filled = (below * FILLED).round();
+        painter.shade(Rect::new(0.0, 0.0, width, filled), false, canvas.fade(0.0), canvas);
+        painter.fill(Rect::new(0.0, filled, width, below - filled), 0.0, canvas);
+    });
+    fixed(Item::new(Id::one("veil"), Rect::new(left, top, width, below), look))
 }
 
 /// 상태 표시줄의 자리를 바탕색으로 덮어, `across`에서 스크롤한 글이 시계와 겹치지 않게 한다.

@@ -47,7 +47,7 @@ struct Phone {
     shape: Shape,
     text: f32,
     now: Time,
-    /// 기록의 목록을 보는지 여부. 넓으면 옆에 기록이 펼쳐지므로 목록의 것만 본다.
+    /// 기록이나 설정의 목록을 보는지 여부. 넓으면 옆에 고른 것이 펼쳐지므로 목록의 것만 본다.
     lists: bool,
 }
 
@@ -67,7 +67,8 @@ impl Phone {
         let app = app(case);
         let screen = Screen::new(Box::new(FakeCalendar), shape);
         let stage = FakeStage { scale: text.min(most_text(size.width)) * density, exact: true, ..FakeStage::default() };
-        let mut phone = Self { screen, stage, app, shape, text, now: Time::ZERO, lists: key == "history" };
+        let mut phone =
+            Self { screen, stage, app, shape, text, now: Time::ZERO, lists: ["history", "settings"].contains(&key) };
         for event in phone.app.start() {
             phone.screen.apply(event, phone.now);
         }
@@ -194,7 +195,7 @@ impl Phone {
     /// 읽는 곳의 것인지 여부.
     fn reads(&self, laid: &Laid) -> bool {
         let beside = laid.rect.x > (RAIL + LIST) * self.shape.density;
-        if self.lists { ["record", "day"].contains(&laid.item.id.0) && !beside } else { laid.front }
+        if self.lists { ["record", "day", "row", "section"].contains(&laid.item.id.0) && !beside } else { laid.front }
     }
 
     /// 읽는 곳의 것 가운데 `id`가 조금이라도 보이는지 여부. 내용이 다 들어가면 밀리지 않는 항목이 되기도 한다.
