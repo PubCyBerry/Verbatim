@@ -39,6 +39,11 @@ impl Seen {
         String::from_utf16_lossy(&self.text)
     }
 
+    /// 선택한 범위의 처음과 끝.
+    pub fn selected(&self) -> [i32; 2] {
+        [self.at(self.selected.start), self.at(self.selected.end)]
+    }
+
     /// 선택한 범위의 끝. 선택하지 않았으면 커서의 자리다.
     pub fn cursor(&self) -> i32 {
         self.at(self.selected.end)
@@ -798,30 +803,6 @@ pub fn reach_end<P: Paper>(paper: &mut P, text: &str) -> Result<bool, P::Error> 
         paper.select([end; 2])?;
     }
     Ok(true)
-}
-
-/// 커서 바로 앞의 글이 `text`면 그 글을 고른다. 다른 글이거나 앱이 고르지 않으면 거짓을, 읽지 못했으면 `None`을 돌려준다.
-///
-/// 고른 뒤에 읽지 못한 것도 `None`이다. 앱이 멈춘 것이지 다른 글이 있는 것이 아니다. 거짓을 돌려주면 부르는 쪽이 지우고 나서 넣는데, 글이 바뀔 때마다
-/// 입력란을 다시 여는 앱에서는 지운 뒤에 넣은 글이 버려진다.
-///
-/// `before`는 방금 읽은 커서 앞의 글이다. 자리를 읽으며 그 글이 그대로인지 다시 보고 고른 뒤에도 확인하므로, 앱이 글의 모양을 바꿨거나 그사이에
-/// 커서가 옮겨졌으면 다른 글을 고르지 않는다.
-pub fn pick_behind<P: Paper>(paper: &mut P, before: &str, text: &str) -> Result<Option<bool>, P::Error> {
-    let Some(seen) = paper.seen()? else { return Ok(None) };
-    let head = String::from_utf16_lossy(&seen.text[..seen.selected.end]);
-    // 앱이 글의 일부만 알려 주면 겹치는 만큼만 견준다.
-    let same = seen.selected.is_empty() && (head.ends_with(before) || before.ends_with(&head) && !head.is_empty());
-    let Some(there) = ending(before, text).filter(|there| same && !there.is_empty()) else { return Ok(Some(false)) };
-    let end = seen.cursor();
-    let start = end - i32::try_from(units(there)).unwrap_or(end);
-    paper.select([start, end])?;
-    let picked = paper.seen()?.map(|now| [now.at(now.selected.start), now.at(now.selected.end)] == [start, end]);
-    if picked != Some(true) {
-        // 늦게 반영하는 앱이면 골라진 채 남는다.
-        paper.select([end; 2])?;
-    }
-    Ok(picked)
 }
 
 /// 커서 바로 앞의 글이 `text`면 그 글에만 밑줄을 치고 `true`를 돌려준다. 읽지 못했거나 다른 글이면 아무것도 하지 않는다.

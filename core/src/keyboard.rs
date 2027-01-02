@@ -32,6 +32,7 @@ pub mod pen;
 mod place_tests;
 #[cfg(test)]
 mod reader_tests;
+pub mod reading;
 pub mod resuming;
 pub mod returning;
 mod said;
@@ -509,6 +510,12 @@ pub struct Typing {
     turned: Option<Turned>,
     /// [`Self::strange`]. 칸이 한 번 열릴 때까지만 기억한다.
     strange: bool,
+    /// 자리를 새로 잡았거나 [`Edit`] 없이 글이 바뀌었으면, 그때 커서 앞에 있는 확정한 글과 밑줄 친 글.
+    pub(crate) rebased: Option<(String, String)>,
+    /// 마이크를 누를 때 골라져 있던 글의 처음과 끝. [`pen::Pen`]이 가져간다.
+    pub(crate) over: Option<[i32; 2]>,
+    /// 마이크를 누를 때 칸의 글을 읽었는지 여부.
+    pub(crate) read: bool,
 }
 
 /// 정리하지 않은 말한 글의 끝.
@@ -798,10 +805,12 @@ impl Typing {
         let Field { phrase, lines, style, drops_stop, marks, .. } = field;
         let lines = lines && !phrase;
         let given = around.before.encode_utf16().count();
+        let read = !around.unread;
         Self {
             around,
             origin,
             given,
+            read,
             phrase,
             lines,
             style,
@@ -809,8 +818,14 @@ impl Typing {
             marks,
             last: Some(first - 1),
             whole_from: Some(first),
+            rebased: Some(Default::default()),
             ..Self::default()
         }
+    }
+
+    /// 마이크를 누를 때 `range`가 골라져 있었다. 처음 한 말이 그 글을 바꾼다.
+    pub fn over(self, range: Option<[i32; 2]>) -> Self {
+        Self { over: range, ..self }
     }
 
     /// 확정하기 전에 언어 모델로 다듬을지 정한다. 문장이 아닌 글을 적는 곳에서는 켜도 다듬지 않는다.
@@ -825,7 +840,11 @@ impl Typing {
         (self.fresh, self.tidies, self.halted, self.parted) = (false, false, false, true);
         self.whole_from = None;
         self.own = false;
-        self.leave_doubled();
+    }
+
+    /// 기다리던 글이 `was`에서처럼 그대로 있는지 여부.
+    pub fn still_waits(&self, was: &Self) -> bool {
+        !was.waiting.is_empty() && self.waiting.len() == was.waiting.len()
     }
 
     /// 말해서 넣었거나 보이는 글이 하나도 없는지 여부. 이때는 다시 열린 칸이 받아쓰던 칸인지 글로 가릴 수 없다.
@@ -897,14 +916,19 @@ impl Typing {
         after.starts_with(&expected) || cut && expected.starts_with(after.trim_end_matches('\u{fffd}'))
     }
 
+    /// 다시 열린 입력란의 성격에 맞춘다.
+    pub fn reconfigure(&mut self, field: Field) {
+        (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
+        (self.style, self.drops_stop, self.marks) = (field.style, field.drops_stop, field.marks);
+        self.strange = false;
+    }
+
     /// 앱이 받아쓰던 칸을 다시 열었다. [`Site::stays`]일 때만 부른다. `next`는 다음에 열릴 구간의 번호다.
     ///
     /// 값이 모두 같은 다른 칸일 수도 있다. 넣은 글이 커서 앞에 그대로 있지 않으면 그때까지 말하던 구간은 더 넣지 않고, 다음에 말하는
     /// 글부터 새 자리에 적는다. 넣은 글이 하나도 없으면 구별할 수 없으므로 말하던 글을 이어 넣는다.
     pub fn reopen(&mut self, field: Field, reading: Reading, next: i32) -> Vec<Edit> {
-        (self.phrase, self.lines) = (field.phrase, field.lines && !field.phrase);
-        (self.style, self.drops_stop, self.marks) = (field.style, field.drops_stop, field.marks);
-        self.strange = false;
+        self.reconfigure(field);
         // 글이 바뀔 때마다 다시 여는 앱에서는 짐작한 앞의 글을 바로잡기 전에 다시 열린다. 틀린 짐작으로 찾으면 말한 글을 찾지 못한다.
         // 말한 글이 읽은 글보다 길면 여기에서는 알 수 없으므로 나중에 길게 읽어 바로잡게 둔다.
         if let Reading::Text(before) = reading
@@ -927,9 +951,6 @@ impl Typing {
         match reading {
             Reading::Untouched => edits,
             Reading::Failed if shown.is_empty() => edits,
-            // 앱이 다시 답하면 글이 정확히 그대로 있는지 보고 앞의 것을 지운다. 그때까지 기억한다. 부르는 말을 바꾸던 중이면 뒤의 글이 기다리고
-            // 있으므로 잊고 이어 간다.
-            Reading::Failed if composed.is_empty() && self.is_doubled() && !self.halted => edits,
             // 같은 칸인지 알 수 없다. 말하던 글을 버리지 않고, 보이던 글이 그대로 있는 것으로 보고 이어 간다.
             Reading::Failed if composed.is_empty() => {
                 // 넣지 않고 기다리는 말은 앱이 다시 답하면 넣는다.
@@ -1412,6 +1433,15 @@ impl Typing {
         self.own = false;
     }
 
+    /// 방금 바꾼 글은 `source`를 넣은 것이다. 줄바꿈을 더 세는 편집기에서는 읽은 글과 다르고, 없어졌을 때 읽은 글을 넣으면 줄바꿈이 더 늘어난다.
+    pub fn put_from(&mut self, source: &str) {
+        if let Some((firm, _)) = &mut self.rebased
+            && ending(firm, source).is_some_and(|there| there.len() == firm.len())
+        {
+            source.clone_into(firm);
+        }
+    }
+
     /// 정리한 글이 들어갔는지 확인할 때까지, 이어 말한 글을 넣지 않고 기다린다. 앱이 입력란을 다시 여는 사이에 넣은 글은 없어진다.
     pub fn hold_on(&mut self) {
         self.halted = true;
@@ -1449,14 +1479,6 @@ impl Typing {
         self.withholds() && !self.restless
     }
 
-    /// 앱이 답하지 않아, 빼려던 글자 `text`가 확정한 글의 뒤에 그대로 남았다. 이미 보이는 것으로 알아야 [`Self::go_on`]에서 다시 넣지 않는다.
-    pub fn stays_shown(&mut self, text: &str) {
-        if self.withholds() && self.composed.is_empty() {
-            text.clone_into(&mut self.composed);
-            self.loose = true;
-        }
-    }
-
     /// 여기부터 새 글로 본다. 앞에 넣은 글은 더 되돌리거나 정리하지 않는다.
     fn begin(&mut self) {
         if let Some(fresh) = self.sealed.take() {
@@ -1469,11 +1491,6 @@ impl Typing {
         self.earlier.clear();
         (self.kept, self.maybe_sent) = (None, false);
         self.origin = Origin::of(&self.around);
-    }
-
-    /// 이 구간의 전사가 끝나 정리를 기다리는지 여부. 단어 타임스탬프와 화자가 붙을 때마다 알림이 다시 온다.
-    pub fn has_heard(&self, id: i32) -> bool {
-        self.waiting.iter().any(|w| w.is_heard() && w.covers(id))
     }
 
     /// 이 구간의 글을 이미 받아 보여 주고 있는지 여부.
@@ -1584,10 +1601,6 @@ impl Typing {
 
     /// [`Pen::let_be`](pen::Pen::let_be)로 확정한 뒤의 모습과 할 일. 밑줄만 없애면 되는 때가 아니면 `None`이다.
     fn let_be(&self) -> Option<(Self, Vec<Edit>)> {
-        if self.is_doubled() {
-            // 앞의 것을 지울 때까지 두 번 적힌 글을 기억해야 한다.
-            return None;
-        }
         let mut settled = self.clone();
         let edits = settled.confirm();
         settled.maybe_sent = true;
@@ -1660,28 +1673,9 @@ impl Typing {
         self.loose |= !self.composed.is_empty();
     }
 
-    /// 밑줄 친 글이었던 `text`를 지우지 못한 채 그 뒤에 새 글을 넣었다. `committed`는 그중 확정한 글이다. 말해서 넣은 글로 알아야
-    /// 같은 칸인지 알아보고, 지울 때 함께 지운다.
-    pub fn left_behind(&mut self, text: &str, committed: &str) {
-        self.behind = true;
-        // 새 글은 이 글이 없는 것으로 보고 띄어 썼으므로 `around`에는 더하지 않는다.
-        // 손으로 친 글이 사이에 들어갔으면 `text`는 말해서 넣은 글에 이어져 있지 않다.
-        if self.typed.ends_with(committed) {
-            self.typed.insert(text, committed);
-            if self.restless {
-                self.leave_doubled();
-            }
-        }
-    }
-
     /// 앱이 답하지 않아, 말한 글의 앞에 있는 글을 짐작하고 있는지 여부.
-    ///
-    /// 두 번 적힌 글이 있으면 앞의 것이 곧 지워지므로, 그 뒤에 바로잡는다.
     pub fn is_guessing(&self) -> bool {
-        self.around.unread
-            && !self.around.settled
-            && !self.is_doubled()
-            && !(self.typed.is_empty() && self.composed.is_empty())
+        self.around.unread && !self.around.settled && !(self.typed.is_empty() && self.composed.is_empty())
     }
 
     /// 짐작했던 앞의 글을 바로잡는다. `before`는 말한 글보다 [`BEFORE`]만큼 길게 읽은, 커서 앞의 글이다.
@@ -1724,86 +1718,15 @@ impl Typing {
         self.around.settled = true;
     }
 
-    /// 지우지 못해 두 번 적힌 글이 있는지 여부.
-    pub fn is_doubled(&self) -> bool {
-        self.typed.is_doubled()
-    }
-
-    /// 두 번 적힌 글에서 앞의 것을 지우는 방법. `before`는 말한 글보다 길게 읽은, 커서 앞의 글이다. 말한 글이 커서 앞에 정확히 그대로 있지 않으면 `None`이고, 그대로
-    /// 둔다.
-    ///
-    /// 아직 확정하지 않은 글도 함께 본다. 있으면 밑줄을 풀고 [`Self::loosen`]을 부른 다음 지운다.
-    pub fn undoubling(&mut self, before: &str) -> Option<Swap> {
-        if !self.is_doubled() {
-            return None;
-        }
-        let Some(there) = ending(before, &format!("{}{}", &*self.typed, self.composed)) else {
-            // 지웠지만 앱이 답하지 않아 확인하지 못했을 수 있다. 그 앞의 글자까지 같아야 지운 것이다.
-            if is_after(before, &format!("{}{}", self.typed.single(), self.composed), self.origin) {
-                self.undoubled();
-            } else {
-                self.leave_doubled();
-            }
-            return None;
-        };
-        // 답하지 않는 동안에는 바로 앞의 글자를 짐작했다. 틀린 채로 두면 지운 뒤 다시 열린 입력란을 다른 칸으로 본다.
-        self.origin = Origin::of(&before[..before.len() - there.len()].into());
-        // 앞에 있는 글은 건드리지 않는다. 줄바꿈의 수가 아는 것과 다를 수 있어, 읽은 글에서 도려낸다.
-        let (tail, drops) = self.typed.doubled_tail();
-        let from = ending(before, &format!("{tail}{}", self.composed))?;
-        let to = said::cut(from, &format!("{tail}{}", self.composed), &drops);
-        Some(Swap { place: Place::Behind, from: from.to_owned(), to, end: None, before: None })
-    }
-
-    /// 앞의 것을 지웠다. `around`에는 처음부터 넣지 않았다.
-    pub fn undoubled(&mut self) {
-        self.typed.mend();
-    }
-
     /// 화면을 돌리지 않았는데 앱이 받아쓰던 칸을 다시 열었다. 글이 바뀔 때마다 다시 여는 앱이면 앞의 글을 지울 때 또 다시 열리고, 그사이에 오는
     /// 말을 잃을 수 있다. 그래서 두 번 적힌 채로 둔다.
     pub fn restless(&mut self) {
         self.restless = true;
-        self.leave_doubled();
-    }
-
-    /// 커서 앞의 글을 `asked`까지 읽은 `before`의 끝에 보이는 글이 있고, 그 앞도 말하기 시작한 자리의 글인지 여부.
-    ///
-    /// 밑줄이 풀리면 글만 보고 자리를 정하므로, 커서를 같은 낱말의 뒤로 옮긴 것과 구별하려면 그 앞도 봐야 한다. 앞의 글을 모르면 보이는 글만
-    /// 본다.
-    pub fn is_here(&self, before: &str, asked: usize) -> bool {
-        let Some(there) = ending(before, &self.composed) else { return false };
-        if !self.loose || self.around.unread || self.behind {
-            return true;
-        }
-        // 앱이 띄어쓰기나 부호, 대소문자를 바꿔 보여 줄 수 있으므로 글자만 견준다.
-        let letters = |text: &str| -> String {
-            text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-        };
-        let near = &before[..before.len() - there.len()];
-        let (rest, ahead) = (letters(near), letters(&self.around.before));
-        if rest.len() >= ahead.len() {
-            // 말하기 시작할 때 앞의 글을 모두 읽었으면 그보다 많을 수 없다. 전에는 짧게 주던 앱이 더 길게 준 것일 수 있지만, 아는 글로 시작하기도 하면
-            // 커서를 뒤에 있는 같은 글로 옮긴 것이다.
-            let longer = ahead.chars().nth(1).is_some() && !rest.starts_with(&ahead);
-            let known = rest.len() == ahead.len() || self.given >= BEFORE || longer;
-            return rest.ends_with(&ahead) && known;
-        }
-        // 앱이 글을 짧게 주면 그 끝만 견준다. 앞의 글이 하나도 없으면 커서가 맨 앞으로 간 것과 구별해야 하므로 전에 준 길이와 견준다.
-        let cut = before.encode_utf16().count() >= asked.min(self.given);
-        // 짧게 준 글이 부호뿐이면 그 부호까지 그대로인지 본다.
-        let joins = !rest.is_empty() || !near.is_empty() && self.around.before.ends_with(near);
-        ahead.ends_with(&rest) && (cut || joins)
     }
 
     /// 글이 바뀔 때마다 입력란을 다시 여는 앱인지 여부.
     pub fn is_restless(&self) -> bool {
         self.restless
-    }
-
-    /// 두 번 적힌 채로 둔다.
-    pub fn leave_doubled(&mut self) {
-        self.typed.leave_doubled();
     }
 
     /// 언어 모델이 바꾼 글을 다듬기 전의 글로 되돌리는 방법. 바꾼 것이 없으면 `None`이다.
@@ -1901,6 +1824,7 @@ impl Typing {
         self.moved(around);
         self.waiting.push(Waiting::hand(text, false));
         text.clone_into(&mut self.composed);
+        self.rebased = Some((String::new(), self.composed.clone()));
     }
 
     /// 손으로 조합하던 글을 확정한다.
@@ -1970,6 +1894,31 @@ impl Typing {
         self.moved("");
     }
 
+    /// 커서가 넣은 글의 뒤를 떠났다. 이미 보낸 글은 잊고, 아직 보내지 않은 글은 [`Self::follow`]로 잡은 새 자리에 넣는다. `firm`은 확정한 글의
+    /// 조각이고, `sent`는 입력란에 보낸 글이다.
+    pub fn leave_sent(&mut self, firm: &[&str], sent: &str) {
+        let fitted = self.fitted(false);
+        let pieces: Vec<&str> = firm.iter().copied().chain(fitted.iter().map(|fitted| fitted.text.as_str())).collect();
+        let new = patch::unsent(&pieces, sent);
+        let (old, kept) = new.split_at(firm.len());
+        let firm: String = firm.iter().zip(old).filter(|(_, new)| **new).map(|(piece, _)| *piece).collect();
+        let (left, gone): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.waiting).into_iter().zip(kept).partition(|(w, new)| **new && !w.text.is_empty());
+        let shown = gone.iter().filter(|(w, _)| !w.text.is_empty());
+        self.last = self.last.max(shown.filter_map(|(w, _)| w.id).max());
+        let text = firm.trim_start_matches(|c: char| !c.is_alphanumeric());
+        // 말한 글이면 앞의 글과 띄우던 것이 떨어진다.
+        let id = self.last.filter(|_| text.len() < firm.len());
+        let firm = (!text.is_empty()).then(|| Waiting::new(id, text, Stage::Done));
+        self.moved("");
+        self.waiting = firm.into_iter().chain(left.into_iter().map(|(w, _)| w)).collect();
+    }
+
+    /// 새 자리에 넣을 글이 기다리는지 여부.
+    pub fn is_homeless(&self) -> bool {
+        !self.halted && self.composed.is_empty() && self.waiting.iter().any(|w| !w.text.is_empty())
+    }
+
     /// 말해서 넣은 글 전체를 `text`로 바꿨다. 다음에 말한 글은 그 뒤에 이어진다. `held`는 그 뒤에 넣지 않은 마침표다.
     pub fn rewrite(&mut self, text: &str, held: Option<char>) {
         // 길게 말했으면 앞의 글은 그 끝부분만 남아 있다.
@@ -1981,13 +1930,14 @@ impl Typing {
         self.earlier.clear();
         (self.held, self.kept, self.fresh, self.sealed) = (held, None, false, None);
         (self.own, self.whole_from) = (false, None);
+        self.rebased = Some((text.to_owned(), self.composed.clone()));
     }
 
     /// 커서 앞의 말한 글이 이번에 말한 구간만으로 되어 있어, 그 구간들을 다시 받아써 바꿀 수 있으면 첫 구간의 번호. 손으로 고쳤으면 `None`이다.
     ///
     /// 아직 넣지 않은 구간이 있어도 번호를 돌려준다.
     pub fn whole_from(&self) -> Option<i32> {
-        self.whole_from.filter(|_| self.sealed.is_none() && !self.has_ended() && !self.is_doubled())
+        self.whole_from.filter(|_| self.sealed.is_none() && !self.has_ended())
     }
 
     /// 말한 글 전체를, 같은 말을 다시 받아쓴 구간 `segments`의 글로 바꾸는 방법과 그 뒤에 넣지 않을 마침표. 바꾼 뒤에는 [`Self::rewrite`]와
@@ -2064,6 +2014,7 @@ impl Typing {
         self.earlier.clear();
         // 두 번째로 정리했으면 처음에 바꾸기 전의 끝을 그대로 둔다.
         (self.kept, self.held) = (self.kept.or(Some(kept)), held);
+        self.rebased = Some((text.to_owned(), self.composed.clone()));
     }
 
     /// 입력란의 글을 [`Self::untidy`]로 바꿨다. 넣지 않은 마침표도 그때의 것으로 돌아간다.
@@ -2142,7 +2093,7 @@ impl Typing {
 
     /// 입력란에 있는 말 가운데 눌러서 사전의 단어로 바꿀 수 있는 첫째 것.
     pub fn offer(&self) -> Option<&Offer> {
-        let still = self.waiting.is_empty() && self.sealed.is_none() && !self.is_doubled();
+        let still = self.waiting.is_empty() && self.sealed.is_none();
         let offers = self.spoken.iter().filter(|_| still).flat_map(|spoken| &spoken.offers);
         offers.into_iter().find(|offer| !offer.places(&self.typed).is_empty())
     }
@@ -2419,6 +2370,11 @@ impl Typing {
         &self.composed
     }
 
+    /// 아직 전사하고 있어 글이 바뀔 구간이 있는지 여부.
+    pub fn is_heard(&self) -> bool {
+        self.waiting.iter().any(|w| w.id.is_some() && w.stage == Stage::Open)
+    }
+
     /// 확정되기를 기다리는 말한 글이 있는지 여부.
     pub fn speaks(&self) -> bool {
         self.waiting.iter().any(|w| w.id.is_some())
@@ -2437,6 +2393,7 @@ impl Typing {
         self.forget_swaps();
         self.earlier.clear();
         (self.held, self.kept, self.sealed, self.halted, self.maybe_sent) = (None, None, None, false, false);
+        self.rebased = Some((String::new(), self.composed.clone()));
     }
 
     /// 앞뒤를 읽어 보니 칸이 비어 있고 말한 글도 없으면, 다음 말을 처음 하는 말로 본다. 그랬으면 `true`다.
@@ -2469,6 +2426,7 @@ impl Typing {
         self.earlier.clear();
         (self.loose, self.held, self.kept, self.sealed, self.halted) = (false, None, None, None, false);
         self.maybe_sent = false;
+        self.rebased = Some(Default::default());
     }
 
     /// 앱이 글을 비우는 사이에 확정한 글이 비운 칸에 늦게 들어갔으면, 앞 문장에 이어 붙인 마침표와 띄어쓰기를 뗀다. `before`는 커서 앞의 글이다.
@@ -2498,6 +2456,12 @@ impl Typing {
         is_after(before, &self.typed, self.origin)
     }
 
+    /// 커서 앞의 글이 말한 글을 넣기 전과 같은지 여부. 빈 칸은 다른 칸과 가릴 수 없다.
+    pub fn began_at(&self, before: &str) -> bool {
+        let began = self.around.before.strip_suffix(&*self.typed).unwrap_or(&self.around.before);
+        !before.is_empty() && one_break(before) == one_break(began)
+    }
+
     /// 커서 앞을 [`BEFORE`]까지 읽은 `before`가 말하기 시작할 때 읽은 글과 같은지 여부.
     fn is_where_it_began(&self, before: &str) -> bool {
         let (now, was) = (one_break(before), one_break(&self.around.before));
@@ -2510,7 +2474,7 @@ impl Typing {
     /// 글이 없으면 말하기 시작한 자리에 그대로 있는지 본다.
     pub fn needs_look(&self) -> bool {
         let first = self.typed.is_empty() && !self.around.unread;
-        let known = first || !self.typed.is_empty() && !self.is_guessing() && !self.is_doubled();
+        let known = first || !self.typed.is_empty() && !self.is_guessing();
         self.composed.is_empty() && !self.halted && (self.holds() || known)
     }
 

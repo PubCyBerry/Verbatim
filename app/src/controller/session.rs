@@ -1947,6 +1947,36 @@ pub(super) mod tests {
         assert_eq!(saved(controller), ["하나. 둘. 셋."]);
     }
 
+    /// 앱이 글을 버리거나, 답하지 않거나, 커서가 옮겨져 입력란에 넣지 못한 말도 기록에는 남는다. 키보드가 무엇을 넣었는지는 기록과 상관없다.
+    #[test]
+    fn words_that_never_reach_the_field_are_still_in_the_record() {
+        for leaves in [false, true] {
+            let (controller, dir) = controller();
+            // 온 말을 하나도 넣지 못하는 키보드다.
+            controller.set_keyboard(Some(Box::new(|_| {})));
+            start(controller, false, Source::Keyboard, true, 0);
+            for (id, text) in [(0, "첫째 문장을 말했어요."), (1, "둘째 문장을 말했어요.")] {
+                controller.start_segment(id, 0);
+                controller.edit(id, |segment| segment.text = "첫째".to_owned());
+                finish(controller, id, text);
+            }
+            controller.start_segment(2, 0);
+            controller.edit(2, |segment| segment.state = SegmentState::Queued);
+            if leaves {
+                // 다른 칸으로 옮긴 뒤에 마지막 결과가 온다. 앱의 `open_field`와 `finish`가 부르는 것이다.
+                controller.stop_typing();
+                controller.settle_typing();
+                controller.forget_spoken(true);
+                controller.set_keyboard(None);
+            }
+            stop(controller);
+            finish(controller, 2, "셋째 문장을 말했어요.");
+            let whole = "첫째 문장을 말했어요. 둘째 문장을 말했어요. 셋째 문장을 말했어요.";
+            assert_eq!(saved(controller), [whole], "leaves={leaves}");
+            assert_eq!(after_restart(&dir), [whole], "leaves={leaves}");
+        }
+    }
+
     #[test]
     fn the_whole_text_is_refined_when_the_dictation_ends() {
         let (controller, _dir) = controller();
