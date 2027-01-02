@@ -3,6 +3,7 @@
 //! 모델을 더하려면 토큰을 계산하는 [`Model`]과, tokenizer와 대화의 형식을 아는 [`Format`]을 만들고 [`Chat::open`]에 구조의
 //! 이름을 더한다. 생각의 한도, 토큰을 뽑는 방법, 초안, 멈추기, 앞부분을 다시 읽지 않는 것은 여기서 한다.
 
+mod rule;
 mod sampler;
 
 use std::{
@@ -11,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use rule::Rule;
 pub use sampler::Sampling;
 
 use crate::{
@@ -29,6 +31,7 @@ use crate::{
     store::Unsaved,
     text::unicode::major_class,
 };
+use rule::Ruled;
 use sampler::Sampler;
 
 /// 지시문, 글, 생각, 답을 합한 토큰 수의 한도.
@@ -350,6 +353,23 @@ impl Chat {
     }
 
     pub fn answer(&mut self, question: &Question, listener: &mut Listener) -> Result<Answer> {
+        self.reply(question, listener, None)
+    }
+
+    /// [`answer`](Self::answer)와 같고, 답에는 `rule`이 허락하는 것만 적는다. 허락하는 것 가운데 점수가 가장 높은 토큰을 고르므로 답은
+    /// [`Question::sampling`]을 따르지 않는다. 생각은 제한하지 않는다.
+    ///
+    /// 적을 수 있는 것이 없고 끝낼 수도 없으면 [`Stop::Stuck`]으로 멈춘다.
+    pub fn answer_within(
+        &mut self,
+        question: &Question,
+        listener: &mut Listener,
+        rule: &mut dyn Rule,
+    ) -> Result<Answer> {
+        self.reply(question, listener, Some(rule))
+    }
+
+    fn reply(&mut self, question: &Question, listener: &mut Listener, rule: Option<&mut dyn Rule>) -> Result<Answer> {
         let source = self.format.encode(question.source);
         let Plan { mut prompt, prefix, budget, limit } = self.plan(question)?;
         let thinking = budget.is_some();
@@ -375,7 +395,8 @@ impl Chat {
             let mut heard = Heard::new(listener.piece, |text| Piece::Thought(text), None);
             let (mut quote, mut cost) = (Quote::new(&source), std::mem::take(&mut self.cost));
             let mut paced = Paced::new(&mut quote, &mut cost, source.len());
-            let thought = self.run(&prompt, budget, &mut paced, &ends, &mut sampler, listener.aborted, &mut heard);
+            let choice = Choice::Sampled(&mut sampler);
+            let thought = self.run(&prompt, budget, &mut paced, &ends, choice, listener.aborted, &mut heard);
             self.cost = cost;
             out.thought = heard.finish().trim().to_owned();
             out.times.thinking = started.elapsed();
@@ -400,7 +421,11 @@ impl Chat {
         };
         let mut cost = std::mem::take(&mut self.cost);
         let mut paced = Paced::new(&mut *draft, &mut cost, source.len());
-        let answer = self.run(&prompt, limit, &mut paced, &ends, &mut sampler, listener.aborted, &mut heard);
+        let choice = match rule {
+            Some(rule) => Choice::Ruled(rule),
+            None => Choice::Sampled(&mut sampler),
+        };
+        let answer = self.run(&prompt, limit, &mut paced, &ends, choice, listener.aborted, &mut heard);
         drop(draft);
         (self.marks, self.cost) = (marks, cost);
         out.thought.push_str(heard.earlier.trim());
@@ -490,7 +515,7 @@ impl Chat {
         limit: usize,
         draft: &mut dyn Draft,
         ends: &[u32],
-        sampler: &mut Sampler,
+        choice: Choice,
         aborted: &dyn Fn() -> bool,
         heard: &mut Heard,
     ) -> Generated {
@@ -500,18 +525,37 @@ impl Chat {
         }
         let format = &*self.format;
         let mut hear = |token| heard.token(format, token);
-        let greedy = sampler.is_greedy();
-        let mut pick = |logits: &[f32]| sampler.pick(logits);
-        let pick: Option<Pick> = if greedy { None } else { Some(&mut pick) };
         let limits = Limits { tokens: prompt.len() + limit, stop_repeats: false };
-        let watch = Watch { aborted, ends, pick, heard: &mut hear };
-        let out = generate_with(&mut *self.model, &mut self.pools, last, draft, limits, watch);
+        let out = {
+            let mut pick: Option<Picker> = match choice {
+                Choice::Ruled(rule) => {
+                    let mut ruled = Ruled { rule, format, ends };
+                    Some(Box::new(move |best, logits| ruled.pick(best, logits)))
+                }
+                Choice::Sampled(sampler) if sampler.is_greedy() => None,
+                Choice::Sampled(sampler) => Some(Box::new(|_, logits| Some(sampler.pick(logits)))),
+            };
+            let pick: Option<Pick> = match &mut pick {
+                Some(pick) => Some(&mut **pick),
+                None => None,
+            };
+            let watch = Watch { aborted, ends, pick, heard: &mut hear };
+            generate_with(&mut *self.model, &mut self.pools, last, draft, limits, watch)
+        };
         self.fed = [prompt, &out.tokens].concat();
         // 끝까지 쓴 글이 아니면 마지막 토큰은 아직 넣지 않았다. 그 뒤에 있는 것은 틀린 초안이다.
-        let known = self.fed.len() - usize::from(out.stop != Stop::End);
+        let known = self.fed.len() - usize::from(!matches!(out.stop, Stop::End | Stop::Stuck));
         self.fed.truncate(known.min(self.model.len()));
         out
     }
+}
+
+type Picker<'a> = Box<dyn FnMut(u32, &[f32]) -> Option<u32> + 'a>;
+
+/// 다음 토큰을 고르는 방법.
+enum Choice<'a> {
+    Sampled(&'a mut Sampler),
+    Ruled(&'a mut dyn Rule),
 }
 
 /// 질문 하나를 모델에 넣는 방법.
@@ -608,6 +652,71 @@ mod tests {
         fn vocab(&self) -> usize {
             self.0.len()
         }
+    }
+
+    /// "가나 ab"의 글자를 차례로 적거나 건너뛰기만 하게 한다. 넷째 글자부터는 끝낼 수 있다.
+    struct Copies(usize);
+
+    impl Copies {
+        const SOURCE: &[u8] = "가나 ab".as_bytes();
+
+        fn after(&self, bytes: &[u8]) -> Option<usize> {
+            bytes
+                .iter()
+                .try_fold(self.0, |at, byte| Some(at + Self::SOURCE[at..].iter().position(|own| own == byte)? + 1))
+        }
+    }
+
+    impl Rule for Copies {
+        fn fits(&self, bytes: &[u8]) -> bool {
+            self.after(bytes).is_some()
+        }
+        fn take(&mut self, bytes: &[u8]) {
+            self.0 = self.after(bytes).unwrap();
+        }
+        fn may_end(&self) -> bool {
+            self.0 > 7
+        }
+    }
+
+    #[test]
+    fn only_what_the_rule_allows_is_picked() {
+        let format = Bytes((0..=255).map(|byte| [byte]).collect());
+        let end = 1;
+        let mut rule = Copies(0);
+        let mut ruled = Ruled { rule: &mut rule, format: &format, ends: &[end] };
+        let mut pick = |scores: &[(u32, f32)]| {
+            let mut logits = vec![-9.0; 256];
+            scores.iter().for_each(|&(token, score)| logits[token as usize] = score);
+            ruled.pick(crate::kernels::vec::argmax(&logits) as u32, &logits)
+        };
+        let [z, space, a, b] = "z ab".as_bytes() else { unreachable!() };
+        let [z, space, a, b] = [z, space, a, b].map(|byte| u32::from(*byte));
+        // 가장 높은 것을 적을 수 있으면 그대로 고른다.
+        assert_eq!(pick(&[(space, 3.0), (a, 2.0)]), Some(space));
+        // 적을 수 없거나 아직 끝낼 수 없으면 그다음으로 높은 것을 고른다.
+        assert_eq!(pick(&[(z, 5.0), (end, 4.0), (b, 1.0), (a, 2.0)]), Some(a));
+        // 지나온 것은 다시 적지 못한다.
+        assert_eq!(pick(&[(a, 5.0), (space, 4.0), (b, 1.0), (end, 2.0)]), Some(end));
+        assert_eq!(pick(&[(a, 5.0), (b, 1.0)]), Some(b));
+        assert_eq!(pick(&[(z, 5.0)]), Some(end));
+    }
+
+    #[test]
+    fn nothing_is_picked_where_nothing_fits() {
+        struct Nothing;
+        impl Rule for Nothing {
+            fn fits(&self, _: &[u8]) -> bool {
+                false
+            }
+            fn take(&mut self, _: &[u8]) {}
+            fn may_end(&self) -> bool {
+                false
+            }
+        }
+        let format = Bytes((0..=255).map(|byte| [byte]).collect());
+        let mut ruled = Ruled { rule: &mut Nothing, format: &format, ends: &[1] };
+        assert_eq!(ruled.pick(1, &[0.0; 256]), None);
     }
 
     #[test]
