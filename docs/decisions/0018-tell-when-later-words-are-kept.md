@@ -2,7 +2,7 @@
 type: Decision
 title: 신호 없이 다시 말한 것도 뒤의 말을 남긴 답이면 넣고 알림
 description: 저절로 정리한 답이 거둔다는 신호나 까닭 없이 앞의 말을 뺐어도, 두 번 말한 것 가운데 뒤의 것을 남겼으면 넣고 뺀 말을 알리게 한 결정과 그래도 넣지 않는 답
-status: accepted
+status: superseded by ADR-0030
 date: 2026-12-27
 tags: [language-model, keyboard]
 ---
@@ -103,3 +103,4 @@ tags: [language-model, keyboard]
 
 - [ADR-0017](0017-arrange-whole-dictation-once.md): 이 기록이 조건 하나를 바꾼 결정
 - [ADR-0015](0015-insert-doubtful-rewrites-and-tell.md): 말로 시킨 대로 고친 답을 다루는 결정
+- [ADR-0030](0030-copy-words-when-tidying.md): 답을 받아들이는 조건을 새로 정해 이 기록을 대체한 결정
