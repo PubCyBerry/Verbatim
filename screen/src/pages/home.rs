@@ -32,7 +32,7 @@ use crate::{
 const HEAD: Face = Face::new(Style::Head);
 const TITLE: Face = Face::new(Style::Title);
 
-/// 홈에 보여 주는 최근 기록의 수.
+/// 홈에 적어도 이만큼은 보여 주는 최근 기록의 수. 자리가 남으면 더 보인다.
 const RECENT: usize = 5;
 
 /// 줄의 번호.
@@ -60,13 +60,13 @@ pub struct Home {
 
 impl Page for Home {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
-        let mut stack = Stack::new(room);
+        let fresh = matches!(data.state.engine, Engine::NoModel);
+        let mut stack = if fresh { Stack::new(room) } else { Stack::wide(room) };
         let height = room.dp(TALL_BUTTON).max(room.metrics(HEAD).line);
         let at = (stack.left, stack.y + ((height - room.metrics(HEAD).line) / 2.0).round());
         stack.items.push(
             text(Id::one("heading"), "Verbatim", at, HEAD, room.colors.ink, room).node(Role::Heading, "Verbatim"),
         );
-        let fresh = matches!(data.state.engine, Engine::NoModel);
         if !fresh {
             import(&data.state, height, &mut stack, room);
         }
@@ -76,6 +76,11 @@ impl Page for Home {
             self.missing(&data.state, &mut stack, room);
         } else {
             stack.space(20.0, room);
+            // 가로로 넓으면 최근 기록을 오른쪽에 놓는다. 세로로 길면 아래에 놓아야 아래가 비지 않는다.
+            let (left, whole, top) = (stack.left, stack.width, stack.y);
+            let sides = !room.rail.is_empty() && !data.records.is_empty();
+            let halves = if sides { room.halves(whole) } else { None };
+            stack.width = halves.map_or(whole, |(half, _)| half);
             if data.usage.is_empty() {
                 invite(&mut stack, room);
             } else {
@@ -85,7 +90,16 @@ impl Page for Home {
             model(&data.state, &mut stack, room);
             self.missing(&data.state, &mut stack, room);
             unlisted(&data.state, &mut stack, room);
+            let bottom = stack.y;
+            if let Some((_, across)) = halves {
+                // 제목을 옆의 큰 숫자와 같은 높이에 맞춘다.
+                let number = room.metrics(Face::new(Style::Display)).line;
+                (stack.left, stack.y) = (left + across, top + ((number - room.metrics(HEAD).line) / 2.0).round());
+            } else {
+                stack.space(32.0, room);
+            }
             recent(data, &mut stack, room);
+            stack.y = stack.y.max(bottom);
         }
         Plan { name: terms::home().to_owned(), ..stack.finish(room) }
     }
@@ -379,16 +393,26 @@ fn recent(data: &Data, stack: &mut Stack, room: &mut Room) {
     if data.records.is_empty() {
         return;
     }
-    stack.space(32.0, room);
     let ink: Color = room.colors.ink;
     stack.words(Id::one("recent"), say::home::recent(), HEAD, ink, room);
     stack.last_is_heading();
     stack.y += room.dp(S2);
-    let count = data.records.len().min(RECENT);
-    for (i, summary) in data.records[..count].iter().enumerate() {
-        let row = record_row(summary, (stack.left, stack.y, stack.width), i + 1 < count, data, room);
+    let end = Stack::bottom(room);
+    let mut last = None;
+    for (i, summary) in data.records.iter().enumerate() {
+        let at = (stack.left, stack.y, stack.width);
+        let row = record_row(summary, at, true, data, room);
+        if i >= RECENT && at.1 + row.rect.h > end {
+            break;
+        }
         stack.y += row.rect.h;
         stack.items.push(row);
+        last = Some((summary, at));
+    }
+    // 마지막 줄의 아래에는 선을 긋지 않는다.
+    if let Some((summary, at)) = last {
+        stack.items.pop();
+        stack.items.push(record_row(summary, at, false, data, room));
     }
 }
 

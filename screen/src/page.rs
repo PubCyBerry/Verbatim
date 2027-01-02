@@ -1,7 +1,7 @@
 //! 페이지와 창이 지킬 약속.
 
 use std::{collections::HashMap, ops::Range};
-use verbatim_core::tokens::{LARGE, MEASURE, S5};
+use verbatim_core::tokens::{COLUMN, LARGE, MEASURE, S5, S8};
 
 use verbatim_core::{
     alike::Offer,
@@ -281,6 +281,9 @@ pub fn most_text(width: f32) -> f32 {
     (width / 180.0).clamp(1.0, 2.0)
 }
 
+/// 나란히 놓는 두 열의 사이(dp).
+const BETWEEN: f32 = S8;
+
 const PROSE: Face = Face::new(Style::Prose);
 
 /// 다른 스레드에서 잰 글과 그 폭.
@@ -326,8 +329,31 @@ impl Room<'_> {
         if !self.large() {
             return (left + margin, whole);
         }
-        let width = whole.min((self.metrics(PROSE).em * MEASURE).round());
+        let width = whole.min(self.ems(MEASURE));
         (left + margin + ((whole - width) / 2.0).round(), width)
+    }
+
+    /// 두 열을 놓을 수 있는 페이지의 왼쪽 끝과 폭. 두 열이 들어가지 않으면 [`Self::column`]과 같다.
+    pub fn columns(&mut self) -> (f32, f32) {
+        let (left, margin) = (self.insets[3], self.dp(MARGIN));
+        let whole = self.width - left - self.insets[1] - margin * 2.0;
+        if !self.large() || self.halves(whole).is_none() {
+            return self.column();
+        }
+        let width = whole.min(self.ems(MEASURE) * 2.0 + self.dp(BETWEEN));
+        (left + margin + ((whole - width) / 2.0).round(), width)
+    }
+
+    /// `width`를 나눈 한 열의 폭과, 왼쪽 열에서 오른쪽 열까지의 거리. 두 열이 들어가지 않으면 `None`이다.
+    pub fn halves(&mut self, width: f32) -> Option<(f32, f32)> {
+        let between = self.dp(BETWEEN);
+        let half = ((width - between) / 2.0).floor();
+        (self.large() && half >= self.ems(COLUMN)).then_some((half, half + between))
+    }
+
+    /// 받아쓴 글의 글자 크기의 `times`배. 글자를 줄여도 보통 크기에서보다 좁아지지 않고, 키우면 한 줄의 글자 수를 지켜 넓어진다.
+    fn ems(&mut self, times: f32) -> f32 {
+        (self.metrics(PROSE).em.max(Style::Prose.value().size * self.density) * times).round()
     }
 
     /// 배치하다가 앱에 시킬 일이 생겼다.

@@ -1,6 +1,9 @@
 //! 사전. 직접 추가한 단어, 자동 학습된 단어, 단축어를 한 목록에 둔다.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 use verbatim_core::tokens::{HAIR, ICON_L, ICON_S, REACH, S2, S4};
 
 use verbatim_core::{
@@ -63,6 +66,14 @@ struct Line<'a> {
     below: String,
 }
 
+impl Line<'_> {
+    fn id(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        (self.name, (self.sort == Sort::Learned).then_some(&self.below)).hash(&mut hash);
+        hash.finish()
+    }
+}
+
 fn lines(data: &Data) -> Vec<Line<'_>> {
     let added = data.dictionary.iter().map(|entry| (Sort::Added, entry.word.as_str(), entry.heard.join(", ")));
     let learned = data.lessons.iter().map(|lesson| (Sort::Learned, lesson.right.as_str(), lesson.wrong.clone()));
@@ -85,9 +96,49 @@ pub struct Dictionary {
     finder: Finder,
     /// 고른 종류. `None`이면 모두 보인다.
     only: Option<Sort>,
+    /// 두 열로 놓은 단어가 오른쪽 열에 있는지 여부. 하나를 지워도 나머지가 열을 건너지 않게 기억한다.
+    sides: HashMap<u64, bool>,
+    /// 두 열에서 고르거나 찾은 횟수. 바뀌면 줄이 옮겨 가지 않고 새로 나타난다.
+    round: u64,
 }
 
 impl Dictionary {
+    /// 보일 단어가 통째로 바뀐다. 두 열이면 왼쪽부터 다시 놓는다.
+    fn reset(&mut self) {
+        self.round += u64::from(!self.sides.is_empty());
+        self.sides.clear();
+    }
+
+    /// 단어의 줄. 두 열이면 짧은 열의 끝에 놓아 왼쪽과 오른쪽에 번갈아 놓이고, 한 열로 줄어도 보던 단어의 가까이에 남는다.
+    fn rows(&mut self, lines: &[Line], stack: &mut Stack, room: &mut Room) {
+        let (left, whole, top) = (stack.left, stack.width, stack.y);
+        let halves = room.halves(whole);
+        if halves.is_none() {
+            self.sides.clear();
+        }
+        let (width, across) = halves.unwrap_or((whole, 0.0));
+        stack.width = width;
+        let tall = halves.is_some() && lines.iter().any(|line| !line.below.is_empty());
+        let (mut counts, mut places) = ([0; 2], Vec::with_capacity(lines.len()));
+        for line in lines {
+            let mut right = false;
+            if halves.is_some() {
+                right = *self.sides.entry(line.id()).or_insert(counts[1] < counts[0]);
+            }
+            places.push(right);
+            counts[usize::from(right)] += 1;
+        }
+        let last = [false, true].map(|side| places.iter().rposition(|&right| right == side));
+        let mut ends = [top; 2];
+        for (i, (line, &right)) in lines.iter().zip(&places).enumerate() {
+            let side = usize::from(right);
+            (stack.left, stack.y) = (if right { left + across } else { left }, ends[side]);
+            row(line, last[side] != Some(i), tall, self.round, stack, room);
+            ends[side] = stack.y;
+        }
+        (stack.left, stack.width, stack.y) = (left, whole, ends[0].max(ends[1]));
+    }
+
     /// 고른 종류에서 찾는 말이 든 줄.
     fn shown<'a>(&self, data: &'a Data) -> Vec<Line<'a>> {
         let query = self.finder.query.trim().to_lowercase();
@@ -108,7 +159,7 @@ impl Dictionary {
 
 impl Page for Dictionary {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
-        let mut stack = Stack::new(room);
+        let mut stack = Stack::wide(room);
         let sorts = Self::sorts(data);
         // 고른 종류의 마지막 것을 지웠으면 모두 보인다.
         self.only = self.only.filter(|only| sorts.len() > 1 && sorts.contains(only));
@@ -139,17 +190,20 @@ impl Page for Dictionary {
             stack.space(S2, room);
             stack.words(Id::one("off"), say::records::learning_is_off(), LABEL, room.colors.ink_2, room);
         }
-        let last = lines.len().saturating_sub(1);
-        for (i, line) in lines.iter().enumerate() {
-            row(line, i < last, &mut stack, room);
-        }
+        self.rows(&lines, &mut stack, room);
         Plan { name: terms::dictionary().to_owned(), ..stack.finish(room) }
     }
 
     fn act(&mut self, name: &'static str, number: u64, data: &Data, _: Time) -> Vec<Act> {
         match name {
-            "search" => self.finder.toggle(),
-            "only" => self.only = (number as usize).checked_sub(1).and_then(|at| Self::sorts(data).get(at).copied()),
+            "search" => {
+                self.finder.toggle();
+                self.reset();
+            }
+            "only" => {
+                self.reset();
+                self.only = (number as usize).checked_sub(1).and_then(|at| Self::sorts(data).get(at).copied());
+            }
             "forget" => {
                 let Some(lesson) = data.lessons.get(number as usize) else { return Vec::new() };
                 let forget = Command::ForgetLesson { wrong: lesson.wrong.clone(), right: lesson.right.clone() };
@@ -163,17 +217,23 @@ impl Page for Dictionary {
     }
 
     fn back(&mut self) -> bool {
-        std::mem::take(&mut self.finder).open
+        let open = std::mem::take(&mut self.finder).open;
+        if open {
+            self.reset();
+        }
+        open
     }
 
     fn typed(&mut self, _: Id, text: &str, _: &Data) -> Vec<Act> {
         text.clone_into(&mut self.finder.query);
+        self.reset();
         Vec::new()
     }
 }
 
 /// 직접 추가한 단어와 단축어는 누르면 편집하고, 자동 학습된 단어는 오른쪽의 버튼으로 지운다. 보이지 않으면 자리만 비운다.
-fn row(line: &Line, lined: bool, stack: &mut Stack, room: &mut Room) {
+/// `tall`이면 아래에 적을 것이 없어도 옆의 줄과 높이를 맞춘다. `round`가 바뀌면 다른 줄이 된다.
+fn row(line: &Line, lined: bool, tall: bool, round: u64, stack: &mut Stack, room: &mut Room) {
     let learned = line.sort == Sort::Learned;
     let (pad, out, button) = (room.dp(PAD), room.dp(OUT), room.dp(REACH));
     let (mark, gap, thin) = (room.dp(ICON_S), room.dp(S2), room.dp(HAIR).max(1.0));
@@ -181,7 +241,7 @@ fn row(line: &Line, lined: bool, stack: &mut Stack, room: &mut Room) {
     let width = if learned { whole - button } else { whole };
     let beside = if line.sort.mark().is_some() { mark + gap } else { 0.0 };
     let name = Words::new(line.name, HEAD, width - beside, room);
-    let inner = pad * 2.0 + name.height() + if line.below.is_empty() { 0.0 } else { room.metrics(LABEL).line };
+    let inner = pad * 2.0 + name.height() + if tall || !line.below.is_empty() { room.metrics(LABEL).line } else { 0.0 };
     let height = inner + if lined { thin } else { 0.0 };
     let top = stack.y;
     stack.y += height;
@@ -206,9 +266,7 @@ fn row(line: &Line, lined: bool, stack: &mut Stack, room: &mut Room) {
         Sort::Learned => ("lesson", None),
         Sort::Shortcut => ("phrase", Some(Window::Phrase(Some(line.name.to_owned())))),
     };
-    let mut hash = DefaultHasher::new();
-    (line.name, learned.then_some(&line.below)).hash(&mut hash);
-    let id = hash.finish();
+    let id = line.id().wrapping_add(round);
     let mut item = Item::new(Id(kind, id), Rect::new(stack.left - out, top, whole + out * 2.0, height), look);
     item = match window {
         Some(window) => item.act(Act::Show(window), Press::Wide).node(Role::Button, line.name),

@@ -1024,7 +1024,7 @@ fn the_back_button_never_moves() {
     }
 }
 
-/// 태블릿에서는 모든 페이지의 글이 같은 폭 안에 있어야 한다. 전화기에서는 화면의 폭을 다 쓴다. 왼쪽에 막대가 있으면 그 나머지에서 가운데다.
+/// 태블릿에서는 모든 페이지의 글이 같은 폭 안에 있어야 한다. 홈과 사전은 두 열이 들어가면 두 열의 폭을 쓴다. 전화기에서는 화면의 폭을 다 쓴다. 왼쪽에 막대가 있으면 그 나머지에서 가운데다.
 #[test]
 fn large_screens_keep_the_words_in_a_column() {
     for size in views() {
@@ -1037,7 +1037,8 @@ fn large_screens_keep_the_words_in_a_column() {
             let lists = large && ["history", "settings"].contains(&key) && whole + 40.0 - LIST >= BESIDE_LIST;
             let whole = if lists { LIST - 40.0 } else { whole };
             let end = if lists { size.insets[3] + bar + LIST } else { size.width };
-            let width = if large { whole.min(620.0) } else { whole };
+            let twice = ["home", "dictionary"].contains(&key) && whole >= 712.0;
+            let width = if large { whole.min(if twice { 1272.0 } else { 620.0 }) } else { whole };
             let left = size.insets[3] + bar + 20.0 + (whole - width) / 2.0;
             let mut phone = Phone::new(Case::Usual, 1.0, size);
             open(&mut phone, key);

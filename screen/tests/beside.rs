@@ -1,6 +1,9 @@
 //! 넓은 화면에서 기록의 목록과 글을 나란히 놓는다.
 
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use verbatim_core::catalog;
 use verbatim_core::ipc::Event;
@@ -86,6 +89,11 @@ impl Rig {
             self.wait(400);
         }
         panic!("no {name}")
+    }
+
+    /// 이 이름의 항목 가운데 처음 것의 가운데.
+    fn first(&self, name: &str) -> (f32, f32) {
+        self.screen.laid(self.at()).iter().find(|laid| laid.item.id.0 == name).unwrap().rect.center()
     }
 
     /// 목록에 보이는 기록의 줄.
@@ -396,4 +404,33 @@ fn the_bar_below_stays_and_does_not_cover_the_list() {
             assert!(end > 0.0 && end < at.y, "{name}: {end} {at:?}");
         }
     }
+}
+
+/// 두 열로 놓은 사전에서 단어를 지우면 나머지는 열을 건너지 않고 위로만 당겨진다.
+#[test]
+fn a_forgotten_word_moves_only_its_own_column() {
+    let mut rig = Rig::new(WIDE);
+    rig.screen.go(Act::Open(PageName::Dictionary), rig.at());
+    rig.wait(1_000);
+    let words = |rig: &Rig| -> BTreeMap<u64, (f32, f32)> {
+        let shown = rig.screen.shown(rig.at());
+        let words = shown.iter().filter(|shown| ["word", "lesson", "phrase"].contains(&shown.item.id.0));
+        words.map(|shown| (shown.item.id.1, (shown.rect.x, shown.rect.y))).collect()
+    };
+    let before = words(&rig);
+    let sides = before.values().map(|(x, _)| x.to_bits()).collect::<BTreeSet<_>>();
+    assert_eq!(sides.len(), 2);
+    let forget = rig.first("forget-lesson");
+    rig.tap(forget);
+    for _ in 0..40 {
+        rig.step();
+        for (id, (x, y)) in words(&rig) {
+            // 아래에 있다가 올라온 줄은 견줄 것이 없다.
+            let Some(&(was, top)) = before.get(&id) else { continue };
+            // 사라지는 줄은 조금 작아진다.
+            assert!((x - was).abs() < 20.0 && y <= top + 4.0, "{id}: {was},{top} {x},{y}");
+        }
+    }
+    let after = words(&rig);
+    assert_eq!(before.keys().filter(|id| !after.contains_key(id)).count(), 1);
 }
