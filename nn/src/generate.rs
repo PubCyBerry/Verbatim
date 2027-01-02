@@ -128,6 +128,8 @@ pub enum Stop {
     Repeated,
     /// 부르는 쪽이 멈췄다.
     Aborted,
+    /// 적을 수 있는 토큰이 없다. 글을 끝낼 수도 없는 곳이다.
+    Stuck,
 }
 
 #[derive(Clone, Debug)]
@@ -147,8 +149,8 @@ pub struct Limits {
     pub stop_repeats: bool,
 }
 
-/// 점수에서 다음 토큰을 뽑는 함수.
-pub type Pick<'a> = &'a mut dyn FnMut(&[f32]) -> u32;
+/// 점수가 가장 높은 토큰과 모든 토큰의 점수에서 다음 토큰을 뽑는 함수. 뽑을 것이 없으면 `None`이고, 그러면 글이 [`Stop::Stuck`]으로 끝난다.
+pub type Pick<'a> = &'a mut dyn FnMut(u32, &[f32]) -> Option<u32>;
 
 /// 만드는 동안 확인하고 알리는 것.
 pub struct Watch<'a> {
@@ -209,8 +211,14 @@ pub fn generate_with(
         let mut accepted = 0;
         let next = loop {
             let next = match &mut watch.pick {
-                Some(pick) => pick(model.logits(accepted)),
-                None => best[accepted],
+                // 계산하지 못한 점수에서는 뽑지 않는다.
+                Some(_) if model.failure().is_some() => None,
+                Some(pick) => pick(best[accepted], model.logits(accepted)),
+                None => Some(best[accepted]),
+            };
+            let Some(next) = next else {
+                out.stop = Stop::Stuck;
+                return out;
             };
             if watch.ends.contains(&next) {
                 out.stop = Stop::End;
@@ -588,6 +596,41 @@ pub(crate) mod tests {
         assert_eq!((plain.stop, plain.tokens.len(), plain.passes), (Stop::End, 160, 161));
         assert_eq!((quoted.stop, &quoted.tokens), (Stop::End, &plain.tokens));
         assert!(quoted.passes < 80, "{}", quoted.passes);
+    }
+
+    /// 고를 수 있는 것을 제한해도 초안이 있을 때와 없을 때의 글이 같고, 고를 것이 없으면 거기에서 멈춘다.
+    #[test]
+    fn a_limited_choice_does_not_depend_on_the_draft() {
+        // 세 번에 한 번은 쓸 수 없는 599를 가장 높게 본다.
+        let next: fn(&[u32]) -> (u32, u32, f32) = |fed| match fed.len() {
+            len if len % 3 == 0 => (599, 100 + len as u32, 1.0),
+            len => (100 + len as u32, 1, 1.0),
+        };
+        let source: Vec<u32> = (100..160).collect();
+        let write = |draft: &mut dyn Draft, stuck: usize| {
+            let (mut asked, mut heard) = (0, Vec::new());
+            let mut pick = |best: u32, logits: &[f32]| {
+                asked += 1;
+                let allowed = (0..599).max_by(|&a, &b| logits[a as usize].total_cmp(&logits[b as usize]));
+                if asked == stuck { None } else { Some(best).filter(|best| *best != 599).or(allowed) }
+            };
+            let limits = Limits { tokens: 50, stop_repeats: false };
+            let mut hear = |token| heard.push(token);
+            let watch = Watch { aborted: &|| false, ends: &[0], pick: Some(&mut pick), heard: &mut hear };
+            let (mut model, mut pools) = (Stuck::new(next), Pools::new(1));
+            let out = generate_with(&mut model, &mut pools, &[100], draft, limits, watch);
+            assert_eq!(out.tokens, heard);
+            out
+        };
+        let plain = write(&mut Previous::new(&[]), 0);
+        let quoted = write(&mut Quote::new(&source), 0);
+        assert_eq!((plain.stop, plain.passes, &plain.tokens[..]), (Stop::Limit, 49, &source[1..50]));
+        assert_eq!((quoted.stop, &quoted.tokens), (Stop::Limit, &plain.tokens));
+        assert!(quoted.passes < 10, "{}", quoted.passes);
+        for draft in [&mut Previous::new(&[]) as &mut dyn Draft, &mut Quote::new(&source)] {
+            let out = write(draft, 21);
+            assert_eq!((out.stop, &out.tokens[..]), (Stop::Stuck, &source[1..21]));
+        }
     }
 
     #[test]

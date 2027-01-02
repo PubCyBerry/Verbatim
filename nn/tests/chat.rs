@@ -18,7 +18,7 @@ use std::{
 
 use serde_json::Value;
 use verbatim_nn::{
-    chat::{Answer, Chat, Listener, Piece, Question, Sampling, Turn},
+    chat::{Answer, Chat, Listener, Piece, Question, Rule, Sampling, Turn},
     generate::Stop,
     gguf::Gguf,
     kernels::Pool,
@@ -283,5 +283,107 @@ fn a_saved_instruction_gives_the_same_answers() {
         assert_eq!(prefixes().len(), saved.len());
         drop(chat);
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// 무엇이든 적어도 된다.
+struct Anything;
+
+impl Rule for Anything {
+    fn fits(&self, _: &[u8]) -> bool {
+        true
+    }
+    fn take(&mut self, _: &[u8]) {}
+    fn may_end(&self) -> bool {
+        true
+    }
+}
+
+/// `words`를 차례로 적거나 건너뛰기만 한다. 낱말의 앞에는 빈칸이 하나 있고, 글의 맨 앞에서는 없어도 된다.
+struct Copies {
+    words: Vec<String>,
+    /// 지금 있을 수 있는 자리. 낱말의 번호와 그 안에서 적은 바이트의 수다. 아직 아무것도 적지 않았으면 비어 있다.
+    places: Vec<(usize, usize)>,
+}
+
+impl Copies {
+    fn new(source: &str) -> Self {
+        let words = source.split_whitespace().map(|word| format!(" {word}")).collect();
+        Self { words, places: Vec::new() }
+    }
+
+    fn after(&self, bytes: &[u8]) -> Vec<(usize, usize)> {
+        let mut places = self.places.clone();
+        if places.is_empty() {
+            places = (0..self.words.len()).flat_map(|word| [(word, 0), (word, 1)]).collect();
+        }
+        for &byte in bytes {
+            let step = |(word, at): (usize, usize)| {
+                let ended = at == self.words[word].len();
+                let next =
+                    if ended { (word + 1..self.words.len()).map(|word| (word, 0)).collect() } else { vec![(word, at)] };
+                next.into_iter()
+                    .filter(|&(word, at)| self.words[word].as_bytes()[at] == byte)
+                    .map(|(word, at)| (word, at + 1))
+            };
+            places = places.into_iter().flat_map(step).collect();
+            places.sort_unstable();
+            places.dedup();
+        }
+        places
+    }
+}
+
+impl Rule for Copies {
+    fn fits(&self, bytes: &[u8]) -> bool {
+        !self.after(bytes).is_empty()
+    }
+    fn take(&mut self, bytes: &[u8]) {
+        self.places = self.after(bytes);
+    }
+    fn may_end(&self) -> bool {
+        self.places.iter().any(|&(word, at)| at == self.words[word].len())
+    }
+}
+
+/// 모두 허락하면 규칙이 없을 때와 답이 같다. 옮겨 적기만 허락하면 다른 낱말을 적지 않는다.
+#[test]
+#[ignore = "needs model files"]
+fn an_answer_keeps_to_the_rule() {
+    let source = "음 그 회의는 어 월요일 아니 화요일 오후 두 시에 2층에서 하고요 자료는 그 제가 어 미리 보내 드릴게요.";
+    let fixed = [
+        Turn::System("Remove filler words and words the speaker took back. Output only the cleaned text."),
+        Turn::User("음 사과를 어 세 개 아니 네 개 샀어요."),
+        Turn::Assistant { thought: "", text: "사과를 네 개 샀어요." },
+    ];
+    let turns = [&fixed[..], &[Turn::User(source)]].concat();
+    let models = MODELS.into_iter().chain([("gemma4", "gemma-4-E2B-gguf/gemma-4-E2B_q4_0-it.gguf")]);
+    for (name, file) in models {
+        let mut chat = open(file, None);
+        let sampling = Some(Sampling::GREEDY);
+        let question =
+            Question { turns: &turns, fixed: fixed.len(), thinking: None, source, limit: None, sampling, seed: 1 };
+        let mut ask = |rule: Option<&mut dyn Rule>| {
+            let mut listener = Listener { aborted: &|| false, piece: &mut |_| {} };
+            let answer = match rule {
+                Some(rule) => chat.answer_within(&question, &mut listener, rule),
+                None => chat.answer(&question, &mut listener),
+            };
+            let answer = answer.unwrap();
+            println!(
+                "{name}: answer {:.1?}, {} tokens in {} passes, {:?}\n  {}",
+                answer.times.answering, answer.tokens.answering, answer.passes, answer.stop, answer.text
+            );
+            answer
+        };
+        for _ in 0..3 {
+            let (free, same) = (ask(None), ask(Some(&mut Anything)));
+            assert_eq!((&same.text, same.stop, same.tokens.answering), (&free.text, free.stop, free.tokens.answering));
+            let mut rule = Copies::new(source);
+            let copied = ask(Some(&mut rule));
+            assert_eq!(copied.stop, Stop::End, "{name}");
+            let mut said = source.split(' ');
+            assert!(copied.text.split(' ').all(|word| said.any(|said| said == word)), "{name}: {}", copied.text);
+        }
     }
 }
