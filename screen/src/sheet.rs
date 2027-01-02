@@ -4,7 +4,6 @@ pub mod again;
 pub mod choices;
 mod confirm;
 mod fixing;
-mod license;
 pub mod model;
 mod more;
 mod name;
@@ -80,7 +79,6 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Hangul => Box::new(choices::hangul()),
         Window::Pace => Box::new(choices::pace()),
         Window::Switch => Box::new(choices::switch()),
-        Window::License => Box::new(license::License),
         Window::Model(model) => Box::new(model::Detail::new(model)),
         Window::Discard
         | Window::Ended

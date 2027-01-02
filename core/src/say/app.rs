@@ -545,6 +545,20 @@ words! {
         ja: format!("空き容量が足りません。あと{room}空けてください"),
         zh: format!("存储空间不足。请再腾出 {room}"),
     }
+    /// 사용자가 시킨 업데이트가 끝나 앱이 닫힌 뒤의 알림.
+    updated(number: &str) {
+        ko: format!("{number} 버전으로 업데이트했습니다"),
+        en: format!("Updated to version {number}"),
+        ja: format!("バージョン {number}にアップデートしました"),
+        zh: format!("已更新到版本 {number}"),
+    }
+    /// 저절로 설치하려면 사용자가 허용해야 한다. 누르면 앱이 열린다.
+    update_needs_you(number: &str) {
+        ko: format!("{number} 버전으로 업데이트할 수 있습니다"),
+        en: format!("Version {number} is available"),
+        ja: format!("バージョン {number}にアップデートできます"),
+        zh: format!("可更新到版本 {number}"),
+    }
     model_in_use {
         ko: "사용 중인 모델은 삭제할 수 없습니다",
         en: "You can't delete a model that's in use",
@@ -699,6 +713,8 @@ mod tests {
                     model_failed("X1"),
                     part_failed_because("X1"),
                     no_decoder("X1"),
+                    updated("X1"),
+                    update_needs_you("X1"),
                     unread_file("X1"),
                     tape_lost_too("X1"),
                     tape_kept_too("X1"),

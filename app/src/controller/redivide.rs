@@ -131,9 +131,13 @@ impl Controller {
         next
     }
 
-    /// 사용자가 하는 일이 있는지 여부. 말하거나, 음성 키보드를 열어 두었거나, 뒤에서 하는 일을 시켰다.
+    /// 사용자가 하는 일이 있는지 여부. 말하거나, 음성 키보드를 열어 두었거나, 뒤에서 하는 일을 시켰거나, 앱을 업데이트하고 있다.
     pub(super) fn is_in_the_way(&self) -> bool {
-        self.is_taken() || self.view.watches(Source::Keyboard) || self.is_dictating() || !self.may_work()
+        self.is_installing()
+            || self.is_taken()
+            || self.view.watches(Source::Keyboard)
+            || self.is_dictating()
+            || !self.may_work()
     }
 
     /// 사용자가 그사이에 이름을 붙이거나 지웠으면 하지 않는다.
@@ -348,6 +352,41 @@ mod tests {
 
     fn next(controller: &Controller, power: Power) -> Next {
         controller.next_of(controller.owing(), power)
+    }
+
+    /// 설치가 끝나면 프로세스도 끝난다. 그사이에 나누기 시작하면 나누던 것을 잃는다.
+    #[test]
+    fn nothing_is_divided_while_the_app_is_installed() {
+        let (controller, _dir) = waiting();
+        let next = || controller.next_of(vec![(RECORD, 0)], full());
+        assert!(matches!(next(), Next::Divide(RECORD)));
+        // 다시 누르면 앞의 것이 끝나기 전에 둘이 될 수 있다.
+        let (first, second) = (controller.hold_work(), controller.hold_work());
+        drop(first);
+        assert!(matches!(next(), Next::Wait));
+        // 나누고 있으면 설치하지 않는다.
+        assert!(!controller.would_lose_work());
+        controller.view.update(|s| s.redividing = Some(RECORD));
+        assert!(controller.would_lose_work());
+        controller.view.update(|s| s.redividing = None);
+        drop(second);
+        assert!(matches!(next(), Next::Divide(RECORD)));
+    }
+
+    /// 앱이 꺼진 채 저절로 설치를 기다리는 사이에 앱을 열면, 그 뒤에 그만두어도 새 제어부의 일이 막히지 않는다.
+    #[test]
+    fn an_app_opened_while_it_is_installed_goes_on_working() {
+        let before: Option<&'static Controller> = None;
+        let held = before.map(Controller::hold_work);
+        let (controller, _dir) = waiting();
+        drop(held);
+        assert!(!controller.is_installing());
+        assert!(matches!(controller.next_of(vec![(RECORD, 0)], full()), Next::Divide(RECORD)));
+        // 그 뒤에 사용자가 시킨 설치도 제대로 세고 푼다.
+        let held = controller.hold_work();
+        assert!(controller.is_installing());
+        drop(held);
+        assert!(!controller.is_installing());
     }
 
     #[test]

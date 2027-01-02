@@ -33,6 +33,7 @@ use verbatim_core::{
     shortcut::{Act, Keys, Way},
     state::{Engine, State},
     typist::{self, Step, Typist},
+    update::{RELEASES, Status},
 };
 use verbatim_engine::{error, info, samples};
 use verbatim_win::{
@@ -220,6 +221,7 @@ pub fn run(trial: Option<Trial>) {
             Item::Group(say::home::language_models().into(), controller.view.read(|s| writer_rows(s, readying))),
             Item::Group(say::terms::device().into(), device_rows(&controller.devices())),
             Item::Gap,
+            controller.view.read(|s| update_row(s.update)),
             row(say::desk::exit(), true, Choice::Quit),
         ];
         if way == Way::Press {
@@ -268,6 +270,16 @@ pub fn run(trial: Option<Trial>) {
                     tray::tell("자동 실행 설정을 변경하지 못했습니다");
                 }
             }
+            Choice::Update => {
+                if matches!(controller.view.read(|s| s.update), Status::Ready { .. }) {
+                    super::open_url(RELEASES.to_owned());
+                } else {
+                    thread::spawn(move || {
+                        controller.look_for_update();
+                        tray::tell(&update_news(controller.view.read(|s| s.update)));
+                    });
+                }
+            }
             Choice::Quit => return false,
         }
         true
@@ -286,6 +298,25 @@ pub fn run(trial: Option<Trial>) {
     _ = desk.join();
 }
 
+/// 업데이트를 확인하는 줄. 새 버전을 찾았으면 받는 페이지를 연다.
+fn update_row(status: Status) -> Item<Choice> {
+    let text = match status {
+        Status::Asking => say::settings::checking_update().to_owned(),
+        Status::Ready { version, .. } => say::desk::get_update(&version.to_string()),
+        _ => say::settings::check_update().to_owned(),
+    };
+    Item::Row(Row { enabled: !status.busy(), ..Row::new(&text, Choice::Update) })
+}
+
+/// 확인한 결과. 메뉴는 고르면 닫히므로 아이콘 옆에 알린다.
+fn update_news(status: Status) -> String {
+    match status {
+        Status::Ready { version, .. } => say::app::update_needs_you(&version.to_string()),
+        Status::Failed(_) => say::settings::update_not_checked().to_owned(),
+        _ => say::settings::latest_version().to_owned(),
+    }
+}
+
 /// 트레이 메뉴에서 고른 것.
 enum Choice {
     /// 단축키를 알려 주기만 하는 줄. 메뉴를 누르면 쓰던 칸을 떠나므로 여기에서 시작하지 않는다.
@@ -293,6 +324,8 @@ enum Choice {
     /// 단축키를 고르는 창을 연다.
     Shortcut,
     Copy,
+    /// 새 버전이 있는지 확인하거나, 받는 페이지를 연다.
+    Update,
     /// 음성 모델을 받는다.
     Get(Model),
     /// 받던 것을 멈춘다. 다시 받으면 이어서 받는다.

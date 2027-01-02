@@ -39,6 +39,14 @@ const RECEIVER: &str = r#"<receiver
             android:permission="android.permission.DUMP" />
     "#;
 
+/// 앱에 넣은 것의 출처와 라이선스의 전문. Apache License 2.0은 전문을, 공공누리 제1유형은 출처를 함께 주라고 한다. 화면에서는 보여 주지 않으므로
+/// 빼면 안 된다.
+pub const LICENSES: [(&str, &str); 3] = [
+    ("Apache-2.0.txt", "core/src/keys/lexicon/LICENSE-APACHE"),
+    ("Pretendard-OFL-1.1.txt", "core/assets/pretendard/LICENSE"),
+    ("NOTICE.txt", "xtask/src/notice.txt"),
+];
+
 /// release APK를 빌드하고 서명해 `target/apk`에 둔다. `abis`가 비어 있으면 배포하는 ABI를 넣는다.
 pub fn apk(abis: &[&str]) -> Result<()> {
     if let Some(unknown) = abis.iter().find(|abi| !ABIS.iter().any(|(known, _)| known == *abi)) {
@@ -49,11 +57,9 @@ pub fn apk(abis: &[&str]) -> Result<()> {
     let version = fs::read_to_string(root().join("version.txt"))?.trim().to_owned();
     let trial = is_trial(env::var(LABEL).ok().as_deref());
     let mut parts = vec![("classes.dex".to_owned(), Source::Bytes(dex::write(&classes(trial))))];
-    // Apache License 2.0은 받는 사람에게 전문을 함께 주라고 한다.
-    let license = root().join("core/src/keys/lexicon/LICENSE-APACHE");
-    parts.push(("assets/licenses/Apache-2.0.txt".to_owned(), Source::File(license)));
-    let license = root().join("core/assets/pretendard/LICENSE");
-    parts.push(("assets/licenses/Pretendard-OFL-1.1.txt".to_owned(), Source::File(license)));
+    for (name, path) in LICENSES {
+        parts.push((format!("assets/licenses/{name}"), Source::File(root().join(path))));
+    }
     for (abi, arch) in ABIS.iter().filter(|(abi, _)| wanted.contains(abi)) {
         parts.push((format!("lib/{abi}/libverbatim.so"), Source::File(library(arch)?)));
         if *abi == qairt::RUNTIME_ABI {

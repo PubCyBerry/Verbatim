@@ -10,17 +10,8 @@ use super::{aim, words::Strokes};
 const KOREAN: &str = include_str!("lexicon/ko.txt");
 const ENGLISH: &str = include_str!("lexicon/en.txt");
 
-/// Apache License 2.0의 전문. APK에도 파일로 들어 있다.
-const LICENSE: &str = include_str!("lexicon/LICENSE-APACHE");
-
 /// 줄의 끝에 있는 수의 자릿수.
 const DIGITS: usize = 2;
-
-/// Apache License 2.0의 전문을 나눈 문단. 화면의 폭에 맞춰 줄을 나눌 수 있게 원래의 줄바꿈을 없앤다.
-pub fn license() -> impl Iterator<Item = String> {
-    let paragraphs = LICENSE.split("\n\n").map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "));
-    paragraphs.filter(|paragraph| !paragraph.is_empty())
-}
 
 /// 목록의 낱말과 자주 쓰는 정도(0~99). 글쇠의 순서로 나온다.
 ///
@@ -143,14 +134,6 @@ mod tests {
         // 못 읽는 줄이 없다.
         assert_eq!(words(true).count(), KOREAN.lines().count());
         assert_eq!(words(false).count(), ENGLISH.lines().count());
-    }
-
-    #[test]
-    fn the_license_is_whole() {
-        let words = |text: &str| text.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-        assert_eq!(words(&license().collect::<Vec<_>>().join(" ")), words(LICENSE));
-        assert!(license().count() > 30);
-        assert!(license().all(|paragraph| !paragraph.contains('\n')));
     }
 
     #[test]

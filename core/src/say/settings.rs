@@ -6,8 +6,79 @@ words! {
     // 설정. 다른 화면에도 나오는 이름은 용어표에 있다.
     general { ko: "일반", en: "General", ja: "一般", zh: "通用" }
     about { ko: "앱 정보", en: "About", ja: "アプリ情報", zh: "关于" }
-    version { ko: "버전", en: "Version", ja: "バージョン", zh: "版本" }
-    licenses { ko: "오픈소스 라이선스", en: "Open-source licenses", ja: "オープンソースライセンス", zh: "开源许可" }
+    version(number: &str) {
+        ko: format!("버전 {number}"),
+        en: format!("Version {number}"),
+        ja: format!("バージョン {number}"),
+        zh: format!("版本 {number}"),
+    }
+    check_update { ko: "업데이트 확인", en: "Check for updates", ja: "アップデートを確認", zh: "检查更新" }
+    update { ko: "업데이트", en: "Update", ja: "アップデート", zh: "更新" }
+    checking_update { ko: "확인 중", en: "Checking", ja: "確認中", zh: "正在检查" }
+    latest_version { ko: "최신 버전입니다", en: "You have the latest version", ja: "最新バージョンです", zh: "已是最新版本" }
+    update_ready(number: &str, size: &str) {
+        ko: format!("새 버전 {number}, {size}"),
+        en: format!("New version {number}, {size}"),
+        ja: format!("新しいバージョン {number}、{size}"),
+        zh: format!("新版本 {number}，{size}"),
+    }
+    update_prepared(number: &str) {
+        ko: format!("{number} 버전을 설치할 준비가 됐습니다"),
+        en: format!("Version {number} is ready to install"),
+        ja: format!("バージョン {number}をインストールできます"),
+        zh: format!("版本 {number} 已准备好安装"),
+    }
+    installing_update {
+        ko: "설치하는 중입니다. 끝나면 앱이 닫힙니다",
+        en: "Installing. The app closes when it's done",
+        ja: "インストール中です。終わるとアプリが閉じます",
+        zh: "正在安装。完成后应用会关闭",
+    }
+    update_not_checked {
+        ko: "업데이트를 확인하지 못했습니다",
+        en: "Couldn't check for updates",
+        ja: "アップデートを確認できませんでした",
+        zh: "无法检查更新",
+    }
+    update_not_received {
+        ko: "업데이트를 다운로드하지 못했습니다",
+        en: "Couldn't download the update",
+        ja: "アップデートをダウンロードできませんでした",
+        zh: "无法下载更新",
+    }
+    update_no_space {
+        ko: "저장 공간이 부족해 업데이트하지 못했습니다",
+        en: "Not enough storage to update",
+        ja: "空き容量が足りないため、アップデートできませんでした",
+        zh: "存储空间不足，无法更新",
+    }
+    update_refused {
+        ko: "다운로드한 파일이 올바르지 않아 설치하지 않았습니다",
+        en: "The downloaded file wasn't valid, so it wasn't installed",
+        ja: "ダウンロードしたファイルが正しくないため、インストールしませんでした",
+        zh: "下载的文件无效，未安装",
+    }
+    update_not_installed {
+        ko: "업데이트를 설치하지 못했습니다",
+        en: "Couldn't install the update",
+        ja: "アップデートをインストールできませんでした",
+        zh: "无法安装更新",
+    }
+    update_waits {
+        ko: "받아쓰거나 화자를 확인하는 중에는 설치하지 않습니다. 끝난 뒤 다시 누르세요",
+        en: "Not installed while transcribing or checking speakers. Try again when it's done",
+        ja: "文字起こし中や話者の確認中はインストールしません。終わってから、もう一度押してください",
+        zh: "转写或确认说话人期间不会安装。请在结束后重试",
+    }
+    auto_update { ko: "자동 업데이트", en: "Auto-update", ja: "自動アップデート", zh: "自动更新" }
+    auto_update_note {
+        ko: "앱을 사용하지 않을 때 Wi-Fi로 다운로드해 설치합니다. 휴대폰이 물으면 한 번 눌러야 합니다",
+        en: "Downloads over Wi-Fi and installs while you're not using the app. If your phone asks, you'll need to confirm",
+        ja: "アプリを使っていないときに、Wi-Fiでダウンロードしてインストールします。端末が確認を求めたら、一度押す必要があります",
+        zh: "在不使用应用时通过 Wi-Fi 下载并安装。如果手机询问，需要点按确认一次",
+    }
+    changes { ko: "변경 사항", en: "What's new", ja: "変更点", zh: "更新内容" }
+    report { ko: "문제 신고", en: "Report a problem", ja: "問題を報告", zh: "反馈问题" }
     clean_note {
         ko: "'음', '어' 같은 말과 반복을 빼고 문장 부호를 정리합니다",
         en: "Removes filler words and repeats, and fixes punctuation",
@@ -127,6 +198,12 @@ mod tests {
 
     #[test]
     fn every_value_is_written_in_every_language() {
-        every_value_is_written(&[(&["0.15"], || hold_time(150)), (&["7"], || buzz_level(7))]);
+        every_value_is_written(&[
+            (&["0.15"], || hold_time(150)),
+            (&["7"], || buzz_level(7)),
+            (&["X1"], || version("X1")),
+            (&["X1", "X2"], || update_ready("X1", "X2")),
+            (&["X1"], || update_prepared("X1")),
+        ]);
     }
 }
