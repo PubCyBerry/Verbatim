@@ -88,6 +88,8 @@ const DROP: f32 = 3.0;
 
 /// 길게 누르는 글자의 크기(dp).
 const HINT: f32 = 9.0;
+/// 길게 누르는 글자와 키의 글자 가운데 가장 높이 올라오는 글자.
+const TALLEST: &str = "$";
 
 /// 낱말을 적는 키의 글과, 언어의 이름의 크기(sp).
 const WORD: f32 = Style::Label.value().size;
@@ -925,9 +927,9 @@ impl Scene {
         let inked = canvas.ink(text, kind);
         canvas.text(text, (center.0 - inked.center().0, center.1 + drop), Align::Start, kind, ink);
         if let Some((hint, kind)) = hint {
-            // 오른쪽은 칠해지는 끝을, 위는 가장 높이 올라오는 괄호를 같은 만큼 띄운다. 나머지 글자의 밑선은 괄호와 같다.
+            // 오른쪽은 칠해지는 끝을, 위는 가장 높이 올라오는 글자를 같은 만큼 띄운다. 나머지 글자의 밑선은 그 글자와 같다.
             let gap = self.hint_gap(canvas, cap, kind);
-            let (inked, tallest) = (canvas.ink(hint, kind), canvas.ink("(", kind));
+            let (inked, tallest) = (canvas.ink(hint, kind), canvas.ink(TALLEST, kind));
             let at = (cap.x + cap.w - gap - inked.x - inked.w, cap.y + gap - tallest.y);
             canvas.text(hint, at, Align::Start, kind, theme.ink_3.fade(fade));
         }
@@ -937,9 +939,9 @@ impl Scene {
     /// 다르지 않게 가장 높은 글자와 가장 넓은 모음으로 정한다.
     fn hint_gap(&self, canvas: &mut dyn Canvas, cap: Rect, hint: Type) -> f32 {
         let letter = self.key_type(LETTER, false);
-        let (tall, above) = (canvas.ink("$", letter), canvas.ink("(", hint));
+        let (tall, above) = (canvas.ink(TALLEST, letter), canvas.ink(TALLEST, hint));
         let (wide, beside) = (canvas.ink("ㅔ", letter), canvas.ink("ㅖ", hint));
-        // 괄호의 위 끝에서 밑선까지의 높이.
+        // 가장 높은 글자의 위 끝에서 밑선까지의 높이.
         let rise = MIDDLE * hint.size - above.y;
         let height = cap.h / 2.0 + self.dp(DROP) + tall.y - rise - self.dp(TIGHT);
         let width = (cap.w - wide.w) / 2.0 - beside.w - self.dp(TIGHT);
