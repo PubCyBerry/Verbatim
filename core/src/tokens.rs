@@ -34,8 +34,11 @@ pub struct Colors {
     pub on_pill_2: Color,
     pub scrim: Color,
     pub shadow: Shadow,
-    /// 순서를 바꾸지 않는다. 이웃한 색끼리 색각 이상에서도 구별된다.
+    /// 밝기와 채도가 비슷한 한 벌이다. 순서를 바꾸지 않는다. 이웃한 색끼리 색각 이상에서도 구별된다.
     pub speakers: [Color; 8],
+    /// 화자의 원을 칠할 때 `canvas`에 화자의 색을 섞는 비율과, 그 안의 글자를 적을 때 화자의 색에 `ink`를 섞는 비율.
+    pub speaker_face: f32,
+    pub speaker_letter: f32,
 }
 
 impl Colors {
@@ -65,15 +68,17 @@ impl Colors {
         scrim: Color(0x5c0a_0b0e),
         shadow: Shadow { drop: 8.0, blur: 28.0, color: Color(0x1a11_1318), edge: Color(0) },
         speakers: [
-            Color(0xff25_7de0),
-            Color(0xfff4_7230),
-            Color(0xff00_b894),
-            Color(0xfff2_a600),
-            Color(0xffee_7fac),
-            Color(0xff00_8a17),
-            Color(0xff6a_4ce2),
-            Color(0xffec_4647),
+            Color(0xff27_5aa3),
+            Color(0xff06_836c),
+            Color(0xff85_5b00),
+            Color(0xff8c_385f),
+            Color(0xff05_7aa2),
+            Color(0xff11_6d33),
+            Color(0xff6f_4f94),
+            Color(0xffa7_5448),
         ],
+        speaker_face: 0.16,
+        speaker_letter: 0.22,
     };
 
     pub const DARK: Self = Self {
@@ -97,15 +102,17 @@ impl Colors {
         scrim: Color(0x9900_0000),
         shadow: Shadow { drop: 12.0, blur: 32.0, color: Color(0x9900_0000), edge: Color(0xff26_282e) },
         speakers: [
-            Color(0xff33_8ced),
-            Color(0xffe7_6624),
-            Color(0xff00_a888),
-            Color(0xffd2_8e05),
-            Color(0xffe2_4d8b),
-            Color(0xff0a_ac23),
-            Color(0xff98_87ef),
-            Color(0xffeb_6263),
+            Color(0xff4c_80cc),
+            Color(0xff2a_af93),
+            Color(0xffb9_8731),
+            Color(0xffb7_5f85),
+            Color(0xff21_a1d2),
+            Color(0xff44_9459),
+            Color(0xffa9_84d4),
+            Color(0xffcc_796c),
         ],
+        speaker_face: 0.3,
+        speaker_letter: 0.35,
     };
 }
 

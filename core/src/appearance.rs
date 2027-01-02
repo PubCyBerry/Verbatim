@@ -75,6 +75,8 @@ impl Colors {
                 edge: light.shadow.edge.mix(dark.shadow.edge, part),
             },
             speakers,
+            speaker_face: length(light.speaker_face, dark.speaker_face),
+            speaker_letter: length(light.speaker_letter, dark.speaker_letter),
         }
     }
 

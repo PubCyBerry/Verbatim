@@ -710,9 +710,9 @@ impl Reading {
         let (size, title) = (Avatar::size(room), Self::title_height(room));
         let top = rect.y - title;
         let speakers = self.speakers();
-        let mut hash = DefaultHasher::new();
-        (&name, tint(speaker, &speakers, &colors).0).hash(&mut hash);
         let avatar = Avatar::new(speaker, source.names, &speakers, room);
+        let mut hash = DefaultHasher::new();
+        (&name, avatar.shades()).hash(&mut hash);
         let look = Portrait { ride: ride(), avatar, version: hash.finish() };
         let at = Rect::new(rect.x - room.dp(BESIDE) - size, top, size, size);
         let mut item = Item::new(Id("avatar", number), at, Look::Live(Rc::new(look)));

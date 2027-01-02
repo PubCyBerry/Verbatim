@@ -1,4 +1,4 @@
-//! 화자의 그림. 화자의 색을 칠한 원에 이름의 첫 글자를 적는다.
+//! 화자의 그림. 화자의 색을 옅게 칠한 원에 같은 계열의 짙은 글자로 이름의 첫 글자를 적는다.
 
 use verbatim_core::tokens::{S4, S10};
 use verbatim_core::{
@@ -29,9 +29,14 @@ impl Avatar {
 
     /// `speakers`는 그 기록에 나오는 화자다.
     pub fn new(speaker: i32, names: &[(i32, String)], speakers: &[i32], room: &mut Room) -> Self {
-        let color = tint(speaker, speakers, &room.colors);
+        let (color, ink) = shades(tint(speaker, speakers, &room.colors), &room.colors);
         let letter = Words::single(&letter(speaker, names), FACE, room);
-        Self { letter, size: Self::size(room), color, ink: readable(color) }
+        Self { letter, size: Self::size(room), color, ink }
+    }
+
+    /// 칠하는 색. 이것이 바뀌면 다시 그린다.
+    pub fn shades(&self) -> (u32, u32) {
+        (self.color.0, self.ink.0)
     }
 
     /// 왼쪽 위가 `at`에 오게 그린다.
@@ -53,34 +58,36 @@ fn letter(speaker: i32, names: &[(i32, String)]) -> String {
     if number.is_empty() { name.chars().take(1).collect() } else { number }
 }
 
-/// 밝은 글자와 어두운 글자 가운데 `back` 위에서 더 잘 보이는 색. 화자의 색은 밝기가 저마다 달라 한 가지로 정하면 읽기 어려운 것이 있다.
-fn readable(back: Color) -> Color {
-    let (light, dark) = (Colors::LIGHT.on_ink, Colors::LIGHT.ink);
-    if contrast(light, back) > contrast(dark, back) { light } else { dark }
-}
-
-/// WCAG의 명암비.
-fn contrast(a: Color, b: Color) -> f32 {
-    let light = |color: Color| {
-        let part = |shift: u32| {
-            let value = (color.0 >> shift & 0xff) as f32 / 255.0;
-            if value <= 0.040_45 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) + 0.05
-    };
-    let (a, b) = (light(a), light(b));
-    a.max(b) / a.min(b)
+/// 원의 바탕과 글자의 색. 어느 화자나 같은 방법으로 섞어 한 벌로 보인다.
+fn shades(color: Color, colors: &Colors) -> (Color, Color) {
+    (colors.canvas.mix(color, colors.speaker_face), color.mix(colors.ink, colors.speaker_letter))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// WCAG의 명암비.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let light = |color: Color| {
+            let part = |shift: u32| {
+                let value = (color.0 >> shift & 0xff) as f32 / 255.0;
+                if value <= 0.040_45 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
     #[test]
     fn the_letter_can_be_read_on_every_color() {
         for colors in [Colors::LIGHT, Colors::DARK] {
             for color in colors.speakers {
-                assert!(contrast(readable(color), color) >= 4.49, "{color:?}");
+                let (face, ink) = shades(color, &colors);
+                assert!(contrast(ink, face) >= 4.5, "{color:?} {}", contrast(ink, face));
+                // 이름 옆의 점과 막대는 바탕과 구별된다.
+                assert!(contrast(color, colors.canvas) >= 3.0, "{color:?}");
             }
             for ink in [colors.ink, colors.ink_2, colors.ink_3] {
                 assert!(contrast(ink, colors.bubble) >= 4.5, "{ink:?}");
