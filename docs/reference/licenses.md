@@ -8,6 +8,8 @@ description: 모델, 라이브러리, 샘플 음성, 낱말 목록, 아이콘의
 
 앱과 저장소에 쓴 구성 요소의 라이선스와 출처를 적었습니다.
 
+앱의 화면에는 보여 주지 않습니다. 앱에 넣은 낱말 목록과 모델의 출처(`NOTICE.txt`)와 라이선스의 전문(`Apache-2.0.txt`, `Pretendard-OFL-1.1.txt`)은 APK의 `assets/licenses/`와 Windows용 압축 파일의 `licenses/`에 들어 있습니다. 배포의 조건이므로 빼지 않습니다.
+
 | 구성 요소 | 라이선스 | 출처 |
 |---|---|---|
 | Cohere Transcribe 2 가중치 | Apache-2.0 | CohereLabs/cohere-transcribe-2.0, cohere-transcribe-2.0-nano, GGUF 변환 handy-computer |
@@ -24,7 +26,7 @@ description: 모델, 라이브러리, 샘플 음성, 낱말 목록, 아이콘의
 | QNN runtime 라이브러리 (APK에 포함) | Qualcomm AI Runtime의 license (비공개 소프트웨어, 재배포 조건은 AAR의 `LICENSE.pdf`) | Maven `com.qualcomm.qti:qnn-runtime` 2.53.0 |
 | QNN header (빌드에 사용, 저장소에 없음) | 위와 같음 | Qualcomm AI Runtime SDK 2.53.0.261127 |
 | 자판의 한국어 낱말 목록 (APK에 포함) | 공공누리 제1유형(출처 표시) | 국립국어원 ["현대 국어 사용 빈도 조사"](https://korean.go.kr/front/etcData/etcDataView.do?etc_seq=60)(2002)의 낱말과 빈도를 고르고, 직접 적은 낱말을 더함 |
-| 자판의 영어 낱말 목록 (APK에 포함) | Apache-2.0. Copyright 2008 The Android Open Source Project | AOSP LatinIME의 [`en_US_wordlist.combined.gz`](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/refs/heads/main/dictionaries/)에서 고르고, 직접 적은 낱말을 더함. 자판이 이어 누를 글쇠를 짐작하는 처음 값(`core/src/keys/first.bin`)도 이 빈도로 셈. 전문은 `core/src/keys/lexicon/LICENSE-APACHE`와 APK의 `assets/licenses/Apache-2.0.txt`에 있고, 앱의 "모델" 화면 아래에서 열림 |
+| 자판의 영어 낱말 목록 (APK에 포함) | Apache-2.0. Copyright 2008 The Android Open Source Project | AOSP LatinIME의 [`en_US_wordlist.combined.gz`](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/refs/heads/main/dictionaries/)에서 고르고, 직접 적은 낱말을 더함. 자판이 이어 누를 글쇠를 짐작하는 처음 값(`core/src/keys/first.bin`)도 이 빈도로 셈. 전문은 `core/src/keys/lexicon/LICENSE-APACHE`에 있음 |
 | Cohere Transcribe 2와 Cohere Transcribe 2 Nano의 NPU용 encoder | 원본 가중치 Apache-2.0. Qualcomm AI Runtime SDK로 변환했고 [배포 조건](../decisions/0016-publish-converted-npu-encoders.md)이 있음 | [taehunkim/verbatim-npu-encoders](https://huggingface.co/taehunkim/verbatim-npu-encoders). APK에 넣지 않고 앱에서 받음 |
 | 글꼴 Pretendard(`core/assets/pretendard/`, APK와 Windows 앱에 포함) | SIL Open Font License 1.1. Copyright (c) 2021, Kil Hyung-jin. 이름 "Pretendard"가 예약되어 있어 고치지 않은 파일을 씀 | [orioncactus/pretendard](https://github.com/orioncactus/pretendard)의 `PretendardVariable.ttf`. 라이선스의 전문은 글꼴의 옆과, 앱의 `assets/licenses/Pretendard-OFL-1.1.txt`에 있음 |
 | 앱 아이콘과 알림 아이콘 | Apache-2.0 | Material Icons |

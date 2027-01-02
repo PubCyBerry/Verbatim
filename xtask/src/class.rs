@@ -30,7 +30,7 @@ pub const TRIAL: [Class; 1] = [Class {
 }];
 
 /// 메서드의 내용은 app/src/platform/android/에 있다. 다른 클래스의 부모는 그 클래스보다 먼저 적는다.
-pub const CLASSES: [Class; 14] = [
+pub const CLASSES: [Class; 16] = [
     Class {
         name: "dev/verbatim/demo/WorkService",
         parent: "android/app/Service",
@@ -39,6 +39,22 @@ pub const CLASSES: [Class; 14] = [
             ("onStartCommand", "(Landroid/content/Intent;II)I"),
             ("onTimeout", "(II)V"),
             ("onDestroy", "()V"),
+        ],
+        ..Class::PLAIN
+    },
+    // 둘의 메서드는 update.rs에 있다.
+    Class {
+        name: "dev/verbatim/demo/Updated",
+        parent: "android/content/BroadcastReceiver",
+        methods: &[("onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V")],
+        ..Class::PLAIN
+    },
+    Class {
+        name: "dev/verbatim/demo/UpdateJob",
+        parent: "android/app/job/JobService",
+        methods: &[
+            ("onStartJob", "(Landroid/app/job/JobParameters;)Z"),
+            ("onStopJob", "(Landroid/app/job/JobParameters;)Z"),
         ],
         ..Class::PLAIN
     },

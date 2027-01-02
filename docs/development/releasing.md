@@ -31,6 +31,16 @@ flowchart LR
 
 PR을 `main`과 합친 내용이 CI가 이미 통과시킨 것과 같으면 검사를 되풀이하지 않습니다. 병합하거나 닫은 PR의 검사는 취소합니다.
 
+아래의 것은 바꾸지 않습니다. 설치된 앱이 [이것으로 새 버전을 찾고 확인하므로](../decisions/0033-update-from-github-releases.md), 바꾸면 그전에 설치한 앱은 더 업데이트하지 못합니다.
+
+| 바꾸지 않는 것 | 값 |
+|---|---|
+| 태그 | `v<버전>`. 버전은 숫자 셋 |
+| APK의 이름 | `verbatim-<버전>-release.apk` |
+| 저장소의 주소 | `github.com/PubCyBerry/Verbatim` |
+| 서명 키 | 지금까지 릴리스한 APK와 같은 것. 잃으면 되살릴 수 없음 |
+| 앱의 패키지 이름 | `dev.verbatim.demo` |
+
 릴리스할 내용이 CI가 이미 통과시킨 것과 같으면 검사를 되풀이하지 않고 APK만 빌드합니다. `version.txt`, `CHANGELOG.md`, `.release-please-manifest.json`만 다르면 같은 것으로 봅니다(`scripts/content-hash.sh`, `scripts/passed-before.sh`). 다르거나 알아내지 못하면 검사를 모두 실행합니다. 배포하는 APK는 저장해 둔 빌드 결과를 쓰지 않고 처음부터 컴파일합니다.
 
 릴리스 빌드는 저장소 secret `SIGNING_KEYSTORE_BASE64`(keystore 파일을 base64로 인코딩한 값)와 `SIGNING_PROPERTIES`(`signing.properties` 내용)로 서명합니다.

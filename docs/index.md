@@ -86,6 +86,8 @@ okf_version: "0.2"
 
 * [이름을 붙인 사람의 목소리를 기록과 따로 기기에 쌓아 다음 녹음에서 알아봄](decisions/0032-keep-voices-apart-from-records.md) - 사람마다 목소리의 특징을 기록과 녹음과 따로 저장하는 형식, 배우고 빼는 때, 기기 밖으로 내보내지 않는 것, 특징을 구하는 모델을 정한 결정 (accepted)
 
+* [GitHub의 릴리스에서 앱이 스스로 새 버전을 확인하고 설치](decisions/0033-update-from-github-releases.md) - 새 버전을 찾는 곳, 설치하기 전에 확인하는 것, 저절로 하는 때, 밖으로 보내는 것, 화면에서 뺀 라이선스의 글을 두는 곳을 정한 결정 (accepted)
+
 * [글꼴 하나를 앱에 담아 어느 기기에서나 같은 글꼴로 그림](decisions/0034-bundle-one-font.md) - 시스템의 글꼴 대신 Pretendard를 앱에 담는 까닭, 담는 방법, 없는 글자와 시스템의 글자 설정을 다루는 방법을 정한 결정 (accepted)
 
 # docs/development

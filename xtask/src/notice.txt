@@ -1,0 +1,28 @@
+Verbatim에 들어 있는 자료의 출처
+Sources of the material included in Verbatim
+
+자판의 한국어 낱말 목록
+  국립국어원 "현대 국어 사용 빈도 조사"(2002)의 낱말과 빈도를 고르고 직접 적은 낱말을 더해 만들었습니다.
+  공공누리 제1유형(출처 표시)에 따라 이용합니다.
+  Adapted from the National Institute of Korean Language's "Survey of Modern Korean Usage Frequency" (2002), KOGL Type 1.
+
+자판의 영어 낱말 목록
+  AOSP LatinIME의 영어 낱말 목록에서 고르고 직접 적은 낱말을 더해 만들었습니다.
+  Copyright 2008 The Android Open Source Project
+  Apache License 2.0. 전문은 같은 폴더의 Apache-2.0.txt에 있습니다.
+  Adapted from the AOSP LatinIME English word list. The full license is in Apache-2.0.txt.
+
+화자를 알아보는 모델
+  Alibaba 3D-Speaker의 CAM++입니다. 가중치의 형식을 바꿨습니다.
+  Apache License 2.0. 전문은 같은 폴더의 Apache-2.0.txt에 있습니다.
+  CAM++ from Alibaba's 3D-Speaker. The weights were converted to another format. The full license is in Apache-2.0.txt.
+
+글꼴 Pretendard
+  https://github.com/orioncactus/pretendard 의 PretendardVariable.ttf이고, 고치지 않았습니다. Not modified.
+  Copyright (c) 2021, Kil Hyung-jin, with Reserved Font Name Pretendard.
+  SIL Open Font License 1.1
+  전문은 같은 폴더의 Pretendard-OFL-1.1.txt에 있습니다.
+  The full license is in Pretendard-OFL-1.1.txt.
+
+나머지 구성 요소의 라이선스와 출처
+  https://github.com/PubCyBerry/Verbatim/blob/main/docs/reference/licenses.md

@@ -23,7 +23,7 @@ use crate::{
     shortcut::{Keys, Way},
     speaker::{self, Cast, SpeakerRun, SpeakerTurn, Word},
     tidy::Before,
-    writer,
+    update, writer,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -603,6 +603,8 @@ pub struct State {
     pub memory_bytes: u64,
     /// 지난 실행이 남긴 기록을 아직 읽고 있는지 여부. 그동안에는 화면에 기록의 목록을 보내지 않는다.
     pub reading_records: bool,
+    /// 앱의 새 버전을 확인하고 설치하는 일.
+    pub update: update::Status,
 }
 
 /// 마이크를 켰지만 들리지 않는 까닭.
@@ -701,6 +703,7 @@ impl State {
             total_wall_ms: 0,
             memory_bytes: 0,
             reading_records: false,
+            update: update::Status::default(),
         }
     }
 

@@ -129,8 +129,6 @@ pub enum Window {
     CostsData(Fetch),
     /// 알림을 허용해 달라고 왜 묻는지 보여 준다.
     AllowNotifications(Notify),
-    /// 자판의 낱말 목록이 따르는 라이선스의 전문.
-    License,
     DeleteModel(Model),
     /// 모델의 NPU용 encoder를 지울지 묻는다.
     DeleteNpu(Model),
