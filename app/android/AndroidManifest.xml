@@ -38,6 +38,7 @@
     <!-- NPU 쪽 프로세서(DSP)가 libQnnHtpV79Skel.so와 libQnnHtpV75Skel.so를 파일 경로로 읽으므로 라이브러리를 설치할 때 풀어 둔다. -->
     <application
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
         android:dataExtractionRules="@xml/data_extraction"
         android:enableOnBackInvokedCallback="@bool/back"
         android:extractNativeLibs="true"

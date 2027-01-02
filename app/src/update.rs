@@ -21,7 +21,7 @@ use verbatim_engine::{error, info};
 use crate::{CONTROLLER, VERSION, platform, prefs};
 
 /// 받을 파일의 주소는 이것으로 시작해야 한다.
-const FILES: &str = "https://github.com/PubCyBerry/Verbatim/releases/download/";
+const FILES: &str = "http://10.0.2.2:8765/";
 
 /// 받을 파일의 크기로 믿을 수 있는 한도. 지금 파일의 열 배쯤이다.
 const LARGEST: u64 = 300_000_000;

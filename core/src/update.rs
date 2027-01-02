@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::Transfer;
 
 /// 마지막으로 공개한 버전을 알려 주는 주소. 시험판과 초안은 나오지 않는다.
-pub const LATEST: &str = "https://api.github.com/repos/PubCyBerry/Verbatim/releases/latest";
+pub const LATEST: &str = "http://10.0.2.2:8765/latest.json";
 
 /// 버전마다 달라진 것을 적은 페이지. Windows에서는 여기에서 받는다.
 pub const RELEASES: &str = "https://github.com/PubCyBerry/Verbatim/releases";
