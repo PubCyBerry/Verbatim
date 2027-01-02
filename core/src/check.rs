@@ -91,12 +91,17 @@ impl Edit {
         request(self.text, self.order)
     }
 
+    /// 시킨 대로 바꾼 글.
+    pub fn right(&self) -> String {
+        self.text.replace(self.old, self.new)
+    }
+
     /// `answer`가 시킨 대로 바꾼 글이 아니면 그 이유. 표현이 조금 다른 것은 괜찮다.
     pub fn mismatch(&self, answer: &str) -> Option<String> {
         if answer.contains(self.old) || !answer.contains(self.new) {
             return Some(differs(0, answer));
         }
-        mismatch(0, answer, &self.text.replace(self.old, self.new))
+        mismatch(0, answer, &self.right())
     }
 }
 
@@ -197,7 +202,7 @@ mod tests {
     #[test]
     fn only_the_asked_edit_passes() {
         for edit in EDITS {
-            let right = edit.text.replace(edit.old, edit.new);
+            let right = edit.right();
             assert_eq!(edit.mismatch(&right), None);
             assert_eq!(edit.mismatch(right.trim_end_matches('.')), None);
             // 고치지 않은 글, 빈 글, 깨진 글, 되풀이한 글.
