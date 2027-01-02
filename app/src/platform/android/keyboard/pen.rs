@@ -14,7 +14,7 @@ use jni::{
 };
 use verbatim_core::keyboard::paint::{Align, Canvas, Color, Icon, Rect, Step, Type};
 
-use super::call;
+use super::{super::typeface::typeface, call};
 
 /// 한 번에 그릴 수 있는 글의 길이(UTF-16). 키보드의 한 줄에는 이보다 긴 글이 들어가지 않는다.
 const TEXT: usize = 192;
@@ -240,14 +240,10 @@ impl Brush {
     }
 
     fn text(env: &mut JNIEnv, weight: i32) -> JniResult<Self> {
-        const FACE: &str = "android/graphics/Typeface";
         let brush = Self::new(env)?;
-        let usual = env.get_static_field(FACE, "DEFAULT", "Landroid/graphics/Typeface;")?.l()?;
-        let form = "(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;";
-        let arguments = [(&usual).into(), JValue::Int(weight), JValue::Bool(0)];
-        let face = env.call_static_method(FACE, "create", form, &arguments)?.l()?;
+        let face = typeface(env, weight)?;
         let form = "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;";
-        call(env, &brush.paint, "setTypeface", form, &[(&face).into()])?;
+        call(env, &brush.paint, "setTypeface", form, &[face.as_obj().into()])?;
         // 시간이 바뀔 때 글자가 흔들리지 않게 숫자의 폭을 같게 한다.
         let features = env.new_string("tnum")?;
         call(env, &brush.paint, "setFontFeatureSettings", "(Ljava/lang/String;)V", &[(&features).into()])?;
