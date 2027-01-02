@@ -14,7 +14,7 @@ mod speaker;
 #[cfg(test)]
 mod tests;
 
-use verbatim_core::tokens::{ROUND_L, S1, S2, S3, S4, S6};
+use verbatim_core::tokens::{MOST_PANEL, ROUND_L, S1, S2, S3, S4, S6};
 use verbatim_core::{
     haptic::Haptic,
     paint::{Face, Rect, Style},
@@ -39,8 +39,7 @@ const HEAD: Face = Face::new(Style::Head);
 /// 손을 뗀 뒤 멈출 자리가 패널 높이의 이 비율보다 아래면 닫는다.
 const CLOSE_AT: f32 = 0.33;
 
-/// 패널의 가장 넓은 폭과 위 모서리의 반지름(dp).
-const WIDEST: f32 = 560.0;
+/// 패널의 위 모서리의 반지름(dp).
 const RADIUS: f32 = ROUND_L;
 
 /// 손잡이가 놓이는 높이, 제목의 위와 내용의 아래에 비우는 높이, 화면의 위에 남기는 높이(dp).
@@ -188,7 +187,7 @@ fn foot(panel: Rect, buttons: f32, scrolls: bool, room: &Room) -> Item {
 
 impl Page for Panel {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
-        let width = room.width.min(room.dp(WIDEST));
+        let width = room.width.min(room.dp(MOST_PANEL));
         let left = room.centered(width);
         // 패널이 가려진 곳에 닿을 때만 그만큼 안으로 들인다.
         let covered = |inset: f32, beside: f32| (inset - beside).max(0.0) + room.dp(MARGIN);

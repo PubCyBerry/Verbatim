@@ -1,6 +1,6 @@
 //! 되돌릴 수 없는 일이나 권한이 필요한 일을 하기 전에 묻는 대화 상자.
 
-use verbatim_core::tokens::{ROUND_L, S2, S5, S6};
+use verbatim_core::tokens::{MOST_DIALOG, ROUND_L, S2, S5, S6};
 use verbatim_core::{
     fmt,
     haptic::Haptic,
@@ -21,8 +21,7 @@ use crate::{
 
 const CARD: Id = Id::one("card");
 
-/// 상자의 가장 넓은 폭, 화면의 양옆에 남기는 폭, 모서리의 반지름(dp).
-const WIDEST: f32 = 400.0;
+/// 상자가 화면의 양옆에 남기는 폭, 모서리의 반지름(dp).
 const LEFT_OVER: f32 = S6;
 const RADIUS: f32 = ROUND_L;
 
@@ -158,7 +157,7 @@ impl Page for Confirm {
         let confirm = Button::new(Id::one("confirm"), self.action, Act::Own("confirm", 0)).kind(Kind::Primary);
         let [above, right, below, left] = room.insets;
         let beside = room.dp(LEFT_OVER).max(left).max(right) * 2.0;
-        let mut card = Card::new(self, room.dp(WIDEST).min(room.width - beside), &cancel, &confirm, room);
+        let mut card = Card::new(self, room.dp(MOST_DIALOG).min(room.width - beside), &cancel, &confirm, room);
         // 가로 화면에서 글자를 키우면 버튼이 화면 아래로 나간다. 넓혀서 줄을 줄인다.
         if card.height > room.height - above - below {
             card = Card::new(self, room.width - beside, &cancel, &confirm, room);

@@ -16,6 +16,7 @@ use std::{
 };
 
 use verbatim_core::guide::Step;
+use verbatim_core::tokens::{LARGE, LIST, RAIL, WIDE};
 use verbatim_core::{
     compare::Compare,
     ipc::Command,
@@ -32,11 +33,6 @@ use verbatim_screen::{
     sample::{App, Case, pages, windows},
 };
 
-/// 넓은 화면의 왼쪽에 붙은 막대의 폭(dp).
-const RAIL: f32 = 88.0;
-
-/// 글의 옆에 놓는 목록의 폭(dp).
-const LIST: f32 = 340.0;
 const TEXTS: [f32; 3] = [1.0, 1.3, 2.0];
 /// 누를 수 있는 것의 가장 작은 크기(dp). docs/standards/design.md의 "부품".
 const TOUCHABLE: f32 = 44.0;
@@ -131,8 +127,8 @@ fn views() -> &'static [View] {
 /// `buttons`면 시스템 막대가 제스처의 줄이 아니라 버튼 셋이나 작업 표시줄이다.
 fn view(name: String, Size { width, height, .. }: Size, buttons: bool) -> View {
     // 화면을 나눈 좁은 창에는 옆에서 가려지는 곳이 없다.
-    let wide = width > height && width >= 600.0;
-    let insets = match (width.min(height) >= 600.0, buttons) {
+    let wide = width > height && width >= LARGE;
+    let insets = match (width.min(height) >= LARGE, buttons) {
         (true, true) => [24.0, 0.0, 56.0, 0.0],
         (true, false) => [24.0, 0.0, 24.0, 0.0],
         // 가로로 들면 카메라 구멍이 왼쪽에, 버튼이 오른쪽에 온다.
@@ -369,7 +365,7 @@ impl Phone {
             // 뒤를 어둡게 하는 면은 화면을 모두 덮는다.
             let used = (pressed || item.node.is_some()) && rect.h < height;
             // 왼쪽에 붙은 막대는 키보드가 열려도 움직이지 않아 아래쪽이 가려진다.
-            let in_rail = width >= 800.0 * density && width > height && rect.x + rect.w <= RAIL * density;
+            let in_rail = width >= WIDE * density && width > height && rect.x + rect.w <= RAIL * density;
             if self.shape.typing && item.pinned && used && !in_rail && rect.y + rect.h > bottom + 0.5 {
                 found.push(format!(
                     "{id}: 세로로 {}~{} dp에 있어 키보드({} dp부터)에 가림",
@@ -999,8 +995,8 @@ impl Phone {
 #[test]
 fn what_opens_over_a_page_is_in_the_middle_of_it() {
     for view in views() {
-        let large = view.width.min(view.height) >= 600.0;
-        let bar = if large && view.width >= 800.0 && view.width > view.height { RAIL } else { 0.0 };
+        let large = view.width.min(view.height) >= LARGE;
+        let bar = if large && view.width >= WIDE && view.width > view.height { RAIL } else { 0.0 };
         let middle = (bar + view.width) / 2.0;
         for (key, id) in [("more", "panel"), ("delete-model", "card")] {
             let mut phone = Phone::new(Case::Usual, 1.0, view);
@@ -1032,10 +1028,10 @@ fn the_back_button_never_moves() {
 #[test]
 fn large_screens_keep_the_words_in_a_column() {
     for size in views() {
-        let large = size.width.min(size.height) >= 600.0;
+        let large = size.width.min(size.height) >= LARGE;
         for (key, ..) in pages(0) {
             let bar =
-                if large && size.width >= 800.0 && size.width > size.height && key != "shortcut" { RAIL } else { 0.0 };
+                if large && size.width >= WIDE && size.width > size.height && key != "shortcut" { RAIL } else { 0.0 };
             let whole = size.width - size.insets[1] - size.insets[3] - bar - 40.0;
             // 기록의 목록은 글의 자리를 비워 두고 막대의 옆에 붙는다.
             let whole = if bar > 0.0 && key == "history" { LIST - 40.0 } else { whole };
@@ -1092,7 +1088,7 @@ fn only_large_screens_offer_to_split_the_keyboard() {
         let mut phone = Phone::new(Case::Usual, 1.0, size);
         open(&mut phone, "typing");
         let count = phone.inks().0.iter().filter(|ink| ink.text == "분할 키보드").count();
-        let expected = if size.width.min(size.height) < 600.0 { 0 } else { 1 };
+        let expected = if size.width.min(size.height) < LARGE { 0 } else { 1 };
         assert_eq!(count, expected, "{}", size.name);
         // 켜 둔 채 앱을 좁은 창으로 띄워도 끌 수 있다.
         phone.ask(Command::Change(Change::Split([true, false])));

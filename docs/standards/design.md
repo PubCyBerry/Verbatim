@@ -316,6 +316,8 @@ Stage, Painter   층을 갖고 있고 그리는 곳. Android, Windows(win-screen
 | 알림 | 440 dp |
 | 대화 상자 | 400 dp |
 
+이 폭들과 화면을 나누는 기준은 `core/src/tokens.rs`의 `LARGE`, `WIDE`, `RAIL`, `LIST`, `MEASURE`, `MOST_*`에만 적는다. `screen/src`에 300 dp 이상의 수를 적으면 `screen/tests/tokens.rs`가 실패한다.
+
 폭이 800 dp 이상이고 가로가 세로보다 길면 아래의 막대 대신 왼쪽에 폭 88 dp의 막대를 붙인다. 태블릿과 Windows의 창이 같다.
 세로로 든 태블릿에서는 어느 손에도 치우치지 않게 아래의 가운데에 그대로 둔다.
 
