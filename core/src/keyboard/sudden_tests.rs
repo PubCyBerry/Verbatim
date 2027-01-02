@@ -96,6 +96,10 @@ impl Seen {
         let alpha = alpha * whole;
         // 화면의 옆으로 거의 다 나간 것은 보이는 만큼만 센다. 고리가 벽을 따라 구르는 동안의 버튼이 그렇다.
         let wide = (rect.x + rect.w).min(self.screen) - rect.x.max(0.0);
+        // 쓰지 않는 쪽의 버튼은 화면의 밖에 있어 보이지 않는다.
+        if self.screen > 0.0 && wide <= 0.0 {
+            return;
+        }
         let inside = if wide < rect.w - 0.5 { (wide / 64.0).clamp(0.0, 1.0) } else { 1.0 };
         // 아주 작게 그린 그림은 진해도 거의 보이지 않는다. 작은 것에서 자라는 것은 나타나는 움직임이다.
         let alpha = if matches!(what, What::Icon(_)) { alpha * (rect.w / 18.0).min(1.0) } else { alpha };
@@ -920,14 +924,13 @@ fn the_buttons_work_right_after_the_ring_is_dropped() {
     }
 }
 
-/// 버튼을 모은 쪽이 바뀌면 마이크 버튼은 새 자리까지 이어서 간다. 나머지는 미끄러지지 않고, 사라졌다가 새 자리에 나타난다. 도중에 다시 바뀌어도
-/// 그 자리에서 이어 간다.
+/// 버튼을 모은 쪽이 바뀌면 마이크 버튼은 새 자리까지 이어서 간다. 글을 치던 중이거나 도중에 다시 바뀌어도 그 자리에서 이어 간다.
 #[test]
-fn the_microphone_slides_and_the_others_hop_to_the_other_side() {
-    let centers = |phone: &Phone, icon: &str| -> Vec<f32> {
+fn the_microphone_slides_to_the_other_side() {
+    let centers = |phone: &Phone| -> Vec<f32> {
         let strip = 44.0 - phone.scene.height();
         let icons = phone.last.iter().filter(|mark| mark.rect.y < strip);
-        icons.filter(|mark| format!("{:?}", mark.what).contains(icon)).map(|mark| mark.rect.center().0).collect()
+        icons.filter(|mark| format!("{:?}", mark.what).contains("Icon(Mic")).map(|mark| mark.rect.center().0).collect()
     };
     for (from, to) in
         [(Some(Side::Left), Some(Side::Right)), (Some(Side::Right), Some(Side::Left)), (None, Some(Side::Right))]
@@ -940,32 +943,20 @@ fn the_microphone_slides_and_the_others_hop_to_the_other_side() {
                 click(&mut phone.scene, Target::Key(key.unwrap()), phone.now);
             }
             (0..80).for_each(|_| drop(phone.frame()));
-            let mut last = ["Voice", "Mic", "Smile"].map(|icon| centers(&phone, icon)[0]);
+            let mut last = centers(&phone)[0];
             lean(&mut phone.scene, to);
             for frame in 0..60 {
                 if turns && frame == 6 {
                     lean(&mut phone.scene, from);
                 }
                 drop(phone.frame());
-                for (icon, last) in ["Voice", "Mic", "Smile"].into_iter().zip(&mut last) {
-                    let now = centers(&phone, icon);
-                    let case = format!("{from:?} {to:?} {icon} {frame}: {last} {now:?}");
-                    // 사라진 동안에는 그리지 않는다.
-                    let Some(&at) = now.first().filter(|_| now.len() == 1) else {
-                        assert!(now.is_empty() && icon != "Mic", "{case}");
-                        *last = f32::NAN;
-                        continue;
-                    };
-                    let most = if icon == "Mic" { 45.0 } else { 0.1 };
-                    assert!(last.is_nan() || (at - *last).abs() < most, "{case}");
-                    *last = at;
-                }
+                let now = centers(&phone);
+                assert!(now.len() == 1 && (now[0] - last).abs() < 45.0, "{from:?} {to:?} {frame}: {last} {now:?}");
+                last = now[0];
             }
-            let seats = [Target::Board, Target::Mic, Target::Emojis].map(|target| {
-                let nodes = phone.scene.nodes(phone.now);
-                nodes.into_iter().find(|node| node.target == target).unwrap().rect.center().0
-            });
-            assert!(last.iter().zip(seats).all(|(at, seat)| (at - seat).abs() < 0.1), "{last:?} {seats:?}");
+            let nodes = phone.scene.nodes(phone.now);
+            let seat = nodes.iter().find(|node| node.target == Target::Mic).unwrap().rect.center().0;
+            assert!((last - seat).abs() < 0.1, "{last} {seat}");
         }
     }
 }

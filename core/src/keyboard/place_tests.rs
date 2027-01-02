@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use super::{
     Face,
-    paint::Icon,
+    paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
     scene::{Enter, Order, Scene, Shape},
     sudden_tests::{Seen, What, dice},
 };
@@ -35,6 +35,47 @@ fn name(place: Option<Side>) -> &'static str {
         Some(Side::Left) => "왼쪽",
         None => "가운데",
         Some(Side::Right) => "오른쪽",
+    }
+}
+
+/// 위의 줄의 버튼의 그림만 적는 그림판. 진하기는 그 그림의 색에 견준다.
+#[derive(Default)]
+struct Buttons {
+    strip: Rect,
+    width: f32,
+    clip: Option<Rect>,
+    found: Vec<(String, (f32, f32), f32)>,
+}
+
+impl Canvas for Buttons {
+    fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, _: f32, color: Color) {
+        let inside = x + size / 2.0 > 0.0
+            && x - size / 2.0 < self.width
+            && y + size / 2.0 > 0.0
+            && y - size / 2.0 < self.strip.h;
+        let shown = matches!(icon, Icon::Voice | Icon::Smile | Icon::Mic | Icon::Paste | Icon::Undo);
+        if inside && shown && self.clip.is_none_or(|clip| y + size / 2.0 > clip.y) {
+            self.found.push((format!("{icon:?}"), (x, y), (color.0 >> 24) as f32 / 255.0));
+        }
+    }
+
+    fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        let outer = self.clip.replace(rect);
+        draw(self);
+        self.clip = outer;
+    }
+
+    fn round_rect(&mut self, _: Rect, _: f32, _: Color) {}
+    fn shape(&mut self, _: &[Step], _: f32, _: Color) {}
+    fn picture(&mut self, _: Rect, _: f32, _: f32) {}
+    fn text(&mut self, _: &str, _: (f32, f32), _: Align, _: Type, _: Color) {}
+
+    fn width(&mut self, text: &str, kind: Type) -> f32 {
+        text.chars().count() as f32 * kind.size
+    }
+
+    fn ink(&mut self, text: &str, kind: Type) -> Rect {
+        Rect::new(0.0, 0.0, self.width(text, kind), kind.size)
     }
 }
 
@@ -109,6 +150,14 @@ impl Rig {
             }
         }
         look
+    }
+
+    /// 위의 줄에 보이는 버튼의 그림마다 이름과 가운데와, 옅어진 정도.
+    fn bodies(&mut self) -> Vec<(String, (f32, f32), f32)> {
+        self.now += 16;
+        let mut seen = Buttons { strip: self.scene.strip(), width: self.scene.shape.width, ..Buttons::default() };
+        self.scene.draw(&mut seen, self.now);
+        seen.found
     }
 
     fn wait(&mut self, ms: u64) {
@@ -305,40 +354,70 @@ fn the_microphone_stops_where_it_was_last_sent() {
     }
 }
 
-/// 나눈 자판에서는 마이크 버튼이 늘 바깥쪽 끝에 같은 폭으로 있다. 양쪽에서 한쪽으로 모으면 그쪽은 그대로 있고, 반대쪽으로 옮길 때도 줄이 비는
-/// 프레임이 없다.
+/// 버튼은 옅어지며 사라지거나 나타나지 않는다. 보이는 채로 미끄러지거나, 화면의 모서리나 줄의 위아래 끝으로 들어가고 거기에서 나온다. 한 프레임에
+/// 건너뛰는 것도 없고, 앞에도 뒤에도 있는 것은 그 자리에 그대로 있다.
 #[test]
-fn a_split_board_keeps_what_stays_and_is_never_empty() {
-    for board in BOARDS.iter().filter(|board| board.3) {
-        for (from, to) in PLACES.into_iter().flat_map(|from| PLACES.map(|to| (from, to))).filter(|(a, b)| a != b) {
-            let mut rig = Rig::new(board, from, "비어 있음");
-            let (strip, before) = (rig.scene.strip(), rig.frame());
-            let at = rig.spot(to).expect("the middle of the row is vacant");
-            rig.tap(at);
-            rig.tap(at);
-            let looks: Vec<_> = (0..60).map(|_| rig.frame()).collect();
-            let after = looks.last().unwrap();
-            let strong = |marks: &[(f32, f32, f32)]| marks.iter().map(|mark| mark.2).fold(0.0, f32::max);
-            for (frame, look) in looks.iter().enumerate() {
-                let case = format!("{} {from:?} {to:?} {frame}", board.0);
-                assert!(strong(&look.mics) > 0.3 && strong(&look.others) > 0.3, "{case}: {:?}", look.mics);
-                // 앞에도 뒤에도 있는 것은 그 자리에 그대로 있다.
-                let stays = |all: fn(&Look) -> &Vec<(f32, f32, f32)>| {
-                    let kept = all(&before).iter().filter(|mark| all(after).contains(mark));
-                    kept.for_each(|mark| assert!(all(look).contains(mark), "{case}: {mark:?} {:?}", all(look)));
-                };
-                stays(|look| &look.mics);
-                stays(|look| &look.others);
-                for mic in &look.mics {
-                    let (near, width) = ((mic.0 - strip.x).min(strip.x + strip.w - mic.1), mic.1 - mic.0);
-                    assert!(
-                        near < 8.0 && (width - (before.mics[0].1 - before.mics[0].0)).abs() < 0.1,
-                        "{case}: {mic:?}"
-                    );
+fn nothing_fades_or_jumps_while_the_buttons_move() {
+    for board in BOARDS.iter().filter(|board| board.0 != "휴대폰 가로") {
+        for (row, emojis) in
+            [("비어 있음", true), ("비어 있음", false), ("붙여넣기 버튼", true), ("붙여넣기 버튼", false)]
+        {
+            for (from, to, turns) in PLACES
+                .into_iter()
+                .flat_map(|from| PLACES.map(|to| (from, to)))
+                .filter(|(from, to)| from != to)
+                .flat_map(|(from, to)| [None, Some(4), Some(10)].map(|turns| (from, to, turns)))
+            {
+                let mut rig = Rig::new(board, from, row);
+                rig.scene.set_emojis(emojis);
+                rig.wait(1_500);
+                let mut last = rig.bodies();
+                rig.scene.move_to(to);
+                for frame in 0..60 {
+                    if turns == Some(frame) {
+                        rig.scene.move_to(from);
+                    }
+                    let bodies = rig.bodies();
+                    let case = format!("{} {row} {emojis} {from:?} {to:?} {turns:?} {frame}", board.0);
+                    for (name, (x, y), alpha) in &bodies {
+                        assert!(*alpha > 0.99, "{case}: {name} {alpha}");
+                        // 보이던 것은 이어서 오고, 새로 보이는 것은 끝에서 나온다.
+                        let near = last.iter().any(|(other, at, _)| {
+                            other == name && (at.0 - x).abs() < board.1 * 0.15 && (at.1 - y).abs() < 14.0
+                        });
+                        let enters = *x < 24.0 || *x > board.1 - 24.0 || !(10.0..34.0).contains(y);
+                        assert!(near || enters, "{case}: {name} {x} {y}: {last:?}");
+                    }
+                    for (name, (x, y), _) in &last {
+                        let near = bodies.iter().any(|(other, at, _)| {
+                            other == name && (at.0 - x).abs() < board.1 * 0.15 && (at.1 - y).abs() < 14.0
+                        });
+                        let leaves = *x < 24.0 || *x > board.1 - 24.0 || !(10.0..34.0).contains(y);
+                        assert!(near || leaves, "{case}: {name} {x} {y} 사라짐: {bodies:?}");
+                    }
+                    last = bodies;
                 }
             }
-            let kept = before.mics.iter().filter(|mic| after.mics.contains(mic)).count();
-            assert_eq!(kept, usize::from(from.is_none() || to.is_none()), "{from:?} {to:?}");
+        }
+    }
+}
+
+/// 왼쪽과 가운데를 오가면 음성 키보드와 이모지 버튼은 움직이지 않는다.
+#[test]
+fn what_stays_in_its_place_does_not_move() {
+    for board in BOARDS.iter().filter(|board| board.0 != "휴대폰 가로") {
+        for (from, to) in [(Some(Side::Left), None), (None, Some(Side::Left))] {
+            let mut rig = Rig::new(board, from, "비어 있음");
+            let edge = |rig: &mut Rig| {
+                let bodies = rig.bodies();
+                // 나눈 판에서는 왼쪽의 마이크 버튼도 그대로다.
+                let stays = |name: &str, x: f32| name != "Mic" || board.3 && x < board.1 / 2.0;
+                bodies.into_iter().filter(|(name, (x, _), _)| stays(name, *x)).collect::<Vec<_>>()
+            };
+            let before = edge(&mut rig);
+            assert_eq!(before.len(), if board.3 { 3 } else { 2 });
+            rig.scene.move_to(to);
+            (0..60).for_each(|frame| assert_eq!(edge(&mut rig), before, "{} {from:?} {to:?} {frame}", board.0));
         }
     }
 }
