@@ -32,6 +32,7 @@ pub fn archive() -> Result<()> {
     let version = fs::read_to_string(root().join("version.txt"))?.trim().to_owned();
     let app = program("verbatim-app", &version)?;
     let license = fs::read(root().join("core/src/keys/lexicon/LICENSE-APACHE"))?;
+    let font = fs::read(root().join("core/assets/pretendard/LICENSE"))?;
     // 메모장이 아닌 편집기에서도 줄이 나뉘게 한다.
     let read_me = READ_ME.replace("\r\n", "\n").replace('\n', "\r\n");
 
@@ -40,8 +41,12 @@ pub fn archive() -> Result<()> {
     let path = out.join(format!("verbatim-{version}-windows-x64.zip"));
     let mut zip = ZipWriter::new(File::create(&path)?);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let parts: [(&str, &[u8]); 3] =
-        [("Verbatim.exe", &app), ("처음 읽어 주세요.txt", read_me.as_bytes()), ("licenses/Apache-2.0.txt", &license)];
+    let parts: [(&str, &[u8]); 4] = [
+        ("Verbatim.exe", &app),
+        ("처음 읽어 주세요.txt", read_me.as_bytes()),
+        ("licenses/Apache-2.0.txt", &license),
+        ("licenses/Pretendard-OFL-1.1.txt", &font),
+    ];
     for (name, content) in parts {
         zip.start_file(format!("{FOLDER}/{name}"), options.compression_level(Some(9)))?;
         zip.write_all(content)?;

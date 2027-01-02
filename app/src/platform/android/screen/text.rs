@@ -19,6 +19,8 @@ use verbatim_core::{
 };
 use verbatim_screen::most_text;
 
+use super::super::typeface::typeface;
+
 const VOID: ReturnType = ReturnType::Primitive(Primitive::Void);
 const FLOAT: ReturnType = ReturnType::Primitive(Primitive::Float);
 
@@ -95,8 +97,7 @@ pub fn dress(env: &mut JNIEnv, view: &JObject, face: Face) -> JniResult<()> {
 
 /// 밑선에서 글자의 가운데까지의 높이. 글자의 크기에 대한 비율이다.
 ///
-/// 글꼴이 알려 주는 위아래 폭은 다른 나라의 글자까지 담느라 한글의 가운데와 다르고, 사용자가 글꼴을 바꾸면 그 차이도 달라진다. 그래서
-/// 실제로 칠해지는 자리를 읽는다. `paint`의 크기는 그대로 둔다.
+/// 글꼴이 알려 주는 위아래 폭은 다른 나라의 글자까지 담느라 한글의 가운데와 다르다. 그래서 실제로 칠해지는 자리를 읽는다. `paint`의 크기는 그대로 둔다.
 pub fn middle(env: &mut JNIEnv, paint: &JObject) -> JniResult<f32> {
     // 자리를 정수로 알려 주므로 크게 재서 나눈다.
     const LARGE: f32 = 1000.0;
@@ -203,7 +204,6 @@ impl Fonts {
     }
 
     fn open(&self, env: &mut JNIEnv, face: Face) -> JniResult<Font> {
-        const TYPEFACE: &str = "android/graphics/Typeface";
         // Paint.ANTI_ALIAS_FLAG, LINEAR_TEXT_FLAG, SUBPIXEL_TEXT_FLAG
         let paint = env.new_object("android/text/TextPaint", "(I)V", &[JValue::Int(1 | 64 | 128)])?;
         let kind = face.style.value();
@@ -216,13 +216,9 @@ impl Fonts {
         let em = em.min(kind.size * self.setup.density * self.setup.most);
         env.call_method(&paint, "setTextSize", "(F)V", &[JValue::Float(em)])?;
 
-        let usual = env.get_static_field(TYPEFACE, "DEFAULT", "Landroid/graphics/Typeface;")?.l()?;
-        let weight = (i32::from(face.weight()) + self.setup.heavier).clamp(1, 1000);
-        let form = "(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;";
-        let arguments = [(&usual).into(), JValue::Int(weight), JValue::Bool(0)];
-        let typeface = env.call_static_method(TYPEFACE, "create", form, &arguments)?.l()?;
+        let typeface = typeface(env, i32::from(face.weight()) + self.setup.heavier)?;
         let form = "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;";
-        env.call_method(&paint, "setTypeface", form, &[(&typeface).into()])?;
+        env.call_method(&paint, "setTypeface", form, &[typeface.as_obj().into()])?;
         env.call_method(&paint, "setLetterSpacing", "(F)V", &[JValue::Float(kind.spacing)])?;
         if face.even_digits {
             let features = env.new_string("tnum")?;

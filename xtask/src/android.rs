@@ -52,6 +52,8 @@ pub fn apk(abis: &[&str]) -> Result<()> {
     // Apache License 2.0은 받는 사람에게 전문을 함께 주라고 한다.
     let license = root().join("core/src/keys/lexicon/LICENSE-APACHE");
     parts.push(("assets/licenses/Apache-2.0.txt".to_owned(), Source::File(license)));
+    let license = root().join("core/assets/pretendard/LICENSE");
+    parts.push(("assets/licenses/Pretendard-OFL-1.1.txt".to_owned(), Source::File(license)));
     for (abi, arch) in ABIS.iter().filter(|(abi, _)| wanted.contains(abi)) {
         parts.push((format!("lib/{abi}/libverbatim.so"), Source::File(library(arch)?)));
         if *abi == qairt::RUNTIME_ABI {

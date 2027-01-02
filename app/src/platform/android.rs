@@ -15,6 +15,7 @@ mod screen;
 mod screenshots;
 mod sending;
 mod service;
+mod typeface;
 
 use std::{
     ffi::CString,

@@ -26,6 +26,7 @@ pub mod fingerprint;
 pub mod fix;
 pub mod flow;
 pub mod fmt;
+pub mod font;
 pub mod ghost;
 pub mod guard;
 pub mod guide;
