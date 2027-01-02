@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::{
     file::{File, Old, VERSION},
-    plain::{is_number, learnable, spoken_words, starts_number},
+    plain::{is_number, leads_to_secret, learnable, spells_number, spoken_words, starts_number},
 };
 use crate::{
     keyed::Key,
@@ -34,6 +34,9 @@ const OWN: f32 = 8.0;
 const HALF: f32 = 5000.0;
 /// 앱의 낱말 목록을 이만큼의 낱말을 쓴 글로 본다. 그보다 많이 쓰면 사용자가 쓴 비율이 더 무겁다.
 const LISTED: f32 = 200.0;
+/// 기록에서 한 낱말의 뒤에 온 것이 이보다 많으면 한 번만 온 것은 보지 않는다. 문장의 처음에 온 낱말은 수천 가지일 수 있다.
+const MANY: usize = 200;
+
 /// 문장의 처음에 쓴 낱말로 기억하는 수.
 const MOST_FIRST: usize = 64;
 /// 이어진 둘의 해시에서 문장의 처음을 나타내는 글. 낱말에는 이 글자가 없다.
@@ -211,6 +214,9 @@ impl Counts {
         if !kept {
             return false;
         }
+        if spells_number(word) || spells_number(previous) || leads_to_secret(previous) {
+            return true;
+        }
         let find = |counts: &Self, word: &str| Strokes::of(word).and_then(|strokes| counts.find(strokes.get()).ok());
         let Some(to) = find(self, word) else { return false };
         if previous.is_empty() {
@@ -369,7 +375,9 @@ impl Counts {
     /// `previous`의 다음에 쓸 낱말. 비어 있으면 문장의 처음이고, 확률이 `least`보다 낮은 것은 뺀다.
     pub fn next_words(&self, key: &Key, own: &Own, previous: &str, least: f32, out: &mut Vec<Text>) {
         let mut choice = Choice::new(self, key, own, "", previous);
-        choice.offer_next(least);
+        if !leads_to_secret(previous) {
+            choice.offer_next(least);
+        }
         write(&choice.best, "", out);
     }
 
@@ -507,7 +515,9 @@ impl Lent {
         for text in texts {
             spoken_words(text.as_ref(), |word, previous| {
                 words.extend([word, split_josa(word).0]);
-                *pairs.entry((previous, word)).or_insert(0) += 1;
+                if !leads_to_secret(previous) {
+                    *pairs.entry((previous, word)).or_insert(0) += 1;
+                }
             });
         }
         words.sort_unstable();
@@ -567,14 +577,14 @@ impl Lent {
 
 /// 기록에서 빌려도 되는 낱말인지 여부. 앱의 목록에 없는 로마자는 비밀번호일 수 있다.
 ///
-/// "수", "더", "안"처럼 한 글자인 말도 빌려야 차례가 끊기지 않는다. 숫자를 읽은 글자는 번호일 수 있어 뺀다.
+/// "수", "더", "안"처럼 한 글자인 말도 빌려야 차례가 끊기지 않는다.
 fn lendable(word: &str) -> bool {
     let mut letters = word.chars();
-    let one = |c: char| hangul::is_syllable(c) && !is_number(word);
-    match (letters.next(), letters.next()) {
-        (Some(c), None) => one(c),
+    let plain = match (letters.next(), letters.next()) {
+        (Some(c), None) => hangul::is_syllable(c),
         _ => learnable(word) && wanted(word) == TRUSTED,
-    }
+    };
+    plain && !spells_number(word)
 }
 
 fn entry(word: &str, count: f32) -> Option<Word> {
@@ -621,9 +631,12 @@ impl<'a> Choice<'a> {
         let (own, lent) =
             (from(&self.own.0, start, |(form, _)| form), from(&self.counts.lent.words, start, |(form, _)| form));
         let known = from(&self.counts.list, start, |word| &word.strokes).map(|word| (&word.strokes, &word.word));
-        // 한 글자인 것은 차례를 잇는 데만 쓴다.
-        let lent = lent.filter(|(_, word)| word.chars().nth(1).is_some());
-        for (form, word) in own.chain(lent).map(|(form, word)| (form, word)).chain(known) {
+        for (form, word) in own {
+            self.offer(form, word, None, 0.0);
+        }
+        // 한 글자인 것은 차례를 잇는 데만 쓴다. "이사"처럼 앱의 목록에도 있는 말은 [`Self::offer_listed`]가 낸다.
+        let fits = |word: &str| word.chars().nth(1).is_some() && !spells_number(word);
+        for (form, word) in lent.map(|(form, word)| (form, word)).chain(known).filter(|(_, word)| fits(word)) {
             self.offer(form, word, None, 0.0);
         }
     }
@@ -643,11 +656,11 @@ impl<'a> Choice<'a> {
     /// 앞의 낱말 다음에 쓸 낱말.
     fn offer_next(&mut self, least: f32) {
         for (word, _) in self.next {
-            if let Some(strokes) = Strokes::of(word) {
+            if let Some(strokes) = Strokes::of(word).filter(|_| !spells_number(word)) {
                 self.offer(strokes.get(), word, lexicon::level(word), least);
             }
         }
-        for turn in self.lent {
+        for turn in self.lent.iter().filter(|turn| turn.count > 1 || self.lent.len() <= MANY) {
             let (form, word) = &self.counts.lent.words[turn.to as usize];
             self.offer(form, word, lexicon::level(word), least);
         }

@@ -544,9 +544,9 @@ fn next(user: &User, previous: &str) -> Vec<String> {
 #[test]
 fn words_follow_as_the_records_say() {
     let mut user = User::default();
-    user.counts.lend(&key(), Lent::of(&["나는 할 수 있어. 오늘 할 일이 많아", "내일 할 일이 많아"]));
+    user.counts.lend(&key(), Lent::of(&["나는 할 수 있어. 오늘 할 말이 많아", "내일 할 말이 많아"]));
     // 한 글자인 낱말에서도 끊기지 않는다.
-    assert_eq!(next(&user, "할"), ["일이", "수"]);
+    assert_eq!(next(&user, "할"), ["말이", "수"]);
     assert_eq!(next(&user, "수"), ["있어"]);
     // 비어 있으면 문장의 처음이다.
     let first = next(&user, "");
@@ -566,6 +566,44 @@ fn what_must_not_be_lent_breaks_the_order() {
     for word in ["비밀번호는", "암호는", "번호는", "사팔", "zorkle", "1234"] {
         assert!(next(&user, word).is_empty(), "{word}");
     }
+}
+
+#[test]
+fn numbers_read_aloud_never_follow() {
+    let secrets = [
+        "비밀번호는 사팔 이야",
+        "계좌는 삼십오 다시",
+        "카드 번호는 우리집 강아지",
+        "인증번호 공일 맞아",
+        "주민번호 팔팔 그거야",
+    ];
+    let plain = ["두 시 반에 만나", "세 명이 왔어", "삼월 말에 가자"];
+    let mut user = User::default();
+    // 두 번 넘게 말해 통계에 글자로 남아도 같다.
+    secrets.iter().chain(&plain).for_each(|text| user.say(text, 4));
+    user.counts.lend(&key(), Lent::of(&[&secrets[..], &plain].concat()));
+    for word in ["비밀번호는", "계좌는", "번호는", "인증번호", "주민번호", "사팔", "삼십오", "공일", "팔팔"]
+    {
+        assert!(next(&user, word).is_empty(), "{word}: {:?}", next(&user, word));
+    }
+    for typed in ["사팔", "삼십", "공"] {
+        assert!(user.known(typed, "").is_empty(), "{typed}: {:?}", user.known(typed, ""));
+    }
+    for (word, then) in [("두", "시"), ("시", "반에"), ("세", "명이"), ("삼월", "말에"), ("우리집", "강아지")]
+    {
+        assert_eq!(next(&user, word)[0], then, "{word}");
+    }
+}
+
+#[test]
+fn rare_openings_are_not_read_when_there_are_many() {
+    let mut user = User::default();
+    let letters = || ('가'..='힣').step_by(41);
+    let mut texts: Vec<String> = letters().map(|c| format!("{c}나무가 자라")).collect();
+    assert!(texts.len() > MANY);
+    texts.extend(["오늘은 쉬자".to_owned(), "오늘은 쉬자".to_owned()]);
+    user.counts.lend(&key(), Lent::of(&texts));
+    assert_eq!(next(&user, ""), ["오늘은"]);
 }
 
 #[test]

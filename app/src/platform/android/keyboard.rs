@@ -476,6 +476,16 @@ fn read_near(env: &mut JNIEnv, connection: &JObject, method: &str, length: usize
     if text.is_null() { Ok(None) } else { to_text(env, &text).map(Some) }
 }
 
+/// 기기가 잠겨 있는지 여부. 알 수 없으면 잠긴 것으로 본다.
+fn is_locked(env: &mut JNIEnv, service: &JObject) -> bool {
+    let guard = system_service(env, service, "keyguard");
+    let locked = guard.and_then(|guard| env.call_method(&guard, "isDeviceLocked", "()Z", &[])?.z());
+    locked.unwrap_or_else(|e| {
+        error!("Verbatim", "keyboard lock: {}", describe(env, e));
+        true
+    })
+}
+
 /// `connection`의 `method`로 글을 넣는다.
 fn put(env: &mut JNIEnv, connection: &JObject, method: &str, text: &str) -> JniResult<()> {
     let text = env.new_string(text)?;
@@ -1181,6 +1191,7 @@ impl Keyboard {
             // 다른 것을 복사했으면 앞서 찍은 화면의 작은 그림은 더 쓰지 않는다.
             screenshots::forget_pictures(Some(*at));
         }
+        self.scene.keys().set_clip(copied.as_ref().map(|(_, at)| *at));
         let way = copied.as_ref().and_then(|(kinds, _)| self.way(kinds));
         let preview = self.preview(env, copied.as_ref().filter(|_| way.is_some()))?;
         self.scene.set_preview(preview);
@@ -2874,7 +2885,8 @@ impl Keyboard {
         // 떠난 칸에서 한 말이 기록에 남는지 여부.
         let kept = self.keeps_words();
         self.ours = site.package == PACKAGE;
-        editor.learns &= editor.field.keeps(self.ours);
+        editor.locked = is_locked(env, &self.service);
+        editor.learns &= editor.field.keeps(self.ours) && !editor.locked;
         self.learns = editor.learns;
         let talked = std::mem::replace(&mut self.talk, TalkPermit::of(&editor));
         // 끝 마침표는 규칙과 언어 모델이 읽는 글에서도 따로 다룬다. 끊긴 말의 뒤에 붙은 마침표를 알려 주지 않기 위해서다.

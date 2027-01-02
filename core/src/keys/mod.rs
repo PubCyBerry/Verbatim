@@ -37,7 +37,7 @@ pub use words::{Own, Suggestion, What};
 
 use crate::{
     dictionary::Entry,
-    habits::{Permit, TalkPermit, is_plain},
+    habits::{Habits, Permit, TalkPermit, is_plain},
 };
 use aim::Sample;
 use sheet::Sheet;
@@ -265,6 +265,12 @@ pub struct Keys {
     /// 최근에 쓴 이모지의 사본.
     recent: Vec<String>,
     own: Own,
+    /// 기기가 잠긴 동안 쓰는 빈 통계와 빈 사전.
+    blank: (Habits, Own),
+    /// 입력란을 열거나 새로 복사한 뒤에 글자를 치거나 제안을 골랐는지 여부. 그 전에는 적는 중인 낱말만 제안해 붙여넣기 버튼의 자리를 둔다.
+    used: bool,
+    /// 마지막으로 복사한 것의 시각.
+    clip: Option<u64>,
     suggestions: Vec<Suggestion>,
     /// 적던 낱말을 바꿀 것과 다음에 쓸 낱말. 글쇠마다 할당하지 않게 다시 쓴다.
     found: [Vec<Text>; 2],
@@ -307,6 +313,9 @@ impl Keys {
             memory: memory.into(),
             recent: Vec::new(),
             own: Own::default(),
+            blank: Default::default(),
+            used: false,
+            clip: None,
             suggestions: Vec::with_capacity(words::SHOWN),
             found: std::array::from_fn(|_| Vec::with_capacity(words::SHOWN)),
             sample: None,
@@ -391,6 +400,7 @@ impl Keys {
             self.touches.clear();
             self.sheet.join(false);
         }
+        self.used &= self.holds || kept.is_some();
         self.sheet.out.clear();
         match kept {
             Some(standing) => self.sheet.reopen(before, cursor, standing),
@@ -805,6 +815,14 @@ impl Keys {
         self.sheet.reading()
     }
 
+    /// 지금 복사해 둔 것이 `at`에 복사한 것이다. 앞서 알린 것과 다르면 새로 복사했다.
+    pub fn set_clip(&mut self, at: Option<u64>) {
+        if at.is_some() && self.clip != at {
+            (self.clip, self.used) = (at, false);
+            self.suggest();
+        }
+    }
+
     /// 커서 바로 뒤의 글자. [`Self::open`]과 [`Self::sync`] 뒤에 부른다. 글의 끝이거나 읽지 못했으면 `None`이다.
     pub fn set_after(&mut self, after: Option<char>) {
         self.sheet.set_after(after);
@@ -880,7 +898,7 @@ impl Keys {
         self.end_piece();
         self.picked = false;
         self.sheet.put(emoji);
-        if !self.editor.field.secret {
+        if !self.editor.field.secret && !self.editor.locked {
             let mut inner = self.memory.lock();
             inner.use_emoji(emoji);
             self.recent.clone_from(&inner.memory().emoji);
@@ -932,6 +950,7 @@ impl Keys {
         self.sheet.out.clear();
         let Some(&Suggestion { text, what }) = self.suggestions.get(index) else { return &self.sheet.out };
         self.flush();
+        self.used = true;
         if what == What::Emoji {
             if self.just.gap && self.sheet.before().ends_with(' ') {
                 self.sheet.cut(1);
@@ -957,7 +976,9 @@ impl Keys {
     }
 
     fn put_word(&mut self, word: Text, what: What) {
-        if what == What::Next && !(self.sheet.composed().is_empty() && self.sheet.before().ends_with(' ')) {
+        if what == What::Next
+            && !(self.sheet.composed().is_empty() && self.sheet.before().ends_with(char::is_whitespace))
+        {
             self.end_piece();
             self.sheet.put(" ");
         }
@@ -1150,6 +1171,7 @@ impl Keys {
 
     /// `chosen`은 길게 눌러 고른 글.
     fn type_key(&mut self, code: Code, chosen: Option<&str>, now: u64) {
+        self.used = true;
         if let Some(sample) = self.sample.take() {
             self.memory.lock().learn_touch(sample);
         }
@@ -1420,10 +1442,12 @@ impl Keys {
         self.typed.clear();
         self.typed.push_str(word);
         self.typed.push_str(&self.sheet.composed());
+        let (habits, own) =
+            if self.editor.locked { (&self.blank.0, &self.blank.1) } else { (&self.memory.habits, &self.own) };
         let [words, next] = &mut self.found;
         words.clear();
         if !self.typed.is_empty() && !self.picked {
-            self.memory.suggest(&self.own, &self.typed, previous, words);
+            habits.suggest(own, &self.typed, previous, words);
         }
         let (last, least) = match self.typed.as_str() {
             "" => (previous, 0.0),
@@ -1431,10 +1455,10 @@ impl Keys {
         };
         next.clear();
         // "제미나|로"처럼 낱말의 가운데이면, 다음에 쓸 것을 넣을 때 뒤의 글자가 떨어진다.
-        let ends = self.typed.is_empty() || !self.sheet.after().is_some_and(sheet::is_word);
+        let ends = self.used && (self.typed.is_empty() || !self.sheet.after().is_some_and(sheet::is_word));
         if ends && (!last.is_empty() || words::is_over(before)) {
             // 빈 칸에는 붙여넣기 버튼을 두고, 한 글자라도 적은 뒤에 제안한다.
-            self.memory.next_words(&self.own, last, least, next);
+            habits.next_words(own, last, least, next);
         }
         next.retain(|word| !words.contains(word) && **word != *last);
         // 검색어에는 이모지를 쓰지 않는다.
