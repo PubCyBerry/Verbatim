@@ -24,6 +24,7 @@ use verbatim_core::{
     ending::Reason,
     haptic::Haptic,
     keyboard::Setup,
+    update::{Package, Release},
     work::Work,
 };
 
@@ -180,7 +181,38 @@ pub fn wait_until_drawn() {}
 
 pub fn keep_screen_on(_on: bool) {}
 
-pub fn open_url(_url: String) {}
+pub fn open_url(_url: String) {
+    #[cfg(windows)]
+    if let Err(e) = verbatim_win::page::open(&_url) {
+        verbatim_engine::error!("Verbatim", "the page cannot be opened: {e}");
+    }
+}
+
+// PC에서는 새 버전이 있는지만 확인하고, 받는 페이지를 연다.
+
+pub fn inspect(_path: &Path) -> Result<Package, String> {
+    Err("a PC does not install an APK".to_owned())
+}
+
+pub fn installed() -> Result<Package, String> {
+    Err("a PC does not install an APK".to_owned())
+}
+
+pub fn install(_path: &Path, _release: &Release, _by_user: bool) -> Result<(), String> {
+    Err("a PC does not install an APK".to_owned())
+}
+
+pub fn schedule_updates(_on: bool) {}
+
+pub fn may_install() -> bool {
+    true
+}
+
+pub fn ask_to_install() {}
+
+pub fn is_awake() -> bool {
+    true
+}
 
 pub fn feel(_haptic: Haptic) {}
 

@@ -284,14 +284,14 @@ fn foot(rig: &Rig) -> Option<Rect> {
 #[test]
 fn a_long_panel_keeps_its_words_off_the_navigation_buttons() {
     for insets in [[24.0, 0.0, 16.0, 0.0], [24.0, 0.0, 48.0, 0.0]] {
-        let shape = Shape { insets, ..SHAPE };
-        let mut rig = Rig::new(Window::License, state(), shape, 1.0);
+        let shape = Shape { insets, height: 500.0, ..SHAPE };
+        let mut rig = Rig::new(Window::Language, state(), shape, 1.0);
         let cover = foot(&rig).expect("the panel scrolls");
         assert_eq!((cover.y, cover.y + cover.h), (shape.height - insets[2] - BELOW, shape.height));
         while rig.screen.scroll(true, rig.now) {
             rig.settle();
         }
-        let last = rig.named("Unless required by applicable law or agreed to in writing, software").rect;
+        let last = rig.named(LANGUAGES[LANGUAGES.len() - 1].label()).rect;
         assert!(last.y > 0.0 && last.y + last.h <= cover.y + 0.5, "{last:?} {cover:?}");
         // 화면 키보드가 버튼의 자리를 덮는다.
         rig.screen.resize(Shape { typing: true, insets: [24.0, 0.0, 300.0, 0.0], ..shape }, rig.now);

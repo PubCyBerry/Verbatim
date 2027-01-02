@@ -261,6 +261,12 @@ pub enum Command {
     /// 알림을 허용해 달라고 시스템의 창으로 묻는다.
     AllowNotifications,
     OpenUrl(String),
+    /// 앱의 새 버전이 있는지 확인한다. 진행과 결과는 [`State::update`]에 있다.
+    CheckUpdate,
+    /// 찾은 새 버전을 받아 설치한다.
+    Update,
+    /// 받던 새 버전을 그만 받는다.
+    CancelUpdate,
     /// 시스템의 앱 정보 화면을 연다. 시스템이 더는 묻지 않는 권한은 거기에서만 켤 수 있다.
     OpenAppSettings,
     /// 진동을 낸다.
