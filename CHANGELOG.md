@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.26.0](https://github.com/PubCyBerry/Verbatim/compare/v0.25.0...v0.26.0) (2027-01-02)
+
+
+### Features
+
+* **keyboard:** 기록에 있는 말의 차례로 다음 단어를 추천 ([3d4af10](https://github.com/PubCyBerry/Verbatim/commit/3d4af10c7cd97c6adfd3d73242d8eaab6b8627e4)), refs [#1119](https://github.com/PubCyBerry/Verbatim/issues/1119)
+* **keyboard:** 단어 추천에 다음 단어와 이모지를 함께 보이고, 고르면 한 칸 띄움 ([0fc78ea](https://github.com/PubCyBerry/Verbatim/commit/0fc78eaa0ece74f802c45daad73685ff608eb7d1)), refs [#1119](https://github.com/PubCyBerry/Verbatim/issues/1119)
+* **keyboard:** 쉼표 키를 길게 누르면 느낌표를 적음 ([0dece6a](https://github.com/PubCyBerry/Verbatim/commit/0dece6a1e714ae2defcc3627910321f257fbf08a)), refs [#1125](https://github.com/PubCyBerry/Verbatim/issues/1125)
+
+
+### Bug Fixes
+
+* **core:** "도와주어서"도 줄이고 문법의 "주어"가 바뀌는 길을 막음 ([947cad3](https://github.com/PubCyBerry/Verbatim/commit/947cad3c50dc4f3c2f7b45c070d40ebc49acb6a2)), refs [#1124](https://github.com/PubCyBerry/Verbatim/issues/1124)
+* **core:** 음성 모델이 "해 주어"로 풀어 적은 말을 말한 대로 "해 줘"로 적음 ([e88cf4a](https://github.com/PubCyBerry/Verbatim/commit/e88cf4ab8761392b64bdfb6ca90dbaa84d0aeec5)), refs [#1124](https://github.com/PubCyBerry/Verbatim/issues/1124)
+* **keyboard:** 글을 늦게 반영하는 앱에서 말과 친 글자가 섞이지 않게 하기 ([456b7c4](https://github.com/PubCyBerry/Verbatim/commit/456b7c40a31079251111b4085674c763d92b044b)), refs [#1121](https://github.com/PubCyBerry/Verbatim/issues/1121)
+* **keyboard:** 글의 가운데에서 고른 추천이 뒤의 글과 맞게 띄우고, 고친 낱말은 다시 추천 ([7228010](https://github.com/PubCyBerry/Verbatim/commit/7228010cdf33eb70a56f1e31f42c3a09f0f40e14)), refs [#1119](https://github.com/PubCyBerry/Verbatim/issues/1119)
+* **keyboard:** 글의 가운데에서 추천을 골라도 커서를 옮기지 않고, 낱말의 가운데에서는 다음 단어를 내지 않음 ([ac26f3f](https://github.com/PubCyBerry/Verbatim/commit/ac26f3fc1bcaf6b4894f18454406b66bb69998a5)), refs [#1119](https://github.com/PubCyBerry/Verbatim/issues/1119)
+* **keyboard:** 늦게 반영하는 앱과 사용자가 고른 글을 버려진 글로 보지 않기 ([d2da724](https://github.com/PubCyBerry/Verbatim/commit/d2da72434867d1a6f7edf4f4e85cd5235152b96a)), refs [#898](https://github.com/PubCyBerry/Verbatim/issues/898)
+* **keyboard:** 답하지 않는 앱에서 말하며 친 낱자가 두 번 적히지 않게 하기 ([946b0fd](https://github.com/PubCyBerry/Verbatim/commit/946b0fd163aace0a567082e6b310fe16603710d8)), refs [#1121](https://github.com/PubCyBerry/Verbatim/issues/1121)
+* **keyboard:** 복사한 것이 있어도 위쪽 줄이 끊기지 않고 함께 미끄러지게 함 ([4e8b83c](https://github.com/PubCyBerry/Verbatim/commit/4e8b83ce555947e1dc2d13364c454b9e2a64d766)), refs [#1118](https://github.com/PubCyBerry/Verbatim/issues/1118)
+* **keyboard:** 비밀번호나 번호를 말한 자리에서는 다음 단어를 내지 않고 배우지 않음 ([7a9140f](https://github.com/PubCyBerry/Verbatim/commit/7a9140f4c9ef3a9d1bf6a44bd9840c20935bd4a4)), refs [#1119](https://github.com/PubCyBerry/Verbatim/issues/1119)
+* **keyboard:** 옆에 버튼이 생기거나 없어져도 붙여넣기가 미끄러지게 함 ([ff9030f](https://github.com/PubCyBerry/Verbatim/commit/ff9030fc631b270c1bee97d588c468370e283b20)), refs [#1118](https://github.com/PubCyBerry/Verbatim/issues/1118)
+* **keyboard:** 읽을 수 없는 다른 칸에 앞의 말을 이어 적지 않음 ([51fa165](https://github.com/PubCyBerry/Verbatim/commit/51fa1651025ac66551f733d06d22f0403c2dac4e)), refs [#898](https://github.com/PubCyBerry/Verbatim/issues/898)
+* **keyboard:** 잠긴 동안과 번호 뒤에서는 말한 것을 추천하지 않고, 붙여넣기 버튼의 자리를 둠 ([cefb84c](https://github.com/PubCyBerry/Verbatim/commit/cefb84c45bb65f75564a2a1e90bdef213035b16a)), refs [#1119](https://github.com/PubCyBerry/Verbatim/issues/1119)
+* **keyboard:** 칸이 든 사전의 단어를 추천에서 고르면 자판이 다시 만들어지던 문제 수정 ([4f0c015](https://github.com/PubCyBerry/Verbatim/commit/4f0c015f4dfc97afd7cd3c51e13d1353bfb38885)), refs [#1119](https://github.com/PubCyBerry/Verbatim/issues/1119)
+* **refine:** 말한 뒤 이어 친 글자를 고친 단어로 배우지 않게 함 ([b218c23](https://github.com/PubCyBerry/Verbatim/commit/b218c23762436c427f20b74c1a90bb8849b2a7d2)), refs [#1112](https://github.com/PubCyBerry/Verbatim/issues/1112)
+
+
+### Performance Improvements
+
+* **keyboard:** 곧 오는 답을 그 자리에서 기다리기 ([1302e50](https://github.com/PubCyBerry/Verbatim/commit/1302e5088da40cdcf6064b5aae50f0886597663e))
+* **keyboard:** 글쇠 하나에 입력란을 한 번만 읽기 ([7949c5b](https://github.com/PubCyBerry/Verbatim/commit/7949c5b693c02a734576f4c7e9845b8526ce0d4a))
+* **keyboard:** 읽은 답과 말한 글이 그리는 차례를 기다리지 않게 하기 ([527a012](https://github.com/PubCyBerry/Verbatim/commit/527a01272191ed79147e7cd9974820f0a312af47))
+
+
+### Documentation
+
+* 업데이트를 설치하지 않는 경우에 화자 나누기와 모델 비교 추가 ([c79c11c](https://github.com/PubCyBerry/Verbatim/commit/c79c11ce4f30cb9bff766fdb9239f6b6f2850c4c)), refs [#1098](https://github.com/PubCyBerry/Verbatim/issues/1098)
+
 ## [0.25.0](https://github.com/PubCyBerry/Verbatim/compare/v0.24.0...v0.25.0) (2027-01-02)
 
 
