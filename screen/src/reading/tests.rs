@@ -1,4 +1,4 @@
-use verbatim_core::tokens::S10;
+use verbatim_core::tokens::PERSON_M;
 use verbatim_core::{
     import::Origin,
     ipc::Command,
@@ -17,6 +17,9 @@ use crate::{
     mark::Mark,
     page::MARGIN,
 };
+
+/// 사람의 줄과 그 위아래의 빈 곳을 더한 높이.
+const PEOPLE: f32 = 48.0 + 8.0 + 20.0 + 16.0 + 16.0;
 
 const SHAPE: Shape = Shape {
     width: 360.0,
@@ -171,7 +174,7 @@ fn text_is_laid_under_the_head() {
     assert!(rig.find("오늘 9:00").is_some(), "{:?}", rig.texts());
     assert_eq!(
         rig.names(),
-        ["뒤로", "오늘 9:00, 5초, RTFx 10", "모두 복사", "더 보기", "내일 봐요.", "네, 좋아요.", "이어서 녹음"]
+        ["뒤로", "오늘 9:00, 5초", "모두 복사", "더 보기", "내일 봐요.", "네, 좋아요.", "이어서 녹음"]
     );
 }
 
@@ -367,7 +370,7 @@ fn the_dot_never_blinks_when_the_words_go_to_a_new_line() {
 fn what_was_said_can_be_seen() {
     let mut rig = Rig::dictating(vec![refined(1, "음, 내일 제가 제가 갈게요.")], false);
     assert_eq!((rig.find("음,"), rig.find("원문 보기").is_some()), (None, true));
-    let button = rig.screen.nodes().iter().find(|placed| placed.node.name.contains("정리 2")).unwrap().clone();
+    let button = rig.screen.nodes().iter().find(|placed| placed.node.name.ends_with("원문 보기")).unwrap().clone();
     assert!(rig.screen.perform(button.key, Gesture::Click, ms(rig.now)));
     rig.settle();
     assert!(rig.find("음,").is_some() && rig.find("정리된 텍스트 보기").is_some());
@@ -399,7 +402,7 @@ fn nothing_heard_goes_back() {
 fn speakers_get_a_list_and_the_text_makes_room_for_it() {
     let turn = |speaker| vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 60_000 }];
     let minute = |id: i32, speaker| Segment {
-        started_at: id as u64 * 61_000,
+        started_at: 1_798_016_400_000 + id as u64 * 61_000,
         audio_ms: 60_000,
         wall_ms: 6_000,
         turns: turn(speaker),
@@ -409,14 +412,14 @@ fn speakers_get_a_list_and_the_text_makes_room_for_it() {
     assert_eq!(rig.find("1번 말이에요."), Some((MARGIN, TOP)));
     rig.send(Event::Segment(Box::new(minute(2, 2))));
     rig.frame();
-    // 글은 있던 자리에서, 말풍선의 여백과 이름만큼만 내려온 곳에서 출발한다.
+    // 글은 있던 자리에서 출발한다.
     let inside = 20.0 + BELOW_NAME + PAD.1;
-    assert_eq!(rig.find("1번 말이에요.").unwrap().1, TOP + inside);
+    assert_eq!(rig.find("1번 말이에요.").unwrap().1, TOP);
     rig.settle();
-    // 말풍선에 담기며 글이 작아지고, 날짜와 화자의 그림과 이름만큼 물러난다.
-    let left = MARGIN - WIDER + S10 + BESIDE + PAD.0;
+    // 말풍선에 담기며 글이 작아지고, 사람의 줄과 화자의 그림과 이름만큼 물러난다.
+    let left = MARGIN + PERSON_M + BESIDE + PAD.0;
     let (x, y) = rig.find("1번 말이에요.").unwrap();
-    assert!((x - left).abs() < 0.1 && (y - (TOP + PEOPLE + 24.0 + 16.0 + inside)).abs() < 0.1, "{x} {y}");
+    assert!((x - left).abs() < 0.1 && (y - (TOP + PEOPLE + inside)).abs() < 0.1, "{x} {y}");
     assert!(rig.find("50%").is_some());
     let names = rig.names();
     assert_eq!(names.iter().filter(|name| *name == "화자 2").count(), 2, "{names:?}");
@@ -640,7 +643,7 @@ fn long_text_is_measured_elsewhere_and_shown_at_once() {
     let widths = widths.collect();
     rig.screen.measured(widths, ms(rig.now));
     rig.settle();
-    // 측정값이 길어 버튼 아래에 놓이므로 글도 한 줄만큼 내려간다. 그 사이에 녹음이 없다고 적은 줄이 있다.
+    // 제목과 글의 사이에 녹음이 없다고 적은 줄이 있다.
     assert_eq!(rig.find("0번 문단"), Some((MARGIN, TOP + 16.0 + 48.0)));
     assert!(rig.screen.take_orders().is_empty());
 
@@ -792,7 +795,14 @@ fn the_head_grows_with_the_letters() {
         rig.send(Event::Segments(vec![minute(1), minute(2)]));
         rig.screen.go(Act::Open(PageName::Dictation), ms(0));
         rig.settle();
+        // 머리에 가려진 것이 없게 맨 위를 본다.
+        for _ in 0..3 {
+            rig.screen.scroll(false, None, ms(rig.now));
+            rig.settle();
+        }
         let nodes: Vec<_> = rig.screen.nodes().iter().map(|placed| (placed.node.name.clone(), placed.rect)).collect();
+        // 아래의 막대는 글의 위에 떠 있다.
+        let nodes: Vec<_> = nodes.into_iter().filter(|(name, _)| name != "이어서 녹음").collect();
         for (i, (name, a)) in nodes.iter().enumerate() {
             assert!(a.x >= 0.0 && a.x + a.w <= 360.0 || name.starts_with("화자"), "{scale}: {name} {a:?}");
             for (other, b) in &nodes[i + 1..] {
@@ -870,21 +880,6 @@ fn a_text_that_was_cut_short_says_so_below_it() {
 }
 
 #[test]
-fn a_speaker_made_by_hand_does_not_take_a_color_in_use() {
-    let colors = Colors::LIGHT;
-    let hue = |speaker, speakers: &[i32]| {
-        let color = tint(speaker, speakers, &colors);
-        colors.speakers.iter().position(|&known| known == color).unwrap()
-    };
-    let (new, newer) = (HAND + 1, HAND + 2);
-    assert_eq!([1, 2, new].map(|speaker| hue(speaker, &[1, 2, new])), [0, 1, 2]);
-    assert_eq!([2, 3, new, newer].map(|speaker| hue(speaker, &[2, 3, new, newer])), [1, 2, 0, 3]);
-    // 색이 모자라면 되풀이한다.
-    let all: Vec<i32> = (1..=8).chain([new]).collect();
-    assert_eq!(hue(new, &all), 0);
-}
-
-#[test]
 fn a_tap_on_the_name_above_a_bubble_opens_the_name() {
     let said = |id: i32, speaker: i32| Segment {
         turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_000 }],
@@ -959,7 +954,7 @@ fn long_text_that_changed_is_measured_once_and_shown() {
     assert!(rig.find("새글이라").is_some() && rig.find("옛글이라").is_none());
 }
 
-/// 화자가 바뀐 첫 말풍선에만 이름이 있고, 이어 말한 것은 바짝 붙는다. 폭은 글에 맞고 시각은 그 옆에 있다.
+/// 화자가 바뀐 첫 말풍선에만 이름이 있고, 이어 말한 것은 바짝 붙는다. 폭은 글에 맞고 시각은 이름의 옆에 있다.
 #[test]
 fn several_people_talk_in_bubbles() {
     let said = |id: i32, speaker: i32, text: &str| Segment {
@@ -972,12 +967,7 @@ fn several_people_talk_in_bubbles() {
     let rig = Rig::dictating(segments, false);
     let bubbles = |rig: &Rig| {
         let fill = |marks: &[Mark]| match marks.first() {
-            // 화자의 그림은 폭과 높이가 [`S10`]인 원이다.
-            Some(Mark::Fill { rect, radius, color })
-                if *radius == ROUND && *color != Colors::LIGHT.surface && (rect.w, rect.h) != (S10, S10) =>
-            {
-                Some(*rect)
-            }
+            Some(Mark::Fill { rect, color, .. }) if *color == Colors::LIGHT.bubble => Some(*rect),
             _ => None,
         };
         let placed = rig.stage.placed();
@@ -985,15 +975,22 @@ fn several_people_talk_in_bubbles() {
     };
     let all = bubbles(&rig);
     assert_eq!(all.len(), 4, "{all:?}");
-    let left = MARGIN - WIDER + S10 + BESIDE;
+    let left = MARGIN + PERSON_M + BESIDE;
     assert!(all.iter().all(|rect| (rect.x - left).abs() < 0.1), "{all:?}");
     assert!((all[1].y - (all[0].y + all[0].h) - NEXT).abs() < 0.1);
     assert!((all[2].y - (all[1].y + all[1].h) - TURN - 20.0 - BELOW_NAME).abs() < 0.1);
     assert!(all[0].w < all[1].w && all.iter().all(|rect| rect.x + rect.w < SHAPE.width - MARGIN));
     // "네."는 글자 하나와 마침표다.
     assert!((all[0].w - (16.0 + 8.0 + PAD.0 * 2.0)).abs() < 0.1, "{:?}", all[0]);
-    let time = rig.texts().into_iter().find(|(text, ..)| text == "1:01").unwrap();
-    assert!((time.1 - (all[1].x + all[1].w + TO_TIME)).abs() < 0.1);
+    // 맨 아래에 있는 것. 이름은 맨 위의 줄에도 있다.
+    let text = |name: &str| {
+        let found = rig.texts().into_iter().filter(|(text, ..)| text == name);
+        found.max_by(|a, b| a.2.total_cmp(&b.2))
+    };
+    let (name, time) = (text("화자 2").unwrap(), text("2:02").unwrap());
+    assert!((40.0..60.0).contains(&(time.1 - name.1)), "{name:?} {time:?}");
+    assert!((time.2 - name.2).abs() < 0.5, "{name:?} {time:?}");
+    assert!(text("1:01").is_none());
     let named = |name: &str| {
         let nodes = rig.screen.nodes().iter();
         nodes.filter(|placed| placed.node.name == name && placed.node.value.is_none()).count()
@@ -1021,7 +1018,7 @@ fn what_is_being_heard_is_marked() {
     assert_eq!(sounding(None).next(ms(500)), Next::Rest);
 }
 
-/// 말을 마치면 글이 말풍선으로 바뀌고 맨 위에 날짜가 생긴다. 내려서 읽던 글은 맨 위에 보이던 줄이 그 자리에 있다.
+/// 말을 마치면 글이 말풍선으로 바뀐다. 내려서 읽던 글은 맨 위에 보이던 줄이 그 자리에 있다.
 #[test]
 fn what_is_being_read_stays_when_the_words_become_bubbles() {
     let said = |id: i32| Segment {
@@ -1029,7 +1026,6 @@ fn what_is_being_read_stays_when_the_words_become_bubbles() {
         turns: vec![SpeakerTurn { speaker: id % 2 + 1, start_ms: 0, end_ms: 2_000 }],
         ..segment(id, &format!("{id}번째 말이에요."))
     };
-    let day = |rig: &Rig| rig.texts().iter().any(|(text, _, y)| text.ends_with("요일") && *y > TOP + PEOPLE);
     let mut rig = Rig::dictating((0..40).map(said).collect(), true);
     for _ in 0..3 {
         rig.screen.scroll(false, None, ms(rig.now));
@@ -1037,7 +1033,7 @@ fn what_is_being_read_stays_when_the_words_become_bubbles() {
     }
     // 말하는 동안에는 말풍선이 아니라 글이다.
     assert!(!rig.texts().iter().any(|(text, ..)| text == "0:00"));
-    let head = 24.0 + 60.0 + PEOPLE;
+    let head = 24.0 + 60.0;
     let below = rig.texts().into_iter().filter(|(text, _, y)| text.contains("번째") && *y - 23.0 >= head);
     let shown = below.min_by(|a, b| a.2.total_cmp(&b.2)).unwrap();
     let place = |rig: &Rig| rig.find(&shown.0).unwrap().1;
@@ -1045,15 +1041,28 @@ fn what_is_being_read_stays_when_the_words_become_bubbles() {
     rig.record(false);
     rig.settle();
     assert!((place(&rig) - before).abs() < 0.5, "{} {before}", place(&rig));
-    assert!(!day(&rig));
-    for _ in 0..10 {
-        rig.screen.scroll(false, None, ms(rig.now));
-        rig.settle();
-    }
-    assert!(day(&rig));
 }
 
-/// 사용자의 말풍선은 오른쪽에 붙고 이름이 없다. 시각은 왼쪽에 있고, 누르는 자리도 글을 따라간다.
+/// 날짜는 날이 바뀐 기록에만 적는다.
+#[test]
+fn the_day_is_told_only_when_the_talk_goes_past_midnight() {
+    let start = 1_798_016_400_000;
+    let day = |hours: u64| {
+        let said = |id: i32, after: u64| Segment {
+            started_at: start + after * 3_600_000,
+            turns: vec![SpeakerTurn { speaker: id + 1, start_ms: 0, end_ms: 2_000 }],
+            ..segment(id, "네, 좋아요.")
+        };
+        let mut rig = Rig::dictating(vec![said(0, 0), said(1, hours)], false);
+        let session = Session { record: start, ..Session::default() };
+        let settings = Settings { tape: false, ..Settings::default() };
+        rig.send(Event::State(Box::new(State { session: Some(session), ..State::new(settings) })));
+        rig.settle();
+        rig.texts().iter().any(|(text, ..)| text.ends_with("요일"))
+    };
+    assert!(!day(0) && day(24));
+}
+
 /// 화자를 다시 나눠 사람이 줄면 목록에서도 없어지고, 말한 비율은 남은 사람의 것이 된다.
 #[test]
 fn people_who_are_gone_leave_the_list() {
@@ -1069,6 +1078,7 @@ fn people_who_are_gone_leave_the_list() {
     assert!(rig.find("화자 3").is_none() && rig.find("67%").is_some(), "{:?}", rig.texts());
 }
 
+/// 사용자의 말풍선은 오른쪽에 붙고 이름이 없다. 시각은 말풍선의 끝에 맞추고, 누르는 자리도 글을 따라간다.
 #[test]
 fn my_words_are_on_the_right() {
     let said = |id: i32, speaker: i32, text: &str| Segment {
@@ -1083,23 +1093,25 @@ fn my_words_are_on_the_right() {
     // 옆으로 옮겨 가는 것은 다음에 글을 놓을 때부터다.
     rig.send(Event::State(Box::new(state)));
     rig.settle();
-    let end = SHAPE.width - MARGIN + WIDER - PAD.0;
+    let end = SHAPE.width - MARGIN - PAD.0;
     let words = |rig: &Rig, text: &str| rig.texts().into_iter().rev().find(|(found, ..)| found == text).unwrap();
     // 글자 셋과 마침표다.
     assert!((words(&rig, "좋아요.").1 - (end - 16.0 * 3.0 - 8.0)).abs() < 0.6, "{:?}", words(&rig, "좋아요."));
     assert!(words(&rig, "네.").1 < 120.0);
-    assert!(words(&rig, "1:01").1 < words(&rig, "좋아요.").1 - PAD.0);
+    // 숫자 셋과 쌍점이다.
+    let time = words(&rig, "1:01");
+    assert!((time.1 + 6.0 * 4.0 - (end + PAD.0 - TIGHT)).abs() < 0.6 && time.2 < words(&rig, "좋아요.").2, "{time:?}");
     let above = |name: &str| rig.screen.nodes().iter().any(|p| p.node.name == name && p.node.value.is_none());
-    assert!(above("화자 1") && !above("화자 2"));
+    assert!(above("화자 1") && !above("나"));
     let listed = |name: &str| rig.screen.nodes().iter().find(|p| p.node.name == name && p.node.value.is_some());
-    assert_eq!(listed("화자 2").unwrap().node.value.as_deref(), Some("나, 67%"));
+    assert_eq!(listed("나").unwrap().node.value.as_deref(), Some("67%"));
     assert_eq!(listed("화자 1").unwrap().node.value.as_deref(), Some("33%"));
     assert!(rig.texts().iter().any(|(text, ..)| text == "나"));
     let (_, x, y) = words(&rig, "그래요.");
     rig.tap(x + 5.0, y - 5.0);
     rig.settle();
     assert_eq!(rig.screen.take_orders().len(), 0);
-    assert!(rig.names().iter().any(|name| name.contains("화자 2")), "{:?}", rig.names());
+    assert!(rig.names().iter().any(|name| name == "나"), "{:?}", rig.names());
 }
 
 /// 구간 1,600개, 17만 자쯤 되는 받아쓰기가 끝나 글 전체가 다듬어졌을 때 UI 스레드가 하는 일의 시간.
@@ -1156,32 +1168,6 @@ fn speed() {
             rig.settle();
         }
     }
-}
-
-/// 화자가 줄거나 늘어도 비율의 막대가 한 프레임에 생기거나 없어지지 않는다.
-#[test]
-fn the_bars_of_speakers_come_and_go_smoothly() {
-    let mut shares = Shares::default();
-    shares.set(&[(1, 40), (2, 30), (3, 30)], false, ms(0));
-    assert_eq!(shares.end(), Time::ZERO);
-    let gone = |shares: &Shares, at: u64| shares.gone.first().map_or(0.0, |gone| gone.wide.at(ms(at)).at);
-    shares.set(&[(1, 60), (3, 40)], false, ms(1_000));
-    let widths: Vec<_> = (0..40).map(|i| gone(&shares, 1_000 + i * 16)).collect();
-    assert_eq!(widths[0], 0.3);
-    assert!(widths.windows(2).all(|pair| pair[0] - pair[1] < 0.06), "{widths:?}");
-    assert!(widths[39] < 0.01);
-    // 줄어드는 동안에도 이웃과 겹치지 않는다.
-    for at in (1_000..1_600).step_by(16) {
-        let (_, left, wide) = shares.bars[0];
-        let bar = &shares.gone[0];
-        assert!((left.at(ms(at)).at + wide.at(ms(at)).at - bar.left.at(ms(at)).at).abs() < 0.005);
-        assert!((bar.left.at(ms(at)).at + bar.wide.at(ms(at)).at - shares.bars[1].1.at(ms(at)).at).abs() < 0.005);
-    }
-    shares.set(&[(1, 50), (3, 30), (4, 20)], false, ms(3_000));
-    assert!(shares.gone.is_empty());
-    assert_eq!(shares.bars[2].2.at(ms(3_000)).at, 0.0);
-    shares.set(&[(1, 100)], true, ms(5_000));
-    assert!(shares.gone.is_empty() && shares.end() <= ms(5_000));
 }
 
 /// 끝나지 않는 문단에서는 보이는 곳의 구간만 놓고, 스크롤해도 보이는 줄은 모두 누르고 읽을 수 있다.
@@ -1287,8 +1273,7 @@ fn a_name_found_while_talking_takes_the_place_of_the_number() {
         let all = rig.texts().into_iter().filter(|(text, ..)| text == "화자 2");
         all.min_by(|a, b| a.2.total_cmp(&b.2)).unwrap().1
     };
-    let (stood, mut from) = (places(&rig), second(&rig));
-    let began = from;
+    let (stood, began) = (places(&rig), second(&rig));
     assert_eq!((count(&rig, "화자 1"), count(&rig, "화자 2")), (3, 2));
     let names = vec![(1, "마케팅본부 김서연".to_owned())];
     let session = Session { record: 1_798_016_400_000, names, ..Session::default() };
@@ -1301,13 +1286,70 @@ fn a_name_found_while_talking_takes_the_place_of_the_number() {
         rig.frame();
         let (number, name) = (count(&rig, "화자 1"), count(&rig, "마케팅본부 김서연"));
         assert!(number == 0 || name == 0, "both are seen: {number} {name}");
-        assert!([0, 3].contains(&number) && [0, 3].contains(&name), "all of them change at once: {number} {name}");
+        // 맨 위의 줄에서는 긴 이름을 줄인다.
+        assert!([0, 3].contains(&number) && [0, 2].contains(&name), "all of them change at once: {number} {name}");
         old += usize::from(number > 0);
         new += usize::from(name > 0);
         assert_eq!(places(&rig), stood);
-        let at = second(&rig);
-        assert!((at - from).abs() < 24.0, "the next speaker jumps from {from} to {at}");
-        from = at;
+        assert_eq!(second(&rig), began);
     }
-    assert!(old >= 2 && new > 30 && from > began + 40.0, "{old} {new} {began} {from}");
+    assert!(old >= 2 && new > 30, "{old} {new}");
+}
+
+/// 말을 마치면 글이 사라졌다가 말풍선에 나타나지 않고, 있던 자리에서 미끄러져 들어간다.
+#[test]
+fn words_slide_into_their_bubbles() {
+    let said = |id: i32, text: &str| Segment {
+        started_at: 1_798_016_400_000 + id as u64 * 10_000,
+        turns: vec![SpeakerTurn { speaker: id % 2 + 1, start_ms: 0, end_ms: 2_500 }],
+        ..segment(id, text)
+    };
+    let texts = ["내일 봐요.", "네, 좋아요.", "아홉 시에 만나요."];
+    let mut rig = Rig::dictating((0..3).zip(texts).map(|(id, text)| said(id, text)).collect(), true);
+    let places = |rig: &Rig| texts.map(|text| rig.find(text).expect("every word is seen in every frame"));
+    let started = places(&rig);
+    rig.record(false);
+    let mut last = started;
+    for step in 0..60 {
+        // 옮겨 가는 도중에 글이 더해져도 이어서 움직인다.
+        if step == 6 {
+            let more = ["그래요."].into_iter().chain(texts).cycle().skip(1).take(4);
+            rig.send(Event::Segments((0..4).zip(more).map(|(id, text)| said(id, text)).collect()));
+        }
+        rig.frame();
+        let now = places(&rig);
+        for ((a, b), from) in last.iter().zip(now).zip(started) {
+            let step = (a.0 - b.0).abs().max((a.1 - b.1).abs());
+            assert!(step < 24.0, "jumps from {a:?} to {b:?}, started at {from:?}");
+        }
+        last = now;
+        rig.now += 16;
+    }
+    assert!(last.iter().zip(started).all(|(a, b)| a.0 > b.0 + 30.0), "{started:?} {last:?}");
+}
+
+/// 말하는 동안 새로 온 사람은 옆에서 밀려 들어오고, 있던 사람은 그대로 있다.
+#[test]
+fn a_new_person_comes_in_from_the_side() {
+    let said = |id: i32, speaker: i32| Segment {
+        started_at: 1_798_016_400_000 + id as u64 * 10_000,
+        turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_500 }],
+        ..segment(id, "네, 좋아요.")
+    };
+    let mut rig = Rig::dictating(vec![said(0, 1), said(1, 2)], true);
+    let find = |rig: &Rig, name: &str| {
+        let all = rig.texts().into_iter().filter(|(text, ..)| text == name);
+        all.min_by(|a, b| a.2.total_cmp(&b.2)).map(|(_, x, _)| x)
+    };
+    let stood = find(&rig, "화자 2");
+    rig.send(Event::Segments(vec![said(0, 1), said(1, 2), said(2, 3)]));
+    rig.frame();
+    // 아래의 문단에도 같은 이름이 있으므로 비율로 찾는다.
+    let third =
+        |rig: &Rig| rig.texts().into_iter().filter(|(text, ..)| text == "33%").map(|(_, x, _)| x).fold(0.0, f32::max);
+    let first = third(&rig);
+    assert!(first > SHAPE.width, "{first}");
+    rig.settle();
+    assert!(third(&rig) < SHAPE.width - 60.0);
+    assert_eq!(find(&rig, "화자 2"), stood);
 }

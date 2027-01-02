@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     paint::{Colors, Shadow},
     say::settings as say,
+    tokens::Tone,
 };
 
 /// [`appearance`](crate::say::terms::appearance)에서 고르는 것.
@@ -48,7 +49,9 @@ impl Colors {
         }
         let length = |a: f32, b: f32| a + (b - a) * part;
         let mut speakers = light.speakers;
-        speakers.iter_mut().zip(dark.speakers).for_each(|(color, dark)| *color = color.mix(dark, part));
+        speakers.iter_mut().zip(dark.speakers).for_each(|(tone, dark)| {
+            *tone = Tone { back: tone.back.mix(dark.back, part), ink: tone.ink.mix(dark.ink, part) };
+        });
         Self {
             canvas: light.canvas.mix(dark.canvas, part),
             surface: light.surface.mix(dark.surface, part),
@@ -108,7 +111,11 @@ mod tests {
             let list = |c: &Colors| {
                 let own = [c.canvas, c.surface, c.raised, c.fill, c.bubble, c.line, c.ink, c.ink_2, c.ink_3, c.on_ink];
                 let rest = [c.accent, c.accent_soft, c.danger, c.pill, c.pill_fill, c.on_pill, c.on_pill_2, c.scrim];
-                let all = own.into_iter().chain(rest).chain([c.shadow.color, c.shadow.edge]).chain(c.speakers);
+                let all = own
+                    .into_iter()
+                    .chain(rest)
+                    .chain([c.shadow.color, c.shadow.edge])
+                    .chain(c.speakers.into_iter().flat_map(|tone| [tone.back, tone.ink]));
                 all.flat_map(|color| color.0.to_be_bytes()).collect::<Vec<_>>()
             };
             list(a).into_iter().zip(list(b)).map(|(a, b)| a.abs_diff(b)).max().unwrap()

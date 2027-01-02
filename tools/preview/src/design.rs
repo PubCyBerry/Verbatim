@@ -131,7 +131,7 @@ pub fn show() {
     let mut html = format!("<style>{CSS}</style><h1>디자인</h1><h2>색</h2>");
     for (name, colors) in [("밝은 모드", Colors::LIGHT), ("어두운 모드", Colors::DARK)] {
         chips(&mut html, &app(&colors), colors.ink, colors.canvas, name);
-        let speakers: Vec<_> = colors.speakers.iter().map(|color| ("", *color)).collect();
+        let speakers: Vec<_> = colors.speakers.iter().flat_map(|tone| [("", tone.back), ("", tone.ink)]).collect();
         chips(&mut html, &speakers, colors.ink, colors.canvas, &format!("화자, {name}"));
     }
     html.push_str("<h3>음성 키보드에서 앱과 다른 색</h3>");

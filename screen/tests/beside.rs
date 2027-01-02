@@ -173,7 +173,8 @@ fn the_newest_record_opens_by_itself_and_closes_when_the_list_is_alone() {
 fn a_record_that_was_touched_stays_when_the_list_goes() {
     let ways: [fn(&mut Rig); 5] = [
         |rig| rig.tap(rig.rows()[0].center()),
-        |rig| rig.tap((EDGE + 200.0, 700.0)),
+        // 글이 없는 곳.
+        |rig| rig.tap((WIDE.width - 4.0, 700.0)),
         |rig| rig.screen.wheel(EDGE + 200.0, 60.0, rig.at()),
         // 화면 낭독기로 누르고 민다.
         |rig| {
@@ -510,4 +511,26 @@ fn a_forgotten_word_moves_only_its_own_column() {
     }
     let after = words(&rig);
     assert_eq!(before.keys().filter(|id| !after.contains_key(id)).count(), 1);
+}
+
+/// 사람이 많아 줄을 옆으로 밀어도 왼쪽의 목록 위로 나가지 않는다.
+#[test]
+fn people_pushed_aside_do_not_cover_the_list() {
+    let mut rig = Rig::new(Shape { width: 824.0, height: 1318.0, ..WIDE });
+    let people = |rig: &Rig| {
+        let laid = rig.screen.laid(rig.at());
+        laid.iter().filter(|laid| laid.item.id.0 == "person").map(|laid| laid.rect).collect::<Vec<_>>()
+    };
+    let (before, list) = (people(&rig), rig.rows()[0]);
+    assert!(before.len() == 8 && before.iter().all(|rect| rect.x >= list.x + list.w), "{before:?} {list:?}");
+    let (x, y) = before[3].center();
+    rig.touch(TouchKind::Down, (x, y));
+    for step in 1..=10 {
+        rig.step();
+        rig.touch(TouchKind::Move, (x - 20.0 * step as f32, y));
+    }
+    rig.touch(TouchKind::Up, (x - 200.0, y));
+    rig.wait(600);
+    let after = people(&rig);
+    assert!(after.len() < 8 && after.iter().all(|rect| rect.x >= list.x + list.w), "{after:?} {list:?}");
 }

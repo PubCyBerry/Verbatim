@@ -175,6 +175,8 @@ pub enum Icon {
     Play,
     /// 듣기를 멈춘다.
     Pause,
+    /// 한 바퀴 도는 화살표 둘. 처음부터 다시 한다.
+    Again,
     /// 점 셋. 할 일을 더 보여 준다.
     More,
     /// 줄과 반짝임. 글을 다시 정리한다.
@@ -190,7 +192,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::Mic,
         Self::Check,
         Self::Close,
@@ -221,6 +223,7 @@ impl Icon {
         Self::Ring,
         Self::Play,
         Self::Pause,
+        Self::Again,
         Self::More,
         Self::Tidy,
         Self::People,
@@ -456,6 +459,22 @@ impl Icon {
             ],
             Self::Play => &[Move(8.2, 5.4), Line(8.2, 18.6), Line(18.8, 12.0), Close],
             Self::Pause => &[Move(9.0, 6.0), Line(9.0, 18.0), Move(15.0, 6.0), Line(15.0, 18.0)],
+            Self::Again => &[
+                Move(4.0, 12.0),
+                Curve([4.0, 7.58, 7.58, 4.0, 12.0, 4.0]),
+                Curve([14.14, 4.0, 16.2, 4.87, 17.7, 6.4]),
+                Line(20.0, 8.5),
+                Move(20.0, 4.0),
+                Line(20.0, 8.5),
+                Line(15.5, 8.5),
+                Move(20.0, 12.0),
+                Curve([20.0, 16.42, 16.42, 20.0, 12.0, 20.0]),
+                Curve([9.86, 20.0, 7.8, 19.13, 6.3, 17.6]),
+                Line(4.0, 15.5),
+                Move(4.0, 20.0),
+                Line(4.0, 15.5),
+                Line(8.5, 15.5),
+            ],
             Self::Plus => &[Move(12.0, 5.5), Line(12.0, 18.5), Move(5.5, 12.0), Line(18.5, 12.0)],
             Self::Download => &[
                 Move(12.0, 4.8),

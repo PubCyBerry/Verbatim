@@ -1,11 +1,11 @@
 //! 누구의 말인지를 바꾸는 패널의 내용. 먼저 사람을 고르고, 이어서 어디까지 바꿀지 고른다.
 
-use verbatim_core::tokens::{HAIR, ICON_S, S2, S3, S4, TALL_ROW};
+use verbatim_core::tokens::{HAIR, ICON_S, S3, S4, TALL_ROW};
 use verbatim_core::{
     haptic::Haptic,
     ipc::Command,
     moves::Reach,
-    paint::{Color, Icon, Rect},
+    paint::{Icon, Rect},
     prose::{self, Paragraph},
     record::speaker_name,
     say::{self, terms},
@@ -14,12 +14,12 @@ use verbatim_core::{
 
 use super::Body;
 use crate::{
+    avatar::{Avatar, Folk, Size},
     data::Data,
     item::{Act, Id, Item, Look, Order, Press, Role},
     page::Room,
-    reading::tint,
     stage::Time,
-    widgets::{BODY, CAPTION, LABEL, OUT, Side, Stack, Words, starting},
+    widgets::{BODY, CAPTION, LABEL, OUT, Side, Stack, Words},
 };
 
 /// 바꿀 글이 있는 곳.
@@ -136,16 +136,17 @@ impl Body for Moving {
             speaker.map_or_else(|| terms::new_speaker().to_owned(), |speaker| speaker_name(names, speaker))
         };
         let Some(to) = self.to else {
+            let speakers: Vec<i32> = cast.shares().iter().map(|(speaker, _)| *speaker).collect();
+            let folk = Folk { names, speakers: &speakers, me: data.me(self.record) };
             if let Some(from) = self.from {
-                let text = say::sheets::now_of(&speaker_name(names, from));
+                let text = say::sheets::now_of(&folk.name(from));
                 stack.words(Id::one("now"), &text, LABEL, ink, room);
             }
             stack.space(8.0, room);
-            let speakers: Vec<i32> = cast.shares().iter().map(|(speaker, _)| *speaker).collect();
             for (speaker, share) in cast.shares().into_iter().filter(|(speaker, _)| Some(*speaker) != self.from) {
                 let line = Line {
                     id: Id("who", speaker as u64),
-                    mark: Mark::Dot(tint(speaker, &speakers, &room.colors)),
+                    mark: Mark::Person(Avatar::new(speaker, folk, Size::S, room)),
                     name: name(Some(speaker)),
                     value: format!("{share}%"),
                     lined: true,
@@ -205,11 +206,9 @@ impl Body for Moving {
 }
 
 /// 줄의 맨 앞에 놓는 것.
-#[derive(Clone, Copy)]
 pub(super) enum Mark {
     None,
-    /// 화자의 색.
-    Dot(Color),
+    Person(Avatar),
     Plus,
     Icon(Icon),
 }
@@ -227,23 +226,21 @@ pub(super) struct Line {
 
 impl Line {
     pub fn push(self, stack: &mut Stack, room: &mut Room) {
-        let (dot, gap, out, colors) = (room.dp(S2), room.dp(S3), room.dp(OUT), room.colors);
+        let (size, gap, out, colors) = (Size::S.of(room), room.dp(S3), room.dp(OUT), room.colors);
         let value = Words::single(&self.value, CAPTION, room);
-        let left = if matches!(self.mark, Mark::None) { 0.0 } else { dot + gap };
+        let left = if matches!(self.mark, Mark::None) { 0.0 } else { size + gap };
         let right = if self.value.is_empty() { 0.0 } else { value.width() + gap };
         let name = Words::new(&self.name, BODY, stack.width - left - right, room);
         let thin = room.dp(HAIR).max(1.0);
         let inner = room.dp(TALL_ROW).max(name.height() + room.dp(S4) * 2.0);
         let height = inner + if self.lined { thin } else { 0.0 };
-        let (width, mark, lined, plus) = (stack.width, self.mark, self.lined, room.dp(ICON_S));
+        let (width, mark, lined, icon) = (stack.width, &self.mark, self.lined, room.dp(ICON_S));
         let look = Look::paint(|painter| {
             match mark {
                 Mark::None => {}
-                Mark::Dot(color) => painter.fill(Rect::new(out, (inner - dot) / 2.0, dot, dot), dot / 2.0, color),
-                Mark::Plus => {
-                    painter.icon(Icon::Plus, (starting(Icon::Plus, plus, out), inner / 2.0), plus, 0.0, colors.ink_2)
-                }
-                Mark::Icon(icon) => painter.icon(icon, (out + dot / 2.0, inner / 2.0), plus, 0.0, colors.ink),
+                Mark::Person(avatar) => avatar.draw(painter, (out, (inner - size) / 2.0)),
+                Mark::Plus => painter.icon(Icon::Plus, (out + size / 2.0, inner / 2.0), icon, 0.0, colors.ink_2),
+                Mark::Icon(glyph) => painter.icon(*glyph, (out + size / 2.0, inner / 2.0), icon, 0.0, colors.ink),
             }
             name.draw(painter, (out + left, (inner - name.height()) / 2.0), width, Side::Start, colors.ink);
             value.draw(painter, (out, (inner - value.height()) / 2.0), width, Side::End, colors.ink_3);

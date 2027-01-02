@@ -46,7 +46,7 @@ words! {
     divide_again { ko: "화자 다시 구분", en: "Redo speaker labels", ja: "話者を分け直す", zh: "重新区分说话人" }
 
     // 녹음
-    play_recording { ko: "녹음 재생", en: "Play recording", ja: "録音を再生", zh: "播放录音" }
+    listen { ko: "듣기", en: "Play", ja: "再生", zh: "播放" }
     save_recording { ko: "녹음 저장", en: "Save recordings", ja: "録音も保存", zh: "同时保存录音" }
     auto_stop { ko: "무음 시 자동 종료", en: "Stop when silent", ja: "録音の自動終了", zh: "自动结束录音" }
     keep_for { ko: "보관 기간", en: "Keep transcripts", ja: "記録を残す期間", zh: "记录保留时间" }

@@ -88,14 +88,14 @@ fn a_stopped_sound_keeps_its_place_and_rests() {
     let Look::Live(look) = &items[0].look else { panic!("the button is live") };
     assert_eq!((drawn(&items[0], seconds(90)), look.next(seconds(90))), ("12:34 / 45:10".to_owned(), Next::Rest));
     let node = items[0].node.as_ref().unwrap();
-    assert_eq!((node.name.as_str(), node.value.as_deref()), ("녹음 재생, 45분 10초", Some("12:34 / 45:10")));
+    assert_eq!((node.name.as_str(), node.value.as_deref()), ("듣기, 45분 10초", Some("12:34 / 45:10")));
 }
 
 #[test]
 fn a_reader_hears_what_the_button_does_and_how_long_the_sound_is() {
     let playing = Heard { at_ms: 0, since: Some(seconds(1)) };
     let read = |name, heard| lay(&saved(name, heard), (360.0, 1.0), seconds(1)).0[0].node.clone().unwrap().name;
-    assert_eq!(read(None, None), "녹음 재생, 45분 10초");
+    assert_eq!(read(None, None), "듣기, 45분 10초");
     assert_eq!(read(Some("통화.m4a"), None), "통화.m4a 재생, 45분 10초");
     assert_eq!(read(Some("통화.m4a"), Some(playing)), "일시정지");
 }
@@ -197,10 +197,15 @@ fn listening_and_transcribing_again_share_a_line_on_a_phone() {
     for (name, heard) in [(None, None), (None, Some(hour)), (Some("아주 긴 이름의 회의 녹음 파일.m4a"), None)]
     {
         let (items, height) = lay(&saved(name, heard), (360.0, 1.0), seconds(1));
-        let [play, again] = &items[..] else { panic!("{} items", items.len()) };
+        let [play, again, file @ ..] = &items[..] else { panic!("{} items", items.len()) };
         assert_eq!((play.id, again.id), (Id::one("play"), Id::one("again")));
         assert!(play.rect.x + play.rect.w < again.rect.x && play.rect.y == again.rect.y, "{name:?}");
-        assert_eq!(height, REACH);
+        assert_eq!((play.rect.w, play.rect.h), (again.rect.w, again.rect.h));
+        // 파일의 이름은 버튼의 아래에 적는다.
+        assert_eq!(
+            (file.len(), height),
+            (usize::from(name.is_some()), if name.is_some() { REACH + 32.0 } else { REACH })
+        );
     }
     let (items, _) = lay(&saved(None, None), (360.0, 2.0), seconds(1));
     assert!(items[1].rect.y >= items[0].rect.y + items[0].rect.h, "큰 글자에서는 다음 줄에 놓는다");
