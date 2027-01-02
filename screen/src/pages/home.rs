@@ -35,6 +35,9 @@ const TITLE: Face = Face::new(Style::Title);
 /// 홈에 적어도 이만큼은 보여 주는 최근 기록의 수. 자리가 남으면 더 보인다.
 const RECENT: usize = 5;
 
+/// 숫자가 칠해지기 전에 비는 폭(글자의 크기에 대한 비율). 큰 숫자에서는 눈에 띄어, 아래의 글과 왼쪽 끝이 같게 그만큼 당긴다.
+const BEARING: f32 = 0.035;
+
 /// 줄의 번호.
 const WELCOME: u64 = 1;
 const FACTS: u64 = 2;
@@ -131,7 +134,8 @@ impl Home {
         let face = *faces.iter().find(fits).unwrap_or(&faces[2]);
         let number = Rolling::show(&mut self.week, &total, face, room.colors.ink, room);
         let height = number.height();
-        let item = number.place(Id::one("week"), (stack.left, stack.y));
+        let left = stack.left - room.metrics(face).em * BEARING;
+        let item = number.place(Id::one("week"), (left, stack.y));
         stack.items.push(item.node(Role::Text, format!("{label} {total}")));
         stack.y += height;
         stack.words(Id::one("week-label"), label, LABEL, room.colors.ink_2, room);
