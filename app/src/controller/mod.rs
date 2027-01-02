@@ -22,6 +22,7 @@ mod session;
 mod taping;
 mod transfers;
 mod turn;
+mod update;
 mod writer;
 
 use std::{
@@ -160,6 +161,8 @@ pub struct Controller {
     gpus: Gpus,
     /// 받고 있는 파일과 그 작업을 멈추는 신호.
     transfers: Mutex<HashMap<&'static str, transfers::Moving>>,
+    /// 사용자가 시킨 앱의 업데이트.
+    updating: update::Updating,
     /// 언어 모델.
     writer: Desk,
     /// 음성 파일 받아쓰기.
@@ -283,6 +286,7 @@ impl Controller {
             cpu_only: AtomicBool::new(false),
             gpus,
             transfers: Mutex::default(),
+            updating: update::Updating::default(),
             writer,
             importer: Importer::default(),
             redividing: Mutex::default(),
@@ -311,6 +315,8 @@ impl Controller {
             reading.join().expect("the records can be read");
         }
         controller.drop_copies();
+        platform::schedule_updates(controller.view.settings().updates);
+        spawn("verbatim-update", move || crate::update::tidy(&controller.dirs.files, crate::VERSION));
         controller.reload();
         controller.send(Job::Labeler { reopen: false });
         spawn("verbatim-engine", move || controller.run_jobs(queue));
@@ -398,6 +404,7 @@ impl Controller {
             self.follow_locale();
             self.tidy_records();
             self.look_for_work();
+            self.go_on_updating();
         } else {
             if !self.view.read(|s| Work::of(s).idle()) {
                 self.owes_notifications.store(true, Ordering::SeqCst);
@@ -449,6 +456,7 @@ impl Controller {
             || self.meeting.is_poisoned()
             || self.field.is_poisoned()
             || self.transfers.is_poisoned()
+            || self.updating.is_broken()
     }
 
     /// 음성 키보드가 열렸거나 닫혔다.
@@ -756,6 +764,9 @@ impl Controller {
                 platform::ask_for(vec![Permission::Images]);
             }
             Command::OpenUrl(url) => platform::open_url(url),
+            Command::CheckUpdate => self.check_update(),
+            Command::Update => self.update_app(),
+            Command::CancelUpdate => self.cancel_update(),
             Command::OpenAppSettings => platform::open_app_settings(),
             Command::Feel(haptic) => platform::feel(haptic),
             Command::TryBuzz(level) => platform::try_buzz(level),
@@ -787,6 +798,13 @@ impl Controller {
         }
         if after.locale != before.locale {
             self.follow_locale();
+        }
+        if after.updates != before.updates {
+            platform::schedule_updates(after.updates);
+            // 허용하지 않으면 저절로 설치하지 못하고 새 버전이 나왔다는 알림만 온다.
+            if after.updates && !platform::may_install() {
+                platform::ask_to_install();
+            }
         }
         if after.appearance != before.appearance {
             platform::set_appearance(after.appearance);

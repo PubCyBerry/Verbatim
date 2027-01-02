@@ -108,7 +108,7 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 15] {
 }
 
 /// 페이지 위에 여는 창. `record`는 구간과 화자를 보여 줄 기록이다.
-pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 36] {
+pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 35] {
     [
         ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
         ("speaker", "화자 이름", Window::SpeakerName { record, speaker: 1 }),
@@ -143,7 +143,6 @@ pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 36] {
         ("forget", "추천 단어 초기화", Window::ForgetWords),
         ("costs-data", "모바일 데이터로 받을지 묻기", Window::CostsData(fetch())),
         ("allow-notifications", "알림 허용", Window::AllowNotifications(Notify::Hidden)),
-        ("license", "라이선스 전문", Window::License),
         ("delete-model", "모델 지우기", Window::DeleteModel(catalog::DEFAULT)),
         ("delete-npu", "NPU용 encoder 지우기", Window::DeleteNpu(catalog::DEFAULT)),
     ]

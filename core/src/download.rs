@@ -117,6 +117,9 @@ pub struct Request<'a> {
 
 pub type Get = fn(&Request) -> Result<Answer>;
 
+/// 서버에 알리는 이름. 기기나 사용자를 알 수 있는 것을 넣지 않는다.
+pub const AGENT: &str = "Verbatim";
+
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -269,6 +272,7 @@ pub fn get(request: &Request) -> Result<Answer> {
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_per_read(Some(READ_TIMEOUT))
         .http_status_as_error(false)
+        .user_agent(AGENT)
         .build()
         .into();
     let mut request = agent.get(url);

@@ -8,7 +8,9 @@ use jni::{
     objects::{GlobalRef, JByteArray, JObject, JValue},
     sys::jbyte,
 };
-use verbatim_core::download::{Answer, CONNECT_TIMEOUT, Failure, READ_TIMEOUT, Reason, Request, Result, whole_size};
+use verbatim_core::download::{
+    AGENT, Answer, CONNECT_TIMEOUT, Failure, READ_TIMEOUT, Reason, Request, Result, whole_size,
+};
 use verbatim_engine::error;
 
 use super::{system_service, to_text, with_env};
@@ -89,7 +91,8 @@ pub fn get(request: &Request) -> Result<Answer> {
             env.call_method(&connection, method, "(I)V", &[JValue::Int(limit.as_millis() as i32)])?;
         }
         // 적지 않으면 시스템이 gzip을 요청하고 받은 것을 풀어서 준다. 그러면 Range로 이어 받을 수 없다.
-        for (name, value) in [("Accept-Encoding", Some("identity")), ("Range", range)] {
+        // User-Agent도 적지 않으면 시스템이 기기의 모델과 Android의 버전을 넣어 보낸다.
+        for (name, value) in [("User-Agent", Some(AGENT)), ("Accept-Encoding", Some("identity")), ("Range", range)] {
             let Some(value) = value else { continue };
             let (name, value) = (env.new_string(name)?, env.new_string(value)?);
             let signature = "(Ljava/lang/String;Ljava/lang/String;)V";

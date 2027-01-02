@@ -79,6 +79,7 @@ pub mod tidy;
 pub mod tokens;
 pub mod trim;
 pub mod typist;
+pub mod update;
 pub mod vad;
 pub mod words;
 pub mod work;

@@ -4,7 +4,7 @@
     package="dev.verbatim.demo">
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- 모델 파일을 처음 한 번 내려받을 때만 쓴다. 음성은 기기 밖으로 나가지 않는다. -->
+    <!-- 모델 파일과 앱의 새 버전을 받을 때만 쓴다. 음성은 기기 밖으로 나가지 않는다. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Wi-Fi에서 받기 시작한 모델을 모바일 데이터로 이어 받지 않게 한다. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -13,6 +13,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 앱의 새 버전을 설치한다. 사용자가 시스템의 설정에서 허용해야 한다. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 허용한 뒤에는 이 앱을 업데이트할 때 시스템이 다시 묻지 않는다. 다른 앱을 설치하지는 않는다. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- 키보드의 키를 누르면 울린다. -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 방금 찍은 화면을 알아차려 클립보드에 넣는다. 폴더와 시각만 보고 그림의 내용은 읽지 않는다. 거부하면 이 기능만 꺼진다. -->
@@ -93,6 +97,15 @@
             android:exported="false"
             android:foregroundServiceType="microphone|dataSync"
             android:icon="@drawable/ic_notification" />
+        <!-- 새 버전을 설치한 결과를 시스템에서 받는다. -->
+        <receiver
+            android:name=".Updated"
+            android:exported="false" />
+        <!-- 자동 업데이트를 켰을 때 시스템이 하루에 한 번 실행한다. -->
+        <service
+            android:name=".UpdateJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- 다른 앱의 입력란에 말로 적는 키보드. 시스템만 실행할 수 있다. -->
         <service
             android:name=".VoiceKeyboard"

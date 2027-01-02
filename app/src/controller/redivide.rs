@@ -131,9 +131,13 @@ impl Controller {
         next
     }
 
-    /// 사용자가 하는 일이 있는지 여부. 말하거나, 음성 키보드를 열어 두었거나, 뒤에서 하는 일을 시켰다.
+    /// 사용자가 하는 일이 있는지 여부. 말하거나, 음성 키보드를 열어 두었거나, 뒤에서 하는 일을 시켰거나, 앱을 업데이트하고 있다.
     pub(super) fn is_in_the_way(&self) -> bool {
-        self.is_taken() || self.view.watches(Source::Keyboard) || self.is_dictating() || !self.may_work()
+        self.is_installing()
+            || self.is_taken()
+            || self.view.watches(Source::Keyboard)
+            || self.is_dictating()
+            || !self.may_work()
     }
 
     /// 사용자가 그사이에 이름을 붙이거나 지웠으면 하지 않는다.
@@ -348,6 +352,24 @@ mod tests {
 
     fn next(controller: &Controller, power: Power) -> Next {
         controller.next_of(controller.owing(), power)
+    }
+
+    /// 설치가 끝나면 프로세스도 끝난다. 그사이에 나누기 시작하면 나누던 것을 잃는다.
+    #[test]
+    fn nothing_is_divided_while_the_app_is_installed() {
+        let (controller, _dir) = waiting();
+        let next = || controller.next_of(vec![(RECORD, 0)], full());
+        assert!(matches!(next(), Next::Divide(RECORD)));
+        controller.hold_work(true);
+        controller.hold_work(true);
+        assert!(matches!(next(), Next::Wait));
+        // 나누고 있으면 설치하지 않는다.
+        assert!(!controller.would_lose_work());
+        controller.view.update(|s| s.redividing = Some(RECORD));
+        assert!(controller.would_lose_work());
+        controller.view.update(|s| s.redividing = None);
+        controller.updating.release_all();
+        assert!(matches!(next(), Next::Divide(RECORD)));
     }
 
     #[test]
