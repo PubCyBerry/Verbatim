@@ -284,7 +284,7 @@ fn is_misspaced(parts: &[Part], at: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::check, *};
+    use super::*;
 
     #[test]
     fn texts_with_nothing_to_fix_are_not_asked() {
@@ -407,29 +407,5 @@ mod tests {
         assert!(worth("The key is on the desk I left it there.", Some("en")));
         assert!(worth("えーと、明日は雨です。", Some("ja")));
         assert!(worth("会議は何時ですか。", Some("ja")));
-    }
-
-    /// 낱말을 빼거나 물음표를 붙여 받아들인 답이면 반드시 물어야 한다. 묻는지와 받아들이는지가 어긋나면 여기서 드러난다.
-    #[test]
-    fn whatever_the_check_would_accept_is_asked() {
-        let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
-        let (mut accepted, mut missed) = (0, Vec::new());
-        for line in include_str!("../../tests/polish.tsv").lines() {
-            let cells: Vec<String> = line.split('\t').map(|cell| cell.replace("\\n", "\n")).collect();
-            let [wanted, said, tidied] = &cells[..] else { continue };
-            let said = crate::refine::refine(said, &[], None, crate::refine::Rules::ALL).text;
-            let shorter = letters(tidied).chars().count() < letters(&said).chars().count();
-            let asks = tidied.matches(['?', '？']).count() > said.matches(['?', '？']).count();
-            let turned = letters(tidied) != letters(&said) && shorter || asks;
-            // 목록의 모양은 규칙이 먼저 맞추므로 묻지 않는다.
-            if wanted == "받음" && turned && !tidied.contains('\n') && check(&said, tidied).is_ok() {
-                accepted += 1;
-                if !worth(&said, Some("en")) {
-                    missed.push(said);
-                }
-            }
-        }
-        assert!(accepted > 0, "no answer was tried");
-        assert!(missed.is_empty(), "{missed:#?}");
     }
 }

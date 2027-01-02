@@ -34,12 +34,6 @@ pub struct Part<'a> {
     raw: &'a str,
 }
 
-/// 맞춘 낱말과 글자의 수.
-pub struct Fit {
-    pub parts: usize,
-    pub atoms: usize,
-}
-
 impl Part<'_> {
     pub fn stem(&self) -> &str {
         split_josa(&self.key).0
@@ -47,13 +41,6 @@ impl Part<'_> {
 
     pub fn josa(&self) -> &str {
         split_josa(&self.key).1
-    }
-
-    /// 다듬은 글의 `rest`가 이 낱말로 시작하면 그 길이.
-    pub fn matches(&self, rest: &[&Atom]) -> Option<Fit> {
-        // 목록의 번호는 규칙이 적는다. "이번 회의"를 "2. 회의"로 적은 답은 받아들이지 않는다.
-        let same = rest.len() >= self.atoms.len() && self.atoms.iter().zip(rest).all(|(a, b)| a == *b);
-        same.then_some(Fit { parts: 1, atoms: self.atoms.len() })
     }
 }
 

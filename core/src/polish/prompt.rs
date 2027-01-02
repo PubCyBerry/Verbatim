@@ -166,7 +166,7 @@ const SHOTS: [(&str, &str); 25] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::polish::{accept, check};
+    use crate::polish::check;
 
     /// 품질을 잰 글과 글자까지 같은지 본다. 파일은 잴 때 쓴 프로그램이 만들었다. 지시문을 고치면 품질을 다시 재고 파일도 바꾼다.
     #[test]
@@ -210,10 +210,6 @@ mod tests {
         }
     }
 
-    fn refused(prompt: &Prompt, fits: impl Fn(&str, &str) -> bool) -> Vec<&'static str> {
-        prompt.shots.iter().filter(|(said, tidied)| !fits(said, tidied)).map(|(said, _)| *said).collect()
-    }
-
     /// 앞부분은 미리 읽어 두므로 안내가 들어가면 안 된다. 신호가 있는 보기도 안내 없이 보여 준다.
     #[test]
     fn the_note_follows_only_a_change_of_mind() {
@@ -232,28 +228,27 @@ mod tests {
         }
     }
 
-    /// 모델은 보기대로 답하므로, 확인이 막는 보기는 맞게 고쳐도 버려진다.
+    /// 모델은 보기대로 답하므로, 확인이 막는 보기는 적을수록 좋다. 남은 것은 말한 낱말을 옮겨 적어서는 만들 수 없는 답이고, 만들 수 있는 답으로
+    /// 바꿔도 856문장의 결과가 나아지지 않았다.
     #[test]
     fn the_examples_pass_the_check() {
-        // 글만 보고는 묻는 말인지 알 수 없는 것과, 띄어 쓰지 않아 무엇을 뺐는지 알 수 없는 것.
-        const REFUSED: [&str; 2] = ["이 버스 시청 가.", "受付は二階、いや、三階です。"];
-        assert_eq!(refused(&NARROW, |said, tidied| check(said, tidied).is_ok()), REFUSED);
-        let fits = |said: &str, tidied: &str| accept(said, tidied, true).as_deref() == Ok(tidied);
-
-        // 까닭만 말하고 바꾼 것은 확실한 답으로 받지 않는다. 앞의 일을 설명한 것과 가를 수 없다.
-        const UNSURE: [&str; 3] = [
-            "초대 인원은 스무 명으로 적어 줘 아 생각해 보니까 신랑 쪽 친구들도 오네 서른 명은 돼야겠다",
-            "뒷자리로 두 장 예매해 줘. 아 잘 안 보이겠다. 앞자리로 해 줘.",
-            "꽃은 장미로 열 송이 포장해 주세요. 요즘 장미가 비싸네요. 튤립으로 할게요.",
-        ];
-        assert_eq!(refused(&wide::KOREAN, fits), UNSURE);
+        let refused = |prompt: &Prompt| {
+            let fits = |said: &str, tidied: &str| said == tidied || check(said, tidied).is_some();
+            prompt.shots.iter().filter(|(said, tidied)| !fits(said, tidied)).map(|(said, _)| *said).collect::<Vec<_>>()
+        };
+        // 앞의 것은 글만 보고는 묻는 말인지 알 수 없다.
+        assert_eq!(refused(&NARROW), ["이 버스 시청 가.", "먹을수 있는 양만 담으세요."]);
         assert_eq!(
-            refused(&wide::ENGLISH, fits),
+            refused(&wide::KOREAN),
             [
-                "Call me at ten. Oh wait, I have class then. Call me at noon.",
-                "Book two seats in the back. Hmm, we won't see much. Make it the front.",
+                "그 저희 팀이 이제 뭐라고 해야 되나 일이 막 몰려서 뭐 야근을 좀 하고 있어요",
+                "초대 인원은 스무 명으로 적어 줘 아 생각해 보니까 신랑 쪽 친구들도 오네 서른 명은 돼야겠다",
+                "마트 가시면 식용유랑 참치 세 캔이랑 그리고 휴지 사다 주세요.",
+                "뒷자리로 두 장 예매해 줘. 아 잘 안 보이겠다. 앞자리로 해 줘.",
+                "꽃은 장미로 열 송이 포장해 주세요. 요즘 장미가 비싸네요. 튤립으로 할게요.",
             ]
         );
+        assert_eq!(refused(&wide::ENGLISH), [""; 0]);
     }
 
     #[test]

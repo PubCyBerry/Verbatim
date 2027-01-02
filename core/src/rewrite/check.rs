@@ -76,37 +76,6 @@ pub(crate) fn denies(words: &[Word], at: usize) -> bool {
         && !(key == "말고" && !before.ends_with('지') && before.is_empty())
 }
 
-/// 한글을 자모로 푼 글자들.
-pub(crate) fn jamo(text: &str) -> Vec<u32> {
-    let split = |c: char| {
-        let code = c as u32;
-        if !is_hangul(c) {
-            return vec![code];
-        }
-        let index = code - 0xac00;
-        let mut parts = vec![index / 588 + 0x1100, index % 588 / 28 + 0x1161];
-        if !index.is_multiple_of(28) {
-            parts.push(index % 28 + 0x11a7);
-        }
-        parts
-    };
-    text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).flat_map(split).collect()
-}
-
-/// 글자를 몇 번 바꾸고 빼고 넣어야 같아지는지.
-pub(crate) fn distance<T: PartialEq>(a: &[T], b: &[T]) -> usize {
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.iter().enumerate() {
-        let mut corner = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let next = (corner + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
-            corner = std::mem::replace(&mut row[j + 1], next);
-        }
-    }
-    row[b.len()]
-}
-
 /// 문장마다 끝의 부호를 뺀 것과, 그 부호.
 pub(crate) fn sentences(text: &str) -> impl Iterator<Item = &str> {
     text.split_inclusive(['.', '!', '?', '\n']).map(str::trim).filter(|line| line.contains(char::is_alphanumeric))

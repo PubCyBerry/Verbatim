@@ -253,14 +253,15 @@ impl Transcript {
             Some(Stop::Limit) => "limit",
             Some(Stop::Repeated) => "repeated",
             Some(Stop::Aborted) => "aborted",
-            None => "failed",
+            None | Some(Stop::Stuck) => "failed",
         }
     }
 
     /// 화면에 적는, 글을 쓸 수 없는 이유. 자세한 것은 로그에 있다.
     pub fn failure(&self) -> Option<&'static str> {
         match self.stop {
-            None => Some(say::app::cannot_run()),
+            // 음성 모델은 적을 수 있는 것을 제한하지 않으므로 막혀서 멈추는 일이 없다.
+            None | Some(Stop::Stuck) => Some(say::app::cannot_run()),
             Some(Stop::Aborted) => Some(say::app::interrupted()),
             Some(Stop::End | Stop::Limit | Stop::Repeated) => None,
         }

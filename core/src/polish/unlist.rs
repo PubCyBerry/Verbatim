@@ -3,9 +3,7 @@
 //! 둘을 나누면 "꺼내 놓고"가 "꺼내 놓기"가 되거나 동사가 떨어져 나가, 보내려던 글이 메모가 된다. 항목의 말끝은 바뀌어 있어 이어 붙여도 문장이 되지
 //! 않으므로, 말한 글에서 모델이 뺀 군말만 뺀다.
 
-use std::collections::HashSet;
-
-use super::facts::{goes_on, is_request, is_said_in_vain, item};
+use super::tok::{Tok, item, read};
 
 /// 목록으로 나누는 가장 적은 항목의 수
 const FEWEST: usize = 3;
@@ -15,25 +13,6 @@ const FEWEST: usize = 3;
 /// "1번 청소, 2번 빨래"처럼 번호를 말했으면 둘이어도 나눈다.
 pub fn is_short_list(said: &str, text: &str) -> bool {
     (1..FEWEST).contains(&items(text)) && items(said) == 0 && !counts_aloud(said, text)
-}
-
-/// 한 항목에 말한 글의 두 문장이 섞였는지 여부. `answer`는 모델이 적은 글이다.
-///
-/// "수건 보내 주세요. 거기 마당에 풀장이 있더라고요."에서 빠진 말을 되살리다가 "수건 거기 마당에 풀장이 있더라고요"가 한 항목이 되는 때가 있다.
-pub fn straddles(said: &str, answer: &str, text: &str) -> bool {
-    let wrote: HashSet<String> = answer.lines().filter_map(item).map(letters).collect();
-    let words: Vec<&str> = said.split_whitespace().collect();
-    let place = |word: &str| {
-        let mut found = (0..words.len()).filter(|&at| letters(words[at]) == letters(word));
-        found.next().filter(|_| found.next().is_none())
-    };
-    text.lines().filter_map(item).filter(|line| !wrote.contains(&letters(line))).any(|line| {
-        let line: Vec<&str> = line.split_whitespace().collect();
-        line.windows(2).any(|two| {
-            let (Some(from), Some(to)) = (place(two[0]), place(two[1])) else { return false };
-            from + 1 < to && words[from + 1..to].iter().any(|word| word.ends_with(['.', '?', '!']))
-        })
-    })
 }
 
 /// 할 일이 목록의 제목이 되었는지 여부. "달걀 걷어서 닦고:"
@@ -83,6 +62,44 @@ pub fn unlist(said: &str, answer: &str) -> String {
         text.push(if answer.trim_end().ends_with('?') { '?' } else { '.' });
     }
     text
+}
+
+/// 앞에 있는 글에 이어서 말한 `said`의 첫 "그리고"가 답 `answer`에서 빠졌으면, 그 말과 되살린 답.
+///
+/// 앞의 글과 잇는 말인지는 `said`만 보고 알 수 없으므로, 앞에 글이 있을 때만 부른다.
+pub(crate) fn relink<'a>(said: &'a str, answer: &str) -> Option<(&'a str, String)> {
+    const LINKS: [&str; 9] = ["그리고", "근데", "그런데", "그래서", "그럼", "그러면", "하지만", "그래도", "그러니까"];
+    const SOUNDS: [&str; 6] = ["아", "어", "음", "그", "저기", "자"];
+    let links = |word: &str| LINKS.contains(&letters(word).as_str());
+    let sounds = |word: &str| SOUNDS.contains(&letters(word).as_str());
+    let link = said.split_whitespace().find(|word| !sounds(word)).filter(|word| links(word))?;
+    // "자 그럼 시작하겠습니다"의 "자"는 답에도 남을 수 있다.
+    let lead: usize = answer.split_inclusive(char::is_whitespace).take_while(|word| sounds(word)).map(str::len).sum();
+    let (lead, rest) = answer.split_at(lead);
+    // "네 그럼 시작할게요"처럼 다른 말의 뒤로 옮겨 적기도 한다.
+    let mut spelled = answer.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    let kept = links(rest.split_whitespace().next()?) || spelled.by_ref().take(4).any(|word| word == letters(link));
+    (!kept && item(answer).is_none()).then(|| (link, format!("{lead}{link} {rest}")))
+}
+
+/// 머뭇거리며 끼운 낱말인지 여부. "음", "뭐지"
+///
+/// "그리고", "또", "이렇게"처럼 앞뒤의 말을 잇는 것은 아니다. "아"는 "아 참"처럼 뒤의 말과 함께 뜻을 갖는다.
+fn is_said_in_vain(word: &str) -> bool {
+    const PAUSES: [&str; 13] =
+        ["음", "어", "흠", "저기", "뭐지", "뭐냐", "그니까", "그러니까", "그", "좀", "um", "uh", "hmm"];
+    let toks = read(word);
+    !toks.is_empty() && toks.iter().all(|tok| tok.is(&PAUSES))
+}
+
+/// 다음 할 일로 이어지는 동사인지 여부. "닦고"
+fn goes_on(word: &str) -> bool {
+    read(word).last().is_some_and(|tok| tok.is_verb() && tok.ends_in(&["고"]))
+}
+
+/// 부탁으로 맺은 낱말인지 여부. "줘", "주세요"
+fn is_request(word: &str) -> bool {
+    read(word).last().is_some_and(Tok::requests)
 }
 
 fn items(text: &str) -> usize {
@@ -146,14 +163,5 @@ mod tests {
         {
             assert!(!is_led_by_task(&format!("{title}\n- 하나\n- 둘\n- 셋")), "{title}");
         }
-    }
-
-    #[test]
-    fn an_item_does_not_run_over_a_sentence() {
-        let said = "수영복이랑 수건 보내 주세요. 뭐지 거기 마당에 풀장이 있더라고요. 속옷도 챙겨 주세요.";
-        let answer = "보내 주세요:\n- 수영복\n- 수건\n- 속옷";
-        assert!(straddles(said, answer, "보내 주세요:\n- 수영복\n- 수건 거기 마당에 풀장이 있더라고요\n- 속옷"));
-        assert!(!straddles(said, answer, answer));
-        assert!(!straddles(said, answer, "보내 주세요:\n- 수영복\n- 수건\n- 속옷도 챙겨 주세요"));
     }
 }

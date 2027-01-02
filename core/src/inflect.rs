@@ -1,11 +1,11 @@
-//! 활용과 조사만 다른 낱말인지 견준다. 형태소 분석기 없이, 같은 앞부분 뒤에 남은 것이 모두 어미나 조사인지 본다.
+//! 낱말이 조사나 어미로 끝난 것일 수 있는지 본다. 형태소 분석기 없이 끝의 소리만 본다.
 
 use std::{collections::HashSet, sync::OnceLock};
 
 use crate::refine::words::{is_hangul, is_josas};
 
 /// 글자를 말소리의 줄로 바꾼다. "와"와 "오아", "마셔"와 "마시어"가 같아지도록 겹모음과 겹받침을 나눈다.
-pub fn sounds(text: &str) -> Vec<char> {
+fn sounds(text: &str) -> Vec<char> {
     const FIRST: [char; 19] = [
         'ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ',
         'ㅎ',
@@ -119,7 +119,7 @@ fn noun_tail(word: &str, count: usize) -> bool {
 }
 
 /// `word`가 조사나 어미로 끝난 것일 수 있는지 여부. 줄기가 정말 있는 말인지는 보지 않는다.
-pub(crate) fn may_inflect(word: &str) -> bool {
+pub fn may_inflect(word: &str) -> bool {
     /// 이만큼 긴 말은 끝의 받침 하나만 보고 활용으로 보지 않는다. "실용음악개론"
     const LONG: usize = 5;
     let count = word.chars().count();
@@ -132,113 +132,4 @@ pub(crate) fn may_inflect(word: &str) -> bool {
         || word.contains(past)
         || (1..count).any(|at| noun_tail(word, at))
         || (2..all.len() - usize::from(count >= LONG)).any(|at| all[..at].iter().any(vowel) && is_ending(&all[at..]))
-}
-
-/// 첫소리가 같은지 여부. 어간이 같으면 첫소리도 같으므로, 다르면 더 견주지 않는다.
-pub fn starts_alike(a: &str, b: &str) -> bool {
-    let first =
-        |text: &str| text.chars().next().map(|c| if is_hangul(c) { (c as u32 - 0xac00) / 588 } else { c as u32 });
-    first(a) == first(b)
-}
-
-/// "꺼"와 "끄기"가 같아지도록, 한 글자 어간의 "ㅡ"가 준 것을 되살린다. "끄어"
-fn unfolded(word: &str) -> std::borrow::Cow<'_, str> {
-    const PAIRS: [(char, &str); 6] =
-        [('꺼', "끄어"), ('껐', "끄었"), ('써', "쓰어"), ('썼', "쓰었"), ('떠', "뜨어"), ('떴', "뜨었")];
-    let mut chars = word.chars();
-    let found = chars.next().and_then(|first| PAIRS.iter().find(|(short, _)| *short == first));
-    let rest = chars.as_str();
-    // "꺼내"와 "떠나"는 다른 말이다.
-    match found {
-        Some((_, long))
-            if rest.is_empty()
-                || ["요", "서", "도", "야", "줘", "라", "어", "고", "다", "음", "습"]
-                    .iter()
-                    .any(|tail| rest.starts_with(tail)) =>
-        {
-            format!("{long}{rest}").into()
-        }
-        _ => word.into(),
-    }
-}
-
-/// 활용이나 조사만 다른 말인지 여부. "기다렸다가"와 "기다린", "집세도"와 "집세가", "로그인을"과 "로그인하기"
-pub fn kin(a: &str, b: &str) -> bool {
-    if a == b {
-        return true;
-    }
-    let (a, b) = (&*unfolded(a), &*unfolded(b));
-    if !starts_alike(a, b) {
-        return false;
-    }
-    if a.is_ascii() && b.is_ascii() {
-        return english(a) == english(b);
-    }
-    let same = a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count();
-    // 한 글자 명사는 조사가 붙은 것만 본다. "장을"과 "장"
-    if (1..=same).rev().any(|count| noun_tail(a, count) && noun_tail(b, count) && (count > 1 || is_noun(a, b))) {
-        return true;
-    }
-    let (a, b) = (sounds(a), sounds(b));
-    let common = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
-    let vowel = |c: &char| ('ㅏ'..='ㅣ').contains(c);
-    (2..=common).rev().any(|at| {
-        let (x, y) = (&a[at..], &b[at..]);
-        a[..at].iter().any(vowel) && (is_ending(x) && is_ending(y) || irregular(x, y) || irregular(y, x))
-    })
-}
-
-fn is_noun(a: &str, b: &str) -> bool {
-    let tail = |word: &str| word.chars().skip(1).collect::<String>();
-    // "옷이에요"와 "옷", "나야"와 "나". "사고"와 "사"는 동사일 수 있다.
-    let links = |tail: &str| tail.starts_with('이') || matches!(tail, "야" | "입니다" | "임");
-    let copular = [a, b].iter().all(|word| links(&tail(word)));
-    let bare = [a, b].iter().any(|word| tail(word).is_empty());
-    [a, b]
-        .iter()
-        .map(|word| tail(word))
-        .all(|tail| tail.is_empty() || is_josas(&tail) || (bare || copular) && links(&tail))
-}
-
-/// 어간의 끝이 바뀌는 활용. "추워"와 "춥고", "들어"와 "듣고", "멂"과 "멀고", "지어"와 "짓고", "써"와 "쓰고"
-fn irregular(x: &[char], y: &[char]) -> bool {
-    let after = |rest: &[char], c: char| rest.first() == Some(&c) && is_ending(&rest[1..]);
-    after(x, 'ㅂ') && (after(y, 'ㅜ') || after(y, 'ㅗ'))
-        || after(x, 'ㄷ') && after(y, 'ㄹ')
-        || ['ㅅ', 'ㄹ', 'ㅎ', 'ㅡ', 'ㅜ'].iter().any(|&c| after(x, c) && is_ending(y))
-        || after(x, 'ㅡ') && y.first() == Some(&'ㄹ') && is_ending(&y[1..])
-}
-
-/// 영어 낱말의 변하지 않는 부분.
-pub fn english(word: &str) -> String {
-    const ODD: [(&str, &str); 14] = [
-        ("met", "meet"),
-        ("sent", "send"),
-        ("went", "go"),
-        ("bought", "buy"),
-        ("got", "get"),
-        ("made", "make"),
-        ("did", "do"),
-        ("does", "do"),
-        ("done", "do"),
-        ("has", "have"),
-        ("had", "have"),
-        ("is", "be"),
-        ("are", "be"),
-        ("was", "be"),
-    ];
-    let word = word.trim_end_matches("'s");
-    if let Some((_, base)) = ODD.iter().find(|(form, _)| *form == word) {
-        return (*base).to_owned();
-    }
-    let cut = ["ing", "ed", "es", "s"].iter().find_map(|tail| word.strip_suffix(tail).filter(|rest| rest.len() > 2));
-    let base = cut.unwrap_or(word).trim_end_matches('e');
-    let mut chars: Vec<char> = base.chars().collect();
-    if cut.is_some() && chars.len() > 3 && chars[chars.len() - 1] == chars[chars.len() - 2] {
-        chars.pop();
-    }
-    if chars.last() == Some(&'i') {
-        *chars.last_mut().unwrap() = 'y';
-    }
-    chars.into_iter().collect()
 }
