@@ -96,43 +96,50 @@ pub struct Dictionary {
     finder: Finder,
     /// 고른 종류. `None`이면 모두 보인다.
     only: Option<Sort>,
-    /// 두 열로 놓은 단어가 오른쪽 열에 있는지 여부와, 열을 바꾼 횟수. 하나를 지워도 나머지가 열을 건너지 않게 기억한다.
-    sides: HashMap<u64, (bool, u64)>,
-    /// 고르거나 찾아서 두 열을 왼쪽부터 다시 놓아야 하는지 여부.
-    again: bool,
+    /// 두 열로 놓은 단어가 오른쪽 열에 있는지 여부. 지우거나 찾아도 단어가 제 열에 머물게 기억한다.
+    sides: HashMap<u64, bool>,
 }
 
 impl Dictionary {
+    /// 단어를 두 열로 나눈다. 새 단어는 짧은 열에 놓아 왼쪽과 오른쪽에 번갈아 놓이고, 놓인 단어는 제 열에 머문다.
+    /// 한쪽이 둘 넘게 길거나 왼쪽이 비면 긴 쪽의 끝에서 하나씩 옮긴다. 옮기는 단어는 미끄러져 간다.
+    fn share(&mut self, lines: &[Line], places: &mut [bool]) {
+        let mut counts = [0_usize; 2];
+        for (line, right) in lines.iter().zip(places.iter_mut()) {
+            *right = *self.sides.entry(line.id()).or_insert(counts[1] < counts[0]);
+            counts[usize::from(*right)] += 1;
+        }
+        loop {
+            let [left, right] = counts;
+            let long = right > left + 1 || left == 0 && right > 0;
+            if !long && left <= right + 1 {
+                break;
+            }
+            let at = places.iter().rposition(|&place| place == long).expect("the longer side has a word");
+            places[at] = !long;
+            self.sides.insert(lines[at].id(), !long);
+            counts[usize::from(long)] -= 1;
+            counts[usize::from(!long)] += 1;
+        }
+    }
+
     /// 단어의 줄. 두 열이면 짧은 열의 끝에 놓아 왼쪽과 오른쪽에 번갈아 놓이고, 한 열로 줄어도 보던 단어의 가까이에 남는다.
     fn rows(&mut self, lines: &[Line], stack: &mut Stack, room: &mut Room) {
         let (left, whole, top) = (stack.left, stack.width, stack.y);
         let halves = room.halves(whole);
-        let again = halves.is_some() && std::mem::take(&mut self.again);
         let (width, across) = halves.unwrap_or((whole, 0.0));
         stack.width = width;
         let tall = halves.is_some() && lines.iter().any(|line| !line.below.is_empty());
-        let (mut counts, mut places) = ([0; 2], Vec::with_capacity(lines.len()));
-        for line in lines {
-            let mut place = self.sides.get(&line.id()).copied();
-            if halves.is_some() {
-                let shorter = counts[1] < counts[0];
-                let (right, moved) = place.unwrap_or((shorter, 0));
-                // 열을 건너는 줄은 옮겨 가지 않고 새로 나타난다.
-                let to = if again { shorter } else { right };
-                place = Some((to, moved + u64::from(to != right)));
-                self.sides.extend(place.map(|place| (line.id(), place)));
-            }
-            let (right, moved) = place.unwrap_or_default();
-            let right = right && halves.is_some();
-            places.push((right, moved));
-            counts[usize::from(right)] += 1;
+        let mut places = vec![false; lines.len()];
+        if halves.is_some() {
+            self.share(lines, &mut places);
         }
-        let last = [false, true].map(|side| places.iter().rposition(|&(right, _)| right == side));
+        let last = [false, true].map(|side| places.iter().rposition(|&right| right == side));
         let mut ends = [top; 2];
-        for (i, (line, &(right, moved))) in lines.iter().zip(&places).enumerate() {
+        for (i, (line, &right)) in lines.iter().zip(&places).enumerate() {
             let side = usize::from(right);
             (stack.left, stack.y) = (if right { left + across } else { left }, ends[side]);
-            row(line, last[side] != Some(i), tall, moved, stack, room);
+            row(line, last[side] != Some(i), tall, stack, room);
             ends[side] = stack.y;
         }
         (stack.left, stack.width, stack.y) = (left, whole, ends[0].max(ends[1]));
@@ -197,10 +204,8 @@ impl Page for Dictionary {
         match name {
             "search" => {
                 self.finder.toggle();
-                self.again = true;
             }
             "only" => {
-                self.again = true;
                 self.only = (number as usize).checked_sub(1).and_then(|at| Self::sorts(data).get(at).copied());
             }
             "forget" => {
@@ -216,23 +221,18 @@ impl Page for Dictionary {
     }
 
     fn back(&mut self) -> bool {
-        let open = std::mem::take(&mut self.finder).open;
-        if open {
-            self.again = true;
-        }
-        open
+        std::mem::take(&mut self.finder).open
     }
 
     fn typed(&mut self, _: Id, text: &str, _: &Data) -> Vec<Act> {
         text.clone_into(&mut self.finder.query);
-        self.again = true;
         Vec::new()
     }
 }
 
 /// 직접 추가한 단어와 단축어는 누르면 편집하고, 자동 학습된 단어는 오른쪽의 버튼으로 지운다. 보이지 않으면 자리만 비운다.
-/// `tall`이면 아래에 적을 것이 없어도 옆의 줄과 높이를 맞춘다. `moved`가 바뀌면 다른 줄이 된다.
-fn row(line: &Line, lined: bool, tall: bool, moved: u64, stack: &mut Stack, room: &mut Room) {
+/// `tall`이면 아래에 적을 것이 없어도 옆의 줄과 높이를 맞춘다.
+fn row(line: &Line, lined: bool, tall: bool, stack: &mut Stack, room: &mut Room) {
     let learned = line.sort == Sort::Learned;
     let (pad, out, button) = (room.dp(PAD), room.dp(OUT), room.dp(REACH));
     let (mark, gap, thin) = (room.dp(ICON_S), room.dp(S2), room.dp(HAIR).max(1.0));
@@ -265,7 +265,7 @@ fn row(line: &Line, lined: bool, tall: bool, moved: u64, stack: &mut Stack, room
         Sort::Learned => ("lesson", None),
         Sort::Shortcut => ("phrase", Some(Window::Phrase(Some(line.name.to_owned())))),
     };
-    let id = line.id().wrapping_add(moved);
+    let id = line.id();
     let mut item = Item::new(Id(kind, id), Rect::new(stack.left - out, top, whole + out * 2.0, height), look);
     item = match window {
         Some(window) => item.act(Act::Show(window), Press::Wide).node(Role::Button, line.name),

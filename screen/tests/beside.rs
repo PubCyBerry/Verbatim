@@ -424,40 +424,41 @@ fn home_without_records_keeps_to_one_column() {
     assert!(widest(&rig) <= 620.0, "{}", widest(&rig));
 }
 
-/// 찾는 말을 쳐도 남아 있는 단어는 깜박이지 않는다. 열을 바꾼 단어만 새로 나타난다.
+/// 찾는 말을 쳐도 남아 있는 단어는 한 번도 옅어지지 않는다. 자리를 옮기면 사라졌다 나타나지 않고 미끄러진다.
 #[test]
-fn words_that_stay_do_not_blink_while_searching() {
+fn words_slide_and_never_blink_while_searching() {
     let mut rig = Rig::new(WIDE);
     rig.screen.go(Act::Open(PageName::Dictionary), rig.at());
     rig.wait(1_000);
-    let words = |rig: &Rig| -> BTreeMap<u64, (f32, f32, bool)> {
+    let words = |rig: &Rig| -> BTreeMap<u64, (f32, f32)> {
         let shown = rig.screen.shown(rig.at());
         let words = shown.iter().filter(|shown| ["word", "lesson", "phrase"].contains(&shown.item.id.0));
-        words.map(|shown| (shown.item.id.1, (shown.rect.x, shown.alpha, shown.leaves))).collect()
+        words.filter(|shown| !shown.leaves).map(|shown| (shown.item.id.1, (shown.rect.x, shown.alpha))).collect()
     };
-    let before = words(&rig);
     let search = rig.first("search");
     rig.tap(search);
     rig.wait(600);
-    // 보이는 단어가 그대로면 아무것도 바뀌지 않는다.
-    rig.screen.typed(" ", rig.at());
-    for _ in 0..40 {
-        rig.step();
-        let now = words(&rig);
-        assert!(now.keys().eq(before.keys()) && now.values().all(|(_, alpha, leaves)| *alpha == 1.0 && !leaves));
-    }
-    // 줄어든 뒤에도 제 열에 남은 단어는 진하기가 그대로다.
     let name = rig.screen.laid(rig.at()).iter().find(|laid| laid.item.id.0 == "word").unwrap().item.node.clone();
     let first: String = name.unwrap().name.chars().take(1).collect();
-    rig.screen.typed(&first, rig.at());
-    for _ in 0..40 {
-        rig.step();
-        for (id, (x, alpha, leaves)) in words(&rig) {
-            let stays = before.get(&id).is_some_and(|(was, ..)| *was == x) && !leaves;
-            assert!(!stays || alpha == 1.0, "{id}: {alpha}");
+    let all = words(&rig);
+    // 보이는 단어가 그대로인 것, 줄어드는 것, 다시 늘어나는 것.
+    for query in [" ", &first, " "] {
+        let before = words(&rig);
+        rig.screen.typed(query, rig.at());
+        let mut last = before.clone();
+        for _ in 0..40 {
+            rig.step();
+            let now = words(&rig);
+            for (id, (x, alpha)) in now.iter().filter(|(id, _)| before.contains_key(id)) {
+                assert_eq!(*alpha, 1.0, "{query:?} {id}");
+                assert!(last.get(id).is_none_or(|(was, _)| (x - was).abs() < 200.0), "{query:?} {id} jumped");
+            }
+            last = now;
         }
+        assert_eq!(words(&rig).len() < all.len(), query != " ", "{query:?}");
+        // 하나만 남아도 왼쪽부터 있다.
+        assert!(words(&rig).values().any(|(x, _)| *x < 600.0), "{query:?}");
     }
-    assert!(words(&rig).len() < before.len());
 }
 
 /// 두 열로 놓은 사전에서 단어를 지우면 나머지는 열을 건너지 않고 위로만 당겨진다.
