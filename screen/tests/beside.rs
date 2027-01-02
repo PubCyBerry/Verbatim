@@ -212,6 +212,23 @@ fn going_back_ends_the_search_before_leaving() {
     assert!(!searches(&rig) && rig.record() == Some(rig.app.newest()));
 }
 
+/// 말이 없던 녹음처럼 기록이 목록에서 먼저 빠지고 스스로 닫혀도, 옆이 비지 않는다.
+#[test]
+fn a_record_that_closes_by_itself_is_replaced() {
+    let mut rig = Rig::new(WIDE);
+    let first = rig.record();
+    let started = App::new(Case::Crowded, FakeCalendar.now()).start();
+    let list = |event| if let Event::Records(records) = event { Some(records) } else { None };
+    let mut records = started.into_iter().find_map(list).unwrap();
+    records.retain(|record| Some(record.id) != first);
+    let next = records.first().map(|record| record.id);
+    rig.screen.apply(Event::Records(records), rig.at());
+    rig.wait(600);
+    rig.screen.go(Act::Back, rig.at());
+    rig.wait(600);
+    assert!(next.is_some() && rig.record() == next, "{:?}", rig.screen.page_name());
+}
+
 #[test]
 fn nothing_opens_beside_an_empty_list() {
     let mut rig = Rig::new(WIDE);
