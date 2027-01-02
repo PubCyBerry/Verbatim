@@ -19,7 +19,7 @@ mod wide;
 mod worth;
 
 pub use copy::Copy;
-pub use drops::{When, check, unasked};
+pub use drops::{When, check};
 pub use finish::finished;
 pub(crate) use marks::is_question;
 pub use mend::mend;

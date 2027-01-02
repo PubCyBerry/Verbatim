@@ -97,22 +97,21 @@ pub enum When {
 /// 답 `answer`에서 믿을 수 없는 물음표를 뗀 글. "밥 먹었어?"처럼 글만으로는 묻는 말인지 알 수 없는 문장에 모델이 새로 붙인 것이다.
 ///
 /// 글의 끝은 비운다. 물은 말에 마침표를 붙이면 대답으로 읽힌다. 글의 가운데는 말한 글의 부호대로 둔다.
-pub fn unasked(said: &str, answer: &str) -> String {
+fn unasked(copy: &Copy, [early, late]: &[Vec<Option<usize>>; 2], answer: &str) -> String {
     let trusted = |sentence: &str| {
-        !has_hangul(sentence) || is_question(sentence) || FAVORS.iter().any(|end| sentence.ends_with(end))
-    };
-    let copy = Copy::new(said);
-    let (Some(early), Some(late)) = (copy.kept(answer, false), copy.kept(answer, true)) else {
-        return answer.to_owned();
+        !has_hangul(sentence)
+            || is_question(sentence)
+            || FAVORS.iter().any(|end| sentence.ends_with(end))
+            || is_maybe(sentence)
     };
     // 음성 모델이 소리를 듣고 적은 물음표는 둔다.
     let heard = |end| {
         copy.words()
-            .zip(early.iter().zip(&late))
+            .zip(early.iter().zip(late))
             .any(|((_, marks), (early, late))| asks(marks) && (*early == Some(end) || *late == Some(end)))
     };
     let (mut out, mut from, mut sentence) = (String::new(), 0, 0);
-    for ((_, marks), end) in copy.words().zip(&late) {
+    for ((_, marks), end) in copy.words().zip(late) {
         let Some(end) = *end else { continue };
         let written = marks_at(answer, end);
         let next = end + written.len();
@@ -145,8 +144,26 @@ fn asks(marks: &str) -> bool {
 /// 억양이 없어도 부탁하며 묻는 말의 끝.
 const FAVORS: [&str; 4] = ["줄 수 있어", "줄 수 있어요", "주실 수 있어", "주실 수 있어요"];
 
-/// 모델의 답 `answer`를 `said` 대신 넣을 때. 말한 낱말을 옮겨 적은 글이 아니거나 까닭 없이 뺀 낱말이 있으면 `None`이다.
-pub fn check(said: &str, answer: &str) -> Option<When> {
+/// "혹시 민수 봤어"처럼 모르는 것을 꺼낸 문장인지 여부. 말끝이 어떻든 모델의 물음표를 믿는다. "혹시 몰라서 챙겼어"는 알리는 말이다.
+fn is_maybe(sentence: &str) -> bool {
+    let mut words = sentence.split_whitespace();
+    words.any(|word| word == "혹시")
+        && !words.next().is_some_and(|next| next.starts_with("몰라") || next.starts_with("모르"))
+}
+
+/// 모델의 답 `answer`에서 `said` 대신 넣을 글과 넣을 때. 말한 낱말을 옮겨 적은 글이 아니거나 까닭 없이 뺀 낱말이 있으면 `None`이다.
+pub fn check(said: &str, answer: &str) -> Option<(String, When)> {
+    let copy = Copy::new(said);
+    let kept = copy.kept(answer)?;
+    // "우유 샀어?"의 물음표가 없어지면 물은 말이 알린 말이 된다.
+    if copy
+        .words()
+        .zip(&kept[1])
+        .any(|((_, marks), end)| asks(marks) && end.is_some_and(|end| !asks(marks_at(answer, end))))
+    {
+        return None;
+    }
+    let answer = unasked(&copy, &kept, answer);
     let items: Vec<&str> = answer.lines().filter_map(item).collect();
     let list = !items.is_empty();
     // "주차하고 담배 피우는 건 안 됩니다"의 "안"은 모든 항목에 걸린다. 나누면 마지막 항목에만 남는다.
@@ -162,26 +179,17 @@ pub fn check(said: &str, answer: &str) -> Option<When> {
     {
         return None;
     }
-    let copy = Copy::new(said);
     let words = |kept: &[Option<usize>]| -> Vec<Said> {
         copy.words().zip(kept).map(|((word, marks), kept)| Said { word, marks, kept: kept.is_some() }).collect()
     };
-    let (early, ends) = (copy.kept(answer, false)?, copy.kept(answer, true)?);
-    // "우유 샀어?"의 물음표가 없어지면 물은 말이 알린 말이 된다.
-    if copy
-        .words()
-        .zip(&ends)
-        .any(|((_, marks), end)| asks(marks) && end.is_some_and(|end| !asks(marks_at(answer, end))))
-    {
-        return None;
-    }
-    let (early, late) = (words(&early), words(&ends));
+    let [early, late] = kept.each_ref().map(|kept| words(kept));
     // 같은 낱말이 여럿이면 앞의 것을 옮긴 것으로도, 뒤의 것을 옮긴 것으로도 읽힌다. 뒤에 한 말을 통째로 뺀 것으로 읽히면 안 된다.
     let end = early.iter().rposition(|word| word.kept).map_or(0, |last| last + 1);
     if end < early.len() {
         reason(&early, end..early.len(), list)?;
     }
-    all(&late, list).or_else(|| all(&early, list))
+    let when = all(&late, list).or_else(|| all(&early, list))?;
+    Some((answer, when))
 }
 
 /// 뺀 묶음마다 까닭이 있으면 넣을 때.

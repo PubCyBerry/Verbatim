@@ -99,12 +99,14 @@ impl Answer {
         // 둘뿐인 것은 나누지 않는다.
         let sentence = polish::is_short_list(asked, answer) || polish::is_led_by_task(answer);
         let answer = if sentence { polish::unlist(asked, answer) } else { answer.to_owned() };
-        let answer = polish::unasked(asked, &answer);
+        if answer == asked {
+            return Self::Same;
+        }
         match polish::check(asked, &answer) {
-            _ if answer == asked => Self::Same,
-            Some(_) if !lines && answer.contains('\n') => Self::Refused,
-            Some(When::Now) => Self::Tidied(answer),
-            Some(When::AtEnd) => Self::Unsure(answer),
+            Some((put, _)) if put == asked => Self::Same,
+            Some((put, _)) if !lines && put.contains('\n') => Self::Refused,
+            Some((put, When::Now)) => Self::Tidied(put),
+            Some((put, When::AtEnd)) => Self::Unsure(put),
             None => Self::Refused,
         }
     }
@@ -1022,7 +1024,7 @@ mod tests {
     #[test]
     fn question_marks_are_kept_where_the_words_ask() {
         #[rustfmt::skip]
-        const ASKS: [&str; 30] = [
+        const ASKS: [&str; 33] = [
             "우리 몇 시에 만나?", "그게 뭐야?", "주말에 뭐 먹을래?", "반납은 언제까지예요?",
             "오늘 마감 누구랑 해요?", "이거 환불은 어디서 해요?", "전등이 나갔는데 언제 와요?", "회의실 어디야?",
             "왜 이렇게 늦었어?", "그 사람 이름이 뭐더라?", "몇 명이나 온대?", "누가 그랬어?",
@@ -1031,13 +1033,15 @@ mod tests {
             "애들 데리러 가 줄 수 있어?", "저녁 같이 먹을래?", "도와줄까?", "준비됐나요?",
             "Are you coming tonight?", "What time does it start?", "Did you eat?", "Where are you?",
             "You coming?", "Can you send it today?",
+            "혹시 민수 봤어?", "혹시 예약하셨어요?", "너 혹시 화났어?",
         ];
         #[rustfmt::skip]
-        const MAY_TELL: [&str; 16] = [
+        const MAY_TELL: [&str; 17] = [
             "밥 먹었어", "우산 있어", "내일 시간 돼", "지금 통화 괜찮아",
             "이 자리 비었어요", "벌써 도착했어", "이거 네 거야", "어제 잘 들어갔어",
             "문 잠갔어", "회의 끝났어요", "이거 먹어도 돼", "너도 갈 거야",
-            "혹시 민수 봤어", "택배 왔어", "비 와", "많이 아파",
+            "택배 왔어", "비 와", "많이 아파",
+            "혹시 몰라서 우산 챙겼어", "혹시 모르니까 약도 챙겼어",
         ];
         for asked in ASKS {
             let said = format!("음 {}.", asked.trim_end_matches('?'));
