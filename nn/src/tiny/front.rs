@@ -6,7 +6,10 @@ use super::{
 };
 use crate::{
     Result,
-    audio::simd::{F32x4, LANES},
+    audio::{
+        fbank::BINS,
+        simd::{F32x4, LANES},
+    },
     decoder::grow,
     kernels::{Pool, Shared, Worker, vec},
 };
@@ -195,7 +198,7 @@ impl Front {
 
     /// log-mel `frames`행을 계산할 배열을 늘리고, convolution마다의 입력의 크기와 출력의 프레임 수를 돌려준다.
     pub fn fit(&self, frames: usize, images: &mut [Vec<f32>; 4]) -> (Sizes, usize) {
-        let (mut times, mut bands) = (frames, super::fbank::BINS);
+        let (mut times, mut bands) = (frames, BINS);
         let mut sizes = Sizes::default();
         for (conv, (image, size)) in self.convs.iter().zip(images.iter_mut().zip(&mut sizes)) {
             *size = (times, bands);

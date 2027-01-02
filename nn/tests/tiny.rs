@@ -5,8 +5,9 @@
 use std::{fs, path::PathBuf, sync::atomic::AtomicBool};
 
 use verbatim_nn::{
+    audio::Fbank,
     kernels::Pool,
-    tiny::{Decoder, Encoder, Fbank, File, Token},
+    tiny::{Decoder, Encoder, File, Token},
 };
 
 fn models() -> PathBuf {

@@ -80,6 +80,11 @@ impl Linear {
         Self { weights: Weights::Floats(weights), bias: Vec::new(), rows, cols }
     }
 
+    pub fn with_bias(self, bias: Vec<f32>) -> Self {
+        assert!(bias.is_empty() || bias.len() == self.rows);
+        Self { bias, ..self }
+    }
+
     fn shape(&self, n: usize) -> Shape {
         Shape { m: n, n: self.rows, depth: self.cols }
     }

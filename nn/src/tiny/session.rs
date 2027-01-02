@@ -6,10 +6,10 @@ use std::{
     time::Instant,
 };
 
-use super::{Decoder, Encoder, Fbank, File, Token};
+use super::{Decoder, Encoder, File, Token};
 use crate::{
     Result,
-    audio::{Vad, vad},
+    audio::{Fbank, Vad, vad},
     cohere::chunk,
     generate::Stop,
     kernels::Pool,

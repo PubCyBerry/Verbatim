@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use memmap2::Mmap;
+use memmap2::{Mmap, MmapMut};
 
 use crate::{
     Error, Result,
@@ -120,6 +120,8 @@ pub struct Gguf {
     rough: Mutex<Option<Arc<Mmap>>>,
     /// 머리 부분이 있는 자리.
     head: Range<usize>,
+    /// 파일이 아니라 메모리에서 복사했는지 여부. 버린 page를 다시 읽어 올 곳이 없다.
+    copied: bool,
 }
 
 /// 여는 동안 읽은 것을 모아 파일 하나를 만드는 곳.
@@ -245,9 +247,17 @@ impl Gguf {
         let file = File::open(path)?;
         // SAFETY: 앱은 받은 모델 파일을 고치지 않는다.
         let map = Arc::new(unsafe { Mmap::map(&file)? });
-        if is_bundle(&map) {
-            return Self::open_bundle(map);
-        }
+        if is_bundle(&map) { Self::open_bundle(map) } else { Self::read(map) }
+    }
+
+    /// 앱에 넣은 파일처럼 이미 메모리에 있는 것을 복사해 연다.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let mut map = MmapMut::map_anon(bytes.len())?;
+        map.copy_from_slice(bytes);
+        Ok(Self { copied: true, ..Self::read(Arc::new(map.make_read_only()?))? })
+    }
+
+    fn read(map: Arc<Mmap>) -> Result<Self> {
         let Head { values, tensors: infos, end } = read_head(&map, 0)?;
         let alignment = match values.get("general.alignment") {
             Some(Value::U64(value)) => usize::try_from(*value)?.max(1),
@@ -274,6 +284,7 @@ impl Gguf {
             makes_rough: true,
             rough: Mutex::default(),
             head: 0..end,
+            copied: false,
         })
     }
 
@@ -298,6 +309,7 @@ impl Gguf {
             makes_rough: true,
             rough: Mutex::default(),
             head,
+            copied: false,
         })
     }
 
@@ -446,7 +458,7 @@ impl Gguf {
     /// 가중치를 다시 놓은 뒤에는 원본이 필요 없는데, 그대로 두면 앱이 쓰는 메모리로 잡힌다.
     pub fn release(&self) {
         // 만든 파일에는 원본이 없다.
-        if self.bundle.is_none() {
+        if self.bundle.is_none() && !self.copied {
             release(&self.map);
         }
     }
@@ -928,6 +940,10 @@ mod tests {
         assert_eq!(gguf.floats("w", &[2]).unwrap(), [1.5, -2.0]);
         assert!(gguf.floats("w", &[3]).is_err());
         assert!(gguf.text("size").is_err());
+        let gguf = Gguf::from_bytes(&file()).unwrap();
+        gguf.release();
+        assert_eq!(gguf.floats("w", &[2]).unwrap(), [1.5, -2.0]);
+        assert!(Gguf::from_bytes(&[]).is_err());
     }
 
     #[test]
