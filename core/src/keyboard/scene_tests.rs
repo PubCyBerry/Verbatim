@@ -684,7 +684,7 @@ fn the_buttons_stay_at_the_hand_while_words_come_and_go() {
     }
 }
 
-/// 듣는 동안에는 시작한 자리를 다시 누르면 끝나고, 버리기는 그 안쪽에 있다. 판에 마이크 키가 있는 천지인에서도 겹치지 않는다.
+/// 듣는 동안에는 시작한 자리를 다시 누르면 끝나고, 버리기는 그 바깥쪽에 있다. 판에 마이크 키가 있는 천지인에서도 겹치지 않는다.
 #[test]
 fn listening_ends_where_it_was_started() {
     for (side, cheonjiin) in [Some(Side::Left), Some(Side::Right)].into_iter().flat_map(|g| [(g, false), (g, true)]) {
@@ -698,9 +698,10 @@ fn listening_ends_where_it_was_started() {
         if !cheonjiin {
             wanted.push((mic, true));
         }
-        // 버리기와 완료의 그림은 버튼 하나의 폭이고, 나머지는 줄의 끝까지 파형이다.
+        // 버리기와 완료의 그림은 버튼 하나의 폭이고, 완료의 그림 옆은 줄의 끝까지 파형이다.
         let (strip, mark, wave) = (scene.strip(), scene.done_mark(), scene.wave_of(scene.strip_side()));
-        assert!(mark.w == 44.0 && ends[0].w == 44.0 && (strip.w - wave.w - 88.0).abs() < 3.0, "{mark:?} {wave:?}");
+        let taken = if side == Some(Side::Left) { mark.x + 44.0 - strip.x } else { strip.x + strip.w - mark.x };
+        assert!(mark.w == 44.0 && ends[0].w == 44.0 && (strip.w - wave.w - taken).abs() < 3.0, "{mark:?} {wave:?}");
         for ((x, y), done) in wanted {
             scene.down(0, x, y, 3000);
             scene.up(0, x, y, 3030);
