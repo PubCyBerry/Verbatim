@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.22.0](https://github.com/PubCyBerry/Verbatim/compare/v0.21.1...v0.22.0) (2027-01-02)
+
+
+### Features
+
+* **nn:** 언어 모델의 답에 적을 수 있는 것을 정하는 규칙 ([ff840e2](https://github.com/PubCyBerry/Verbatim/commit/ff840e2c4aead7bf380ef6f7344a407fcb374983)), refs [#902](https://github.com/PubCyBerry/Verbatim/issues/902)
+* **tools:** GPU 확인 프로그램에서 받아쓴 글의 정리를 CPU와 비교 ([f5d735e](https://github.com/PubCyBerry/Verbatim/commit/f5d735ef99209046befb07314a5dee0a47383c16)), refs [#902](https://github.com/PubCyBerry/Verbatim/issues/902)
+
+
+### Bug Fixes
+
+* **app:** Android 13에서 키보드를 바꾼 뒤 앱의 뒤로 가기가 듣지 않던 문제 수정 ([10a979d](https://github.com/PubCyBerry/Verbatim/commit/10a979d3792f8f3b9f7b8bf71bde4eba5cddaab2)), refs [#1067](https://github.com/PubCyBerry/Verbatim/issues/1067)
+* **core:** 믿을 수 없는 물음표만 떼고 나머지 정리는 넣기 ([bf406fa](https://github.com/PubCyBerry/Verbatim/commit/bf406fab7a8bdf9c5ba369f4937f401f158d22ee)), refs [#432](https://github.com/PubCyBerry/Verbatim/issues/432)
+* **engine:** GPU의 확인에서 언어 모델이 말하지 않은 낱말도 답할 수 있게 함 ([1e86973](https://github.com/PubCyBerry/Verbatim/commit/1e869734c0385c2833f478111c6d6371d6c9ed1f)), refs [#902](https://github.com/PubCyBerry/Verbatim/issues/902)
+* **keyboard:** 복사한 뒤 바로 글자를 치면 붙여넣기 버튼이 제안의 글과 겹치지 않게 함 ([cfc3c5a](https://github.com/PubCyBerry/Verbatim/commit/cfc3c5a887a1f5df7a746620343ef49fbc94a3b3)), refs [#1069](https://github.com/PubCyBerry/Verbatim/issues/1069)
+* **keyboard:** 자판의 위쪽 줄에서 그림과 글이 겹치거나 한 프레임에 바뀌지 않게 함 ([ab10509](https://github.com/PubCyBerry/Verbatim/commit/ab105099cc903ebfc856d8880220e1d640887fbc)), refs [#1052](https://github.com/PubCyBerry/Verbatim/issues/1052)
+
+
+### Performance Improvements
+
+* **asr:** 언어가 자동일 때 처음 3초만 듣고 언어 정하기 ([cf40ace](https://github.com/PubCyBerry/Verbatim/commit/cf40aceb9fa0bd63a6bb5c65cf21a0cf59232162)), refs [#625](https://github.com/PubCyBerry/Verbatim/issues/625)
+
 ## [0.21.1](https://github.com/PubCyBerry/Verbatim/compare/v0.21.0...v0.21.1) (2027-01-01)
 
 
