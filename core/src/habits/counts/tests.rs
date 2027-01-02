@@ -61,7 +61,7 @@ impl User {
         let (key, mut out) = (key(), Vec::new());
         let mut choice = Choice::new(&self.counts, &key, own, typed, previous);
         if typed.is_empty() {
-            choice.offer_next(0.0)
+            choice.offer_next(previous, 0.0)
         } else {
             choice.offer_learned()
         }
@@ -593,6 +593,12 @@ fn numbers_read_aloud_never_follow() {
     {
         assert_eq!(next(&user, word)[0], then, "{word}");
     }
+    // 영어는 숫자가 이어질 때만 막는다.
+    user.say("one two three four", 4);
+    user.say("maybe one day", 4);
+    user.counts.lend(&key(), Lent::of(&["one two three four", "maybe one day"]));
+    assert_eq!((next(&user, "one"), next(&user, "maybe")), (vec!["day".to_owned()], vec!["one".to_owned()]));
+    assert!(next(&user, "two").is_empty() && next(&user, "three").is_empty());
 }
 
 #[test]

@@ -1167,7 +1167,7 @@ impl Keyboard {
                 }
             }
             let after = if quick { self.text_near(env, "getTextAfterCursor", 1)? } else { None };
-            self.scene.keys().set_after(after.and_then(|after| after.chars().next()));
+            self.scene.set_after(after.and_then(|after| after.chars().next()));
             let before = before.map(|before| nearest(&before).to_owned());
             self.compare(env, before.as_deref())?;
             self.scene.refresh(uptime());
@@ -3092,7 +3092,7 @@ impl Keyboard {
         self.scene.open(editor, &before, cursor, enter, voice);
         // 앱에 묻지 않고, 입력란을 열면서 함께 알려 준 것을 쓴다.
         let after = read_near(env, info, "getInitialTextAfterCursor", 1)?;
-        self.scene.keys().set_after(after.and_then(|after| after.chars().next()));
+        self.scene.set_after(after.and_then(|after| after.chars().next()));
         self.scene.wait_again(uptime());
         if let Some(notice) = notice {
             self.scene.notify(notice, uptime());

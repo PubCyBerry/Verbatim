@@ -45,12 +45,25 @@ pub fn spells_number(word: &str) -> bool {
 }
 
 /// 번호나 비밀번호를 말하기 바로 앞의 낱말인지 여부. "카드 번호는", "계좌", "인증번호가"
-pub fn leads_to_secret(word: &str) -> bool {
+fn leads_to_secret(word: &str) -> bool {
     const KOREAN: [&str; 5] = ["계좌", "비번", "암호", "패스워드", "주민등록"];
     const ENGLISH: [&str; 4] = ["password", "passcode", "pin", "account"];
     word.contains("번호")
         || KOREAN.iter().any(|head| word.starts_with(head))
         || ENGLISH.iter().any(|whole| word.eq_ignore_ascii_case(whole))
+}
+
+/// `previous`의 뒤에 `word`가 온 것을 세고 제안해도 되는지 여부. 번호나 비밀번호의 일부일 수 있으면 거짓이다.
+///
+/// "one day"의 "one"은 흔한 말이므로, 영어는 숫자가 둘 이어졌을 때만 번호로 본다.
+pub fn may_follow(previous: &str, word: &str) -> bool {
+    #[rustfmt::skip]
+    const ENGLISH: [&str; 14] = [
+        "zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "double", "triple",
+    ];
+    let counts = |word: &str| ENGLISH.iter().any(|number| word.eq_ignore_ascii_case(number));
+    let korean = spells_number(previous) || spells_number(word);
+    !leads_to_secret(previous) && !korean && !(counts(previous) && counts(word))
 }
 
 /// 배워도 되는 낱말인지 여부. 숫자가 있거나 숫자를 읽은 말이면 전화번호나 인증 번호일 수 있어 배우지 않는다.
@@ -109,6 +122,14 @@ mod tests {
         }
         for word in ["번개", "카드", "pink", "계획", ""] {
             assert!(!leads_to_secret(word), "{word}");
+        }
+        for (previous, word) in
+            [("one", "two"), ("Nine", "oh"), ("double", "seven"), ("번호는", "우리집"), ("이", "팔")]
+        {
+            assert!(!may_follow(previous, word), "{previous} {word}");
+        }
+        for (previous, word) in [("one", "day"), ("that", "one"), ("two", "people"), ("두", "시"), ("", "오늘")] {
+            assert!(may_follow(previous, word), "{previous} {word}");
         }
     }
 

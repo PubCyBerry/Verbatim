@@ -826,6 +826,7 @@ impl Keys {
     /// 커서 바로 뒤의 글자. [`Self::open`]과 [`Self::sync`] 뒤에 부른다. 글의 끝이거나 읽지 못했으면 `None`이다.
     pub fn set_after(&mut self, after: Option<char>) {
         self.sheet.set_after(after);
+        self.suggest();
     }
 
     /// 커서 앞의 글을 [`Self::reading`]만큼 다시 읽었다.
@@ -944,7 +945,7 @@ impl Keys {
 
     /// 제안을 넣고 뒤를 한 칸 띄운다. 지우기 한 번이면 그 칸만 없어져 조사를 이어 적을 수 있다.
     ///
-    /// 글의 가운데이면 뒤에 있는 칸을 그대로 쓰고, "제미나|로"처럼 글자나 부호가 붙어 있으면 띄우지 않는다. 다음 낱말은 뒤의 낱말과 띄운다.
+    /// 뒤에 이미 글이 있으면 띄우지 않는다. 그것이 칸이면 이어서 다음 낱말을 고를 때 그 앞에 한 칸을 넣는다.
     pub fn pick(&mut self, index: usize) -> &[Action] {
         self.sheet.leave_aside();
         self.sheet.out.clear();
@@ -959,14 +960,7 @@ impl Keys {
         } else {
             self.put_word(text, what);
         }
-        let gap = match self.sheet.after() {
-            None | Some('\n') => true,
-            Some(c) if c.is_whitespace() => {
-                self.sheet.step_over();
-                false
-            }
-            Some(c) => what == What::Next && sheet::is_word(c),
-        };
+        let gap = self.sheet.after().is_none_or(|c| c == '\n');
         if gap {
             self.sheet.put(" ");
         }
@@ -1454,8 +1448,8 @@ impl Keys {
             typed => (typed, words::LIKELY),
         };
         next.clear();
-        // "제미나|로"처럼 낱말의 가운데이면, 다음에 쓸 것을 넣을 때 뒤의 글자가 떨어진다.
-        let ends = self.used && (self.typed.is_empty() || !self.sheet.after().is_some_and(sheet::is_word));
+        // "제미나|로"처럼 바로 뒤에 글자나 부호가 있으면, 다음에 쓸 것을 넣을 때 그것이 떨어진다.
+        let ends = self.used && self.sheet.after().is_none_or(char::is_whitespace);
         if ends && (!last.is_empty() || words::is_over(before)) {
             // 빈 칸에는 붙여넣기 버튼을 두고, 한 글자라도 적은 뒤에 제안한다.
             habits.next_words(own, last, least, next);

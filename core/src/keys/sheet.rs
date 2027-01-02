@@ -224,14 +224,6 @@ impl Sheet {
         self.after
     }
 
-    /// 커서 뒤에 있는 띄어쓰기를 지나간다. 그 뒤의 글자는 모른다.
-    pub fn step_over(&mut self) {
-        self.push(" ");
-        self.out.push(Action::Cursor(1));
-        self.reach(1);
-        self.after = None;
-    }
-
     /// 입력란의 글을 읽었다. 아는 글이 아니면 받아쓴 글이나 붙여넣은 글이 들어왔거나 커서가 옮겨진 것이다.
     fn read(&mut self, before: &str) {
         let known = self.typed && before == self.before;
