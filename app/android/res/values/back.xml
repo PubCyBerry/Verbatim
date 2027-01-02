@@ -1,0 +1,4 @@
+<resources>
+    <!-- 새 방식의 뒤로 가기를 쓸지 여부. Android 13에서는 이것을 켠 키보드의 창이 앱의 뒤로 가기에 등록했다가 키보드가 끝날 때 풀지 못해, 그 뒤로 앱의 뒤로 가기가 듣지 않는다. -->
+    <bool name="back">false</bool>
+</resources>
