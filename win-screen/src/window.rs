@@ -506,7 +506,14 @@ impl State {
                     _ if with_alt => return None,
                     _ if self.screen.key(key, ctrl, now) => {}
                     _ if key == VK_ESCAPE.0 => drop(self.screen.back(now)),
-                    _ if key == VK_PRIOR.0 || key == VK_NEXT.0 => drop(self.screen.scroll(key == VK_NEXT.0, now)),
+                    _ if key == VK_PRIOR.0 || key == VK_NEXT.0 => {
+                        // 휠처럼 마우스가 있는 쪽을 민다.
+                        let mut at = POINT::default();
+                        let known = unsafe {
+                            GetCursorPos(&raw mut at).is_ok() && ScreenToClient(self.window, &raw mut at).as_bool()
+                        };
+                        self.screen.scroll(key == VK_NEXT.0, known.then_some(at.x as f32), now);
+                    }
                     _ => return None,
                 }
                 self.next = Next::Vsync;

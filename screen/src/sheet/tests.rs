@@ -264,7 +264,7 @@ fn a_long_panel_scrolls_and_is_pulled_down_only_from_the_top() {
     rig.pull((180.0, 200.0), 100.0);
     rig.settle();
     assert!(rig.is_open() && rig.named(first).rect.y > above);
-    while rig.screen.scroll(false, rig.now) {
+    while rig.screen.scroll(false, None, rig.now) {
         rig.settle();
     }
     rig.screen.take_orders();
@@ -288,7 +288,7 @@ fn a_long_panel_keeps_its_words_off_the_navigation_buttons() {
         let mut rig = Rig::new(Window::License, state(), shape, 1.0);
         let cover = foot(&rig).expect("the panel scrolls");
         assert_eq!((cover.y, cover.y + cover.h), (shape.height - insets[2] - BELOW, shape.height));
-        while rig.screen.scroll(true, rig.now) {
+        while rig.screen.scroll(true, None, rig.now) {
             rig.settle();
         }
         let last = rig.named("Unless required by applicable law or agreed to in writing, software").rect;

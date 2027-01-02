@@ -182,7 +182,7 @@ fn a_record_that_was_touched_stays_when_the_list_goes() {
             rig.wait(600);
             assert!(rig.screen.back(rig.at()));
         },
-        |rig| _ = rig.screen.scroll(true, rig.at()),
+        |rig| _ = rig.screen.scroll(true, None, rig.at()),
     ];
     for touch in ways {
         let mut rig = Rig::new(WIDE);
@@ -266,6 +266,28 @@ fn the_list_and_the_words_scroll_apart() {
     rig.wait(600);
     let read = tops(&rig);
     assert!(read.0 == listed.0 && read.1 < listed.1, "{listed:?} {read:?}");
+}
+
+/// 화면 낭독기와 Page Down은 읽거나 가리키는 쪽을 민다. 낭독기는 화면 가까이에 있는 줄만 알므로, 밀리지 않으면 뒤의 기록에 닿지 못한다.
+#[test]
+fn the_reader_reaches_every_record_of_the_list() {
+    let mut rig = Rig::new(WIDE);
+    let heard = |rig: &Rig| -> BTreeSet<i32> {
+        let rows = rig.screen.nodes().iter().filter(|placed| placed.holds && placed.rect.x < EDGE);
+        rows.map(|placed| placed.key).collect()
+    };
+    let (mut all, words) = (heard(&rig), rig.named("더 보기").unwrap().rect);
+    let first = all.len();
+    while rig.screen.scroll(true, Some(EDGE - 100.0), rig.at()) {
+        rig.wait(600);
+        all.extend(heard(&rig));
+    }
+    assert!(all.len() > first, "{first} {}", all.len());
+    // 목록만 밀렸으므로 앱이 펼친 기록은 만진 것이 아니다.
+    assert_eq!(rig.named("더 보기").unwrap().rect, words);
+    rig.screen.resize(NARROW, rig.at());
+    rig.wait(600);
+    assert_eq!(rig.screen.page_name(), PageName::History);
 }
 
 #[test]
