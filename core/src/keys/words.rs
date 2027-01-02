@@ -1,10 +1,16 @@
 //! 이어 적을 낱말의 제안을 고르는 데 쓰는 글쇠와 사용자의 사전, 고른 것을 줄 세우는 방법.
 
-use super::{Text, hangul, sheet::split_word};
+use super::{
+    Text, hangul,
+    sheet::{is_word, split_word},
+};
 use crate::dictionary::Entry;
 
 /// 한 번에 제안하는 낱말의 수.
 pub const SHOWN: usize = 3;
+
+/// 낱말을 적는 중에 다음 낱말을 제안하는 가장 낮은 확률. 적던 낱말의 제안이 들어갈 자리를 쓰므로 맞을 만한 것만 낸다.
+pub const LIKELY: f32 = 0.1;
 
 /// 위쪽 줄에 제안하는 것.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,9 +147,25 @@ pub fn last_words(before: &str) -> (&str, &str) {
     (previous, word)
 }
 
+/// `before`의 끝이 문장의 끝이라 새 문장을 적을 자리인지 여부. 빈 칸은 아니다. 거기에는 붙여넣기 버튼이 있다.
+pub fn is_over(before: &str) -> bool {
+    let last = before.trim_end().chars().next_back();
+    last.is_some_and(|c| !is_word(c) && !",、:;-/@#&(['\"“‘「".contains(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_sentence_starts_after_the_last_one() {
+        for before in ["갔어. ", "갔어?\n", "축하해🎉 ", "갔어… ", "갔어\n안녕! "] {
+            assert!(is_over(before), "{before:?}");
+        }
+        for before in ["", " ", "갔어 ", "갔어, ", "(", "hong@"] {
+            assert!(!is_over(before), "{before:?}");
+        }
+    }
 
     #[test]
     fn the_last_two_words_are_read() {

@@ -93,6 +93,10 @@ impl Shared {
         self.habits.suggest(own, typed, previous, out);
     }
 
+    pub(super) fn next_words(&self, own: &Own, previous: &str, least: f32, out: &mut Vec<Text>) {
+        self.habits.next_words(own, previous, least, out);
+    }
+
     /// `true`면 손으로 적은 글도 받아쓴 글도 배우지 않는다. 이미 배운 것은 그대로 둔다.
     pub fn pause(&self, paused: bool) {
         self.habits.pause(paused);

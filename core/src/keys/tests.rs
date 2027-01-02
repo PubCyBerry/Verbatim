@@ -1,7 +1,11 @@
 use std::collections::VecDeque;
 
 use super::*;
-use crate::{habits::Habits, keyed, record::Source};
+use crate::{
+    habits::{Habits, Lent},
+    keyed,
+    record::Source,
+};
 
 const PLAIN: i32 = 0x1;
 const SENTENCES: i32 = 0x4001;
@@ -1009,11 +1013,34 @@ fn the_follower_is_put_after_the_word_being_typed() {
     // 저절로 띄운 칸을 없애고 이모지를 붙인 뒤 다시 띄운다.
     pick(&mut phone, "🎉");
     assert_eq!(phone.text(), "생일 축하해🎉 ");
-    assert_eq!((offered(&phone).len(), phone.keys.recent()), (0, &["🎉".to_owned()][..]));
+    assert_eq!(phone.keys.recent(), ["🎉"]);
+    // 이모지로 문장이 끝났다. 문장의 처음에 쓰던 낱말을 낸다.
+    assert_eq!(offered(&phone), [">생일", ">생일상"]);
     // 손으로 띄운 칸은 그대로 둔다.
     phone.type_keys("ㅅㅐㅇㅇㅣㄹ ");
     pick(&mut phone, "🎂");
     assert_eq!(phone.text(), "생일 축하해🎉 생일 🎂 ");
+}
+
+#[test]
+fn a_sentence_is_written_by_picking_only() {
+    let phone = Phone::open(PLAIN, 0, "");
+    let habits = &phone.keys.memory.habits;
+    habits.lend(habits.take_back(), Lent::of(&["오늘 저녁 같이 먹고 영화 한 편 보자. 내일 봐"]));
+    let mut phone = Phone::with(phone.keys, PLAIN, 0, "");
+    assert!(offered(&phone).is_empty(), "the paste button is there");
+    phone.type_keys("ㅇㅗㄴ");
+    pick(&mut phone, "오늘");
+    for word in ["저녁", "같이", "먹고", "영화", "한", "편", "보자"] {
+        assert_eq!(offered(&phone)[0], format!(">{word}"), "{}", phone.text());
+        phone.run(|keys| keys.pick(0));
+    }
+    assert_eq!(phone.text(), "오늘 저녁 같이 먹고 영화 한 편 보자 ");
+    mark(&mut phone, '.');
+    assert_eq!(phone.text(), "오늘 저녁 같이 먹고 영화 한 편 보자.");
+    // 마침표의 바로 뒤에서 골라도 새 문장은 띄어 쓴다.
+    pick(&mut phone, "내일");
+    assert_eq!((phone.text().as_str(), &*offered(&phone)[0]), ("오늘 저녁 같이 먹고 영화 한 편 보자. 내일 ", ">봐"));
 }
 
 #[test]
