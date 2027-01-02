@@ -1,0 +1,129 @@
+name: device
+
+# 키보드와 시스템이 만나는 곳을 에뮬레이터에서 확인한다. 기기의 크기와 Android의 판마다 시스템이 키보드의 창을 다르게 다루므로, 화면의 논리만 보는 시험으로는 알 수 없다.
+on:
+  push:
+    branches: ['try/windows-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: device-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  build:
+    name: 에뮬레이터용 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: ./.github/actions/prepare
+        with:
+          job: apk
+          android: true
+          setup: true
+
+      - name: APK
+        run: |
+          mkdir out
+          cp -r trial /tmp/trial
+          build() {
+            git checkout -q -- . && python3 /tmp/trial/trial.py $2 && python3 /tmp/trial/trial2.py $1
+            cargo xtask apk x86_64 && cp target/apk/verbatim-$2-release-x86_64.apk out/$3.apk
+          }
+          build new 0.23.1 verbatim-0.23.1-release
+          build stuck 0.23.0 stuck
+          build asks 0.23.0 asks
+          cp /tmp/trial/* out/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: device
+          path: out
+          if-no-files-found: error
+          retention-days: 3
+
+  check:
+    name: Android API ${{ matrix.api }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 34, 35]
+    env:
+      IMAGE: system-images;android-${{ matrix.api }};default;x86_64
+      # 정하지 않으면 기기를 만드는 프로그램과 켜는 프로그램이 서로 다른 폴더를 본다.
+      ANDROID_AVD_HOME: ${{ github.workspace }}/avd
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: device
+
+      # 실행기에는 KVM이 있지만 그냥은 쓸 수 없다. 없으면 에뮬레이터가 몇 배로 느리다.
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: 시스템 이미지
+        run: |
+          tools=$ANDROID_HOME/cmdline-tools/latest/bin
+          yes | "$tools/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$tools/sdkmanager" --install emulator platform-tools "$IMAGE" 2>&1 | grep -v '^\[' || true
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --name device --package "$IMAGE" --device pixel_6
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      # 실행기의 디스크에 남은 자리가 적어, 기기의 저장 공간을 작게 잡는다.
+      - name: 켜기
+        run: |
+          echo 'disk.dataPartition.size=3G' >> "$ANDROID_AVD_HOME/device.avd/config.ini"
+          "$ANDROID_HOME/emulator/emulator" -avd device -port 5554 -accel on -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          emulator=$!
+          for _ in $(seq 150); do
+            kill -0 $emulator 2> /dev/null || break
+            [ "$(timeout 5 adb -s emulator-5554 shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" != 1 ] || { disown; exit 0; }
+            sleep 2
+          done
+          df -h . ~
+          cat emulator.log
+          exit 1
+
+      - name: 확인
+        timeout-minutes: 22
+        run: bash update.sh .
+
+      - name: 실패한 때의 화면과 로그
+        if: failure()
+        run: |
+          timeout 30 adb logcat -d > logcat.txt || true
+          timeout 30 adb shell dumpsys window > window.txt || true
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: failed-${{ matrix.api }}
+          path: |
+            emulator.log
+            failed-*.png
+            logcat.txt
+            window.txt
+          retention-days: 7
