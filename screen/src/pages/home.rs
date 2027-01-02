@@ -61,7 +61,9 @@ pub struct Home {
 impl Page for Home {
     fn lay(&mut self, data: &Data, room: &mut Room) -> Plan {
         let fresh = matches!(data.state.engine, Engine::NoModel);
-        let mut stack = if fresh { Stack::new(room) } else { Stack::wide(room) };
+        // 최근 기록이 없으면 넓힐 것이 없다.
+        let wide = !fresh && !data.records.is_empty();
+        let mut stack = if wide { Stack::wide(room) } else { Stack::new(room) };
         let height = room.dp(TALL_BUTTON).max(room.metrics(HEAD).line);
         let at = (stack.left, stack.y + ((height - room.metrics(HEAD).line) / 2.0).round());
         stack.items.push(
@@ -78,7 +80,7 @@ impl Page for Home {
             stack.space(20.0, room);
             // 가로로 넓으면 최근 기록을 오른쪽에 놓는다. 세로로 길면 아래에 놓아야 아래가 비지 않는다.
             let (left, whole, top) = (stack.left, stack.width, stack.y);
-            let sides = !room.rail.is_empty() && !data.records.is_empty();
+            let sides = !room.rail.is_empty() && wide;
             let halves = if sides { room.halves(whole) } else { None };
             stack.width = halves.map_or(whole, |(half, _)| half);
             if data.usage.is_empty() {

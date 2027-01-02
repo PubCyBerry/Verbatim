@@ -406,6 +406,24 @@ fn the_bar_below_stays_and_does_not_cover_the_list() {
     }
 }
 
+/// 기록이 없으면 홈은 한 열이고 그 폭을 넘지 않는다.
+#[test]
+fn home_without_records_keeps_to_one_column() {
+    let shape = Shape { width: 1920.0, height: 1080.0, ..WIDE };
+    let mut rig = Rig::new(shape);
+    rig.screen.go(Act::Open(PageName::Home), rig.at());
+    rig.wait(1_000);
+    let widest = |rig: &Rig| {
+        let laid = rig.screen.laid(rig.at());
+        laid.iter().filter(|laid| !laid.item.pinned).map(|laid| laid.rect.x + laid.rect.w).fold(0.0, f32::max)
+            - laid.iter().filter(|laid| !laid.item.pinned).map(|laid| laid.rect.x).fold(f32::MAX, f32::min)
+    };
+    assert!(widest(&rig) > 1_200.0);
+    rig.screen.apply(Event::Records(Vec::new()), rig.at());
+    rig.wait(1_000);
+    assert!(widest(&rig) <= 620.0, "{}", widest(&rig));
+}
+
 /// 두 열로 놓은 사전에서 단어를 지우면 나머지는 열을 건너지 않고 위로만 당겨진다.
 #[test]
 fn a_forgotten_word_moves_only_its_own_column() {
