@@ -12,9 +12,11 @@ use super::{
 use crate::{
     catalog::LANGUAGES,
     clip::Preview,
+    habits::Permit,
     haptic::Haptic,
     keys::{Action, Code, Cursor, Editor, Gestures, Language, Layer, Memory, Shared, Shortcut, Side, Switch},
     mishear::Offer,
+    record::Source,
     say::{Locale, models, within},
     sizes::{SIZES, Size},
     state::{Segment, SegmentState},
@@ -1185,13 +1187,51 @@ fn copied_text_is_pasted_with_one_press() {
 }
 
 #[test]
+fn the_emoji_stays_while_the_words_beside_it_change() {
+    let memory = Shared::default();
+    let permit = Permit::said_in_app();
+    (1..=3).for_each(|id| memory.hear(&permit, Source::App, id, "생일 축하해"));
+    let mut scene = Scene::new(memory);
+    scene.resize(SHAPE);
+    scene.open(Editor::from_editor(TEXT, 0), "", START, Enter::Line, false);
+    let offered = |scene: &Scene| {
+        let nodes = scene.nodes(0).into_iter().filter(|node| matches!(node.target, Target::Suggestion(_)));
+        nodes.map(|node| (node.label.to_string(), node.rect)).collect::<Vec<_>>()
+    };
+    let mut now = 0;
+    let mut write = |scene: &mut Scene, keys: &str| {
+        for c in keys.chars() {
+            let code = if c == ' ' { Code::Space } else { Code::Char(c) };
+            let target = key(scene, code);
+            now += 1000;
+            press(scene, target, now, 30);
+        }
+    };
+    write(&mut scene, "ㅅㅐㅇㅇㅣㄹ");
+    let typing = offered(&scene);
+    write(&mut scene, " ");
+    let after = offered(&scene);
+    assert_eq!((typing.len(), after.len()), (3, 2), "{typing:?} {after:?}");
+    assert_eq!(typing[2], after[1]);
+    // 다음에 쓸 낱말은 적던 낱말을 바꿀 것과 다르게 읽는다.
+    assert_eq!((&*typing[1].0, &*after[0].0, &*after[1].0), ("다음 단어, 축하해", "다음 단어, 축하해", "🎂"));
+    // 이모지는 길게 눌러도 잊지 않고, 떼면 적는다.
+    let (x, y) = after[1].1.center();
+    scene.down(0, x, y, 20_000);
+    scene.tick(22_000);
+    assert!(scene.notice_shown().is_none() && offered(&scene) == after);
+    scene.up(0, x, y, 22_100);
+    assert_eq!(scene.keys().recent(), ["🎂"]);
+}
+
+#[test]
 fn a_new_screenshot_comes_before_the_words() {
     let shown = |scene: &Scene| scene.nodes(0).iter().any(|node| node.target == Target::Paste);
     let words = |scene: &Scene| scene.nodes(0).iter().any(|node| matches!(node.target, Target::Suggestion(_)));
-    // "ㅋㅋ"로 시작하는 낱말은 앱에 든 목록에도 없다.
+    // "ㅌㅌ"로 시작하는 낱말은 앱에 든 목록에도 없다.
     let typing = |offers: bool| {
         let mut scene = open(TEXT, false);
-        let letter = key(&mut scene, Code::Char(if offers { 'ㅎ' } else { 'ㅋ' }));
+        let letter = key(&mut scene, Code::Char(if offers { 'ㅎ' } else { 'ㅌ' }));
         press(&mut scene, letter, 0, 30);
         if !offers {
             press(&mut scene, letter, 500, 30);
@@ -1207,7 +1247,7 @@ fn a_new_screenshot_comes_before_the_words() {
         // 다시 알려도 그대로다. 이어서 치면 제안에 자리를 내어 준다. 제안이 없으면 낱말을 적는 중이어도 있다.
         scene.set_image(1, true, true);
         assert!(shown(&scene));
-        let letter = key(&mut scene, Code::Char(if offers { 'ㅗ' } else { 'ㅋ' }));
+        let letter = key(&mut scene, Code::Char(if offers { 'ㅗ' } else { 'ㅌ' }));
         press(&mut scene, letter, 1000, 30);
         scene.set_image(1, true, true);
         assert_eq!((words(&scene), shown(&scene)), (offers, !offers));

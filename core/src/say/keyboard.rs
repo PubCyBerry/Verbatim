@@ -91,6 +91,12 @@ words! {
     enter_next { ko: "다음", en: "Next", ja: "次へ", zh: "下一项" }
 
     // 알림
+    next_word(word: &str) {
+        ko: format!("다음 단어, {word}"),
+        en: format!("Next word, {word}"),
+        ja: format!("次の単語、{word}"),
+        zh: format!("下一个词，{word}"),
+    }
     suggestion_forgotten {
         ko: "추천 단어에서 삭제했습니다",
         en: "Removed the word from suggestions",
@@ -278,6 +284,7 @@ mod tests {
                     tap_to_open("X1"),
                     open_app("X1"),
                     spoken_language("X1"),
+                    next_word("X1"),
                     will_rehear("X1"),
                 ];
                 assert!(one.iter().all(|text| text.contains("X1")), "{locale:?}: {one:?}");

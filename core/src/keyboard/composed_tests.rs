@@ -198,7 +198,7 @@ fn a_suggested_word_is_followed_by_a_mark_after_the_field_is_reopened() {
                 keyboard.reopen();
             }
         }
-        let word = keyboard.keys.as_ref().unwrap().suggestions()[0].to_string();
+        let word = keyboard.keys.as_ref().unwrap().suggestions()[0].text.to_string();
         act(&mut keyboard, |keys| keys.pick(0).to_vec());
         if reopens {
             keyboard.reopen();
@@ -206,6 +206,23 @@ fn a_suggested_word_is_followed_by_a_mark_after_the_field_is_reopened() {
         press(&mut keyboard, '.');
         assert_eq!(keyboard.input.text(), format!("{word}."), "reopens={reopens}");
     }
+}
+
+/// 제안을 고르고 이어서 말하면, 저절로 띄운 칸 하나만 사이에 있다.
+#[test]
+fn speech_after_a_suggestion_is_one_space_away() {
+    let mut keyboard = typist(App::Plain, ("", ""), false);
+    "ㅎㅗㅣ".chars().for_each(|key| press(&mut keyboard, key));
+    let word = keyboard.keys.as_ref().unwrap().suggestions()[0].text.to_string();
+    act(&mut keyboard, |keys| keys.pick(0).to_vec());
+    act(&mut keyboard, |keys| keys.finish().to_vec());
+    keyboard.start();
+    keyboard.next = 1;
+    keyboard
+        .hear(&Segment { id: 0, state: SegmentState::Done, text: "내일 봐요.".to_owned(), ..Segment::default() });
+    keyboard.settle_down();
+    keyboard.wait(3000);
+    assert_eq!(keyboard.input.text(), format!("{word} 내일 봐요"));
 }
 
 /// 말하는 중에 친 글자는 받아쓰는 글이 맡는다. 다시 열려도 말한 글과 친 글이 한 번씩 남는다.

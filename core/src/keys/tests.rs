@@ -176,7 +176,7 @@ impl Phone {
     }
 
     fn suggestions(&self) -> Vec<&str> {
-        self.keys.suggestions().iter().map(|text| &**text).collect()
+        self.keys.suggestions().iter().map(|one| &*one.text).collect()
     }
 }
 
@@ -890,12 +890,14 @@ fn a_suggestion_completes_the_word() {
     phone.type_keys("ㅂㅏㄷ");
     assert_eq!(phone.suggestions()[0], "받아쓰기");
     phone.run(|keys| keys.pick(0));
-    phone.type_keys("ㄹㅡㄹ ");
+    // 저절로 띄운 칸을 지우고 조사를 이어 적는다.
+    assert_eq!(phone.text(), "받아쓰기 ");
+    phone.type_keys("<ㄹㅡㄹ ");
     assert_eq!((phone.text().as_str(), phone.composing), ("받아쓰기를 ", None));
     phone.type_keys("ㅂㅏㄷㅇㅏㅆ");
     phone.run(|keys| keys.pick(0));
-    assert_eq!(phone.text(), "받아쓰기를 받아쓰기");
-    // 영어는 뒤를 띄우고, 문장 부호를 적으면 붙인다.
+    assert_eq!(phone.text(), "받아쓰기를 받아쓰기 ");
+    // 문장 부호를 적으면 붙인다.
     phone.type_keys(" ").latin().type_keys("^he");
     assert_eq!(phone.suggestions()[0], "Hello");
     phone.run(|keys| keys.pick(0));
@@ -908,6 +910,147 @@ fn a_suggestion_completes_the_word() {
     assert!(phone.text().ends_with("hello."), "{}", phone.text());
 }
 
+/// 제안의 종류와 글. 적던 낱말을 바꿀 것은 `=`, 다음 낱말은 `>`, 이모지는 그대로다.
+fn offered(phone: &Phone) -> Vec<String> {
+    let sign = |what| match what {
+        What::Whole => "=",
+        What::Next => ">",
+        What::Emoji => "",
+    };
+    phone.keys.suggestions().iter().map(|one| format!("{}{}", sign(one.what), &*one.text)).collect()
+}
+
+/// 글이 `text`인 제안을 고른다.
+fn pick(phone: &mut Phone, text: &str) {
+    let at = phone.suggestions().iter().position(|one| *one == text);
+    let at = at.unwrap_or_else(|| panic!("{text}: {:?}", offered(phone)));
+    phone.run(|keys| keys.pick(at));
+}
+
+/// "생일 축하해"를 배운 키보드.
+fn birthday(input_type: i32, ime_options: i32) -> Phone {
+    let phone = Phone::open(PLAIN, 0, "");
+    say(&phone.keys.memory, "생일 축하해");
+    say(&phone.keys.memory, "생일상 차렸어");
+    Phone::with(phone.keys, input_type, ime_options, "")
+}
+
+#[test]
+fn a_word_its_follower_and_an_emoji_are_offered_together() {
+    let mut phone = birthday(PLAIN, 0);
+    phone.type_keys("ㅅㅐㅇㅇ");
+    assert!(offered(&phone).iter().all(|one| one.starts_with('=')), "{:?}", offered(&phone));
+    phone.type_keys("ㅣㄹ");
+    assert_eq!(offered(&phone), ["=생일상", ">축하해", "🎂"]);
+    // 띄어 쓰면 다음에 쓸 것만 있다.
+    phone.type_keys(" ");
+    assert_eq!(offered(&phone), [">축하해", "🎂"]);
+    phone.type_keys("ㅊ");
+    assert!(offered(&phone).iter().all(|one| one.starts_with('=')), "{:?}", offered(&phone));
+}
+
+#[test]
+fn a_picked_word_is_not_completed_until_the_next_word() {
+    let mut phone = birthday(PLAIN, 0);
+    phone.type_keys("ㅅㅐㅇㅇㅣ");
+    pick(&mut phone, "생일");
+    assert_eq!((phone.text().as_str(), offered(&phone)), ("생일 ", vec![">축하해".to_owned(), "🎂".to_owned()]));
+    // 저절로 띄운 칸을 지워도 같은 낱말이다.
+    phone.type_keys("<");
+    assert_eq!((phone.text().as_str(), offered(&phone)), ("생일", vec![">축하해".to_owned(), "🎂".to_owned()]));
+    phone.type_keys(" ㅅㅐㅇㅇㅣㄹ");
+    assert_eq!(offered(&phone)[0], "=생일상");
+    // 고른 낱말을 지우고 다시 적으면 이어 적을 것을 제안한다.
+    phone.type_keys("<<<<<");
+    assert_eq!(phone.text(), "생일");
+    phone.type_keys("<<ㅅㅐㅇㅇㅣㄹ");
+    assert_eq!((phone.text().as_str(), &*offered(&phone)[0]), ("생일", "=생일상"));
+}
+
+#[test]
+fn the_space_put_by_a_suggestion_is_taken_back() {
+    for (what, then, text) in [
+        ("생일", ".", "생일."),
+        ("생일", " ", "생일 "),
+        ("생일", " .", "생일 ."),
+        ("생일", "<ㅇㅔ ", "생일에 "),
+        ("생일", "ㅇㅔ ", "생일 에 "),
+        ("생일", "\n", "생일 \n"),
+        ("🎂", ".", "생이🎂."),
+        ("🎂", "<", "생이🎂"),
+        ("🎂", " ㅇㅏ ", "생이🎂 아 "),
+    ] {
+        let mut phone = birthday(PLAIN, 0);
+        phone.type_keys("ㅅㅐㅇㅇㅣ");
+        if what == "🎂" {
+            phone.type_keys("ㄹ");
+            pick(&mut phone, what);
+            assert_eq!(phone.text(), "생일🎂 ");
+        } else {
+            pick(&mut phone, what);
+        }
+        for key in then.chars() {
+            if key == '.' {
+                mark(&mut phone, '.');
+            } else {
+                phone.type_keys(&key.to_string());
+            }
+        }
+        assert_eq!(phone.text(), text.replace("생이", "생일"), "{what} {then:?}");
+    }
+}
+
+#[test]
+fn the_follower_is_put_after_the_word_being_typed() {
+    let mut phone = birthday(PLAIN, 0);
+    phone.type_keys("ㅅㅐㅇㅇㅣㄹ");
+    pick(&mut phone, "축하해");
+    assert_eq!((phone.text().as_str(), phone.composing), ("생일 축하해 ", None));
+    // 저절로 띄운 칸을 없애고 이모지를 붙인 뒤 다시 띄운다.
+    pick(&mut phone, "🎉");
+    assert_eq!(phone.text(), "생일 축하해🎉 ");
+    assert_eq!((offered(&phone).len(), phone.keys.recent()), (0, &["🎉".to_owned()][..]));
+    // 손으로 띄운 칸은 그대로 둔다.
+    phone.type_keys("ㅅㅐㅇㅇㅣㄹ ");
+    pick(&mut phone, "🎂");
+    assert_eq!(phone.text(), "생일 축하해🎉 생일 🎂 ");
+}
+
+#[test]
+fn picked_words_are_counted_once() {
+    let seen = |keys: &str, picks: &[&str]| {
+        let mut phone = birthday(PLAIN, 0);
+        phone.keys.leave();
+        phone.type_keys(keys);
+        picks.iter().for_each(|text| pick(&mut phone, text));
+        phone.type_keys(" ㅇㅏ ");
+        phone.keys.memory.habits.touch();
+        let file = serde_json::to_value(phone.keys.memory.habits.take_changed().unwrap()).unwrap();
+        let words = file["words"].as_array().unwrap();
+        let count = |word| words.iter().find(|known| known[0] == word).unwrap()[1].as_f64().unwrap().round();
+        (count("생일"), count("축하해"))
+    };
+    let (word, next) = seen("ㅇㅏ", &[]);
+    assert_eq!(seen("ㅅㅐㅇㅇㅣ", &["생일"]), (word + 1.0, next));
+    assert_eq!(seen("ㅅㅐㅇㅇㅣㄹ", &["축하해"]), (word + 1.0, next + 1.0));
+    assert_eq!(seen("ㅅㅐㅇㅇㅣ", &["생일", "축하해", "🎉"]), (word + 1.0, next + 1.0));
+}
+
+#[test]
+fn emoji_are_offered_only_where_sentences_are_written() {
+    // 찾기, 이동, 추천하지 말라는 칸.
+    for (input_type, ime_options) in [(PLAIN, 3), (PLAIN, 2), (0x8_0001, 0), (PASSWORD, 0), (0x21, 0)] {
+        let mut phone = birthday(input_type, ime_options);
+        if phone.keys.language() == Language::Hangul {
+            phone.type_keys("ㅅㅐㅇㅇㅣㄹ");
+        } else {
+            phone.type_keys("birthday");
+        }
+        let emoji = phone.keys.suggestions().iter().any(|one| one.what == What::Emoji);
+        assert!(!emoji, "{input_type:#x} {ime_options:#x}");
+    }
+}
+
 #[test]
 fn a_key_still_held_is_typed_before_the_suggestion() {
     let mut phone = Phone::open(PLAIN, 0, "");
@@ -916,11 +1059,11 @@ fn a_key_still_held_is_typed_before_the_suggestion() {
     phone.down(0, Code::Char('ㅏ'));
     phone.run(|keys| keys.pick(0));
     phone.up(0, Code::Char('ㅏ'));
-    assert_eq!((phone.text().as_str(), phone.composing), ("받아쓰기", None));
+    assert_eq!((phone.text().as_str(), phone.composing), ("받아쓰기 ", None));
     phone.down(0, Code::Char('ㅋ'));
     phone.run(|keys| keys.emoji("👍"));
     phone.up(0, Code::Char('ㅋ'));
-    assert_eq!(phone.text(), "받아쓰기ㅋ👍");
+    assert_eq!(phone.text(), "받아쓰기 ㅋ👍");
 }
 
 #[test]
@@ -1782,7 +1925,7 @@ fn a_suggestion_erased_at_once_is_not_counted() {
     for _ in 0..3 {
         phone.type_keys("ㅎㅗㅣㅇㅡ");
         phone.run(|keys| keys.pick(0));
-        phone.type_keys("< ");
+        phone.type_keys("<< ");
         phone.keys.leave();
     }
     assert!(phone.keys.memory.habits.is_empty(), "{}", saved(&phone));

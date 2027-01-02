@@ -6,6 +6,22 @@ use crate::dictionary::Entry;
 /// 한 번에 제안하는 낱말의 수.
 pub const SHOWN: usize = 3;
 
+/// 위쪽 줄에 제안하는 것.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    pub text: Text,
+    pub what: What,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    /// 적고 있는 낱말을 이것으로 바꾼다.
+    Whole,
+    /// 적던 낱말의 다음에 쓴다.
+    Next,
+    Emoji,
+}
+
 const LONGEST: usize = 160;
 
 /// 낱말을 적으려고 누르는 글쇠. 영어의 대소문자를 구분하지 않는다.

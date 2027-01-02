@@ -19,6 +19,7 @@ mod gesture;
 pub(crate) mod hangul;
 mod layout;
 pub mod lexicon;
+mod matching;
 mod memory;
 pub(crate) mod sheet;
 pub(crate) mod words;
@@ -32,7 +33,7 @@ pub(crate) use hangul::strokes;
 pub use layout::{Board, Code, Hangul, Key, Language, Layer, Rect, Shortcut, Side, Wide, shifted};
 pub use memory::{Memory, Shared};
 pub use sheet::{Carried, Standing};
-pub use words::Own;
+pub use words::{Own, Suggestion, What};
 
 use crate::{
     dictionary::Entry,
@@ -220,7 +221,7 @@ struct Just {
     spaced: Option<u64>,
     /// 띄어쓰기 두 번을 마침표로 바꿨는지 여부.
     stopped: bool,
-    /// 제안한 낱말을 넣고 저절로 띄었는지 여부.
+    /// 제안을 넣고 저절로 띄었는지 여부.
     gap: bool,
 }
 
@@ -264,7 +265,9 @@ pub struct Keys {
     /// 최근에 쓴 이모지의 사본.
     recent: Vec<String>,
     own: Own,
-    suggestions: Vec<Text>,
+    suggestions: Vec<Suggestion>,
+    /// 적던 낱말을 바꿀 것과 다음에 쓸 낱말. 글쇠마다 할당하지 않게 다시 쓴다.
+    found: [Vec<Text>; 2],
     /// 마지막에 누른 글쇠. 다음 글자를 적으면 배우고, 지우면 버린다.
     sample: Option<Sample>,
     just: Just,
@@ -276,6 +279,8 @@ pub struct Keys {
     /// 커서 앞의 낱말을 처음부터 이 키보드로 적었는지 여부.
     fresh: bool,
     piece: Piece,
+    /// 커서 앞의 낱말을 제안에서 골랐는지 여부. 다음 낱말을 적을 때까지는 이어 적을 것을 제안하지 않는다.
+    picked: bool,
     /// 마지막으로 한 일이 지우기인지 여부. 사용자가 지워서 빈 칸은 보낸 것이 아니다.
     erased: bool,
     typed: String,
@@ -303,6 +308,7 @@ impl Keys {
             recent: Vec::new(),
             own: Own::default(),
             suggestions: Vec::with_capacity(words::SHOWN),
+            found: std::array::from_fn(|_| Vec::with_capacity(words::SHOWN)),
             sample: None,
             just: Just::default(),
             kept: None,
@@ -310,6 +316,7 @@ impl Keys {
             swiped: None,
             fresh: false,
             piece: Piece::Foreign,
+            picked: false,
             erased: false,
             typed: String::with_capacity(1024),
         };
@@ -400,7 +407,7 @@ impl Keys {
         }
         (self.language, self.sample) = (language, None);
         if kept.is_none() {
-            (self.just, self.fresh) = (Just::default(), false);
+            (self.just, self.fresh, self.picked) = (Just::default(), false, false);
         }
         if kept.is_none() || !learned {
             self.piece = Piece::Foreign;
@@ -804,7 +811,7 @@ impl Keys {
         self.notice_sent(before, self.sheet.seen());
         if !self.sheet.sync(before) {
             (self.just, self.fresh, self.sample) = (Just::default(), false, None);
-            self.piece = Piece::Foreign;
+            (self.piece, self.picked) = (Piece::Foreign, false);
         }
         self.settle();
         &self.sheet.out
@@ -858,16 +865,21 @@ impl Keys {
         self.sheet.leave_aside();
         self.sheet.out.clear();
         self.flush();
-        self.end_piece();
         self.just = Just::default();
+        self.put_emoji(emoji);
+        self.settle();
+        &self.sheet.out
+    }
+
+    fn put_emoji(&mut self, emoji: &str) {
+        self.end_piece();
+        self.picked = false;
         self.sheet.put(emoji);
         if !self.editor.field.secret {
             let mut inner = self.memory.lock();
             inner.use_emoji(emoji);
             self.recent.clone_from(&inner.memory().emoji);
         }
-        self.settle();
-        &self.sheet.out
     }
 
     /// 복사한 글을 붙여넣는다. 무엇이 들어갔는지는 시스템이 커서를 알려 준 뒤에 입력란을 다시 읽어 안다.
@@ -884,6 +896,7 @@ impl Keys {
     fn order(&mut self, action: Action) {
         self.end_word();
         (self.just, self.sample, self.piece) = (Just::default(), None, Piece::Foreign);
+        self.picked = false;
         self.sheet.out.push(action);
         // 복사는 글도 고른 곳도 바꾸지 않아 앱이 알리지 않는다.
         if action != Action::Shortcut(Shortcut::Copy) {
@@ -901,17 +914,36 @@ impl Keys {
         &self.recent
     }
 
-    /// 지금 제안하는 낱말. 가장 알맞은 것이 처음이다.
-    pub fn suggestions(&self) -> &[Text] {
+    /// 지금 제안하는 것. 적던 낱말을 바꿀 것, 다음에 쓸 낱말, 이모지의 차례다.
+    pub fn suggestions(&self) -> &[Suggestion] {
         &self.suggestions
     }
 
-    /// 제안한 낱말을 넣는다. 영어면 뒤를 띄우고, 한국어는 조사를 이어 적을 수 있게 띄우지 않는다.
+    /// 제안을 넣고 뒤를 한 칸 띄운다. 지우기 한 번이면 그 칸만 없어져 조사를 이어 적을 수 있다.
     pub fn pick(&mut self, index: usize) -> &[Action] {
         self.sheet.leave_aside();
         self.sheet.out.clear();
-        let Some(&word) = self.suggestions.get(index) else { return &self.sheet.out };
+        let Some(&Suggestion { text, what }) = self.suggestions.get(index) else { return &self.sheet.out };
         self.flush();
+        if what == What::Emoji {
+            if self.just.gap && self.sheet.before().ends_with(' ') {
+                self.sheet.cut(1);
+            }
+            self.put_emoji(&text);
+        } else {
+            self.put_word(text, what);
+        }
+        self.sheet.put(" ");
+        (self.just, self.sample) = (Just { gap: true, ..Just::default() }, None);
+        self.settle();
+        &self.sheet.out
+    }
+
+    fn put_word(&mut self, word: Text, what: What) {
+        if what == What::Next && !(self.sheet.composed().is_empty() && self.sheet.before().ends_with(' ')) {
+            self.end_piece();
+            self.sheet.put(" ");
+        }
         self.start_piece();
         // 조각이 이메일이나 링크가 될 수 있으므로 끝난 뒤에 센다.
         self.piece = if matches!(self.piece, Piece::Foreign) { Piece::Foreign } else { Piece::Picked(word) };
@@ -925,16 +957,8 @@ impl Keys {
                 self.sheet.put(&word);
             }
         }
-        let latin = word.ends_with(|c: char| c.is_ascii_alphanumeric());
-        if latin {
-            self.end_piece();
-            self.sheet.put(" ");
-        }
-        self.just = Just { gap: latin, ..Just::default() };
-        (self.fresh, self.sample) = (false, None);
+        (self.fresh, self.picked) = (false, true);
         self.spend_shift();
-        self.settle();
-        &self.sheet.out
     }
 
     /// 배운 낱말을 잊는다. 사용자가 제안을 길게 눌러 지울 때 쓴다.
@@ -1215,10 +1239,10 @@ impl Keys {
             self.start_word();
         } else {
             self.end_word();
-            self.start_piece();
             if just.gap && matches!(c, '.' | ',' | '?' | '!' | ':' | ';' | ')') && self.sheet.before().ends_with(' ') {
                 self.sheet.cut(1);
             }
+            self.start_piece();
         }
         if hangul::is_jamo(c) {
             self.sheet.jamo(c);
@@ -1231,7 +1255,7 @@ impl Keys {
     fn start_word(&mut self) {
         self.start_piece();
         if self.sheet.glyph().is_none() && sheet::split_word(self.sheet.before()).1.is_empty() {
-            self.fresh = true;
+            (self.fresh, self.picked) = (true, false);
         }
     }
 
@@ -1261,6 +1285,9 @@ impl Keys {
     /// 조각의 첫 글자를 적기 전에 부른다. 띄어쓰기의 바로 뒤가 아니면 앞의 글이 이 키보드로 적은 것인지 모른다.
     fn start_piece(&mut self) {
         self.erased = false;
+        if matches!(self.piece, Piece::Picked(_)) && self.sheet.before().ends_with(' ') {
+            self.end_piece();
+        }
         let before = self.sheet.before();
         let known = !before.is_empty() || self.sheet.whole();
         if self.sheet.glyph().is_none() && known && before.chars().next_back().is_none_or(char::is_whitespace) {
@@ -1282,10 +1309,11 @@ impl Keys {
             self.sheet.delete();
         }
         // 낱말을 다 지웠다. 더 지우면 앞의 낱말이고, 그 낱말은 이 키보드로 적은 것이 아닐 수 있다.
-        self.fresh &= self.sheet.glyph().is_some() || !sheet::split_word(self.sheet.before()).1.is_empty();
+        let in_word = self.sheet.glyph().is_some() || !sheet::split_word(self.sheet.before()).1.is_empty();
+        (self.fresh, self.picked) = (self.fresh && in_word, self.picked && in_word);
         // 조각을 다 지웠거나, 고른 제안을 지웠다. 지운 제안은 바라던 낱말이 아니다.
         let left = self.sheet.before().chars().next_back().is_some_and(|c| !c.is_whitespace());
-        if matches!(self.piece, Piece::Picked(_)) || self.sheet.glyph().is_none() && !left {
+        if matches!(self.piece, Piece::Picked(_)) && !just.gap || self.sheet.glyph().is_none() && !left {
             self.piece = Piece::Foreign;
         }
         self.settle();
@@ -1304,7 +1332,9 @@ impl Keys {
         self.end_word();
         let piece = std::mem::take(&mut self.piece);
         let Some(permit) = Permit::of(&self.editor) else { return };
+        // 고른 제안의 뒤에는 저절로 띄운 칸이 있다.
         let before = self.sheet.before();
+        let before = if matches!(piece, Piece::Picked(_)) { before.trim_end_matches(' ') } else { before };
         let start = before
             .rfind(char::is_whitespace)
             .map_or(0, |at| at + before[at..].chars().next().map_or(0, char::len_utf8));
@@ -1367,7 +1397,25 @@ impl Keys {
         self.typed.clear();
         self.typed.push_str(word);
         self.typed.push_str(&self.sheet.composed());
-        self.memory.suggest(&self.own, &self.typed, previous, &mut self.suggestions);
+        let [words, next] = &mut self.found;
+        words.clear();
+        if !self.typed.is_empty() && !self.picked {
+            self.memory.suggest(&self.own, &self.typed, previous, words);
+        }
+        let last = if self.typed.is_empty() { previous } else { &self.typed };
+        self.memory.suggest(&self.own, "", last, next);
+        next.retain(|word| !words.contains(word) && **word != *last);
+        // 검색어에는 이모지를 쓰지 않는다.
+        let fits = !self.editor.field.phrase;
+        let emoji = fits.then(|| matching::matching(self.sheet.before(), last)).flatten().and_then(Text::new);
+        // 종류마다 한 자리를 먼저 주고, 남은 자리는 적는 낱말에 준다.
+        let room = words::SHOWN - usize::from(emoji.is_some());
+        words.truncate(room - next.len().min(1));
+        next.truncate(room - words.len());
+        let of = |what| move |&text: &Text| Suggestion { text, what };
+        self.suggestions.extend(words.iter().map(of(What::Whole)));
+        self.suggestions.extend(next.iter().map(of(What::Next)));
+        self.suggestions.extend(emoji.iter().map(of(What::Emoji)));
     }
 }
 

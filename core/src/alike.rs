@@ -308,7 +308,8 @@ pub fn pair(text: &str, range: Range<usize>, new: &str) -> Option<(String, Strin
     let ((stem, josa), (new_stem, new_josa)) = (split_josa(&old), split_josa(&new));
     let long = |stem: &str| stem.chars().nth(1).is_some();
     if long(stem) && long(new_stem) && stem != new_stem && same_josa(josa) == same_josa(new_josa) {
-        return Some((stem.to_owned(), new_stem.to_owned()));
+        // 추천 단어를 고르면 조사의 앞에 칸이 남는다. "제미나이 로"
+        return Some((stem.to_owned(), new_stem.trim_end().to_owned()));
     }
     // 조사를 빼고 고친 것이다. "한빛나"를 "한빛라"로 고친 것처럼 낱말의 끝이 조사와 같을 수 있으므로, 조사를 뺀 쪽이 더 가까울 때만 그렇게 본다.
     let far = |old: &str| sound_of(old).zip(sound_of(&new)).map(|(a, b)| sound::distance(&a, &b));

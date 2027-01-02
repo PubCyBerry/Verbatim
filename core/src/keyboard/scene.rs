@@ -519,7 +519,7 @@ pub struct Scene {
     pub(super) still: bool,
     pub(super) face: Face,
     pub(super) speech: &'static str,
-    pub(super) suggested: Vec<keys::Text>,
+    pub(super) suggested: Vec<keys::Suggestion>,
     /// 말하는 언어의 목록이 열려 있는지 여부.
     picking: bool,
     /// 위쪽 줄의 버튼으로 이모지 판을 열기 전의 판.
@@ -2266,8 +2266,14 @@ impl Scene {
     }
 
     pub(super) fn suggestion(&self, index: usize) -> Rect {
-        let (strip, left) = (self.strip(), self.lead());
-        let w = (self.tail() - left) / self.suggested.len().max(1) as f32;
+        let (strip, left, right) = (self.strip(), self.lead(), self.tail());
+        // 이모지의 칸은 늘 끝에 같은 폭으로 둔다. 적는 동안 낱말의 수가 바뀌어도 움직이지 않는다.
+        let emoji = self.suggested.iter().position(|one| one.what == keys::What::Emoji);
+        let end = if emoji.is_some() { right - strip.h } else { right };
+        if emoji == Some(index) {
+            return Rect { x: end, w: right - end, ..strip };
+        }
+        let w = (end - left) / emoji.unwrap_or(self.suggested.len()).max(1) as f32;
         Rect { x: left + index as f32 * w, w, ..strip }
     }
 
@@ -2981,7 +2987,6 @@ impl Scene {
 
     fn suggest(&mut self) {
         let words = self.keys.suggestions();
-        let words = &words[..words.len().min(3)];
         self.renamed |= self.suggested != words || self.shift != self.keys.shift();
         self.shift = self.keys.shift();
         self.suggested.clear();
@@ -3175,8 +3180,10 @@ impl Scene {
             send(&mut self.dimmed, 0.0, GLIDE, self.still, now);
             (self.dirty, self.renamed) = (true, true);
         }
+        // 이모지는 잊을 것이 없다.
+        let is_word = |index: usize| self.suggested.get(index).is_some_and(|one| one.what != keys::What::Emoji);
         let held = self.fingers.iter_mut().find_map(|finger| match finger.target {
-            Some(Target::Suggestion(index)) if finger.since + FORGET <= now => {
+            Some(Target::Suggestion(index)) if finger.since + FORGET <= now && is_word(index) => {
                 finger.target = None;
                 Some(index)
             }
@@ -3185,7 +3192,7 @@ impl Scene {
         if let Some(index) = held {
             self.touch(Target::Suggestion(index), false, now);
             if let Some(word) = self.suggested.get(index).copied() {
-                self.keys.forget(&word);
+                self.keys.forget(&word.text);
                 self.orders.push(Order::Feel(Haptic::Discard));
                 self.notify(say::keyboard::suggestion_forgotten().to_owned(), now);
                 self.refresh(now);
@@ -3951,8 +3958,12 @@ impl Scene {
             if self.speech_shown() {
                 nodes.add(Target::Speech, self.speech_button(), &say::keyboard::spoken_language(self.speech));
             }
-            for (i, word) in self.suggested.iter().enumerate().filter(|_| !self.voice() && self.suggestions_shown()) {
-                nodes.add(Target::Suggestion(i), self.suggestion(i), word);
+            for (i, one) in self.suggested.iter().enumerate().filter(|_| !self.voice() && self.suggestions_shown()) {
+                let name = match one.what {
+                    keys::What::Next => say::keyboard::next_word(&one.text),
+                    _ => one.text.to_string(),
+                };
+                nodes.add(Target::Suggestion(i), self.suggestion(i), &name);
             }
         }
         if self.mic_shown() {

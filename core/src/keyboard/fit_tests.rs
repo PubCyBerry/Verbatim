@@ -255,7 +255,7 @@ fn every_word_fits_in_both_languages() {
                         }
                         let board = if voice { "음성 입력" } else { "키보드" };
                         // 제안하는 긴 낱말은 앞부분으로 알아볼 수 있어 줄이지 않고 끝을 자른다.
-                        let cut: Vec<_> = scene.suggested.iter().map(|word| format!("잘림 {:?}", &**word)).collect();
+                        let cut: Vec<_> = scene.suggested.iter().map(|one| format!("잘림 {:?}", &*one.text)).collect();
                         for fault in faults(&page.puts).into_iter().filter(|fault| !cut.contains(fault)) {
                             let at = found.entry(format!("{board} {state}: {fault}")).or_default();
                             at.insert(format!("{locale:?} {name} {side:?} 이모지={emojis}"));

@@ -798,7 +798,7 @@ fn type_after_copying() {
                 let mut leaving = 0;
                 for frame in 0..30 {
                     phone.frame();
-                    let words = phone.scene.suggested.iter().map(|word| What::Text(word.to_string()));
+                    let words = phone.scene.suggested.iter().map(|one| What::Text(one.text.to_string()));
                     let words: Vec<_> = words.collect();
                     let strong = |what: &What| {
                         let same = phone.last.iter().filter(|mark| mark.what == *what);
