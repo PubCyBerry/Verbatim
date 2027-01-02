@@ -371,15 +371,13 @@ fn for_cohere<'a>(options: &'a AsrOptions, said: (&'a str, usize)) -> cohere::Op
 
 impl Backend {
     /// 말한 언어만 구한다. 한 언어로 받아쓸 수 없거나 구하지 못했으면 `None`이다.
-    fn choose(&mut self, pcm: &[f32], options: &AsrOptions, abort: &Abort) -> Option<String> {
+    fn choose(&mut self, pcm: &[f32], options: &AsrOptions, abort: &Abort) -> Option<Chosen> {
         let Self::Cohere(session) = self else { return None };
         let chosen = session.choose(pcm, &for_cohere(options, ("", 0)), &abort.0);
-        chosen
-            .unwrap_or_else(|e| {
-                error!("verbatim-native", "could not choose the language: {e}");
-                None
-            })
-            .map(|chosen| chosen.language)
+        chosen.unwrap_or_else(|e| {
+            error!("verbatim-native", "could not choose the language: {e}");
+            None
+        })
     }
 
     /// 정한 언어로 한 번 전사한다. `pcm`의 앞에서 `said`의 두 번째 값만큼은 이미 첫 번째 값으로 적은 것으로 본다.
@@ -704,8 +702,18 @@ impl Asr {
         result
     }
 
-    /// 말한 언어만 구한다.
+    /// 말한 언어만 구한다. 처음 3초만 듣는 것이 더 빠르면 그것으로 정하고, 뚜렷하지 않으면 다 듣는다.
     fn choose(&mut self, pcm: &[f32], options: &AsrOptions) -> Option<String> {
+        let start = &pcm[..pcm.len().min(cohere::LONG)];
+        // 도중에 바뀐 언어까지 찾아야 하면 처음만 들어서는 알 수 없다.
+        let enough = !self.may_split(options) && self.lengths.is_cheaper(start.len(), pcm.len());
+        let heard = if enough { self.choose_by(start, options) } else { None };
+        // 다른 언어의 점수가 더 높은데도 늘 쓰는 언어를 골랐으면 점수 차가 음수다.
+        let clear = heard.filter(|chosen| chosen.lead.is_none_or(|lead| lead >= 0.0));
+        clear.or_else(|| self.choose_by(pcm, options)).map(|chosen| chosen.language)
+    }
+
+    fn choose_by(&mut self, pcm: &[f32], options: &AsrOptions) -> Option<Chosen> {
         // 단어의 시각을 구하는 그래프는 실행하지 않는다.
         self.guarded(pcm.len(), false, self.may_split(options), |backend, abort| {
             let chosen = backend.choose(pcm, options, abort);
