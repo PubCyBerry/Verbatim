@@ -10,7 +10,7 @@ use std::{
 
 use super::{
     Face,
-    fit_tests::advance,
+    fit_tests::{advance, ink::inked},
     paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
     scene::{Enter, SPEECH, Scene, Shape, Target},
 };
@@ -109,7 +109,7 @@ impl Canvas for Seen {
         self.add(What::Fill, rect, color);
     }
 
-    fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, color: Color) {
+    fn line_icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, _: f32, color: Color) {
         self.add(What::Icon(icon), Rect::new(x - size / 2.0, y - size / 2.0, size, size), color);
     }
 
@@ -157,6 +157,11 @@ impl Canvas for Seen {
 
     fn width(&mut self, text: &str, kind: Type) -> f32 {
         text.chars().map(advance).sum::<f32>() * kind.size
+    }
+
+    fn ink(&mut self, text: &str, kind: Type) -> Rect {
+        let [x, y, w, h] = inked(text, self.width(text, kind), kind.size);
+        Rect::new(x, y, w, h)
     }
 
     fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {

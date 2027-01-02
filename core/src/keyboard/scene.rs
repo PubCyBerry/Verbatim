@@ -838,7 +838,7 @@ impl Scene {
     }
 
     /// 태블릿처럼 넓은 화면인지 여부. 전화기는 가로로 들어도 짧은 변이 짧아 여기에 들지 않는다.
-    fn large(&self) -> bool {
+    pub(super) fn large(&self) -> bool {
         self.shape.width.min(self.shape.screen) >= self.dp(LARGE)
     }
 
@@ -853,9 +853,16 @@ impl Scene {
     }
 
     /// 글자 줄의 높이.
-    fn row(&self) -> f32 {
+    pub(super) fn row(&self) -> f32 {
         let rows = if self.tall() { 5.0 } else { 4.0 };
         if self.large() { self.board().h / rows } else { self.board().h * Board::letter_row(self.tall()) }
+    }
+
+    /// 키에 적는 글자를 키우는 배율. 넓은 자판에서는 `most`배로 키우고, 줄이 낮으면 그만큼 덜 키운다. 휴대폰은 그대로 둔다.
+    pub(super) fn grown(&self, most: f32) -> f32 {
+        // 가로로 든 12.4인치의 줄의 높이(dp). 여기까지는 줄이 낮아져도 글자가 작아지지 않는다.
+        const TALL_ROW: f32 = 56.0;
+        if self.large() { (most * (self.row() / self.dp(TALL_ROW)).min(1.0)).max(1.0) } else { 1.0 }
     }
 
     /// 판의 높이. 숫자 줄이 있으면 숫자 줄이 없는 판도 함께 높여, 판을 바꿀 때 앱의 화면이 움직이지 않게 한다.
@@ -1312,7 +1319,7 @@ impl Scene {
         let slop = self.dp(if finger.target == Some(Target::Mic) { GRAB_MIC } else { GRAB });
         let still = (x - finger.x).hypot(y - finger.y) < slop;
         // 한마디라도 들었으면 말하는 중이다. 끌면 그 말이 버려진다.
-        let speaks = self.listening() && self.wave.bars().any(|(.., voice)| voice);
+        let speaks = self.listening() && self.wave.speaks();
         let talks = finger.starts && (speaks || held > GRAB_WITHIN);
         if !finger.grabs || still || self.carry.is_some() || talks || !self.lifts() {
             return;

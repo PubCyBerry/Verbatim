@@ -6,11 +6,14 @@ use super::{
     Face,
     fading::{Part, finish, finish_below, finish_buttons, finish_row, show},
     fan::{PIECES, bulb},
-    moving::Moving,
+    moving::{Moving, Wave},
     paint::{Align, Canvas, Color, Faded, Icon, Rect, Type},
     scene::{BOARD, ERASE, Enter, Inside, Row, SPACE, SPEECH, SPEECH_END, Scene, Target, UNDO},
 };
-use crate::tokens::{HAIR, ICON_L, ICON_M, ICON_S, REACH, ROUND_S, S1, S2, S3, S4, S5, S8, TIGHT};
+use crate::tokens::{
+    HAIR, ICON_L, ICON_M, ICON_S, LETTER, MIDDLE, REACH, ROUND_S, S1, S2, S3, S4, S5, S8, SMALL_WORD, STEM, TIGHT,
+    WIDE_HINTS, WIDE_ICONS, WIDE_LETTERS, WIDE_WORDS,
+};
 use crate::{
     catalog::{self, LANGUAGES},
     keys::{self, Code, Key, Kind, Language, Layer, Shift, emoji},
@@ -21,6 +24,9 @@ use crate::{
 /// 파형의 막대 사이의 거리와 막대의 폭(dp).
 const BAR_STEP: f32 = 6.0;
 const BAR_WIDTH: f32 = 3.0;
+
+/// 넓은 막대에서 파형이 끝으로 가며 옅어지는 폭(dp).
+const EDGE: f32 = 64.0;
 
 /// 띄운 것의 그림자. 조금씩 넓혀(dp) 겹쳐 그린다.
 pub(super) const SHADOW: [(f32, f32); 5] = [(9.0, 0.012), (7.0, 0.016), (5.0, 0.022), (3.0, 0.03), (1.0, 0.05)];
@@ -76,6 +82,12 @@ pub(super) fn two_lines<'a>(
 fn stays(code: Code) -> bool {
     matches!(code, Code::Space | Code::Enter | Code::Layer(Layer::Symbols))
 }
+
+/// 길게 누르는 글자를 피해 글자를 내리는 거리(dp).
+const DROP: f32 = 3.0;
+
+/// 길게 누르는 글자의 크기(dp).
+const HINT: f32 = 9.0;
 
 impl Scene {
     pub fn draw(&self, canvas: &mut dyn Canvas, now: u64) {
@@ -847,7 +859,7 @@ impl Scene {
         canvas.round_rect(cap, self.radius(), back.mix(press, pressed).fade(whole));
 
         let (center, ink) = (cap.center(), ink.fade(fade));
-        let mut icon = |icon: Icon| canvas.icon(icon, center, self.dp(ICON_L), ink);
+        let mut icon = |icon: Icon| self.draw_key_icon(canvas, icon, cap, ink);
         match key.code {
             Code::Delete => return icon(Icon::Delete),
             Code::Voice => return icon(Icon::Mic),
@@ -862,17 +874,17 @@ impl Scene {
         let mut letter = [0; 4];
         let group: keys::Text;
         let (text, size): (&str, f32) = match key.code {
-            Code::Char(c) => (self.keys.face(key).unwrap_or(c).encode_utf8(&mut letter), 21.0),
+            Code::Char(c) => (self.keys.face(key).unwrap_or(c).encode_utf8(&mut letter), LETTER),
             Code::Stroke(c) => {
                 group = keys::group(c).iter().copied().take(2).collect();
-                (&*group, 21.0)
+                (&*group, LETTER)
             }
             // 보내기 키의 화살표와 헷갈리지 않게 글로 적는다.
             Code::Skip => (say::keyboard::next_letter(), 13.0),
             Code::Layer(Layer::Symbols) if layer == Layer::More => ("2/2", 15.0),
             Code::Layer(Layer::Symbols) => ("!#1", 15.0),
             Code::Layer(Layer::More) => ("1/2", 15.0),
-            Code::Shortcut(shortcut) => (shortcut.letter().encode_utf8(&mut letter), 21.0),
+            Code::Shortcut(shortcut) => (shortcut.letter().encode_utf8(&mut letter), LETTER),
             Code::DeleteNext => ("Del", 15.0),
             Code::Layer(Layer::Control) => ("Ctrl", 15.0),
             Code::Letters if layer == Layer::Control => ("Ctrl", 15.0),
@@ -883,19 +895,73 @@ impl Scene {
             Code::Language => ("한/영", 11.0),
             _ => return,
         };
-        let mut kind = Type { size: self.sp(size), medium: size < 20.0 };
-        if text.chars().nth(1).is_some() {
+        let several = text.chars().nth(1).is_some();
+        // 천지인의 키는 글자를 둘씩 적어도 낱말이 아니다.
+        let mut kind = self.key_type(size, several && size < LETTER);
+        if several {
             // 좁은 화면에서 글자를 키우면 여러 글자를 적는 키는 폭이 모자란다.
             kind.size *= (room / canvas.width(text, kind)).min(1.0);
         }
         let hint = self.hint(key);
-        let drop = if self.drops(key) { self.dp(3.0) } else { 0.0 };
-        canvas.text(text, (center.0, center.1 + drop), Align::Center, kind, ink);
-        if let Some(hint) = hint {
-            let at = (cap.x + cap.w - self.dp(S1), cap.y + self.dp(S2));
-            let kind = Type { size: self.dp(9.0), medium: false };
-            canvas.text(hint, at, Align::End, kind, theme.ink_3.fade(fade));
+        let drop = if self.drops(key) { self.dp(DROP) } else { 0.0 };
+        let hint = hint.map(|hint| (hint, Type { size: self.dp(HINT) * self.grown(WIDE_HINTS), medium: false }));
+        if !self.large() {
+            canvas.text(text, (center.0, center.1 + drop), Align::Center, kind, ink);
+            if let Some((hint, kind)) = hint {
+                let at = (cap.x + cap.w - self.dp(S1), cap.y + self.dp(S2));
+                canvas.text(hint, at, Align::End, kind, theme.ink_3.fade(fade));
+            }
+            return;
         }
+        // 글자마다 둘레의 빈 곳이 달라, 칠해지는 자리의 가운데를 키의 가운데에 둔다. 높이는 줄마다 밑선이 같아야 하므로 글자에 맡기지 않는다.
+        let inked = canvas.ink(text, kind);
+        canvas.text(text, (center.0 - inked.center().0, center.1 + drop), Align::Start, kind, ink);
+        if let Some((hint, kind)) = hint {
+            // 오른쪽은 칠해지는 끝을, 위는 가장 높이 올라오는 괄호를 같은 만큼 띄운다. 나머지 글자의 밑선은 괄호와 같다.
+            let gap = self.hint_gap(canvas, cap, kind);
+            let (inked, tallest) = (canvas.ink(hint, kind), canvas.ink("(", kind));
+            let at = (cap.x + cap.w - gap - inked.x - inked.w, cap.y + gap - tallest.y);
+            canvas.text(hint, at, Align::Start, kind, theme.ink_3.fade(fade));
+        }
+    }
+
+    /// 길게 누르는 글자와 키의 오른쪽 끝, 위 끝의 사이. 모서리가 둥글어 넉넉히 띄우되, 낮거나 좁은 키에서는 글자에 닿지 않는 만큼만 띄운다. 키마다
+    /// 다르지 않게 가장 높은 글자와 가장 넓은 모음으로 정한다.
+    fn hint_gap(&self, canvas: &mut dyn Canvas, cap: Rect, hint: Type) -> f32 {
+        let letter = self.key_type(LETTER, false);
+        let (tall, above) = (canvas.ink("$", letter), canvas.ink("(", hint));
+        let (wide, beside) = (canvas.ink("ㅔ", letter), canvas.ink("ㅖ", hint));
+        // 괄호의 위 끝에서 밑선까지의 높이.
+        let rise = MIDDLE * hint.size - above.y;
+        let height = cap.h / 2.0 + self.dp(DROP) + tall.y - rise - self.dp(TIGHT);
+        let width = (cap.w - wide.w) / 2.0 - beside.w - self.dp(TIGHT);
+        height.min(width).clamp(self.dp(S1), self.dp(S2))
+    }
+
+    /// 키의 가운데에 그리는 그림. 넓은 자판에서는 키우되 선은 글자의 획과 같은 굵기로 긋는다.
+    fn draw_key_icon(&self, canvas: &mut dyn Canvas, icon: Icon, cap: Rect, ink: Color) {
+        let (usual, (x, y)) = (self.dp(ICON_L), cap.center());
+        if !self.large() {
+            return canvas.icon(icon, (x, y), usual, ink);
+        }
+        let size = (usual * self.grown(WIDE_ICONS)).min((cap.w - self.dp(S1)).max(usual));
+        let (inked, scale) = (icon.ink().center(), size / Icon::BOX);
+        let center = (x - (inked.0 - Icon::BOX / 2.0) * scale, y - (inked.1 - Icon::BOX / 2.0) * scale);
+        canvas.line_icon(icon, center, size, self.key_type(LETTER, false).size * STEM, ink);
+    }
+
+    /// 키에 적는 글자나 낱말의 모양. `size`는 휴대폰에서의 크기(sp)다.
+    pub(super) fn key_type(&self, size: f32, word: bool) -> Type {
+        if !self.large() {
+            return Type { size: self.sp(size), medium: size < 20.0 };
+        }
+        // 넓은 자판의 글자는 키에 맞춘 크기라, 시스템의 글자를 줄여도 따라 줄이지 않는다.
+        let font = self.shape.font.clamp(1.0, 1.3);
+        // 아래로 내려오는 글자도 낮은 키를 넘지 않는다.
+        let letters = (self.grown(WIDE_LETTERS) * font).min(0.54 * self.row() / self.dp(LETTER));
+        // 낱말은 키의 폭을 거의 다 쓰므로 두 번 키우지 않는다. 그러지 않으면 긴 낱말만 줄어든다.
+        let size = size * if word { self.grown(WIDE_WORDS).max(font) } else { letters };
+        Type { size: self.dp(size), medium: size < SMALL_WORD * LETTER * letters }
     }
 
     /// 길게 누르면 들어가는 글자. 키의 오른쪽 위에 작게 적는다.
@@ -918,12 +984,14 @@ impl Scene {
             .filter(|other| letter(other) && (other.rect.y - key.rect.y).abs() < 0.01 && right(other) == right(key));
         let (all, hinted) =
             row.fold((0, 0), |(all, hinted), other| (all + 1, hinted + u32::from(self.hint(other).is_some())));
-        hinted * 2 > all
+        // 넓은 자판의 기호는 폭도 넓어, 하나만 있어도 내려야 작은 글자에 닿지 않는다.
+        let symbols = self.large() && matches!(board.layer, Layer::Symbols | Layer::More);
+        hinted * 2 > all || symbols && hinted > 0
     }
 
     /// 띄어쓰기에 적는 언어의 이름. 옆으로 미는 동안에는 손가락을 따라가고, 반대쪽에서 다음 언어의 이름이 들어온다.
     fn draw_languages_of_space(&self, canvas: &mut dyn Canvas, cap: Rect, fade: f32, now: u64) {
-        let (center, kind) = (cap.center(), Type { size: self.sp(13.0), medium: true });
+        let (center, kind) = (cap.center(), self.key_type(13.0, false));
         let language = self.keys.language();
         let other = if language == Language::Hangul { Language::Latin } else { Language::Hangul };
         let name = |canvas: &mut dyn Canvas, language, away: f32| {
@@ -1114,14 +1182,17 @@ impl Scene {
             });
         }
         let (step, width, tall) = (self.dp(BAR_STEP), self.dp(BAR_WIDTH), bar.h * 0.5);
-        for (behind, height, voice) in self.wave.bars() {
+        // 넓은 막대는 다 차는 데 오래 걸린다. 아직 듣지 않은 칸은 조용할 때의 점으로 채워 끝까지 이어지게 한다.
+        let (bars, edge) = (self.wave.bars(), room.w * 0.25);
+        let (rest, edge) = if self.large() { (Wave::BARS, edge.min(self.dp(EDGE))) } else { (0, edge) };
+        for (behind, height, voice) in bars.chain(self.wave.unheard(rest)) {
             let x = room.x + room.w - width - behind.max(0.0) * step;
             if x < room.x {
                 break;
             }
-            let edge = part(x - room.x, 0.0, room.w * 0.25);
+            let near = part(x - room.x, 0.0, edge);
             let h = (tall * height).max(width);
-            let ink = theme.on_ink.fade(fade * edge * if voice { 1.0 } else { 0.4 });
+            let ink = theme.on_ink.fade(fade * near * if voice { 1.0 } else { 0.4 });
             canvas.round_rect(Rect::new(x, y - h / 2.0, width, h), width, ink);
         }
     }

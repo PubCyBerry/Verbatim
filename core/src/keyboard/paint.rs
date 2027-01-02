@@ -102,8 +102,13 @@ pub struct Type {
 pub trait Canvas {
     fn round_rect(&mut self, rect: Rect, radius: f32, color: Color);
 
-    /// 24 x 24로 그린 아이콘을 `center`에 `size` 크기로 그린다.
-    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color);
+    /// 24 x 24로 그린 아이콘을 `center`에 `size` 크기로 그린다. `line`은 선의 굵기다.
+    fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color);
+
+    /// 선의 굵기가 크기를 따르는 아이콘.
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color) {
+        self.line_icon(icon, center, size, size * Icon::STROKE / Icon::BOX, color);
+    }
 
     /// `steps`의 안을 칠하고 바깥으로 `round`만큼 둥글게 넓힌다.
     fn shape(&mut self, steps: &[Step], round: f32, color: Color);
@@ -116,6 +121,9 @@ pub trait Canvas {
 
     /// 글이 차지하는 폭.
     fn width(&mut self, text: &str, kind: Type) -> f32;
+
+    /// 글에서 실제로 칠해지는 자리. `x`는 글의 왼쪽 끝에서, `y`는 [`Self::text`]의 `y`에서 잰다.
+    fn ink(&mut self, text: &str, kind: Type) -> Rect;
 
     /// `rect` 안에만 그린다.
     fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas));
@@ -643,8 +651,9 @@ impl Canvas for Faded<'_> {
         self.canvas.round_rect(self.rect(rect), radius * self.scale, color.fade(self.fade));
     }
 
-    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color) {
-        self.canvas.icon(icon, self.point(center), size * self.scale, color.fade(self.fade));
+    fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
+        let (center, scale) = (self.point(center), self.scale);
+        self.canvas.line_icon(icon, center, size * scale, line * scale, color.fade(self.fade));
     }
 
     fn shape(&mut self, steps: &[Step], round: f32, color: Color) {
@@ -680,6 +689,10 @@ impl Canvas for Faded<'_> {
 
     fn width(&mut self, text: &str, kind: Type) -> f32 {
         self.canvas.width(text, kind)
+    }
+
+    fn ink(&mut self, text: &str, kind: Type) -> Rect {
+        self.canvas.ink(text, kind)
     }
 
     fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {

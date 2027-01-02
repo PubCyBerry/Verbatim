@@ -2,7 +2,12 @@
 //!
 //! 움직임이 끝난 뒤의 모습만 본다. 글자의 폭은 Noto Sans KR(굵기 500)에서 잰 값이고, 휴대폰의 글꼴과는 조금 다르다. 새 알림을 만들면 [`notices`]에 넣는다.
 
+#[path = "../../examples/svg/ink.rs"]
+pub(super) mod ink;
+
 use std::collections::{BTreeMap, BTreeSet};
+
+use ink::inked;
 
 use super::{
     Face,
@@ -62,7 +67,7 @@ impl Canvas for Page {
 
     fn shape(&mut self, _: &[Step], _: f32, _: Color) {}
 
-    fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, color: Color) {
+    fn line_icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, _: f32, color: Color) {
         let rect = Rect::new(x - size / 2.0, y - size / 2.0, size, size);
         self.put(format!("그림 {icon:?}"), false, rect, color);
     }
@@ -83,6 +88,11 @@ impl Canvas for Page {
 
     fn width(&mut self, text: &str, kind: Type) -> f32 {
         text.chars().map(advance).sum::<f32>() * kind.size
+    }
+
+    fn ink(&mut self, text: &str, kind: Type) -> Rect {
+        let [x, y, w, h] = inked(text, self.width(text, kind), kind.size);
+        Rect::new(x, y, w, h)
     }
 
     fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {

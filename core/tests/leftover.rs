@@ -100,7 +100,7 @@ const KEYBOARD: &[Done] = &[
     ("core/src/keyboard/clipping.rs", &["고리", "위의 줄"]),
     (
         "core/src/keyboard/draw.rs",
-        &["한", "가", "한/영", "한국어", "왼쪽", "오른쪽", "고리", "고리의 그림", "고리의 글"],
+        &["한", "가", "ㅔ", "ㅖ", "한/영", "한국어", "왼쪽", "오른쪽", "고리", "고리의 그림", "고리의 글"],
     ),
     ("core/src/keyboard/left_out.rs", &[]),
     ("core/src/keyboard/scene.rs", &["아래", "오른쪽", "왼쪽", "위"]),
