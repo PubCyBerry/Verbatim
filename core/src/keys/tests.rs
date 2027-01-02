@@ -1049,6 +1049,28 @@ fn the_paste_button_comes_before_the_words_that_follow() {
 }
 
 #[test]
+fn a_word_used_as_a_password_does_not_follow() {
+    let mut phone = Phone::open(PLAIN, 0, "");
+    // 다른 말의 뒤에서는 나오는 차례다.
+    say(&phone.keys.memory, "음 튤립 샀어");
+    let habits = phone.keys.memory.habits.clone();
+    habits.lend(habits.take_back(), Lent::of(&["음 튤립 샀어"]));
+    phone.type_keys("ㅇㅡㅁ ");
+    assert_eq!(offered(&phone), [">튤립"]);
+    phone.type_keys("ㅂㅣㅂㅓㄴㅇㅡㄴ ㅇㅡㅁ ");
+    assert!(offered(&phone).is_empty(), "{:?}", offered(&phone));
+    // 손으로 거듭 적어도 차례를 배우지 않는다.
+    for _ in 0..4 {
+        phone.type_keys("ㅂㅣㅂㅓㄴㅇㅡㄴ ㅈㅓㄱㅣ ㅈㅓㄱㅣ ");
+        phone.keys.leave();
+    }
+    let mut next = Vec::new();
+    habits.next_words(&Own::default(), "비번은", 0.0, &mut next);
+    habits.next_words(&Own::default(), "저기", 0.0, &mut next);
+    assert!(next.is_empty(), "{next:?}");
+}
+
+#[test]
 fn nothing_said_is_shown_or_learned_while_the_phone_is_locked() {
     let mut phone = birthday(PLAIN, 0);
     let habits = phone.keys.memory.habits.clone();

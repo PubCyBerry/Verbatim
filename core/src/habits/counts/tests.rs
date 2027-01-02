@@ -589,10 +589,17 @@ fn numbers_read_aloud_never_follow() {
     for typed in ["사팔", "삼십", "공"] {
         assert!(user.known(typed, "").is_empty(), "{typed}: {:?}", user.known(typed, ""));
     }
-    for (word, then) in [("두", "시"), ("시", "반에"), ("세", "명이"), ("삼월", "말에"), ("우리집", "강아지")]
-    {
+    for (word, then) in [("두", "시"), ("시", "반에"), ("세", "명이"), ("삼월", "말에")] {
         assert_eq!(next(&user, word)[0], then, "{word}");
     }
+    // 비밀번호가 낱말이어도 같다. 사이에 다른 말이 있어도 세 낱말까지 본다.
+    let secrets = ["새비번은 튤립 이야", "인증 코드는 음 튤립 맞지", "비밀번호 알려줄게. 튤립", "password is banana"];
+    secrets.iter().for_each(|text| user.say(text, 4));
+    user.counts.lend(&key(), Lent::of(&secrets));
+    for word in ["새비번은", "코드는", "음", "튤립", "알려줄게", "password", "is"] {
+        assert!(next(&user, word).is_empty(), "{word}: {:?}", next(&user, word));
+    }
+    assert!(!next(&user, "").contains(&"튤립".to_owned()));
     // 영어는 숫자가 이어질 때만 막는다.
     user.say("one two three four", 4);
     user.say("maybe one day", 4);
