@@ -69,6 +69,14 @@ const NOTICE: u64 = 4000;
 /// 누르는 데는 이보다 오래 걸린다고 본다.
 const SETTLE: u64 = 300;
 
+/// 두 번 두드려 옮긴 버튼을 누른 것을 받지 않는 동안. 이어서 두드리면 늘어나지만 끝이 있어, 옮긴 버튼을 급히 눌러도 곧 눌린다.
+#[derive(Clone, Copy, Debug)]
+struct Settling {
+    until: u64,
+    /// 늘어나도 이때를 넘지 않는다.
+    last: u64,
+}
+
 /// 글을 보내거나 지우거나 복사한 것을 넣는 것처럼 되돌리기 어려운 것과, 두 번 두드려 누르므로 손가락보다 늦게 오는 화면 낭독기에서의 [`SETTLE`].
 /// 복사한 것은 비밀번호일 수도 있다.
 const SETTLE_LONG: u64 = 1000;
@@ -582,10 +590,10 @@ pub struct Scene {
     centered: bool,
     /// 사용자가 버튼을 둔 쪽.
     side: Option<Side>,
-    /// 위의 줄의 빈 곳을 한 번 두드려 고른 자리와 시각. 자리가 `None`이면 가운데다.
+    /// 위의 줄의 빈 곳을 한 번 두드린 시각.
     tapped: Option<u64>,
-    /// 두 번 두드려 버튼을 옮긴 시각.
-    moved_at: Option<u64>,
+    /// 두 번 두드려 버튼을 옮긴 뒤 그 버튼을 받지 않는 동안.
+    moved_at: Option<Settling>,
     /// 빈 곳이 아닌 것을 마지막으로 누른 시각.
     pressed_at: Option<u64>,
     /// 버튼을 치는 손 쪽으로 모은 정도. -1이면 왼쪽, 1이면 오른쪽이다.
@@ -1555,7 +1563,7 @@ impl Scene {
         }
         self.typing &= !returns;
         self.move_to(side);
-        self.moved_at = Some(now);
+        self.moved_at = Some(Settling { last: now + 2 * SETTLE, until: now + SETTLE });
         self.orders.push(Order::Feel(Haptic::Tick));
         true
     }
@@ -1634,10 +1642,11 @@ impl Scene {
     /// 듣는 동안의 파형의 자리. 버리기와 완료를 뺀 나머지를 모두 쓴다. 줄의 끝까지 쓰는 쪽은 아래 키의 끝에 맞춘다.
     pub(super) fn wave_of(&self, side: Option<Side>) -> Rect {
         let (strip, seat, edge) = (self.strip(), self.dp(SEAT), self.beside());
+        let ends = self.done_from() + seat;
         let (from, to) = match side {
-            Some(Side::Left) => (2.0 * seat, edge),
-            Some(Side::Right) => (edge, 2.0 * seat),
-            None if self.paired() => (2.0 * seat, seat),
+            Some(Side::Left) => (ends, edge),
+            Some(Side::Right) => (edge, ends),
+            None if self.paired() => (ends, seat),
             None => (seat, seat),
         };
         Rect { x: strip.x + from, w: strip.w - from - to, ..strip }
@@ -1770,7 +1779,7 @@ impl Scene {
         match self.strip_side().filter(|_| self.listening()) {
             // 파형의 앞부분까지 완료가 눌린다.
             Some(side) => {
-                let taken = self.dp(SEAT) + self.end_zones()[1].w;
+                let taken = self.done_from() + self.end_zones()[1].w;
                 Rect { y: whole.y, h: whole.h, ..self.seat_from(side, taken, self.strip().w - taken) }
             }
             None => whole,
@@ -1787,17 +1796,21 @@ impl Scene {
         [fan.spot(LAST), fan.disc()]
     }
 
-    /// 버튼을 `side`에 모았을 때 완료를 누를 수 있는 자리. 시작한 마이크 버튼의 자리까지다. 그림은 버튼 하나의 폭이고, 그 옆은 파형이 쓴다.
-    fn done_of(&self, side: Side) -> Rect {
-        let seat = self.dp(SEAT);
-        self.seat_from(side, seat, (self.kept_width() - seat).max(seat))
+    /// 버튼을 한쪽에 모았을 때 줄의 끝에서 완료까지의 거리. 시작한 마이크 버튼의 자리다.
+    fn done_from(&self) -> f32 {
+        self.edge_width().max(self.dp(SEAT))
     }
 
-    /// 자판에서 완료의 그림을 두는 자리. 손이 정해졌으면 버리기의 옆이다.
+    /// 버튼을 `side`에 모았을 때 완료를 누를 수 있는 자리. 시작한 마이크 버튼의 자리와 같다. 그림은 버튼 하나의 폭이고, 그 옆은 파형이 쓴다.
+    fn done_of(&self, side: Side) -> Rect {
+        self.seat_from(side, self.done_from(), self.mic_width().max(self.dp(SEAT)))
+    }
+
+    /// 자판에서 완료의 그림을 두는 자리. 손이 정해졌으면 시작한 마이크 버튼의 자리에서 바깥쪽이다.
     pub(super) fn done_mark(&self) -> Rect {
         let seat = self.dp(SEAT);
         match self.strip_side() {
-            Some(side) => self.seat_from(side, seat, seat),
+            Some(side) => self.seat_from(side, self.done_from(), seat),
             None if self.paired() => self.seat_from(Side::Right, 0.0, seat),
             None => self.end_zones()[1],
         }
@@ -1805,7 +1818,7 @@ impl Scene {
 
     /// 양쪽에 둘 때 왼쪽의 완료를 누를 수 있는 자리와 그림을 두는 자리.
     pub(super) fn done_twin(&self) -> Option<[Rect; 2]> {
-        self.paired().then(|| [self.done_of(Side::Left), self.seat_from(Side::Left, self.dp(SEAT), self.dp(SEAT))])
+        self.paired().then(|| [self.done_of(Side::Left), self.seat_from(Side::Left, self.done_from(), self.dp(SEAT))])
     }
 
     /// 위의 줄의 왼쪽 끝에 자판과 음성 판을 서로 바꾸는 버튼을 둘지 여부. 음성 판이 없는 입력란에는 앱을 여는 버튼을 둔다.
@@ -3529,9 +3542,10 @@ impl Scene {
             return;
         }
         // 이어서 두드린 손가락이 방금 그 자리로 온 버튼을 누르지 않게 한다. 빈 곳은 그대로 받아, 옮겨지는 도중에도 다른 곳으로 보낼 수 있다.
-        let arrived = self.moved_at.is_some_and(|at| now < at + SETTLE) && self.strip().contains(x, y);
-        if arrived && self.under(x, y, now).is_some() {
-            self.moved_at = Some(now);
+        let on_button = self.strip().contains(x, y) && self.under(x, y, now).is_some();
+        let settling = self.moved_at.as_mut().filter(|settling| now < settling.until);
+        if let Some(settling) = settling.filter(|_| on_button) {
+            settling.until = (now + SETTLE).min(settling.last);
             return;
         }
         let rests = self.fingers.is_empty() && self.pressed_at.is_none_or(|at| now >= at + PAUSE);

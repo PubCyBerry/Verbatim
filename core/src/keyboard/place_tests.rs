@@ -7,7 +7,7 @@ use std::fmt::Write;
 use super::{
     Face,
     paint::{Align, Canvas, Color, Icon, Rect, Step, Type},
-    scene::{Enter, Order, Scene, Shape},
+    scene::{Enter, Order, Scene, Shape, Target},
     sudden_tests::{Seen, What, dice},
 };
 use crate::keys::{Code, Cursor, Editor, Memory, Side};
@@ -432,6 +432,62 @@ fn the_emoji_button_stays_where_it_was_pressed() {
             rig.tap(at);
             rig.wait(800);
             assert_eq!(rig.scene.emojis_open(), open, "{} {place:?}", board.0);
+        }
+    }
+}
+
+/// 옮긴 직후에 마이크 버튼을 급히 이어 눌러도 곧 듣기 시작한다. 네 번 이어서 두드린 것으로는 시작하지 않는다.
+#[test]
+fn a_moved_microphone_listens_soon_even_when_pressed_in_a_hurry() {
+    for board in BOARDS.iter().filter(|board| board.0 != "휴대폰 가로") {
+        for gap in [96, 192, 288, 320] {
+            let mut rig = Rig::new(board, Some(Side::Left), "비어 있음");
+            let at = rig.scene.mic_home_of(Some(Side::Right)).center();
+            let moved = rig.now + 176;
+            for _ in 0..2 {
+                rig.tap(at);
+                rig.wait(176);
+            }
+            assert_eq!(rig.scene.toward(), Some(Side::Right));
+            rig.scene.take_orders();
+            let started = loop {
+                rig.tap(at);
+                if rig.scene.take_orders().contains(&Order::Listen) {
+                    break rig.now - moved;
+                }
+                rig.wait(gap);
+                assert!(rig.now < moved + 2_000, "{} {gap}", board.0);
+            };
+            assert!((300..=600 + gap).contains(&started), "{} {gap}: {started}", board.0);
+        }
+    }
+}
+
+/// 듣는 동안 완료의 그림은 누르는 자리의 안에 있고, 시작한 마이크 버튼의 자리를 다시 누르면 끝난다. 파형은 그 바로 옆부터 눌린다.
+#[test]
+fn listening_ends_at_the_microphone_and_the_wave_opens_beside_it() {
+    for (board, place) in BOARDS.iter().flat_map(|board| PLACES.map(|place| (board, place))) {
+        for emojis in [false, true] {
+            let mut rig = Rig::new(board, place, "비어 있음");
+            rig.scene.set_emojis(emojis);
+            rig.wait(500);
+            let (mics, strip) = ([rig.scene.mic_twin(), Some(rig.scene.mic_button())], rig.scene.strip());
+            rig.scene.set_face(Face::Listening { since: rig.now, unheard: None }, rig.now);
+            rig.wait(1_000);
+            let case = format!("{} {place:?} {emojis}", board.0);
+            let under = |x: f32| rig.scene.under(x, strip.center().1, rig.now);
+            let mark = rig.scene.done_mark();
+            assert_eq!(under(mark.center().0), Some(Target::Done), "{case}");
+            let side = rig.scene.strip_side();
+            if side.is_none() && !board.3 {
+                continue;
+            }
+            for mic in mics.into_iter().flatten() {
+                assert_eq!(under(mic.center().0), Some(Target::Done), "{case}");
+                // 마이크 버튼의 안쪽 끝을 넘으면 파형이다.
+                let inner = if mic.center().0 < strip.center().0 { mic.x + mic.w + 4.0 } else { mic.x - 4.0 };
+                assert_eq!(under(inner), Some(Target::Expand), "{case}");
+            }
         }
     }
 }
