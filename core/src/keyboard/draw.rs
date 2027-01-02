@@ -313,13 +313,13 @@ impl Scene {
         let (dim, aside) = self.refusal(Target::Paste, now);
         let room = room * mix(1.0, DIM, dim) * self.vacated(now);
         // 접히는 알약과 겹치지 않게 다 접힌 뒤에 나타난다.
-        let room = room * (1.0 - self.clip.grown(now));
+        let room = room * (1.0 - self.clip.grown(now)) * self.cleared([sliding::PASTE, sliding::UNDO], now);
         let button = Rect { x: button.x + aside, ..button };
         self.draw_touch(canvas, button, Target::Paste, now);
         let named = self.named_part(button);
         let (x, y) = (button.x + mix(self.dp(SEAT / 2.0), self.dp(S5), named), button.center().1);
-        let key = format!("{} {}", self.pictured, self.turn(sliding::PASTE));
-        self.show(canvas, (Part::Paste, &key), None, now, &mut |canvas| {
+        let key = if self.pictured { "picture" } else { "" };
+        self.show(canvas, (Part::Paste, key), None, now, &mut |canvas| {
             if self.pictured {
                 // 세로로 긴 화면처럼 보이게 하고, 밝은 화면도 바탕과 구별되게 테두리를 두른다.
                 let (w, h) = (self.dp(22.0), self.dp(32.0));
@@ -340,12 +340,11 @@ impl Scene {
         // 줄어드는 알약이 비켜 준 뒤에 나타난다.
         let end = self.clip.end(now).filter(|_| self.strip_side().is_none() && !self.is_sliding(now));
         let over = end.map_or(0.0, |end| (end - button.x) / self.dp(S5));
-        let room = room * (1.0 - over.clamp(0.0, 1.0));
+        let room = room * (1.0 - over.clamp(0.0, 1.0)) * self.cleared([sliding::UNDO, sliding::PASTE], now);
         self.draw_touch(canvas, button, Target::Undo, now);
         let named = self.named_part(button);
         let name = if self.reverts() { say::terms::undo() } else { say::terms::delete() };
-        let key = format!("{name} {}", self.turn(sliding::UNDO));
-        self.show(canvas, (Part::Undo, &key), None, now, &mut |canvas| {
+        self.show(canvas, (Part::Undo, name), None, now, &mut |canvas| {
             let (x, ink) = (button.x + mix(self.dp(SEAT / 2.0), self.dp(S5), named), self.theme.ink_2.fade(room));
             let size = self.dp(mix(ICON_M, ICON_S, named));
             self.draw_icon(canvas, Icon::Undo, (x, button.center().1), size, ink);

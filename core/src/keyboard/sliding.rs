@@ -1,4 +1,4 @@
-//! 자판의 위의 줄에서 버튼을 모은 쪽이 바뀔 때, 줄에 있는 것이 새 자리로 가는 것. 옅어지는 것은 없다.
+//! 자판의 위의 줄에서 버튼을 모은 쪽이 바뀌거나 옆에 버튼이 생기고 없어질 때, 줄에 있는 것이 새 자리로 가는 것. 옅어지는 것은 없다.
 //!
 //! 모두 보이는 채로 미끄러진다. 음성 키보드와 이모지 버튼은 늘 마이크보다 바깥에 있으므로, 있던 쪽의 모서리로 들어가고 가는 쪽의 모서리에서 나온다.
 //! 그래서 쪽마다 하나씩 두고, 쓰지 않는 쪽의 것은 화면의 밖에 둔다. 나눈 판에서는 마이크 버튼도 쪽마다 하나씩이다. 붙여넣기, 되돌리기, 알약은 하나씩이고
@@ -10,7 +10,7 @@ use super::{
     paint::{Canvas, Rect},
     scene::Scene,
 };
-use crate::keys::Side;
+use crate::{keys::Side, tokens::S3};
 
 /// 새 자리까지 가는 시간(ms). 천천히 출발해 천천히 멈춘다.
 const SLIDES: f32 = 320.0;
@@ -21,6 +21,7 @@ pub(super) const MIC_LEFT: usize = 2;
 pub(super) const MIC_RIGHT: usize = 5;
 pub(super) const PASTE: usize = 6;
 pub(super) const UNDO: usize = 7;
+const PILL: usize = 8;
 
 /// 0으로 줄어드는 거리. 도중에 새로 출발하면 그때의 빠르기를 이어받는다.
 #[derive(Clone, Copy, Debug)]
@@ -67,8 +68,6 @@ pub(super) struct Sliding {
     /// 누르는 자리에서 떨어진 거리와 더 넓은 폭.
     off: [[Away; 2]; ROW],
     drawn: [Rect; ROW],
-    /// 버튼을 모은 쪽이 바뀐 것이 아닌데 자리가 바뀐 횟수. 그때는 미끄러지지 않고 새것으로 나타난다.
-    turns: [u32; ROW],
 }
 
 impl Sliding {
@@ -85,21 +84,22 @@ impl Scene {
         let at = homes.map(Option::unwrap_or_default);
         // 줄이 그대로 이어질 때만 움직인다.
         let last = self.slid.get().filter(|last| last.board == board && !self.is_still() && !self.emojis_open());
-        let fresh = Sliding { side, board, homes, off: [[Away::NONE; 2]; ROW], drawn: at, turns: [0; ROW] };
+        let fresh = Sliding { side, board, homes, off: [[Away::NONE; 2]; ROW], drawn: at };
         let mut next = last.unwrap_or(fresh);
         for (i, home) in at.iter().enumerate() {
             let (was, off) = (next.drawn[i], next.off[i]);
             if next.homes[i].is_none() || homes[i].is_none() {
                 next.off[i] = [Away::NONE; 2];
-            } else if next.side != side {
+            } else if next.side != side || [PASTE, UNDO].contains(&i) && next.homes[i] != homes[i] {
                 // 그림이 지금 있는 자리에서 빠르기를 이어받아 새 자리로 간다.
                 next.off[i] = [(off[0], was.x - home.x), (off[1], was.w - home.w)].map(|(off, from)| Away {
                     from,
                     speed: off.speed(now),
                     since: now,
                 });
-            } else if i >= PASTE && next.homes[i] != homes[i] {
-                (next.off[i], next.turns[i]) = ([Away::NONE; 2], next.turns[i].wrapping_add(1));
+            } else if i == PILL && next.homes[i] != homes[i] {
+                // 알약은 옆의 버튼이 생기거나 없어질 때 스스로 늘고 준다.
+                next.off[i] = [Away::NONE; 2];
             }
             let off = next.off[i];
             next.drawn[i] = Rect { x: home.x + off[0].at(now), w: home.w + off[1].at(now), ..*home };
@@ -109,14 +109,20 @@ impl Scene {
         self.make_way(next.drawn)
     }
 
+    /// 새로 나온 `item`이 보이는 정도(0~1). 그 자리에서 `other`가 미끄러져 나가는 동안에는 기다린다.
+    pub(super) fn cleared(&self, [item, other]: [usize; 2], now: u64) -> f32 {
+        let moves = |sliding: &Sliding, item: usize| sliding.off[item].iter().any(|off| off.moves(now));
+        let waits = self.slid.get().filter(|sliding| !moves(sliding, item) && moves(sliding, other));
+        waits.map_or(1.0, |Sliding { drawn, .. }| {
+            let (a, b) = (drawn[item], drawn[other]);
+            let over = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+            1.0 - (over / self.dp(S3)).clamp(0.0, 1.0)
+        })
+    }
+
     /// 지금 줄에 있는 것이 미끄러지고 있는지 여부.
     pub(super) fn is_sliding(&self, now: u64) -> bool {
         self.slid.get().is_some_and(|sliding| sliding.moves(now))
-    }
-
-    /// `item`을 그릴 때의 열쇠. 미끄러지는 동안에는 그대로다.
-    pub(super) fn turn(&self, item: usize) -> u32 {
-        self.slid.get().map_or(0, |sliding| sliding.turns[item])
     }
 
     /// 도중에 방향을 바꾸면 마이크 버튼이 조금 더 가다가 돌아온다. 그만큼 바깥의 버튼을 밀고 간다.
