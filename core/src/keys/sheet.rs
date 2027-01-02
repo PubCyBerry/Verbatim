@@ -551,6 +551,13 @@ impl Sheet {
             } else {
                 rest.is_some_and(|rest| self.has_grown(rest, self.grown()))
             };
+        // 늦게 반영하는 앱은 마지막 글쇠가 바꾸기 전의 글자나, 그 글자를 치기 전의 글을 준다.
+        let rest = rest.or_else(|| {
+            let known = composed == end && shown > 0 && self.joined == 0;
+            let older = |old: &Text| before.strip_suffix(&**old).filter(|_| !old.is_empty());
+            let unseen = units(before) < self.reading() && units(before) as i32 + shown == start;
+            self.earlier.iter().rev().find_map(older).or(unseen.then_some(before)).filter(|_| known)
+        });
         let rest = rest.filter(|_| start == end && (composed == end || late));
         // 이어 둔 글까지 그대로 있어야 한다.
         let joined = &self.before[self.before.len() - self.joined..];

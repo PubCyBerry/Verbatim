@@ -374,7 +374,13 @@ impl Patch {
         let first = self.sure.is_empty() && !self.moved && self.last.chars().nth(1).is_some();
         let before = head.strip_suffix(self.last.as_str()).filter(|_| first)?;
         let ahead = self.ahead.as_deref()?;
-        let typed = &before[before.rfind(ahead)? + ahead.len()..];
+        // 조합하던 끝 글자는 그사이에 바뀌었을 수 있다. 앞의 글이 없었으면 모두 그사이에 친 것이다.
+        let firm = ahead.char_indices().last().map_or("", |(at, _)| &ahead[..at]);
+        let after = |known: &str| match known {
+            "" => Some(before),
+            _ => before.rfind(known).map(|at| &before[at + known.len()..]),
+        };
+        let typed = after(ahead).or_else(|| after(firm))?;
         (1..=TYPED).contains(&typed.chars().count()).then_some(before)
     }
 
@@ -970,9 +976,10 @@ impl Desk {
         last.zip(self.patch.under).is_some_and(|(firm, from)| from < firm.len())
     }
 
-    /// 밑줄을 바뀔 수 있는 글에만 둔다. 읽지 못했으면 그대로다.
+    /// 밑줄을 바뀔 수 있는 글에만 둔다. 읽지 못했거나 앱이 지난 글을 주면 그대로다. 지난 커서의 자리에 치면 다음 글이 말한 글을 덮는다.
     pub fn underline_soft<L: Line>(&mut self, line: &mut L) -> Result<(), L::Error> {
-        if line.underline_behind(&self.soft)? {
+        let shown = line.before(self.patch.reach())?.is_some_and(|before| before.ends_with(&self.patch.last));
+        if shown && line.underline_behind(&self.soft)? {
             self.patch.under = Some(self.patch.last.len() - self.soft.len());
         }
         Ok(())
