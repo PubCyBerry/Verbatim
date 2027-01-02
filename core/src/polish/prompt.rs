@@ -166,7 +166,7 @@ const SHOTS: [(&str, &str); 25] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::polish::check;
+    use crate::polish::{check, unasked};
 
     /// 품질을 잰 글과 글자까지 같은지 본다. 파일은 잴 때 쓴 프로그램이 만들었다. 지시문을 고치면 품질을 다시 재고 파일도 바꾼다.
     #[test]
@@ -233,7 +233,9 @@ mod tests {
     #[test]
     fn the_examples_pass_the_check() {
         let refused = |prompt: &Prompt| {
-            let fits = |said: &str, tidied: &str| said == tidied || check(said, tidied).is_some();
+            let fits = |said: &str, tidied: &str| {
+                said == tidied || unasked(said, tidied) == tidied && check(said, tidied).is_some()
+            };
             prompt.shots.iter().filter(|(said, tidied)| !fits(said, tidied)).map(|(said, _)| *said).collect::<Vec<_>>()
         };
         // 앞의 것은 글만 보고는 묻는 말인지 알 수 없다.
