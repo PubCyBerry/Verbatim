@@ -871,6 +871,7 @@ impl Screen {
             Some((place, item.id, item.hold.clone(), item.node.as_ref().is_some_and(|node| node.range.is_some())))
         });
         let Some((place, id, hold, ranged)) = found else { return false };
+        self.handle(place);
         match gesture {
             Gesture::Click => self.click(place, id, None, now),
             Gesture::Hold => {
@@ -892,6 +893,7 @@ impl Screen {
     /// 화면 낭독기나 키보드로 한 화면쯤 민다. 더 갈 곳이 없으면 `false`.
     pub fn scroll(&mut self, forward: bool, now: Time) -> bool {
         let (place, far) = (self.scrolls(), self.shape.height * 0.6);
+        self.handle(place);
         let by = if forward { far } else { -far };
         self.board_mut(place).is_some_and(|board| board.scroll.goes(by, now) && board.scroll.glide(by, now))
     }
