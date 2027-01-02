@@ -298,7 +298,11 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use verbatim_core::paint::{Face, Rect, Style};
+    use verbatim_core::{
+        font::FAMILY,
+        paint::{Face, Rect, Style},
+    };
+    use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, GetTextFaceW};
     use windows::Win32::UI::Input::Ime::{
         CPS_CANCEL, ImmNotifyIME, ImmSetCompositionStringW, NI_COMPOSITIONSTR, SCS_SETSTR,
     };
@@ -391,6 +395,26 @@ mod tests {
             close();
             let _ = unsafe { DestroyWindow(self.window) };
         }
+    }
+
+    #[test]
+    fn the_field_uses_the_bundled_font() {
+        share_font();
+        let name = unsafe {
+            let (any, clip, smooth) = (OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY);
+            let family = HSTRING::from(FAMILY);
+            let font = CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, any, clip, smooth, 0, &family);
+            let paper = CreateCompatibleDC(None);
+            let before = SelectObject(paper, font.into());
+            let mut name = [0; 64];
+            let length = GetTextFaceW(paper, Some(&mut name));
+            SelectObject(paper, before);
+            let _ = DeleteDC(paper);
+            let _ = DeleteObject(font.into());
+            String::from_utf16_lossy(&name[..length as usize])
+        };
+        // 길이에는 끝의 0이 들어 있다. 이름이 없는 글꼴이면 GDI가 다른 글꼴을 골라 그 이름을 돌려준다.
+        assert_eq!(name.trim_end_matches('\0'), FAMILY);
     }
 
     #[test]
