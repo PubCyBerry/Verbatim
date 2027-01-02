@@ -40,6 +40,11 @@ impl Lengths {
         shortest(self.frames.iter().copied(), samples / HOP)
     }
 
+    /// 샘플 `part`개를 듣는 것이 `whole`개를 듣는 것보다 빠른지 여부. 같은 그래프를 쓰면 걸리는 시간이 같다.
+    pub fn is_cheaper(&self, part: usize, whole: usize) -> bool {
+        part < whole && (self.frames == [usize::MAX] || self.of(part) != self.of(whole))
+    }
+
     /// `samples`개가 들어가는 그래프에 담을 수 있는 샘플 수. 모든 그래프보다 길면 `None`.
     pub fn room(&self, samples: usize) -> Option<usize> {
         self.of(samples).map(|at| (self.frames[at] - 1).saturating_mul(HOP))
@@ -93,6 +98,17 @@ mod tests {
         assert!(Lengths::default().room(1).is_some_and(|room| room > 1 << 40));
         // 그래프가 하나인 파일.
         assert_eq!([1, 3001, 3002].map(|frames| shortest([3001], frames)), [Some(0), Some(0), None]);
+    }
+
+    #[test]
+    fn hearing_less_is_cheaper_only_in_a_shorter_graph() {
+        let cheaper = |frames: &[usize]| {
+            [3, 4, 8, 40].map(|seconds| Lengths::new(frames.to_vec()).is_cheaper(3 * 16_000, seconds * 16_000))
+        };
+        assert_eq!(cheaper(&[501, 1001, 2001]), [false, false, true, true]);
+        // 그래프가 하나인 파일과, 그래프를 쓰지 않는 CPU.
+        assert_eq!(cheaper(&[3001]), [false, false, false, true]);
+        assert_eq!(cheaper(&[usize::MAX]), [false, true, true, true]);
     }
 
     #[test]
