@@ -72,7 +72,7 @@ mod tests {
     /// 저장소의 시험 문장. 같은 문장은 한 번만 센다.
     fn sentences() -> Vec<String> {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-        let mut files = vec![folder.join("polish.tsv")];
+        let mut files = Vec::new();
         for name in ["refine", "rewrite"] {
             files.extend(fs::read_dir(folder.join(name)).unwrap().map(|entry| entry.unwrap().path()));
         }

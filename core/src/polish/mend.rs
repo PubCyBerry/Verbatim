@@ -6,9 +6,9 @@
 use std::ops::Range;
 
 use super::{
-    facts::trim,
     marks::is_question,
     parts::{Part, parts},
+    trim::trim,
 };
 use crate::{
     guard::guard,

@@ -12,8 +12,8 @@ use crate::{
     alike,
     dictionary::{Entry, can_be_heard, is_common, is_full_name, is_title},
     english::is_unknown,
+    inflect::may_inflect,
     keyed::Key,
-    polish::facts::stem::may_inflect,
     refine::words::split_josa,
     sound::{self, Syllable},
 };

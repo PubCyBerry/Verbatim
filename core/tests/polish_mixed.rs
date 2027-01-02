@@ -1,4 +1,4 @@
-//! 말한 글과 모델의 답을 아무렇게나 섞어도 답의 확인이 멈추지 않는지 본다. 받을지 말지는 보지 않는다.
+//! 말한 글과 모델의 답을 아무렇게나 섞어도 답의 확인이 멈추지 않고, 문장으로 받은 답의 낱말은 모두 말한 글에서 차례대로 온 것인지 본다.
 //!
 //! 앱의 release 빌드는 확인하다 panic이 나면 답을 버린다(`verbatim_core::guard`). 그러면 이 시험이 결함을 볼 수 없으므로, 더 많이 섞을 때는
 //! 잡지 않게 하고 빠르게 돌린다.
@@ -9,7 +9,11 @@
 
 use std::{env, panic, str::FromStr};
 
-use verbatim_core::keyboard::tidying::Answer;
+use verbatim_core::{
+    keyboard::tidying::Answer,
+    polish::{self, Tongue},
+    rewrite::Writer,
+};
 
 /// 소문자로 바꾸면 길이가 달라지거나, 한 글자가 여러 바이트이거나, 목록과 문장의 모양을 바꾸는 것.
 #[rustfmt::skip]
@@ -73,6 +77,12 @@ fn number<T: FromStr>(name: &str, default: T) -> T {
     env::var(name).ok().and_then(|text| text.parse().ok()).unwrap_or(default)
 }
 
+/// 부호를 뗀 낱말.
+fn spoken(text: &str) -> Vec<String> {
+    let words = text.split_whitespace().map(|word| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>());
+    words.filter(|word| !word.is_empty()).map(|word| word.to_lowercase()).collect()
+}
+
 #[test]
 fn no_mixed_answer_stops_the_check() {
     if !cfg!(debug_assertions) {
@@ -80,14 +90,13 @@ fn no_mixed_answer_stops_the_check() {
     }
     // 길면 한 번에 오래 걸리므로 짧은 것만 섞는다.
     const LONGEST: usize = 160;
-    let pairs: Vec<(String, String)> = [include_str!("polish-facts.tsv"), include_str!("polish-mind.tsv")]
+    let shown = Tongue::ALL.map(|tongue| polish::opening(Writer::Gemma4, tongue));
+    let pairs: Vec<(String, String)> = shown
         .iter()
-        .flat_map(|table| table.lines().filter(|line| !line.starts_with('#')))
-        .filter_map(|line| {
-            let mut cells = line.split('\t').skip(1).map(|cell| cell.replace("\\n", "\n"));
-            Some((cells.next()?, cells.next()?))
-        })
+        .flat_map(|messages| messages[1..].as_chunks::<2>().0)
+        .map(|pair| (pair[0].text.trim_start_matches("Message:\n").to_owned(), pair[1].text.clone()))
         .collect();
+    assert!(pairs.len() > 20);
     let words: Vec<&str> =
         pairs.iter().flat_map(|(said, answer)| [said, answer]).flat_map(|text| text.split(' ')).collect();
     let mut dice = Dice(number("SEED", 1));
@@ -114,7 +123,13 @@ fn no_mixed_answer_stops_the_check() {
             continue;
         }
         let lines = dice.pick(2) == 0;
-        let checked = panic::catch_unwind(|| drop(Answer::check(&said, &answer, lines)));
-        assert!(checked.is_ok(), "{said:?} -> {answer:?} {lines}");
+        let checked = panic::catch_unwind(|| Answer::check(&said, &answer, lines));
+        let Ok(checked) = checked else { panic!("{said:?} -> {answer:?} {lines}") };
+        if let Answer::Tidied(text) | Answer::Unsure(text) = &checked
+            && !text.contains('\n')
+        {
+            let mut words = spoken(&said).into_iter();
+            assert!(spoken(text).iter().all(|word| words.any(|said| said == *word)), "{said:?} -> {text:?}");
+        }
     }
 }

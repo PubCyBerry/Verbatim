@@ -183,14 +183,6 @@ impl Spare {
             || key == "その" && part.paused && at > from;
         inside || start || beside
     }
-
-    /// `from`부터 `at` 앞까지를 고쳐 말한 것으로 뺐을 때, 새 말이 물려받는 조사. "세 시에, 아니 네 시"
-    pub fn inherited(&self, parts: &[Part], from: usize, at: usize) -> Option<String> {
-        let (new, cue) = (parts.get(at)?, cue(parts, from, at)?);
-        let old = &parts[cue - 1];
-        let same = kind(old.value.as_ref()?) == kind(new.value.as_ref()?);
-        (same && new.josa().is_empty() && !old.josa().is_empty() && !old.asks).then(|| old.josa().to_owned())
-    }
 }
 
 /// 빼도 뜻이 달라지지 않는 군말인지 여부. 다른 뜻으로도 쓰는 말은 그렇게 읽힐 수 없는 자리에서만 고른다.

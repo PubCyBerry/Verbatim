@@ -13,8 +13,6 @@ pub struct Tok {
     pub core: String,
     pub value: Option<Value>,
     pub line: usize,
-    /// 목록의 항목에 있는지 여부.
-    pub item: bool,
     /// 줄의 마지막 낱말인지 여부.
     pub last: bool,
     /// 바로 뒤의 부호.
@@ -36,7 +34,7 @@ pub fn item(line: &str) -> Option<&str> {
 pub fn read(text: &str) -> Vec<Tok> {
     let mut out = Vec::new();
     for (line, text) in text.lines().enumerate() {
-        let (body, is_item) = item(text).map_or((text, false), |body| (body, true));
+        let body = item(text).unwrap_or(text);
         let mut words = words(body);
         for i in 1..words.len() {
             // "할 일 세 가지"의 "일 세"는 때가 아니다.
@@ -87,7 +85,6 @@ pub fn read(text: &str) -> Vec<Tok> {
             out.push(Tok {
                 value: fact.map(|fact| fact.value.clone()).or_else(|| half(&core)),
                 line,
-                item: is_item,
                 last: to == words.len(),
                 mark: mark.filter(|c| ".?!,:;…".contains(*c)),
                 raw,
@@ -141,10 +138,6 @@ impl Tok {
         &self.core[..self.core.len() - josa.len()]
     }
 
-    pub fn stem_is(&self, words: &[&str]) -> bool {
-        words.contains(&self.stem())
-    }
-
     pub fn is(&self, words: &[&str]) -> bool {
         words.contains(&self.core.as_str())
     }
@@ -179,11 +172,6 @@ impl Tok {
             && (promise || self.ends_in(&PLAIN) || self.past() && self.ends_in(&["어", "다"]) || self.relays())
     }
 
-    /// 부호나 줄로 문장을 맺었는지 여부.
-    pub fn stops(&self) -> bool {
-        self.last || matches!(self.mark, Some('.' | '?' | '!'))
-    }
-
     /// 말하는 사람이 하겠다는 말인지 여부. "물어볼게"
     pub fn promises(&self) -> bool {
         let end = self.core.trim_end_matches('요').strip_suffix('게').and_then(|rest| rest.chars().last());
@@ -193,20 +181,6 @@ impl Tok {
     /// 문장이 여기에서 끝났는지 여부.
     pub fn closes(&self) -> bool {
         self.last || self.ends || matches!(self.mark, Some('.' | '?' | '!'))
-    }
-
-    /// 하지 않거나 할 수 없다는 말인지 여부.
-    pub fn denies(&self) -> bool {
-        #[rustfmt::skip]
-        const HEADS: [&str; 21] = [
-            "않", "못", "금지", "말기", "말고", "말아", "마세요", "마십", "말자", "말라", "말래", "말게", "불가", "아니", "아닌", "아닙", "아님", "아녜", "마라", "말어", "말렴",
-        ];
-        let joined = self.core.strip_prefix('안').and_then(|rest| rest.chars().next());
-        self.is(&["안", "not", "no", "never", "cannot", "without", "마"])
-            || self.core.ends_with("n't")
-            || self.starts_in(&HEADS)
-            || joined.is_some_and(|c| "해했하할한되돼됐될된됩됨".contains(c))
-            || ["지마", "지말", "지않", "치않"].iter().any(|word| self.core.contains(word))
     }
 
     /// 지난 일로 말했는지 여부. "만들었고", "보냄"은 아니다.

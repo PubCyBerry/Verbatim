@@ -2,11 +2,14 @@
 
 use std::path::Path;
 
-use verbatim_core::writer::{Done, Failure, Message, Role};
+use verbatim_core::{
+    polish::Copy,
+    writer::{Done, Failure, Message, Role},
+};
 pub use verbatim_nn::{Large, Origin, Unfit, chat::Keep, check_large, clean_prefixes, evict, origin, unfinished};
 use verbatim_nn::{
     Unsaved,
-    chat::{Answer, Chat, Listener, Question, Sampling, TooLong, Turn},
+    chat::{Answer, Chat, Listener, Question, Rule, Sampling, TooLong, Turn},
     generate::Stop,
 };
 
@@ -24,6 +27,23 @@ pub enum OpenError {
 }
 
 pub struct Writer(Chat);
+
+/// 답을 말한 글의 옮겨 적기로 제한한다.
+struct Within(Copy);
+
+impl Rule for Within {
+    fn fits(&self, bytes: &[u8]) -> bool {
+        self.0.fits(bytes)
+    }
+
+    fn take(&mut self, bytes: &[u8]) {
+        self.0.take(bytes);
+    }
+
+    fn may_end(&self) -> bool {
+        self.0.may_end()
+    }
+}
 
 impl Writer {
     /// `path`는 받은 GGUF나 그것으로 만든 파일이다.
@@ -79,6 +99,8 @@ impl Writer {
 
     /// 받아쓴 글 `said`를 다듬는다. `opening`은 늘 같은 앞부분, `order`는 `said`가 든 물음이다. 생각하지 않고, 한 번만 묻는다.
     /// 도중에 멈추면 `None`.
+    ///
+    /// 말한 낱말을 옮겨 적기만 한다([`Copy`]). 더 적을 것이 없고 끝낼 수도 없어 멈췄으면 [`Done::cut`]이 참이고, 그 글은 쓰면 안 된다.
     pub fn tidy(
         &mut self,
         opening: &[Message],
@@ -96,7 +118,8 @@ impl Writer {
             sampling: Some(Sampling::GREEDY),
             seed: 0,
         };
-        let answer = self.0.answer(&question, &mut Listener { aborted, piece: &mut |_| {} }).map_err(failure)?;
+        let mut listener = Listener { aborted, piece: &mut |_| {} };
+        let answer = self.0.answer_within(&question, &mut listener, &mut Within(Copy::new(said))).map_err(failure)?;
         let (times, tokens) = (answer.times, answer.tokens);
         info!(
             "Verbatim",
@@ -116,7 +139,7 @@ fn done(answer: Answer) -> Option<Done> {
     let times = answer.times;
     (answer.stop != Stop::Aborted).then(|| Done {
         text: answer.text,
-        cut: answer.stop == Stop::Limit,
+        cut: matches!(answer.stop, Stop::Limit | Stop::Stuck),
         total_ms: (times.reading + times.answering).as_millis() as u64,
     })
 }

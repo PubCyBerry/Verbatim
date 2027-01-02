@@ -34,6 +34,7 @@ pub mod haptic;
 pub mod import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod inflate;
+mod inflect;
 pub mod ipc;
 pub mod keyboard;
 pub mod keyed;
