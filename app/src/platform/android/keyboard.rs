@@ -412,11 +412,15 @@ impl Paper for Connected<'_> {
         if self.ours {
             return Ok(None);
         }
-        if let Some(answer) = self.reader.answer() {
+        if let Some(answer) = self.reader.answer().cloned().or_else(|| self.reader.near()) {
             self.took = answer.took;
-            return Ok(answer.seen.clone());
+            return Ok(answer.seen);
         }
-        self.ask(|line| read_whole(&mut line.env, &line.connection))
+        let seen = self.ask(|line| read_whole(&mut line.env, &line.connection))?;
+        if seen.is_some() {
+            self.reader.keep(FieldAnswer { seen: seen.clone(), took: self.took, ..FieldAnswer::default() });
+        }
+        Ok(seen)
     }
 
     fn select(&mut self, range: [i32; 2]) -> JniResult<()> {
@@ -1056,7 +1060,10 @@ impl Keyboard {
                 self.scene.set_tidied(false, uptime());
             }
         }
-        let action = match Host::act(self, env, action, fresh)? {
+        self.reader.hold(true);
+        let acted = Host::act(self, env, action, fresh);
+        self.reader.hold(false);
+        let action = match acted? {
             Acted::Queued if *self.scene.face() != Face::Ready => return Ok(()),
             Acted::Queued | Acted::Replaced => {
                 self.show_undo();

@@ -3,7 +3,10 @@
 //! 읽으면 앱이 답할 때까지 기다린다. 앱이 멈춰 있으면 2초까지 걸리고, 그동안 자판도 멈춘다. 그래서 말한 글을 쓰기 전에는 다른 스레드에서 읽고, 그동안 온
 //! 말은 답이 올 때까지 줄 세운다. 답이 늦으면 읽지 못한 것으로 보고 이어 간다.
 
-use std::{cell::Cell, collections::VecDeque};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+};
 
 use super::{patch::head, swap::Seen};
 
@@ -60,6 +63,9 @@ pub struct Reader<E> {
     number: u64,
     asked: Option<Asked>,
     answer: Option<(u64, Answer)>,
+    /// 메인 스레드에서 일 하나를 하는 동안 읽은 것. 그 일이 끝나면 버린다.
+    near: RefCell<Option<(u64, Answer)>>,
+    holds: Cell<bool>,
     /// 앱이 제때 답하지 않아, 답이 오거나 이때가 될 때까지 메인 스레드에서 읽지 않는다.
     late_until: Cell<u64>,
     waiting: VecDeque<E>,
@@ -72,6 +78,8 @@ impl<E> Default for Reader<E> {
             number: 0,
             asked: None,
             answer: None,
+            near: RefCell::default(),
+            holds: Cell::default(),
             late_until: Cell::default(),
             waiting: VecDeque::new(),
         }
@@ -87,6 +95,25 @@ impl<E> Reader<E> {
     /// 지금의 입력란을 읽은 답. 없으면 `None`이다.
     pub fn answer(&self) -> Option<&Answer> {
         self.answer.as_ref().filter(|(writes, _)| *writes == self.writes.get()).map(|(_, answer)| answer)
+    }
+
+    /// 메인 스레드에서 일 하나를 시작하거나(`true`) 마쳤다(`false`). 그 일을 하는 동안에는 쓰지 않았으면 다시 읽지 않는다. 읽을 때마다
+    /// 앱이 답하기를 기다리기 때문이다.
+    pub fn hold(&self, holds: bool) {
+        self.holds.set(holds);
+        self.near.take();
+    }
+
+    /// 메인 스레드에서 읽었다.
+    pub fn keep(&self, answer: Answer) {
+        if self.holds.get() {
+            self.near.replace(Some((self.writes.get(), answer)));
+        }
+    }
+
+    /// 일 하나를 하는 동안 메인 스레드에서 읽은 것. 그 뒤로 썼으면 `None`이다.
+    pub fn near(&self) -> Option<Answer> {
+        self.near.borrow().as_ref().filter(|(writes, _)| *writes == self.writes.get()).map(|(_, answer)| answer.clone())
     }
 
     /// 답을 기다리던 일을 마쳤다. 그 뒤에 앱이 늦게 반영하거나 사용자가 글을 바꿀 수 있어, 다음에는 다시 읽는다.
@@ -196,6 +223,21 @@ mod tests {
         let number = reader.ask(0).unwrap();
         reader.wrote();
         assert!(reader.answered(number, seen("하나")) && reader.must_ask(0));
+    }
+
+    #[test]
+    fn what_was_read_is_used_again_only_in_the_same_work() {
+        let reader = Reader::<i32>::default();
+        reader.keep(seen("하나"));
+        assert!(reader.near().is_none());
+        reader.hold(true);
+        reader.keep(seen("하나"));
+        assert!(reader.near().is_some());
+        reader.wrote();
+        assert!(reader.near().is_none());
+        reader.keep(seen("둘"));
+        reader.hold(false);
+        assert!(reader.near().is_none());
     }
 
     #[test]
