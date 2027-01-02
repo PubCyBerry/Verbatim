@@ -4,6 +4,7 @@
 //! - [`gpu`]: GPU에 맡기는 계산
 //! - [`audio`]: FFT, mel, Silero VAD
 //! - [`diar`]: 화자 구분
+//! - [`voice`]: 목소리를 견줄 수 있는 벡터로 바꾸기
 //! - [`gguf`]: 모델 파일 읽기
 //! - [`attention`]: attention과 위치를 나타내는 회전
 //! - [`decoder`], [`generate`], [`draft`]: 모델들이 함께 쓰는 decoder와 추측 해독
@@ -51,6 +52,7 @@ pub mod text;
 pub mod tiny;
 pub mod transcript;
 mod unpack;
+pub mod voice;
 mod weigh;
 
 pub use bundle::{Large, Origin, Suspect, Unfit, check_large, evict, origin, unfinished};

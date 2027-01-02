@@ -8,13 +8,13 @@ use std::{
 };
 
 use super::{
-    fbank::BINS,
     file::File,
     front::{Front, transposed},
     linear::{Linear, Scratch, Shares},
 };
 use crate::{
     Result,
+    audio::fbank::BINS,
     decoder::grow,
     kernels::{Pool, Rhs, Rows, Shape, Shared, Worker, depthwise_conv1d, gemm, gemm_scratch, vec},
 };
