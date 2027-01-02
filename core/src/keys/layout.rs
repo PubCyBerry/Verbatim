@@ -389,7 +389,7 @@ impl Board {
         let (comma, stops) = marks(kind);
         // 기호 판에는 쉼표가 바로 옆에 있다.
         let comma = if comma == ',' && layer == Layer::Symbols { '~' } else { comma };
-        board.put(extra + 2, right + 3.0, 1.0, Code::Char(comma), &[]);
+        board.put(extra + 2, right + 3.0, 1.0, Code::Char(comma), hold_extra(comma));
         board.put(extra + 2, right + 4.0, 1.0, Code::Char('.'), stops);
         board.put(extra + 2, right + 5.0, 1.0, side, &[]);
         board.hint_top(extra);
@@ -582,7 +582,7 @@ impl Board {
         let (extra, stops) = marks(kind);
         self.put(row, 0.0, 1.25, first(self.layer, kind), &[]);
         self.put(row, 1.25, 1.0, Code::Language, &[]);
-        self.put(row, 2.25, 1.0, Code::Char(extra), &[]);
+        self.put(row, 2.25, 1.0, Code::Char(extra), hold_extra(extra));
         // 주소를 적는 칸의 기호 판에서만 띄어쓰기의 오른쪽을 나눠 쓴다.
         let domain = if kind == Kind::Url && !letters { 1.25 } else { 0.0 };
         self.put(row, 3.25, 4.5 - domain, Code::Space, &[]);
@@ -639,6 +639,11 @@ fn marks(kind: Kind) -> (char, &'static [&'static str]) {
         Kind::Url => ('/', DOMAINS),
         _ => (',', STOPS),
     }
+}
+
+/// 쉼표 자리를 길게 누르면 고를 수 있는 글. 이메일과 주소의 글자에는 두지 않는다.
+fn hold_extra(c: char) -> &'static [&'static str] {
+    if c == ',' { hold(c) } else { &[] }
 }
 
 /// shift를 누르고 적는 글자. 바뀌지 않는 글자는 그대로다.
@@ -734,6 +739,7 @@ fn hold(c: char) -> &'static [&'static str] {
         'ㅠ' => &[";"],
         'ㅜ' => &[","],
         'ㅡ' => &["?"],
+        ',' => &["!"],
         '-' => &["_", "~"],
         '+' => &["="],
         '/' => &["\\"],
@@ -978,6 +984,25 @@ mod tests {
                 let chars: Vec<Code> = before.map(|key| key.code).skip(2).collect();
                 assert_eq!(chars, [Code::Char(extra)]);
                 assert_eq!(board.find(Code::Voice), None);
+            }
+        }
+    }
+
+    #[test]
+    fn holding_the_comma_gives_an_exclamation_mark() {
+        let held = |board: &Board, c| board.find(Code::Char(c)).map(|key| key.hold);
+        for (layer, numbers) in [Language::Hangul, Language::Latin]
+            .map(Layer::Letters)
+            .into_iter()
+            .flat_map(|layer| [(layer, false), (layer, true)])
+        {
+            let text = wides().map(|wide| Board::wide(layer, Kind::Text, numbers, wide));
+            for board in text.iter().chain([&Board::new(layer, Kind::Text, numbers)]) {
+                assert_eq!(held(board, ','), Some(&["!"][..]));
+                assert_eq!(held(board, '.').and_then(|hold| hold.first()), Some(&"?"));
+            }
+            for (kind, c) in [(Kind::Email, '@'), (Kind::Url, '/')] {
+                assert_eq!(held(&Board::new(layer, kind, numbers), c), Some(&[][..]));
             }
         }
     }
