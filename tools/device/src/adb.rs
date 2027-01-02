@@ -87,8 +87,9 @@ impl Drop for Device {
     fn drop(&mut self) {
         let screen = "wm size reset; wm density reset; settings put system user_rotation 0; settings put system accelerometer_rotation 1; settings delete global hide_error_dialogs";
         let network = if self.offline { "true" } else { "cmd connectivity airplane-mode disable" };
-        let bars = self.restore_bars();
-        if let Err(e) = bars.and_then(|()| self.shell(&format!("{screen}; {network}; ime set {}", self.keyboard))) {
+        let rest = self.shell(&format!("{screen}; {network}; ime set {}", self.keyboard)).map(drop);
+        // 하나를 되돌리지 못해도 나머지는 되돌린다.
+        for e in [rest, self.restore_bars()].into_iter().filter_map(Result::err) {
             eprintln!("could not restore {}: {e:#}", self.reader.serial);
         }
     }
@@ -388,7 +389,7 @@ impl Device {
     }
 
     /// 기본 키보드를 우리 것으로 정한다. 앱을 멈추면 시스템이 조금 뒤에 다른 키보드로 되돌리므로, 그대로 있을 때까지 다시 정한다.
-    fn use_our_keyboard(&self) -> Result<()> {
+    pub fn use_our_keyboard(&self) -> Result<()> {
         let ours = format!("{PACKAGE}/.VoiceKeyboard");
         for _ in 0..10 {
             self.shell(&format!("ime enable {ours}; ime set {ours}"))?;
@@ -398,6 +399,15 @@ impl Device {
             }
         }
         bail!("the keyboard is {}", current_keyboard(self)?)
+    }
+
+    /// 다른 키보드로 바꾼다. 우리 키보드의 서비스가 끝난다.
+    pub fn use_another_keyboard(&self) -> Result<()> {
+        self.shell(
+            "ime enable com.android.inputmethod.latin/.LatinIME; ime set com.android.inputmethod.latin/.LatinIME",
+        )?;
+        wait(2);
+        Ok(())
     }
 
     /// 키보드가 `shown`이 될 때까지 기다린다. 되지 않으면 `false`다.
