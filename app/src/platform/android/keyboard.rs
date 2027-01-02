@@ -340,6 +340,28 @@ impl Connected<'_> {
     }
 }
 
+impl Connected<'_> {
+    /// 글쇠를 누른 사람이 기다리므로 [`KEY_PATIENCE`]까지만 읽는다. 그 안에 답하지 않으면 답이 늦은 앱으로 본다.
+    fn seen_soon(&mut self) -> JniResult<Option<Seen>> {
+        if self.reader.is_late(uptime()) {
+            self.took = SLOW + 1;
+            return Ok(None);
+        }
+        let (reply, answered) = mpsc::sync_channel(0);
+        let connection = self.env.new_global_ref(&self.connection)?;
+        ask_text(Question { connection, length: BEFORE, number: 0, reply });
+        let Ok(answer) = answered.recv_timeout(KEY_PATIENCE) else {
+            self.took = SLOW + 1;
+            self.reader.stall(uptime());
+            return Ok(None);
+        };
+        self.took = answer.took;
+        let seen = answer.seen.clone();
+        self.reader.keep(answer);
+        Ok(seen)
+    }
+}
+
 impl Line for Connected<'_> {
     type Error = jni::errors::Error;
 
@@ -369,7 +391,7 @@ impl Line for Connected<'_> {
             return Ok(None);
         }
         if let Some((before, took)) =
-            self.reader.answer().and_then(|answer| answer.before(units).zip(Some(answer.took)))
+            self.reader.answer().cloned().or_else(|| self.reader.near()).and_then(|a| a.before(units).zip(Some(a.took)))
         {
             self.took = took;
             return Ok(before);
@@ -416,11 +438,10 @@ impl Paper for Connected<'_> {
             self.took = answer.took;
             return Ok(answer.seen);
         }
-        let seen = self.ask(|line| read_whole(&mut line.env, &line.connection))?;
-        if seen.is_some() {
-            self.reader.keep(FieldAnswer { seen: seen.clone(), took: self.took, ..FieldAnswer::default() });
+        if self.reader.holds() {
+            return self.seen_soon();
         }
-        Ok(seen)
+        self.ask(|line| read_whole(&mut line.env, &line.connection))
     }
 
     fn select(&mut self, range: [i32; 2]) -> JniResult<()> {
@@ -1156,7 +1177,10 @@ impl Keyboard {
             self.forget_sending();
         }
         let at_end = cursor.start == cursor.end && cursor.composed == cursor.start;
-        if !Host::select(self, env, at_end)? {
+        self.reader.hold(true);
+        let free = Host::select(self, env, at_end);
+        self.reader.hold(false);
+        if !free? {
             return Ok(());
         }
         if self.closed {
@@ -3901,11 +3925,15 @@ const QUICK: u64 = 50;
 /// 메인 스레드가 입력란의 답을 그 자리에서 기다리는 가장 긴 시간. 앱이 답하지 않아도 자판은 이만큼만 멈춘다.
 const PROMPT: Duration = Duration::from_millis(30);
 
+/// 글쇠를 누르거나 커서가 옮겨졌을 때 입력란의 답을 기다리는 가장 긴 시간.
+const KEY_PATIENCE: Duration = Duration::from_millis(100);
+
 /// 입력란을 읽어 달라고 하는 것.
 struct Question {
     connection: GlobalRef,
     /// 커서 앞의 글을 읽을 길이(UTF-16).
     length: usize,
+    /// [`Reader::ask`]의 번호. 늦게 오면 쓰지 않을 답이면 0이다.
     number: u64,
     /// 물은 쪽이 아직 기다리고 있으면 받는 곳.
     reply: mpsc::SyncSender<FieldAnswer>,

@@ -104,7 +104,12 @@ impl<E> Reader<E> {
         self.near.take();
     }
 
-    /// 메인 스레드에서 읽었다.
+    /// 메인 스레드에서 일 하나를 하는 중인지 여부.
+    pub fn holds(&self) -> bool {
+        self.holds.get()
+    }
+
+    /// 그 일을 하며 읽었다.
     pub fn keep(&self, answer: Answer) {
         if self.holds.get() {
             self.near.replace(Some((self.writes.get(), answer)));
