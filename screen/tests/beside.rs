@@ -424,6 +424,42 @@ fn home_without_records_keeps_to_one_column() {
     assert!(widest(&rig) <= 620.0, "{}", widest(&rig));
 }
 
+/// 찾는 말을 쳐도 남아 있는 단어는 깜박이지 않는다. 열을 바꾼 단어만 새로 나타난다.
+#[test]
+fn words_that_stay_do_not_blink_while_searching() {
+    let mut rig = Rig::new(WIDE);
+    rig.screen.go(Act::Open(PageName::Dictionary), rig.at());
+    rig.wait(1_000);
+    let words = |rig: &Rig| -> BTreeMap<u64, (f32, f32, bool)> {
+        let shown = rig.screen.shown(rig.at());
+        let words = shown.iter().filter(|shown| ["word", "lesson", "phrase"].contains(&shown.item.id.0));
+        words.map(|shown| (shown.item.id.1, (shown.rect.x, shown.alpha, shown.leaves))).collect()
+    };
+    let before = words(&rig);
+    let search = rig.first("search");
+    rig.tap(search);
+    rig.wait(600);
+    // 보이는 단어가 그대로면 아무것도 바뀌지 않는다.
+    rig.screen.typed(" ", rig.at());
+    for _ in 0..40 {
+        rig.step();
+        let now = words(&rig);
+        assert!(now.keys().eq(before.keys()) && now.values().all(|(_, alpha, leaves)| *alpha == 1.0 && !leaves));
+    }
+    // 줄어든 뒤에도 제 열에 남은 단어는 진하기가 그대로다.
+    let name = rig.screen.laid(rig.at()).iter().find(|laid| laid.item.id.0 == "word").unwrap().item.node.clone();
+    let first: String = name.unwrap().name.chars().take(1).collect();
+    rig.screen.typed(&first, rig.at());
+    for _ in 0..40 {
+        rig.step();
+        for (id, (x, alpha, leaves)) in words(&rig) {
+            let stays = before.get(&id).is_some_and(|(was, ..)| *was == x) && !leaves;
+            assert!(!stays || alpha == 1.0, "{id}: {alpha}");
+        }
+    }
+    assert!(words(&rig).len() < before.len());
+}
+
 /// 두 열로 놓은 사전에서 단어를 지우면 나머지는 열을 건너지 않고 위로만 당겨진다.
 #[test]
 fn a_forgotten_word_moves_only_its_own_column() {
