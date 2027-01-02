@@ -1087,8 +1087,9 @@ impl Screen {
         }
         let seen = self.seen();
         let left = self.pages.pop().expect("there are at least two");
-        // 기록은 지웠을 때 닫힌다. 지운 것을 다시 열지 않게 목록이 새로 올 때 채운다.
-        if left.name == PageName::Dictation {
+        // 지우려고 닫은 기록은 아직 목록에 있다. 그것을 다시 열지 않게 목록이 새로 올 때 채운다.
+        let listed = |id| self.data.records.iter().any(|record| record.id == id);
+        if !matches!(left.name, PageName::Record(id) if listed(id)) {
             self.fill();
         }
         self.turn(turn(left.turn), vec![left], seen.clone(), now);
