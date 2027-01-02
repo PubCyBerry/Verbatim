@@ -292,6 +292,9 @@ pub const RAIL: f32 = 88.0;
 pub const LIST: f32 = 360.0;
 pub const BESIDE_LIST: f32 = 380.0;
 
+/// 나란히 놓는 두 열의 가장 좁은 폭. 받아쓴 글의 글자 크기에 대한 배수이고, 둘이 들어가지 않으면 한 열로 놓는다.
+pub const COLUMN: f32 = 17.0;
+
 /// 넓은 화면에서도 이보다 넓어지지 않는 폭. 페이지의 내용은 받아쓴 글의 글자 크기에 대한 배수로 한 줄에 한글이 40자쯤 들어가고, 나머지는 패널, 아래의 막대, 알림, 대화 상자의 폭이다.
 pub const MEASURE: f32 = 31.0;
 pub const MOST_PANEL: f32 = 560.0;

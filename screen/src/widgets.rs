@@ -480,6 +480,17 @@ impl Stack {
         Self { items: Vec::new(), left, width, y: room.insets[0] + room.dp(S3), name: String::new() }
     }
 
+    /// 넓으면 두 열을 놓을 수 있는 페이지.
+    pub fn wide(room: &mut Room) -> Self {
+        let (left, width) = room.columns();
+        Self { left, width, ..Self::new(room) }
+    }
+
+    /// 내용이 여기까지면 화면에 다 보인다.
+    pub fn bottom(room: &Room) -> f32 {
+        room.height - room.insets[2] - room.dp(BAR + ABOVE_DOCK)
+    }
+
     /// 창의 내용처럼 (0, 0)에서 시작하는 곳에 쌓는다.
     pub fn within(width: f32) -> Self {
         Self { items: Vec::new(), left: 0.0, width, y: 0.0, name: String::new() }
