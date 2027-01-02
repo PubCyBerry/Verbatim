@@ -31,6 +31,8 @@ flowchart LR
 
 PR을 `main`과 합친 내용이 CI가 이미 통과시킨 것과 같으면 검사를 되풀이하지 않습니다. 병합하거나 닫은 PR의 검사는 취소합니다.
 
+설치된 앱은 [태그의 모양과 APK의 이름으로 새 버전을 찾습니다](../decisions/0033-update-from-github-releases.md). `v<버전>`과 `verbatim-<버전>-release.apk`를 바꾸지 않습니다.
+
 릴리스할 내용이 CI가 이미 통과시킨 것과 같으면 검사를 되풀이하지 않고 APK만 빌드합니다. `version.txt`, `CHANGELOG.md`, `.release-please-manifest.json`만 다르면 같은 것으로 봅니다(`scripts/content-hash.sh`, `scripts/passed-before.sh`). 다르거나 알아내지 못하면 검사를 모두 실행합니다. 배포하는 APK는 저장해 둔 빌드 결과를 쓰지 않고 처음부터 컴파일합니다.
 
 릴리스 빌드는 저장소 secret `SIGNING_KEYSTORE_BASE64`(keystore 파일을 base64로 인코딩한 값)와 `SIGNING_PROPERTIES`(`signing.properties` 내용)로 서명합니다.

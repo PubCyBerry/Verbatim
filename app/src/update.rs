@@ -1,0 +1,313 @@
+//! 앱의 새 버전을 찾아 받고, 믿을 수 있는 파일일 때만 시스템에 설치를 맡긴다.
+//!
+//! 사용자가 시킨 것은 controller/update.rs가, 저절로 하는 것은 [`by_itself`]가 한다. 저절로 할 때는 시스템이 이 일만 하려고 프로세스를 켰을 수
+//! 있으므로 제어부를 만들지 않는다. 만들면 음성 모델까지 연다.
+
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use serde::Deserialize;
+use verbatim_core::{
+    download::{Failure, Get, Reason, Request, Result, Watch, fetch_patiently},
+    inflate::sha256,
+    update::{LATEST, Release, Trouble, Version},
+};
+use verbatim_engine::{error, info};
+
+use crate::{CONTROLLER, VERSION, platform, prefs};
+
+/// 받을 파일의 주소는 이것으로 시작해야 한다.
+const FILES: &str = "https://github.com/PubCyBerry/Verbatim/releases/download/";
+
+/// 받을 파일의 크기로 믿을 수 있는 한도. 지금 파일의 열 배쯤이다.
+const LARGEST: u64 = 300_000_000;
+
+/// 답의 크기로 믿을 수 있는 한도.
+const LONGEST_ANSWER: u64 = 1 << 20;
+
+/// 업데이트하는 쪽이 갖는 것. 사용자가 시킨 것과 저절로 하는 것이 같은 파일을 함께 쓰지 않게 한다.
+pub struct Turn(());
+
+static TAKEN: AtomicBool = AtomicBool::new(false);
+
+impl Turn {
+    pub fn take() -> Option<Self> {
+        (!TAKEN.swap(true, Ordering::SeqCst)).then_some(Self(()))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        TAKEN.store(false, Ordering::SeqCst);
+    }
+}
+
+fn folder(files: &Path) -> PathBuf {
+    files.join("update")
+}
+
+/// [`LATEST`]의 답을 읽는다. 아는 모양과 조금이라도 다르면 `None`이다.
+///
+/// 릴리스를 만들고 APK를 올리기까지 몇 분이 걸린다. 그동안에는 받을 것이 아직 없다.
+fn read(answer: &[u8]) -> Option<Option<Release>> {
+    #[derive(Deserialize)]
+    struct Answer {
+        tag_name: String,
+        assets: Vec<Asset>,
+    }
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+        size: u64,
+        digest: Option<String>,
+        browser_download_url: String,
+    }
+    let answer: Answer = serde_json::from_slice(answer).ok()?;
+    let version: Version = answer.tag_name.strip_prefix('v')?.parse().ok()?;
+    let name = format!("verbatim-{version}-release.apk");
+    let Some(asset) = answer.assets.into_iter().find(|asset| asset.name == name) else { return Some(None) };
+    let sha256 = asset.digest?.strip_prefix("sha256:")?.to_ascii_lowercase();
+    let hex = sha256.len() == 64 && sha256.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let url = asset.browser_download_url;
+    let known = url == format!("{FILES}v{version}/{name}") && (1..=LARGEST).contains(&asset.size);
+    (hex && known).then_some(Some(Release { version, url, bytes: asset.size, sha256 }))
+}
+
+/// `mine`보다 새로 공개한 버전. 없으면 `None`.
+pub fn find(get: Get, mine: &str, free_only: bool) -> Result<Option<Release>> {
+    let answer = get(&Request { url: LATEST, range: None, free_only })?;
+    if answer.status != 200 {
+        return Err(Failure::new(Reason::Server, format!("HTTP {}", answer.status)).into());
+    }
+    let mut text = Vec::new();
+    answer.body.take(LONGEST_ANSWER).read_to_end(&mut text)?;
+    let release = read(&text).ok_or("the answer is not one this app knows")?;
+    let mine: Version = mine.parse().map_err(|()| "this app has no proper version")?;
+    Ok(release.filter(|release| release.version > mine))
+}
+
+/// `release`의 파일을 받아 알려 준 것과 같은지 확인한다. 이미 받아 둔 것이면 다시 받지 않는다.
+pub fn receive(get: Get, files: &Path, release: &Release, watch: &Watch) -> Result<PathBuf> {
+    let folder = folder(files);
+    fs::create_dir_all(&folder)?;
+    let path = folder.join(format!("{}.apk", release.version));
+    let part = folder.join(format!("{}.part", release.version));
+    // 다른 버전을 받다 만 것은 이제 쓸 곳이 없다.
+    for entry in fs::read_dir(&folder)?.flatten().filter(|entry| ![&path, &part].contains(&&entry.path())) {
+        _ = fs::remove_file(entry.path());
+    }
+    let same = |path: &Path| -> Result<bool> {
+        watch.verifying(release.bytes);
+        Ok(sha256(File::open(path)?, || watch.keep_going())? == release.sha256)
+    };
+    if path.exists() && same(&path)? {
+        return Ok(path);
+    }
+    fetch_patiently(get, &release.url, 0, release.bytes, &part, watch)?;
+    if !same(&part)? {
+        fs::remove_file(&part)?;
+        return Err(Failure::new(Reason::Damaged, "the file is not the one that was announced").into());
+    }
+    fs::rename(&part, &path)?;
+    Ok(path)
+}
+
+/// 받은 파일이 이 앱의 새 버전인지 보고 설치를 시작한다. 결과는 시스템이 나중에 알린다.
+pub fn install(path: &Path, release: &Release, by_user: bool) -> std::result::Result<(), Trouble> {
+    let packages = platform::inspect(path).and_then(|new| Ok((new, platform::installed()?)));
+    let (new, mine) = packages.map_err(|e| {
+        error!("Verbatim", "update: the file cannot be read: {e}");
+        Trouble::Refused
+    })?;
+    if let Err(why) = new.replaces(&mine, release) {
+        error!("Verbatim", "update: refused, {why}");
+        _ = fs::remove_file(path);
+        return Err(Trouble::Refused);
+    }
+    platform::install(path, release, by_user).map_err(|e| {
+        error!("Verbatim", "update: {e}");
+        Trouble::Install
+    })
+}
+
+/// 설치했거나 쓸모없어진 파일을 지운다. 받고 있으면 그대로 둔다.
+pub fn tidy(files: &Path, mine: &str) {
+    let Some(_turn) = Turn::take() else { return };
+    let Ok(mine) = mine.parse::<Version>() else { return };
+    let newer = |path: &Path| {
+        let version = path.file_stem().and_then(|name| name.to_str()).and_then(|name| name.parse::<Version>().ok());
+        version.is_some_and(|version| version > mine)
+    };
+    for entry in fs::read_dir(folder(files)).into_iter().flatten().flatten() {
+        if !newer(&entry.path()) {
+            _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// 사용자가 앱이나 음성 키보드를 쓰고 있거나 화면을 보고 있는지 여부. 설치하면 프로세스가 끝나므로 그동안에는 하지 않는다.
+fn in_use() -> bool {
+    platform::is_awake() || CONTROLLER.get().is_some_and(|controller| controller.in_use())
+}
+
+/// 하루에 한 번 시스템이 부른다. 새 버전이 있으면 Wi-Fi로 받아 설치한다. `cancel`이 참이 되면 그만두고, 받은 것은 남겨 다음에 이어 받는다.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn by_itself(cancel: &AtomicBool) {
+    let files = platform::dirs().files;
+    if !prefs::saved_settings(&files).updates || in_use() {
+        return;
+    }
+    let Some(_turn) = Turn::take() else { return };
+    let watch = Watch { cancel, report: &|_| {}, metered: Some(&platform::is_metered) };
+    let received = find(platform::get, VERSION, true).and_then(|release| {
+        let Some(release) = release else { return Ok(None) };
+        let path = receive(platform::get, &files, &release, &watch)?;
+        Ok(Some((path, release)))
+    });
+    match received {
+        Ok(None) => info!("Verbatim", "update: this is the latest version"),
+        // 받는 사이에 쓰기 시작했으면 다음에 설치한다.
+        Ok(Some(_)) if cancel.load(Ordering::Relaxed) || in_use() => {}
+        Ok(Some((path, release))) => _ = install(&path, &release, false),
+        Err(e) => error!("Verbatim", "update: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, io::Cursor};
+
+    use tempfile::tempdir;
+    use verbatim_core::{download::Answer, state::Transfer};
+
+    use super::*;
+
+    const APK: &[u8] = b"not really an app";
+
+    fn release(version: &str, content: &[u8]) -> Release {
+        let sha256 = sha256(content, || Ok(())).unwrap();
+        Release { version: version.parse().unwrap(), url: "apk".to_owned(), bytes: content.len() as u64, sha256 }
+    }
+
+    fn answer(status: u16, body: impl Into<Vec<u8>>) -> Answer {
+        Answer { status, whole: None, body: Box::new(Cursor::new(body.into())) }
+    }
+
+    fn latest(_: &Request) -> Result<Answer> {
+        let (base, hash) = ("https://github.com/PubCyBerry/Verbatim/releases/download/v1.2.0", "a".repeat(64));
+        Ok(answer(
+            200,
+            format!(
+                r#"{{"tag_name":"v1.2.0","assets":[{{"name":"verbatim-1.2.0-release.apk","size":9,
+                "digest":"sha256:{hash}","browser_download_url":"{base}/verbatim-1.2.0-release.apk"}}]}}"#
+            ),
+        ))
+    }
+
+    /// 다른 시험이 [`Turn`]을 갖고 있는 동안에는 [`tidy`]가 아무것도 하지 않는다.
+    fn tidy_until(done: impl Fn() -> bool, files: &Path, mine: &str) {
+        while !done() {
+            tidy(files, mine);
+            std::thread::yield_now();
+        }
+    }
+
+    const HASH: &str = "591a2101e8b49fb440c3acbf96cd8a9bd5d0382507eb88ab6899b7a1385ce994";
+
+    fn whole_answer() -> String {
+        format!(
+            r#"{{"tag_name":"v0.23.0","name":"v0.23.0","assets":[
+            {{"name":"verbatim-0.23.0-windows-x64.zip","size":6550370,"digest":"sha256:852d",
+              "browser_download_url":"{FILES}v0.23.0/verbatim-0.23.0-windows-x64.zip"}},
+            {{"name":"verbatim-0.23.0-release.apk","size":19465468,"digest":"sha256:{HASH}",
+              "browser_download_url":"{FILES}v0.23.0/verbatim-0.23.0-release.apk"}}]}}"#
+        )
+    }
+
+    #[test]
+    fn the_answer_names_the_file_for_this_phone() {
+        let url = format!("{FILES}v0.23.0/verbatim-0.23.0-release.apk");
+        let expected = Release { version: "0.23.0".parse().unwrap(), url, bytes: 19_465_468, sha256: HASH.to_owned() };
+        assert_eq!(read(whole_answer().as_bytes()), Some(Some(expected)));
+        // 아직 APK를 올리지 않았다.
+        assert_eq!(read(whole_answer().replace("-release.apk\",", ".zip\",").as_bytes()), Some(None));
+    }
+
+    #[test]
+    fn an_answer_that_is_not_whole_is_not_used() {
+        for (from, to) in [
+            (HASH, "591a"),
+            (HASH, &"z".repeat(64)),
+            ("sha256:591", "sha512:591"),
+            (r#""digest":"sha256:591"#, r#""other":"sha256:591"#),
+            ("v0.23.0/verbatim-0.23.0-release", "v0.22.0/verbatim-0.23.0-release"),
+            ("https://github.com/PubCyBerry/Verbatim/", "https://github.com/Someone/Verbatim/"),
+            ("https://github.com", "http://github.com"),
+            ("19465468", "0"),
+            ("19465468", "3000000000"),
+            (r#""tag_name":"v0.23.0""#, r#""tag_name":"latest""#),
+            ("]}", ""),
+        ] {
+            let changed = whole_answer().replace(from, to);
+            assert_ne!(changed, whole_answer(), "{from}");
+            assert_eq!(read(changed.as_bytes()), None, "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn only_a_newer_release_is_found() {
+        assert_eq!(find(latest, "1.1.9", false).unwrap().unwrap().version.to_string(), "1.2.0");
+        for same_or_newer in ["1.2.0", "1.2.1", "2.0.0"] {
+            assert_eq!(find(latest, same_or_newer, false).unwrap(), None);
+        }
+        assert!(find(|_| Ok(answer(403, "{}")), "1.0.0", false).is_err());
+        assert!(find(|_| Ok(answer(200, "<html>")), "1.0.0", false).is_err());
+    }
+
+    #[test]
+    fn a_file_is_kept_only_when_it_is_the_announced_one() {
+        let (dir, cancel) = (tempdir().unwrap(), AtomicBool::new(false));
+        let steps = RefCell::new(Vec::new());
+        let report = |transfer: Transfer| steps.borrow_mut().push(transfer.verifying);
+        let watch = Watch { cancel: &cancel, report: &report, metered: None };
+        let get: Get = |_| Ok(answer(200, APK));
+        // 크기가 같고 내용이 다르다.
+        let other = release("1.2.0", b"not really an apt");
+        let failed = receive(get, dir.path(), &other, &watch).unwrap_err();
+        assert_eq!(Reason::of(&*failed), Reason::Damaged);
+        assert_eq!(fs::read_dir(folder(dir.path())).unwrap().count(), 0);
+
+        let good = release("1.2.0", APK);
+        let path = receive(get, dir.path(), &good, &watch).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), APK);
+        assert!(steps.borrow().last() == Some(&true));
+        // 받아 둔 것은 다시 받지 않고, 누가 바꿨으면 다시 받는다.
+        let broken: Get = |_| Err(Failure::new(Reason::Server, "no").into());
+        assert!(receive(broken, dir.path(), &good, &watch).is_ok());
+        fs::write(&path, b"someone wrote it").unwrap();
+        // 연결이 끊긴 것으로 보고 기다리지 않게 바로 그만둔다.
+        cancel.store(true, Ordering::Relaxed);
+        assert!(receive(broken, dir.path(), &good, &watch).is_err());
+        cancel.store(false, Ordering::Relaxed);
+        assert_eq!(fs::read(receive(get, dir.path(), &good, &watch).unwrap()).unwrap(), APK);
+
+        // 더 새로운 것을 받으면 앞의 것은 지운다.
+        let newer = receive(get, dir.path(), &release("1.3.0", APK), &watch).unwrap();
+        assert!(!path.exists() && newer.exists());
+        let old = folder(dir.path()).join("1.1.0.part");
+        fs::write(&old, b"half").unwrap();
+        tidy_until(|| !old.exists(), dir.path(), "1.2.0");
+        assert!(newer.exists());
+        tidy_until(|| !newer.exists(), dir.path(), "1.3.0");
+    }
+
+    /// PC에는 APK를 읽는 것이 없다. 읽지 못하는 파일을 설치하지 않는 것과 같은 길이다.
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_installed() {
+        assert_eq!(install(Path::new("none"), &release("1.2.0", APK), true), Err(Trouble::Refused));
+    }
+}

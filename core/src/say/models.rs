@@ -169,19 +169,6 @@ words! {
         ja: "年間売上が1,000万ドル以上の企業は商用利用できません。",
         zh: "年收入达到或超过1000万美元的公司不得用于商业用途。",
     }
-    /// 앱에 넣은, 목소리로 사람을 알아보는 모델의 출처.
-    voice_credit {
-        ko: "화자를 알아보는 모델은 Alibaba 3D-Speaker의 CAM++이고, Apache License 2.0을 따릅니다. 가중치의 형식을 바꿨습니다.",
-        en: "Speakers are recognized with CAM++ from Alibaba's 3D-Speaker, licensed under the Apache License 2.0. The weights were converted to another format.",
-        ja: "話者を見分けるモデルはAlibabaの3D-SpeakerのCAM++で、Apache License 2.0に従います。重みの形式を変換しました。",
-        zh: "识别说话人的模型是阿里巴巴3D-Speaker的CAM++，遵循Apache License 2.0。权重已转换为其他格式。",
-    }
-    lexicon_credit {
-        ko: "키보드의 단어 목록은 국립국어원 \"현대 국어 사용 빈도 조사\"(2002, 공공누리 제1유형)와 AOSP LatinIME의 영어 단어 목록(Copyright 2008 The Android Open Source Project, Apache License 2.0)을 바탕으로 만들었습니다",
-        en: "The keyboard's word lists are adapted from the National Institute of Korean Language's \"Survey of Modern Korean Usage Frequency\" (2002, KOGL Type 1) and the AOSP LatinIME English word list (Copyright 2008 The Android Open Source Project, Apache License 2.0)",
-        ja: "キーボードの単語リストは、韓国国立国語院の「現代国語使用頻度調査」(2002、KOGL第1類型)とAOSP LatinIMEの英語単語リスト(Copyright 2008 The Android Open Source Project, Apache License 2.0)を加工して作成しました",
-        zh: "键盘的词汇表改编自韩国国立国语院的“现代国语使用频率调查”(2002，KOGL 第1类型)和 AOSP LatinIME 的英语词汇表(Copyright 2008 The Android Open Source Project, Apache License 2.0)",
-    }
 
     // 듣던 글을 버리기
     discard_title { ko: "받아쓴 내용을 삭제할까요?", en: "Delete this text?", ja: "文字起こしした文章を破棄しますか？", zh: "要放弃转写的文字吗？" }
