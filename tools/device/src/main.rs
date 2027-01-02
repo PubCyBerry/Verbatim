@@ -53,6 +53,7 @@ fn main() -> Result<()> {
             if matches!(&found, Ok(wrong) if wrong.is_empty()) { "every page came back" } else { "wrong" }
         );
         note(format!("new back {new}, leaving the app"), found);
+        note(format!("new back {new}, switching keyboards"), checks::switching(&device));
     }
     for bars in [Bars::Gestures, Bars::Buttons] {
         note(format!("{bars:?}, the last row"), checks::last_row(&device, bars));

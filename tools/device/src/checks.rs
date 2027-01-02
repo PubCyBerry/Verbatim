@@ -162,6 +162,27 @@ fn going_back(device: &Device) -> Result<Vec<String>> {
     Ok(wrong)
 }
 
+/// 앱의 입력란을 연 채 키보드를 여러 번 바꾼 뒤에도 뒤로 가기가 앱에 닿는지 본다. Android 13에서는 끝난 키보드가 앱의 뒤로 가기를 쥐고 있을 수 있다.
+pub fn switching(device: &Device) -> Result<Vec<String>> {
+    device.open_app()?;
+    let app = device.focus()?;
+    device.press(button(&device.page()?, "Dictionary")?)?;
+    device.press(button(&device.page()?, "Add word")?)?;
+    for _ in 0..4 {
+        device.use_another_keyboard()?;
+        device.use_our_keyboard()?;
+    }
+    device.use_another_keyboard()?;
+    // 키보드, 단어를 더하는 창, 사전, 첫 화면의 차례로 닫힌다.
+    for _ in 0..6 {
+        device.go_back()?;
+        if device.focus()? != app {
+            return Ok(Vec::new());
+        }
+    }
+    Ok(vec!["going back does nothing after the keyboard was switched".to_owned()])
+}
+
 /// 내비게이션 막대가 자판의 맨 아랫줄을 가리지 않는지 본다. 막대의 창은 키보드의 창 위에 놓인다.
 pub fn last_row(device: &Device, bars: Bars) -> Result<Vec<String>> {
     device.reset_screen()?;
