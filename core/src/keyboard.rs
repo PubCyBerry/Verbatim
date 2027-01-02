@@ -28,6 +28,8 @@ pub mod offering;
 pub mod paint;
 pub mod pen;
 #[cfg(test)]
+mod place_tests;
+#[cfg(test)]
 mod reader_tests;
 pub mod resuming;
 pub mod returning;

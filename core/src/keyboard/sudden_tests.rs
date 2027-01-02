@@ -63,6 +63,13 @@ pub(super) struct Mark {
     round: f32,
 }
 
+impl Mark {
+    /// 불투명도를 뺀 색이 `color`인지 여부.
+    pub(super) fn is(&self, color: u32) -> bool {
+        self.color == color
+    }
+}
+
 /// 그린 것을 모두 적는다.
 #[derive(Default)]
 pub(super) struct Seen {
@@ -913,9 +920,10 @@ fn the_buttons_work_right_after_the_ring_is_dropped() {
     }
 }
 
-/// 버튼을 모은 쪽이 바뀌면 세 버튼이 사라지지 않고 새 자리까지 이어서 간다. 마이크는 늘 하나다. 도중에 다시 바뀌어도 그 자리에서 이어 간다.
+/// 버튼을 모은 쪽이 바뀌면 마이크 버튼은 새 자리까지 이어서 간다. 나머지는 미끄러지지 않고, 사라졌다가 새 자리에 나타난다. 도중에 다시 바뀌어도
+/// 그 자리에서 이어 간다.
 #[test]
-fn the_buttons_slide_to_the_other_side() {
+fn the_microphone_slides_and_the_others_hop_to_the_other_side() {
     let centers = |phone: &Phone, icon: &str| -> Vec<f32> {
         let strip = 44.0 - phone.scene.height();
         let icons = phone.last.iter().filter(|mark| mark.rect.y < strip);
@@ -941,9 +949,16 @@ fn the_buttons_slide_to_the_other_side() {
                 drop(phone.frame());
                 for (icon, last) in ["Voice", "Mic", "Smile"].into_iter().zip(&mut last) {
                     let now = centers(&phone, icon);
-                    assert_eq!(now.len(), 1, "{from:?} {to:?} {icon} {frame}: {now:?}");
-                    assert!((now[0] - *last).abs() < 45.0, "{from:?} {to:?} {icon} {frame}: {last} {now:?}");
-                    *last = now[0];
+                    let case = format!("{from:?} {to:?} {icon} {frame}: {last} {now:?}");
+                    // 사라진 동안에는 그리지 않는다.
+                    let Some(&at) = now.first().filter(|_| now.len() == 1) else {
+                        assert!(now.is_empty() && icon != "Mic", "{case}");
+                        *last = f32::NAN;
+                        continue;
+                    };
+                    let most = if icon == "Mic" { 45.0 } else { 0.1 };
+                    assert!(last.is_nan() || (at - *last).abs() < most, "{case}");
+                    *last = at;
                 }
             }
             let seats = [Target::Board, Target::Mic, Target::Emojis].map(|target| {

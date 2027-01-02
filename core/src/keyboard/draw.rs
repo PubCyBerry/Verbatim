@@ -177,16 +177,25 @@ impl Scene {
             self.fades.borrow_mut().hand_over(Part::Mic, if self.from_left { TWIN } else { "" });
             return self.draw_strip_leaving(canvas, now);
         }
-        let [voice, mic, emojis] = self.slide(now);
+        let [voice, emojis, mic, twin] = self.slide(now);
         let room = self.draw_strip_words(canvas, now);
         finish_row(&self.fades, canvas, self.still, now);
         if let Some(room) = room {
-            self.draw_voice_button(canvas, voice, room, now);
-            self.draw_emojis_button(canvas, emojis, room, now);
+            if let Some((voice, shown)) = voice {
+                self.draw_voice_button(canvas, voice, room * shown, now);
+            }
+            if let Some((emojis, shown)) = emojis {
+                self.draw_emojis_button(canvas, emojis, room * shown, now);
+            }
         }
         finish_buttons(&self.fades, canvas, self.still, now);
         if !self.emojis_open() && self.mic_above() {
-            self.draw_mic(canvas, mic, self.strip_seen(now), now);
+            let seen = self.strip_seen(now);
+            for (name, button) in [(TWIN, twin), ("", mic)] {
+                if let Some((button, shown)) = button {
+                    self.draw_mic(canvas, name, button, [seen, shown], now);
+                }
+            }
         }
     }
 
@@ -241,7 +250,6 @@ impl Scene {
         if !self.opens_voice() || self.emojis_open() {
             return;
         }
-        self.cover(canvas, button, now);
         if !self.voices() {
             // 음성 판에서 누른 자국이 새 자리에 남지 않게 한다.
             self.draw_touch(canvas, button, Target::Board, now);
@@ -253,37 +261,34 @@ impl Scene {
         });
     }
 
-    /// 위의 줄의 마이크 버튼. 자리를 옮기는 동안 다른 것의 위를 지나가므로 나중에 그린다.
-    fn draw_mic(&self, canvas: &mut dyn Canvas, mic: Rect, room: f32, now: u64) {
-        self.cover(canvas, mic, now);
-        let twin = self.mic_twin().map(|twin| (twin, TWIN));
-        for (button, name) in twin.into_iter().chain([(mic, "")]) {
-            // 막대가 돌아오는 쪽만 막대에 자리를 내어 준다.
-            let lands = (name == TWIN) == self.from_left;
-            let room = if lands { room * (1.0 - self.shown.at(now)) } else { room };
-            // 나눈 자판에서는 완료와 자리가 같다. 그것이 사라진 뒤에 나타난다.
-            let room = if self.paired() { room * (1.0 - self.fades.borrow().going(Part::Done, now)) } else { room };
-            // 다시 받아쓰는 동안에는 나눈 자판의 양쪽 마이크가 그대로 있다.
-            let room = room.max(part(self.offers.at(now), 0.4, 1.0));
-            let pressed = self.touched(Target::Mic, now);
-            let (off, aside) = (self.muted.at(now).clamp(0.0, 1.0), self.refusal(Target::Mic, now).1);
-            let pill = self.pill(button).scaled(mix(1.0, PRESSED_WIDE, pressed));
-            let pill = Rect { x: pill.x + aside, ..pill };
-            // 쓸 수 없으면 눌리는 버튼의 색을 잃고 사선이 그어진다.
-            let back = self.theme.ink.mix(self.theme.fill, off);
-            let ink = self.theme.on_ink.mix(self.theme.ink_3, off);
-            self.show(canvas, (Part::Mic, name), None, now, &mut |canvas| {
-                canvas.round_rect(pill, pill.h / 2.0, back.fade(room));
-                self.draw_icon(canvas, Icon::Mic, pill.center(), self.dp(ICON_M), ink.fade(room));
-                if off <= 0.01 {
-                    return;
-                }
-                let ((x, y), size) = (pill.center(), self.dp(ICON_M) * off);
-                // 사선의 옆을 바탕색으로 비워 그림과 붙어 보이지 않게 한다.
-                self.draw_icon(canvas, Icon::Slash, (x + self.dp(1.7), y - self.dp(1.5)), size, back.fade(room));
-                self.draw_icon(canvas, Icon::Slash, (x, y), size, ink.fade(room));
-            });
-        }
+    /// 위의 줄의 마이크 버튼. 자리를 옮기는 동안 글의 위를 지나가므로 나중에 그린다. `room`은 줄에서, `shown`은 새 자리로 가는 동안 보이는 정도다.
+    fn draw_mic(&self, canvas: &mut dyn Canvas, name: &str, button: Rect, [room, shown]: [f32; 2], now: u64) {
+        self.cover(canvas, button, now);
+        // 막대가 돌아오는 쪽만 막대에 자리를 내어 준다.
+        let lands = (name == TWIN) == self.from_left;
+        let room = if lands { room * (1.0 - self.shown.at(now)) } else { room };
+        // 나눈 자판에서는 완료와 자리가 같다. 그것이 사라진 뒤에 나타난다.
+        let room = if self.paired() { room * (1.0 - self.fades.borrow().going(Part::Done, now)) } else { room };
+        // 다시 받아쓰는 동안에는 나눈 자판의 양쪽 마이크가 그대로 있다.
+        let room = room.max(part(self.offers.at(now), 0.4, 1.0)) * shown;
+        let pressed = self.touched(Target::Mic, now);
+        let (off, aside) = (self.muted.at(now).clamp(0.0, 1.0), self.refusal(Target::Mic, now).1);
+        let pill = self.pill(button).scaled(mix(1.0, PRESSED_WIDE, pressed));
+        let pill = Rect { x: pill.x + aside, ..pill };
+        // 쓸 수 없으면 눌리는 버튼의 색을 잃고 사선이 그어진다.
+        let back = self.theme.ink.mix(self.theme.fill, off);
+        let ink = self.theme.on_ink.mix(self.theme.ink_3, off);
+        self.show(canvas, (Part::Mic, name), None, now, &mut |canvas| {
+            canvas.round_rect(pill, pill.h / 2.0, back.fade(room));
+            self.draw_icon(canvas, Icon::Mic, pill.center(), self.dp(ICON_M), ink.fade(room));
+            if off <= 0.01 {
+                return;
+            }
+            let ((x, y), size) = (pill.center(), self.dp(ICON_M) * off);
+            // 사선의 옆을 바탕색으로 비워 그림과 붙어 보이지 않게 한다.
+            self.draw_icon(canvas, Icon::Slash, (x + self.dp(1.7), y - self.dp(1.5)), size, back.fade(room));
+            self.draw_icon(canvas, Icon::Slash, (x, y), size, ink.fade(room));
+        });
     }
 
     /// 위의 줄의 붙여넣기 버튼.
@@ -406,7 +411,6 @@ impl Scene {
         self.draw_touch(canvas, button, Target::Emojis, now);
         let (name, ink) = (if self.emojis_open() { "open" } else { "" }, self.theme.ink_2);
         self.show(canvas, (Part::Emojis, name), None, now, &mut |canvas| {
-            self.cover(canvas, button, now);
             self.draw_icon(canvas, icon, button.center(), self.dp(ICON_M), ink.fade(room));
         });
     }
