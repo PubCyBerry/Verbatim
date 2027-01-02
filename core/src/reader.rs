@@ -152,6 +152,11 @@ impl Focus {
         self.told.push(Told::Content);
     }
 
+    /// 초점이 있는 항목의 가운데.
+    pub fn at(&self) -> Option<(f32, f32)> {
+        self.focused.as_ref().map(|entry| entry.rect.center())
+    }
+
     /// 초점이 없어도 읽을 것 가운데 새로 생기거나 바뀐 것을 알린다.
     pub fn spoke(&mut self, before: &[Entry], now: &[Entry]) {
         let news = now.iter().filter(|entry| {

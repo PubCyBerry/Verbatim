@@ -529,7 +529,7 @@ fn the_text_runs_under_a_handle_pulled_to_the_end() {
             if rig.find("30번째").is_some_and(|(_, y)| y > 100.0) {
                 break;
             }
-            rig.screen.scroll(false, ms(rig.now));
+            rig.screen.scroll(false, None, ms(rig.now));
             rig.settle();
         }
         rig.screen.drift(500.0, ms(rig.now));
@@ -595,7 +595,7 @@ fn the_text_stops_when_the_selection_ends_under_the_finger() {
     ];
     for end in ends {
         let mut rig = Rig::dictating((1..60).map(line).collect(), true);
-        rig.screen.scroll(false, ms(rig.now));
+        rig.screen.scroll(false, None, ms(rig.now));
         rig.settle();
         rig.touch(TouchKind::Down, MARGIN + 60.0, 400.0);
         rig.now += 450;
@@ -1032,7 +1032,7 @@ fn what_is_being_read_stays_when_the_words_become_bubbles() {
     let day = |rig: &Rig| rig.texts().iter().any(|(text, _, y)| text.ends_with("요일") && *y > TOP + PEOPLE);
     let mut rig = Rig::dictating((0..40).map(said).collect(), true);
     for _ in 0..3 {
-        rig.screen.scroll(false, ms(rig.now));
+        rig.screen.scroll(false, None, ms(rig.now));
         rig.settle();
     }
     // 말하는 동안에는 말풍선이 아니라 글이다.
@@ -1047,7 +1047,7 @@ fn what_is_being_read_stays_when_the_words_become_bubbles() {
     assert!((place(&rig) - before).abs() < 0.5, "{} {before}", place(&rig));
     assert!(!day(&rig));
     for _ in 0..10 {
-        rig.screen.scroll(false, ms(rig.now));
+        rig.screen.scroll(false, None, ms(rig.now));
         rig.settle();
     }
     assert!(day(&rig));

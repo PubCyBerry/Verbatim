@@ -589,7 +589,7 @@ fn a_reader_can_hold_and_scroll() {
     assert!(rig.screen.perform(key, Gesture::Hold, ms(rig.now)));
     assert_eq!(rig.seen(), ["hold 0"]);
     assert!(!rig.screen.perform(key, Gesture::More, ms(rig.now)));
-    assert!(!rig.screen.scroll(false, ms(rig.now)) && rig.screen.scroll(true, ms(rig.now)));
+    assert!(!rig.screen.scroll(false, None, ms(rig.now)) && rig.screen.scroll(true, None, ms(rig.now)));
     rig.settle();
     assert_eq!(rig.screen.pages[0].board.scroll.at(ms(rig.now)).round(), 480.0);
 }
