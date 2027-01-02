@@ -21,6 +21,7 @@ impl PageName {
             | Self::Gestures
             | Self::Typing
             | Self::Autofill
+            | Self::People
             | Self::About
             | Self::Shortcut => Self::Settings,
         }

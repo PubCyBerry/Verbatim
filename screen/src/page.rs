@@ -40,6 +40,8 @@ pub enum PageName {
     Typing,
     /// 설정의 "비밀번호 자동 완성".
     Autofill,
+    /// 설정의 "화자". 목소리를 아는 사람의 목록이다.
+    People,
     /// PC에서 단축키를 고르는 창. 이 페이지만 보이고 아래 막대가 없다.
     Shortcut,
     /// 받아쓰고 있거나 방금 받아쓴 글.
@@ -93,6 +95,8 @@ pub enum Window {
     Word(Option<String>),
     /// 부르는 말이 이것인 자주 쓰는 글. `None`이면 새 글.
     Phrase(Option<String>),
+    /// 목소리를 아는, 이 이름의 사람.
+    Person(String),
     Language,
     /// 화면의 글을 적는 언어.
     Locale,

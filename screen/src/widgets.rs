@@ -139,7 +139,7 @@ pub fn shortened(text: &str, face: Face, width: f32, room: &mut Room) -> Line {
 
 /// 가장 긴 낱말의 폭. 이보다 좁으면 낱말의 가운데에서 줄이 나뉜다.
 pub(crate) fn narrowest(text: &str, face: Face, room: &mut Room) -> f32 {
-    text.split_whitespace().map(|word| room.line(word, face).width).fold(0.0, f32::max)
+    text.split(|c: char| c.is_whitespace() && c != '\u{a0}').map(|word| room.line(word, face).width).fold(0.0, f32::max)
 }
 
 /// 버튼의 모양.

@@ -19,6 +19,7 @@ mod gpu_checks;
 mod key;
 mod learned;
 mod panics;
+mod people;
 mod platform;
 mod prefs;
 mod records;

@@ -906,10 +906,9 @@ impl Phone {
         let mut found = BTreeSet::new();
         let shown = self.screen.laid(self.now);
         let laid: Vec<_> = shown.iter().filter(|laid| laid.front && !laid.item.pinned).collect();
-        // 내용의 양쪽 끝은 첫 제목이나 묶음에서 읽는다.
-        let Some(column) = laid.iter().find(|laid| ["group", "heading", "title"].contains(&laid.item.id.0)) else {
-            return found;
-        };
+        // 내용의 양쪽 끝은 첫 묶음에서 읽고, 묶음이 없으면 제목에서 읽는다. 하위 페이지의 제목은 뒤로 버튼의 옆에서 시작한다.
+        let first = |kinds: &[&str]| laid.iter().find(|laid| kinds.contains(&laid.item.id.0));
+        let Some(column) = first(&["group"]).or_else(|| first(&["heading", "title"])) else { return found };
         let left = column.rect.x;
         let Shape { width, insets, .. } = self.shape;
         // 창의 제목은 내용의 폭을 다 쓴다. 가려지는 폭이 왼쪽과 오른쪽에서 다르면 여백도 다르다.
@@ -1118,6 +1117,7 @@ fn every_page_and_window_is_listed() {
         PageName::Compare => 9,
         PageName::Typing => 10,
         PageName::Autofill => 5,
+        PageName::People => 14,
         PageName::Shortcut => 11,
         PageName::Writers => 12,
         PageName::About => 13,
@@ -1155,11 +1155,12 @@ fn every_page_and_window_is_listed() {
         Window::Trim(_) => 29,
         Window::CostsData(_) => 30,
         Window::Appearance => 26,
+        Window::Person(_) => 32,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
-    assert_eq!(listed, (0..14).collect());
+    assert_eq!(listed, (0..15).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
-    assert_eq!(listed, (0..32).collect());
+    assert_eq!(listed, (0..33).collect());
     let case = |case: &Case| match case {
         Case::Usual => 0,
         Case::Crowded => 1,

@@ -81,6 +81,8 @@ pub struct Speakers {
     pub id: i32,
     /// 화자를 구하지 못했으면 비어 있다.
     pub turns: Vec<SpeakerTurn>,
+    /// 구간의 소리.
+    pub pcm: Vec<f32>,
     /// 모델을 실행하는 데 걸린 시간.
     pub wall_ms: u64,
 }
@@ -109,7 +111,7 @@ impl SpeakerLabeler {
                 Vec::new()
             });
             numbers.assign(&mut turns);
-            Some(Speakers { id, turns, wall_ms: started.elapsed().as_millis() as u64 })
+            Some(Speakers { id, turns, pcm, wall_ms: started.elapsed().as_millis() as u64 })
         };
         Self { jobs: Background::new("verbatim-diar", run, on_speakers), waiting: Waiting::default(), max_speakers }
     }

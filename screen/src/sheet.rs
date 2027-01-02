@@ -26,7 +26,7 @@ use crate::{
     data::Data,
     item::{Act, Drag, Enter, Grab, Id, Item, Look, Order, Role, Selection},
     page::{MARGIN, Page, Plan, Room, Window},
-    pages::{dictionary::WordForm, phrases::PhraseForm},
+    pages::{dictionary::WordForm, people::PersonForm, phrases::PhraseForm},
     stage::Time,
     veil::veil,
     widgets::{Side, Words},
@@ -70,6 +70,7 @@ pub fn open(window: Window, data: &Data) -> Box<dyn Page> {
         Window::Alike(offer) => Box::new(fixing::Similar::new(*offer)),
         Window::Word(word) => Box::new(WordForm::new(word, data)),
         Window::Phrase(call) => Box::new(PhraseForm::new(call, data)),
+        Window::Person(name) => Box::new(PersonForm::new(name)),
         Window::Language => Box::new(choices::language()),
         Window::Locale => Box::new(choices::locale()),
         Window::Split => Box::new(choices::split()),
@@ -331,6 +332,28 @@ impl Body for WordForm {
 
     fn submitted(&mut self, field: Id) -> Vec<Act> {
         Self::submitted(self, field)
+    }
+}
+
+impl Body for PersonForm {
+    fn title(&self, _: &Data) -> String {
+        say::sheets::speaker_name().to_owned()
+    }
+
+    fn lay(&mut self, data: &Data, width: f32, room: &mut Room) -> (Vec<Item>, f32) {
+        Self::lay(self, data, width, room)
+    }
+
+    fn act(&mut self, name: &'static str, _: u64, _: &Data, _: Time) -> Vec<Act> {
+        Self::act(self, name)
+    }
+
+    fn typed(&mut self, _: Id, text: &str) {
+        Self::typed(self, text);
+    }
+
+    fn submitted(&mut self, _: Id) -> Vec<Act> {
+        Self::submitted(self)
     }
 }
 

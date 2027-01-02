@@ -4,6 +4,7 @@ use verbatim_core::tokens::S3;
 use verbatim_core::{
     ipc::Command,
     moves::Reach,
+    people::Known,
     record::speaker_name,
     say::{self, terms},
     speaker::Cast,
@@ -16,7 +17,7 @@ use crate::{
     item::{Act, Id, Item, Keys, Look, Order},
     page::Room,
     stage::Time,
-    widgets::{Button, Input, Kind, LABEL, Living, Row, Stack, flip},
+    widgets::{Button, Input, Kind, LABEL, Living, Row, Stack, flip, pills, shortened},
 };
 
 /// 줄의 번호. 합칠 화자의 줄은 그 화자의 번호를 쓰며, 0보다 크다.
@@ -32,13 +33,18 @@ pub struct Naming {
     /// 누구와 합칠지 고르는 중인지 여부.
     merging: bool,
     living: Living,
+    /// 고를 수 있게 보인, 목소리를 아는 사람의 이름.
+    known: Vec<String>,
 }
+
+/// 한 번에 보이는 아는 사람의 수.
+const MOST_KNOWN: usize = 6;
 
 impl Naming {
     pub fn new(record: u64, speaker: i32, data: &Data) -> Self {
         let given = data.source(record).1.iter().find(|(number, _)| *number == speaker);
         let draft = given.map(|(_, name)| name.clone()).unwrap_or_default();
-        Self { record, speaker, draft, twin: None, merging: false, living: Living::default() }
+        Self { record, speaker, draft, twin: None, merging: false, living: Living::default(), known: Vec::new() }
     }
 
     /// 기록에 나오는 화자.
@@ -55,6 +61,19 @@ impl Naming {
         speakers.contains(&self.speaker).then(|| speakers.iter().copied().find(same)).flatten()
     }
 
+    /// 이 화자일 수 있는 아는 사람. 적은 글자로 시작하는 이름만 남기고, 많이 대화한 사람부터 둔다. 이 기록의 다른 화자가 쓰는 이름은 뺀다.
+    fn choices(&self, data: &Data) -> Vec<String> {
+        let (names, draft) = (data.source(self.record).1, self.draft.trim().to_lowercase());
+        let used = |name: &str| names.iter().any(|(other, given)| *other != self.speaker && given == name);
+        let fits = |known: &&Known| {
+            let name = known.name.to_lowercase();
+            name.starts_with(&draft) && name != draft && !used(&known.name)
+        };
+        let mut known: Vec<&Known> = data.people.iter().filter(fits).collect();
+        known.sort_by_key(|known| std::cmp::Reverse(known.talks));
+        known.into_iter().take(MOST_KNOWN).map(|known| known.name.clone()).collect()
+    }
+
     fn join(&self, other: i32, name: &str) -> Vec<Act> {
         let record = self.record;
         let command = Command::MoveSpeaker { record, from: Some(self.speaker), to: Some(other), reach: Reach::All };
@@ -67,6 +86,11 @@ impl Naming {
         let (record, speaker, name) = (self.record, self.speaker, self.draft.clone());
         vec![Act::Do(Order::Ask(Command::NameSpeaker { record, speaker, name })), Act::Back]
     }
+}
+
+/// 이름이 길면 줄여 적는다. 버튼이 창의 폭을 다 채우지 않아 여럿 가운데 하나로 보인다.
+fn fitted(name: &str, width: f32, room: &mut Room) -> String {
+    String::from_utf16_lossy(shortened(name, LABEL, width * 0.75, room).letters.units())
 }
 
 impl Body for Naming {
@@ -122,6 +146,15 @@ impl Body for Naming {
             stack.button(Button::new(Id::one("save"), say::sheets::only_name(), Act::Own("save", 0)), room);
             return (stack.items, stack.y);
         }
+        self.known = self.choices(data);
+        if !self.known.is_empty() {
+            stack.space(8.0, room);
+            let names: Vec<String> = self.known.iter().map(|name| fitted(name, width, room)).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let (items, height) = pills("known", &names, usize::MAX, (0.0, stack.y), width, room);
+            stack.items.extend(items);
+            stack.y += height;
+        }
         // 화자가 한 명이면 말풍선이 아니라 글로 보이고, 합칠 사람도 없다.
         if speakers.len() > 1 && speakers.contains(&self.speaker) {
             let own = data.me(self.record) == Some(self.speaker);
@@ -144,6 +177,10 @@ impl Body for Naming {
             "merge" => {
                 self.merging = true;
                 Vec::new()
+            }
+            "known" => {
+                self.known.get(number as usize).cloned().into_iter().for_each(|name| self.draft = name);
+                self.save()
             }
             "into" => self.join(number as i32, &speaker_name(data.source(self.record).1, number as i32)),
             "join" => self.twin.map_or_else(|| self.save(), |twin| self.join(twin, self.draft.trim())),

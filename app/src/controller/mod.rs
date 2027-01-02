@@ -13,6 +13,7 @@ mod gpu;
 mod import;
 mod picked;
 mod playing;
+mod recognizing;
 mod recording;
 mod redivide;
 mod rehear;
@@ -27,7 +28,7 @@ use std::{
     collections::HashMap,
     io,
     sync::{
-        Condvar, Mutex, MutexGuard, RwLock,
+        Arc, Condvar, Mutex, MutexGuard, RwLock,
         atomic::{AtomicBool, AtomicI32, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
@@ -45,6 +46,7 @@ use verbatim_core::{
     lessons::{self, Lessons},
     manner::is_ending,
     mishear::Offer,
+    people::Ears,
     record::{Keep, Record, Source},
     say,
     settings::{Change, Settings},
@@ -70,6 +72,7 @@ use crate::{
     files::{ModelFiles, remove_old_vad},
     gpu_checks::GpuChecks,
     learned::Learned,
+    people::Voices,
     platform::{self, Dirs, Permission},
     prefs::{Prefs, TOLD_MANNER},
     records::Records,
@@ -163,6 +166,12 @@ pub struct Controller {
     importer: Importer,
     /// 말을 마친 기록의 화자를 저절로 다시 나누는 스레드가 있는지 여부.
     redividing: Mutex<bool>,
+    /// 이름을 붙인 사람의 목소리.
+    voices: Voices,
+    /// 목소리의 특징을 구하는 모델. 없으면 사람을 알아보지 않는다.
+    ears: RwLock<Option<Arc<dyn Ears>>>,
+    /// 녹음을 다시 들어야 하는 일.
+    hearing: Mutex<Vec<recognizing::Due>>,
     /// 소리를 듣는 스레드에 하는 부탁.
     player: Sender<playing::Ask>,
     /// 자동 시험.
@@ -212,6 +221,7 @@ impl Controller {
         let gpus = Gpus::new(GpuChecks::open(&dirs.files, app_version));
         let records = Mutex::new(Records::start(&dirs.files));
         let learned = Learned::open(&dirs.files);
+        let voices = Voices::open(&dirs.files, learned.key);
         let files = ModelFiles::open(dirs.models.clone());
         remove_old_vad(&dirs.files);
         picked::drop_copy(&dirs.files);
@@ -276,6 +286,9 @@ impl Controller {
             writer,
             importer: Importer::default(),
             redividing: Mutex::default(),
+            voices,
+            ears: RwLock::new(None),
+            hearing: Mutex::default(),
             player,
             autotests: Runner::default(),
         }));
@@ -284,6 +297,7 @@ impl Controller {
         controller.show_records();
         controller.show_dictionary();
         controller.show_phrases();
+        controller.show_people();
         controller.show_lessons();
         controller.pause_learning();
         controller.save_learned();
@@ -392,6 +406,7 @@ impl Controller {
                 self.view.update(|s| s.guide = true);
             }
             self.drop_trashed();
+            self.voices.forget_removed();
             self.hide_comparison();
             self.ask_player(playing::Ask::Hidden);
         }
@@ -419,6 +434,9 @@ impl Controller {
             || self.engine.is_poisoned()
             || self.importer.chosen.is_broken()
             || self.redividing.is_poisoned()
+            || self.voices.is_broken()
+            || self.ears.is_poisoned()
+            || self.hearing.is_poisoned()
             || self.labeler.is_poisoned()
             || self.recording.is_poisoned()
             || self.released.is_poisoned()
@@ -611,7 +629,7 @@ impl Controller {
             Command::OpenRecord(id) => {
                 let open = self.imported(id).or_else(|| self.copying_record(id));
                 if let Some(record) = open.or_else(|| self.records.lock().unwrap().load(id)) {
-                    self.view.answer(Event::Record(Box::new(record)));
+                    self.view.answer(Event::Record(Box::new(record.for_screen())));
                 }
             }
             Command::Play(play) => self.ask_player(playing::Ask::Play(play)),
@@ -705,6 +723,9 @@ impl Controller {
                 saved.unwrap_or_else(|e| self.cannot_save(say::app::the_phrases(), say::app::then_delete(), &e));
                 self.show_phrases();
             }
+            Command::RenamePerson { old, new } => self.rename_person(&old, &new),
+            Command::RemovePerson(name) => self.remove_person(&name),
+            Command::RestorePerson => self.restore_person(),
             Command::Download(model) => self.download(model, None),
             Command::DownloadOver { fetch, free_only } if fetch.npu => {
                 self.download_npu(fetch.model, Some(free_only));

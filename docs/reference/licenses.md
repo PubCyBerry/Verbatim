@@ -19,7 +19,7 @@ description: 모델, 라이브러리, 샘플 음성, 낱말 목록, 아이콘의
 | Unicode 표(`nn/assets/unicode.bin`) | MIT | handy-computer/transcribe.cpp v0.6.0 (`fcdf11c`)의 표를 옮김(`nn/examples/pack_unicode.rs`) |
 | Silero VAD v6.2 | MIT | snakers4/silero-vad, handy-computer의 GGUF에서 가중치만 옮김(`nn/examples/pack_vad.rs`). GGUF는 v0.6.1 태그의 `app/src/main/assets/silero-vad-v6.2-F32.gguf`(SHA-256 `0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6`) |
 | Nemotron 3 Diarization 가중치 | OpenMDW-1.1 | nvidia/Nemotron-3-Diarization, GGUF 변환 handy-computer. APK에 넣지 않고 앱에서 받음 |
-| CAM++의 코드 | Apache-2.0 | modelscope/3D-Speaker의 구조를 `nn/src/voice.rs`에 옮김. 가중치는 저장소와 APK에 없음 |
+| CAM++의 코드와 가중치 (APK에 포함) | Apache-2.0 | 코드는 modelscope/3D-Speaker의 구조를 `nn/src/voice.rs`에 옮김. 가중치는 ModelScope의 `iic/speech_campplus_sv_zh_en_16k-common_advanced`에 있는 `campplus_cn_en_common.pt`(SHA-256 `92f29b94e6948786a26778c9e302525d185bb08c8b9f5252ed98776902840199`)를 `tools/voice/convert.py`로 바꿔 `nn/assets/campplus-f16.gguf`에 둠(SHA-256 `35525697a71babcecd4053b2635564e3f6cf961356a44eca83e8c37325d12670`). 전문은 아래 낱말 목록의 것과 같은 파일에 있음 |
 | 샘플 음성 | CC BY 4.0 | Google FLEURS test split (모델 저장소의 예제 클립) |
 | QNN runtime 라이브러리 (APK에 포함) | Qualcomm AI Runtime의 license (비공개 소프트웨어, 재배포 조건은 AAR의 `LICENSE.pdf`) | Maven `com.qualcomm.qti:qnn-runtime` 2.53.0 |
 | QNN header (빌드에 사용, 저장소에 없음) | 위와 같음 | Qualcomm AI Runtime SDK 2.53.0.261127 |

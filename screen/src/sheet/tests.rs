@@ -9,6 +9,7 @@ use verbatim_core::{
     mishear::Offer,
     moves::Reach,
     paint::{Colors, Letters},
+    people::Known,
     play::{Play, Playing},
     record::{Keep, Record, Source, Summary},
     refine::{Edit, Kind, Rules},
@@ -1979,4 +1980,34 @@ fn a_window_is_never_empty_while_it_asks_the_next_thing() {
     rig.settle();
     rig.tap("화자 2");
     watch(&mut rig, "reach");
+}
+
+/// 화자의 이름을 적는 창에서 목소리를 아는 사람을 골라 바로 붙인다.
+#[test]
+fn a_known_person_can_be_picked_instead_of_typed() {
+    let mut rig = Rig::new(Window::SpeakerName { record: RECORD, speaker: 2 }, state(), SHAPE, 1.0);
+    let known = |name: &str, talks| Known { name: name.to_owned(), talks, ms: 60_000 };
+    // 민수는 이 기록의 다른 화자가 쓰고 있다.
+    let people = vec![known("서연", 1), known("민수", 9), known("서준", 3), known("Mina", 2)];
+    rig.screen.apply(Event::People(people), rig.now);
+    rig.settle();
+    let offered = |rig: &Rig| {
+        let all = rig.names().into_iter().filter(|name| ["서연", "민수", "서준", "Mina"].contains(&name.as_str()));
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(offered(&rig), ["서준", "Mina", "서연"]);
+    rig.tap("이름");
+    rig.settle();
+    for (typed, left) in
+        [("서", &["서준", "서연"][..]), ("서연", &[]), ("mi", &["Mina"]), ("지", &[]), ("", &["서준", "Mina", "서연"])]
+    {
+        rig.screen.typed(typed, rig.now);
+        rig.settle();
+        assert_eq!(offered(&rig), left, "{typed}");
+    }
+    rig.screen.take_orders();
+    rig.tap("서연");
+    rig.frame();
+    let named = Command::NameSpeaker { record: RECORD, speaker: 2, name: "서연".to_owned() };
+    assert!(rig.screen.take_orders().contains(&Order::Ask(named)));
 }

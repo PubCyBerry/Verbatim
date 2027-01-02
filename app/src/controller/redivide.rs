@@ -4,7 +4,10 @@
 //! [`Record::owed`]에 있다. 사용자가 시킨 것이 아니므로 알림을 띄우지 않고, [`Turn`](super::turn::Turn)도 갖지 않는다. 사용자가 시킨 일이
 //! 시작되면 그만두고 나중에 처음부터 한다.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use verbatim_core::{
     audio::SAMPLE_RATE,
@@ -22,6 +25,7 @@ use super::{
     editing::Edited,
     engine::millis,
     import::GLANCE,
+    recognizing::{Due, Old, may_hear},
     spawn,
 };
 use crate::platform;
@@ -39,6 +43,9 @@ const CHECK_EVERY: usize = 30 * SAMPLE_RATE;
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
     Divide(u64),
+    /// 사용자가 이름을 붙인 화자의 목소리를 듣는다.
+    Hear(Due),
+    Old(Old),
     /// 말을 마치거나, 하던 일이 끝나거나, 충전하거나, 식기를 기다린다.
     Wait,
     Nothing,
@@ -51,11 +58,12 @@ impl Controller {
             return;
         }
         spawn("verbatim-redivide", move || {
+            // 저장하지 못한 것을 되풀이하지 않는다.
+            let mut tried = HashSet::new();
             loop {
                 // 할 것이 없음을 보고 끝내는 사이에 새로 생긴 것을 놓치지 않게, 잡은 채로 본다.
                 let mut running = self.redividing.lock().unwrap();
-                let id = match self.next_owed(power()) {
-                    Next::Divide(id) => id,
+                let next = match self.next_owed(power(), &tried) {
                     // 앱이 가려지면 시스템이 멈출 수 있다. 다시 보일 때 부른다.
                     Next::Wait if self.view.visible() => {
                         drop(running);
@@ -66,22 +74,42 @@ impl Controller {
                         *running = false;
                         return;
                     }
+                    next => next,
                 };
                 drop(running);
-                match self.another_diarizer() {
-                    Ok(ear) => self.divide_one_owed(id, ear, &power),
-                    // 다시 해도 같을 수 있다. 하고 있는 것으로 남겨 두어, 앱을 다시 켤 때까지 시작하지 않는다.
-                    Err(_) => return,
+                match next {
+                    Next::Hear(due) => self.hear_due(&due),
+                    Next::Old(old) => {
+                        if self.hear_old(old, &power) {
+                            tried.insert(old.record());
+                        }
+                    }
+                    Next::Divide(id) => match self.another_diarizer() {
+                        Ok(ear) => self.divide_one_owed(id, ear, &power),
+                        // 다시 해도 같을 수 있다. 하고 있는 것으로 남겨 두어, 앱을 다시 켤 때까지 시작하지 않는다.
+                        Err(_) => return,
+                    },
+                    Next::Wait | Next::Nothing => {}
                 }
             }
         });
     }
 
-    fn next_owed(&self, power: Power) -> Next {
+    fn next_owed(&self, power: Power, tried: &HashSet<u64>) -> Next {
         if !self.view.read(|s| s.settings.diarize) || !self.files.installed(catalog::DIARIZER) {
             return Next::Nothing;
         }
-        self.next_of(self.owing(), power)
+        if let Some(due) = self.next_due() {
+            return if self.is_in_the_way() { Next::Wait } else { Next::Hear(due) };
+        }
+        match self.next_of(self.owing(), power) {
+            Next::Nothing => match self.next_old(tried) {
+                Some(old) if may_hear(power) && !self.is_in_the_way() => Next::Old(old),
+                Some(_) => Next::Wait,
+                None => Next::Nothing,
+            },
+            next => next,
+        }
     }
 
     fn next_of(&self, owing: Vec<(u64, u8)>, power: Power) -> Next {
@@ -104,7 +132,7 @@ impl Controller {
     }
 
     /// 사용자가 하는 일이 있는지 여부. 말하거나, 음성 키보드를 열어 두었거나, 뒤에서 하는 일을 시켰다.
-    fn is_in_the_way(&self) -> bool {
+    pub(super) fn is_in_the_way(&self) -> bool {
         self.is_taken() || self.view.watches(Source::Keyboard) || self.is_dictating() || !self.may_work()
     }
 
@@ -114,7 +142,7 @@ impl Controller {
     }
 
     /// 기록 `id`의 화자를 다시 나눈다. 끝내지 못하면 기다리는 것으로 남는다.
-    fn divide_one_owed(&self, id: u64, mut ear: impl Ear, power: &dyn Fn() -> Power) {
+    pub(super) fn divide_one_owed(&self, id: u64, mut ear: impl Ear, power: &dyn Fn() -> Power) {
         let source = {
             let records = self.records.lock().unwrap();
             records.tape(id).and_then(|path| Recorded::open(&path, records.tape_samples(id)).ok())
@@ -192,9 +220,25 @@ impl Controller {
 
     /// 구한 화자를 넣고, 바뀌었는지 돌려준다. 듣는 사이에 사용자가 이름을 붙이거나 화자를 고치거나 직접 다시 나눴으면 넣지 않는다.
     fn put_found(&self, id: u64, found: &Found) -> bool {
+        let voices = self.ears().and_then(|ears| {
+            let (mut divided, _) = self.read_record(id)?;
+            divided.divide_by_itself(found.clone());
+            // 그사이에 말하기 시작하면 쉬었다가 이어 듣는다. 이 기록에 이어 말하면 다 말한 뒤에 처음부터 다시 나눈다.
+            let go_on = || {
+                while self.is_in_the_way() && !self.is_open_again(id) {
+                    self.await_change(GLANCE);
+                }
+                !self.is_open_again(id)
+            };
+            let heard = self.hear_tape(&divided, &*ears, |_| true, &go_on).ok()?;
+            Some((ears, divided, heard))
+        });
         // 창을 연 채로 화자의 번호가 바뀌면, 거기에 적은 이름이 붙을 곳이 없어진다. 만지는 동안에는 누르려던 것이 움직인다.
         while self.view.is_busy() {
             self.await_change(GLANCE);
+        }
+        if let Some((ears, divided, heard)) = voices {
+            return self.put_names(id, &divided, Some(found), &heard, &*ears);
         }
         let edit = |record: &mut Record| record.owed.is_some() && record.divide_by_itself(found.clone());
         let unsaved = (say::app::the_changed_speaker(), say::app::then_change());

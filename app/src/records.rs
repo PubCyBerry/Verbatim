@@ -72,7 +72,7 @@ enum Line<'a> {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         apart: Vec<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        file: Option<Origin>,
+        file: Option<Box<Origin>>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -87,6 +87,12 @@ enum Line<'a> {
         undivided: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         owed: Option<u8>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        guessed: Vec<(i32, String)>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unguessed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        talk: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rest: Option<Box<Rest>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -103,6 +109,10 @@ struct Kept {
     sound: Sound,
     /// [`Record::owed`]와 같다.
     owed: Option<u8>,
+    /// 이름을 붙였지만 아직 그 목소리에서 배운 적이 없는지 여부.
+    unheard: bool,
+    /// [`Record::talk`]와 같다.
+    talk: Option<u64>,
 }
 
 /// 기록에 글이 있는지, 없으면 녹음을 받아써 보았는지.
@@ -214,10 +224,20 @@ impl Iterator for Reader {
 
 impl Kept {
     fn of(record: &Record) -> Self {
+        let names = record.shown_names();
         // 화면의 언어를 바꿔도 찾을 수 있게 모든 언어의 이름("화자 1 Speaker 1")을 적는다.
-        let name = |speaker| Locale::ALL.map(|l| within(l, || speaker_name(&record.names, speaker))).join(" ");
+        let name = |speaker| Locale::ALL.map(|l| within(l, || speaker_name(&names, speaker))).join(" ");
         let text = prose::full_text(&record.segments, &Cast::of(&record.segments), name);
-        Self { summary: record.summary(), text: text.to_lowercase(), sound: Sound::Written, owed: record.owed }
+        // 다시 받아쓴 기록의 이름은 앞의 기록에서 가져온 것이다.
+        let again = record.file.as_ref().is_some_and(|file| file.again.is_some()) && !record.is_filled();
+        Self {
+            summary: record.summary(),
+            text: text.to_lowercase(),
+            sound: Sound::Written,
+            owed: record.owed,
+            unheard: !record.names.is_empty() && record.talk.is_none() && record.source == Source::App && !again,
+            talk: record.talk,
+        }
     }
 
     /// 글이 없고 길이가 `tape_ms`인 소리만 있는 기록.
@@ -229,7 +249,7 @@ impl Kept {
             ..record.summary()
         };
         let sound = if record.is_filled() { Sound::Tried } else { Sound::Waiting };
-        Self { summary, text: String::new(), sound, owed: None }
+        Self { summary, text: String::new(), sound, owed: None, unheard: false, talk: None }
     }
 }
 
@@ -551,6 +571,18 @@ impl Records {
     /// 화자를 다시 나누기를 기다리는 기록과 시작한 횟수.
     pub fn owing(&self) -> impl Iterator<Item = (u64, u8)> {
         self.kept.iter().filter_map(|(id, kept)| Some((*id, kept.owed?)))
+    }
+
+    /// 사용자가 이름을 붙였지만 아직 배운 적이 없고 녹음이 있는 기록. 새것부터.
+    pub fn unheard(&self) -> Vec<u64> {
+        let unheard = self.kept.iter().rev().filter(|(_, kept)| kept.unheard).map(|(id, _)| *id);
+        unheard.filter(|id| self.tape_ms(*id) > 0).collect()
+    }
+
+    /// [`Record::talk`]가 `talk`이고 녹음이 있는 기록.
+    pub fn taped_talk(&self, talk: u64) -> Option<u64> {
+        let (id, _) = self.kept.iter().find(|(_, kept)| kept.talk == Some(talk))?;
+        (self.tape_ms(*id) > 0).then_some(*id)
     }
 
     /// 파일에 있는 기록을 목록에 넣는다. 지우지 못한 기록도 목록에 있어야 사용자가 다시 지울 수 있다.
@@ -887,6 +919,9 @@ fn head(record: &Record) -> String {
         divided,
         undivided,
         owed,
+        guessed,
+        unguessed,
+        talk,
         rest,
         untaped,
         ..
@@ -898,12 +933,15 @@ fn head(record: &Record) -> String {
         own: *own,
         moves: moves.clone(),
         apart: apart.clone(),
-        file: file.clone(),
+        file: file.clone().map(Box::new),
         model: *model,
         ended: *ended,
         divided: divided.clone(),
         undivided: *undivided,
         owed: *owed,
+        guessed: guessed.clone(),
+        unguessed: *unguessed,
+        talk: *talk,
         rest: rest.clone().map(Box::new),
         untaped: *untaped,
     })
@@ -1068,14 +1106,18 @@ fn parse_lines(id: u64, bytes: &[u8]) -> (Record, Read, Lines<'_>) {
                 divided,
                 undivided,
                 owed,
+                guessed,
+                unguessed,
+                talk,
                 rest,
                 untaped,
                 ..
             } => {
                 (record.source, record.names, record.moves) = (source, names, moves);
-                (record.own, record.apart, record.file, record.model) = (own, apart, file, model);
+                (record.own, record.apart, record.file, record.model) = (own, apart, file.map(|file| *file), model);
                 (record.ended, record.divided, record.rest) = (ended, divided, rest.map(|rest| *rest));
                 (record.untaped, record.undivided, record.owed) = (untaped, undivided, owed);
+                (record.guessed, record.unguessed, record.talk) = (guessed, unguessed, talk);
             }
             Line::Segment(segment) => match record.segments.iter_mut().rfind(|s| s.id == segment.id) {
                 Some(known) => *known = (*segment).into_owned(),
@@ -1634,10 +1676,12 @@ mod tests {
         let mut records = Records::open(dir.path());
         say(&mut records, 1, 1600);
         records.begin(&record(1, &[])).unwrap();
-        let known = Record { ended: Some(9), ..record(1, &["글"]) };
+        let guessed = vec![(2, "민지".to_owned())];
+        let known = Record { ended: Some(9), guessed, talk: Some(u64::MAX), ..record(1, &["글"]) };
         records.append(&known, &known.segments[0]).unwrap();
         let read = Records::open(dir.path()).load(1).unwrap();
         assert_eq!((read.ended, read.segments.len()), (Some(9), 1));
+        assert_eq!((read.guessed, read.talk, read.names), (known.guessed, known.talk, Vec::new()));
     }
 
     #[test]

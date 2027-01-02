@@ -48,6 +48,18 @@ impl Recorded {
     }
 }
 
+impl Recorded {
+    /// `from`부터 `count`개의 샘플. 차례대로 읽는 것과 섞어 쓰지 않는다.
+    pub(super) fn part(&mut self, from: u64, count: usize) -> io::Result<Vec<f32>> {
+        self.file.seek(SeekFrom::Start(WAV_HEADER as u64 + 2 * from))?;
+        let mut bytes = vec![0; 2 * count];
+        self.file.read_exact(&mut bytes)?;
+        let mut sound = Vec::new();
+        decode_pcm(&bytes, &mut sound);
+        Ok(sound)
+    }
+}
+
 impl SoundSource for Recorded {
     fn length_ms(&self) -> Option<u64> {
         Some(self.length_ms)

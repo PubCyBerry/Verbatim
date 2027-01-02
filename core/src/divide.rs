@@ -50,6 +50,8 @@ pub struct Divided {
     /// 구간의 번호와 모델이 구한 화자.
     heard: Vec<(i32, Vec<SpeakerTurn>)>,
     names: Vec<(i32, String)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    guessed: Vec<(i32, String)>,
     own: Option<i32>,
     moves: Vec<Move>,
 }
@@ -88,6 +90,7 @@ impl Record {
         let old = Divided {
             heard: record.segments.iter().map(|segment| (segment.id, segment.heard().to_vec())).collect(),
             names: record.names.clone(),
+            guessed: record.guessed.clone(),
             own: record.own,
             moves: record.moves.clone(),
         };
@@ -106,6 +109,7 @@ impl Record {
         let shown: BTreeSet<i32> =
             record.segments.iter().flat_map(|segment| &segment.turns).map(|turn| turn.speaker).collect();
         record.names.retain(|(speaker, _)| shown.contains(speaker));
+        record.guessed.retain(|(speaker, _)| shown.contains(speaker));
         record.own = record.own.filter(|&speaker| !lost(speaker));
         let same = |(old, new): (&Segment, &Segment)| old.turns == new.turns;
         if self.segments.iter().zip(&record.segments).all(same) {
@@ -145,7 +149,8 @@ impl Record {
                 segment.hear(turns);
             }
         }
-        (self.names, self.own, self.moves) = (old.names, old.own, old.moves);
+        (self.names, self.guessed) = (old.names, old.guessed);
+        (self.own, self.moves) = (old.own, old.moves);
         self.undivided = true;
         self.place_all();
         true
@@ -202,10 +207,23 @@ mod tests {
         assert!(talk.divides_by_itself());
         assert!(!record(&[1, 1]).divides_by_itself());
         assert!(!Record { names: vec![(1, "지은".to_owned())], ..talk.clone() }.divides_by_itself());
+        // 앱이 붙인 이름은 사용자가 고친 것이 아니다.
+        assert!(Record { guessed: vec![(1, "지은".to_owned())], ..talk.clone() }.divides_by_itself());
         assert!(!Record { own: Some(1), ..talk.clone() }.divides_by_itself());
         assert!(!Record { undivided: true, ..talk.clone() }.divides_by_itself());
         assert!(!Record { source: Source::Keyboard, ..talk.clone() }.divides_by_itself());
         assert!(!Record { file: Some(crate::import::Origin::default()), ..talk }.divides_by_itself());
+    }
+
+    #[test]
+    fn guessed_names_follow_their_speakers_and_come_back() {
+        let mut talk = record(&[1, 2, 1, 3]);
+        let guessed: Vec<_> = [(1, "지은"), (3, "서준")].map(|(speaker, name)| (speaker, name.to_owned())).into();
+        talk.guessed = guessed.clone();
+        assert!(talk.divide_by_itself(found(&[1, 2, 1, 1])));
+        assert_eq!(talk.guessed, guessed[..1]);
+        assert!(talk.undo_divide());
+        assert_eq!(talk.guessed, guessed);
     }
 
     #[test]

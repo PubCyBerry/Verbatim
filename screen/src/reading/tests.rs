@@ -1269,3 +1269,45 @@ fn speed_of_an_endless_paragraph() {
         );
     }
 }
+
+/// 화자 1이 누구인지 알게 되면 위의 문단까지 한꺼번에 이름이 바뀐다. 글은 움직이지 않고, 두 이름이 겹쳐 보이지 않는다.
+#[test]
+fn a_name_found_while_talking_takes_the_place_of_the_number() {
+    let said = |id: i32, speaker: i32, text: &str| Segment {
+        started_at: id as u64 * 60_000,
+        turns: vec![SpeakerTurn { speaker, start_ms: 0, end_ms: 2_500 }],
+        ..segment(id, text)
+    };
+    let all = vec![said(1, 1, "내일 봐요."), said(2, 2, "네, 좋아요."), said(3, 1, "아홉 시에 만나요.")];
+    let mut rig = Rig::dictating(all, true);
+    let places = |rig: &Rig| ["내일 봐요.", "네, 좋아요.", "아홉 시에 만나요."].map(|text| rig.find(text).unwrap());
+    let count = |rig: &Rig, name: &str| rig.texts().iter().filter(|(text, ..)| text == name).count();
+    // 맨 위의 목록에서 둘째 화자의 자리.
+    let second = |rig: &Rig| {
+        let all = rig.texts().into_iter().filter(|(text, ..)| text == "화자 2");
+        all.min_by(|a, b| a.2.total_cmp(&b.2)).unwrap().1
+    };
+    let (stood, mut from) = (places(&rig), second(&rig));
+    let began = from;
+    assert_eq!((count(&rig, "화자 1"), count(&rig, "화자 2")), (3, 2));
+    let names = vec![(1, "마케팅본부 김서연".to_owned())];
+    let session = Session { record: 1_798_016_400_000, names, ..Session::default() };
+    let settings = Settings { tape: false, ..Settings::default() };
+    let state = State { recording: true, session: Some(session), ..State::new(settings) };
+    rig.send(Event::State(Box::new(state)));
+    let (mut old, mut new) = (0, 0);
+    for _ in 0..60 {
+        rig.now += 16;
+        rig.frame();
+        let (number, name) = (count(&rig, "화자 1"), count(&rig, "마케팅본부 김서연"));
+        assert!(number == 0 || name == 0, "both are seen: {number} {name}");
+        assert!([0, 3].contains(&number) && [0, 3].contains(&name), "all of them change at once: {number} {name}");
+        old += usize::from(number > 0);
+        new += usize::from(name > 0);
+        assert_eq!(places(&rig), stood);
+        let at = second(&rig);
+        assert!((at - from).abs() < 24.0, "the next speaker jumps from {from} to {at}");
+        from = at;
+    }
+    assert!(old >= 2 && new > 30 && from > began + 40.0, "{old} {new} {began} {from}");
+}

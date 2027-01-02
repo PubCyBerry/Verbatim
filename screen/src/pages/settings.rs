@@ -37,6 +37,7 @@ const LOCALE: u64 = 17;
 const APPEARANCE: u64 = 18;
 const ABOUT: u64 = 20;
 const LEARN: u64 = 21;
+const PEOPLE: u64 = 22;
 
 #[derive(Default)]
 pub struct Settings {
@@ -67,6 +68,10 @@ impl Page for Settings {
                 .detail(say::records::learn_fixes_note())
                 .switch(settings.lessons),
         ];
+        if !data.people.is_empty() {
+            let count = say::records::people_count(data.people.len());
+            rows.push(Row::new(PEOPLE, say::records::people()).value(count).opens(Act::Open(PageName::People)));
+        }
         if state.keyboard != Setup::Unsupported {
             rows.push(Row::new(DROP_STOP, terms::drop_stop()).switch(settings.drop_stop));
         }

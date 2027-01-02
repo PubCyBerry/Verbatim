@@ -198,6 +198,7 @@ impl<A> Entry<A> {
         match self.item.enter {
             Enter::None => {}
             Enter::Fade => *alpha = fade(now),
+            Enter::Follow => *alpha = fade(now + FADE_OUT),
             Enter::Grow => {
                 *pivot = (self.item.rect.w / 2.0, self.item.rect.h / 2.0);
                 *scale = Track::new(SMALL, 1.0, GLIDES, now);
@@ -231,7 +232,7 @@ impl<A> Entry<A> {
                 x.go(x.target() + dx, GLIDES, now, now);
                 y.go(y.target() + dy, GLIDES, now, now);
             }
-            Enter::Fade => self.moves.fade(0.0, FADE_OUT, now, now),
+            Enter::Fade | Enter::Follow => self.moves.fade(0.0, FADE_OUT, now, now),
             Enter::Spread(to) => {
                 let Moves { x, y, w, h, .. } = &mut self.moves;
                 x.go(x.target() + to.x, MORPHS, now, now);

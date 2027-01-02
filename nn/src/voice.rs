@@ -12,6 +12,9 @@ use crate::{
     tiny::linear::{Linear, Scratch},
 };
 
+/// `tools/voice/convert.py`로 만든 가중치. 앱에 넣어 내려받지 않아도 쓴다.
+pub const WEIGHTS: &[u8] = include_bytes!("../assets/campplus-f16.gguf");
+
 /// 벡터의 길이.
 pub const WIDTH: usize = 192;
 

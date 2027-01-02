@@ -19,6 +19,7 @@ pub mod pack;
 pub mod samples;
 pub mod session;
 pub mod vad;
+pub mod voices;
 pub mod worker;
 pub mod writer;
 

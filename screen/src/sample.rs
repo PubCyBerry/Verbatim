@@ -17,6 +17,7 @@ use verbatim_core::{
     keyboard::Setup,
     lessons::Lesson,
     mishear,
+    people::Known,
     phrases::Phrase,
     play::{Play, Playing},
     record::{Keep, Record, Source, Usage},
@@ -86,7 +87,7 @@ const SPOKEN: [&str; 4] = [
 const WORD_MS: u64 = 280;
 
 /// 모든 페이지의 이름과 제목. `record`는 열어 볼 기록이다.
-pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 14] {
+pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 15] {
     [
         ("home", "홈", PageName::Home),
         ("history", "기록", PageName::History),
@@ -99,6 +100,7 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 14] {
         ("gestures", "제스처 및 피드백", PageName::Gestures),
         ("typing", "레이아웃 및 입력", PageName::Typing),
         ("autofill", "비밀번호 자동 완성", PageName::Autofill),
+        ("people", "화자", PageName::People),
         ("shortcut", "단축키", PageName::Shortcut),
         ("dictation", "받아쓰기", PageName::Dictation),
         ("record", "기록 하나", PageName::Record(record)),
@@ -106,7 +108,7 @@ pub fn pages(record: u64) -> [(&'static str, &'static str, PageName); 14] {
 }
 
 /// 페이지 위에 여는 창. `record`는 구간과 화자를 보여 줄 기록이다.
-pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 35] {
+pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 36] {
     [
         ("segment", "구간 자세히", Window::Segment { record, segment: 0 }),
         ("speaker", "화자 이름", Window::SpeakerName { record, speaker: 1 }),
@@ -121,6 +123,7 @@ pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 35] {
         ("word", "단어 편집", Window::Word(Some("Hexagon".to_owned()))),
         ("new-phrase", "새 자주 쓰는 글", Window::Phrase(None)),
         ("phrase", "단축어 편집", Window::Phrase(Some("집 주소".to_owned()))),
+        ("person", "아는 화자", Window::Person("김서연".to_owned())),
         ("language", "인식 언어", Window::Language),
         ("locale", "앱 언어", Window::Locale),
         ("split", "분할 키보드", Window::Split),
@@ -144,6 +147,11 @@ pub fn windows(record: u64) -> [(&'static str, &'static str, Window); 35] {
         ("delete-model", "모델 지우기", Window::DeleteModel(catalog::DEFAULT)),
         ("delete-npu", "NPU용 encoder 지우기", Window::DeleteNpu(catalog::DEFAULT)),
     ]
+}
+
+/// 목소리를 아는 사람.
+fn known(name: &str, talks: usize, ms: u64) -> Known {
+    Known { name: name.to_owned(), talks, ms }
 }
 
 /// 모바일 데이터에서 받으려는 언어 모델.
@@ -256,6 +264,9 @@ pub struct App {
     dictionary: Vec<Entry>,
     lessons: Vec<Lesson>,
     phrases: Vec<Phrase>,
+    people: Vec<Known>,
+    /// 마지막에 지운 사람.
+    removed: Option<Known>,
     /// 지금 받아쓰고 있거나 방금 받아쓴 기록.
     current: Record,
     /// 받아쓰고 있는 음성 파일의 기록.
@@ -292,6 +303,8 @@ impl App {
         let phrase = |call: &str, text: &str| Phrase { call: call.to_owned(), text: text.to_owned() };
         let greeting = "안녕하세요.\n문의해 주셔서 감사합니다.\n확인하고 다시 연락드리겠습니다.";
         let phrases = vec![phrase("집 주소", "가온시 나루로 12\n3층"), phrase("문의 인사", greeting)];
+        let talks = [("김서연", 12, 185 * 60), ("박준호", 3, 42 * 60), ("이하늘", 1, 6 * 60), ("정다온", 1, 48)];
+        let people = talks.map(|(name, talks, seconds)| known(name, talks, seconds * 1_000)).into();
         let dictionary = vec![entry("Hexagon", &["헥사곤"]), entry("Verbatim", &["버버팀"]), entry("받아쓰기", &[])];
         for model in [catalog::DEFAULT, catalog::DIARIZER] {
             state.model_mut(model).file.installed = true;
@@ -305,6 +318,8 @@ impl App {
                 .map(|(wrong, right)| Lesson::new(wrong, right))
                 .into(),
             phrases,
+            people,
+            removed: None,
             current: Record::default(),
             reading: Record::default(),
             dividing: 0,
@@ -321,6 +336,7 @@ impl App {
                 app.state.keyboard = if step == Guide::Writer { Setup::Chosen } else { Setup::Off };
                 catalog::WRITERS.iter().for_each(|&writer| app.state.model_mut(writer).file = FileState::default());
                 (app.records, app.dictionary, app.lessons, app.phrases) = Default::default();
+                app.people.clear();
             }
             Case::Fresh | Case::Guided(Guide::Model) => {
                 let mut state = State::new(app.state.settings.clone());
@@ -332,6 +348,7 @@ impl App {
                     dictionary: Vec::new(),
                     lessons: Vec::new(),
                     phrases: Vec::new(),
+                    people: Vec::new(),
                     ..app
                 };
             }
@@ -444,6 +461,8 @@ impl App {
             text: "여러 줄로 적은 긴 글입니다.\n".repeat(i + 1),
         };
         self.phrases.extend((0..12).map(phrase));
+        let person = |i: usize| known(&format!("{} {i}", NAMES[i % 4]), i * 7, i as u64 * 50 * 60_000);
+        self.people.extend((0..12).map(person));
         // 이름이 긴 것. 화면 언어마다 다른 모델을 고르지 않게 id로 견준다.
         self.state.settings.model = catalog::ALL.into_iter().max_by_key(|model| model.id.len()).unwrap();
         self.state.memory_bytes = 3_456_789_012;
@@ -459,6 +478,7 @@ impl App {
             Event::Dictionary(self.dictionary.clone()),
             Event::Lessons(self.lessons.clone()),
             Event::Phrases(self.phrases.clone()),
+            Event::People(self.people.clone()),
         ]
     }
 
@@ -608,6 +628,19 @@ impl App {
                 self.phrases.retain(|known| Some(&known.call) != call.as_ref() && known.call != phrase.call);
                 self.phrases.insert(0, phrase);
                 vec![Event::Phrases(self.phrases.clone())]
+            }
+            Command::RenamePerson { old, new } => {
+                self.people.iter_mut().filter(|known| known.name == old).for_each(|known| known.name.clone_from(&new));
+                vec![Event::People(self.people.clone())]
+            }
+            Command::RemovePerson(name) => {
+                self.removed = self.people.iter().find(|known| known.name == name).cloned();
+                self.people.retain(|known| known.name != name);
+                vec![Event::People(self.people.clone())]
+            }
+            Command::RestorePerson => {
+                self.people.extend(self.removed.take());
+                vec![Event::People(self.people.clone())]
             }
             Command::DeletePhrase(call) => {
                 self.phrases.retain(|known| known.call != call);

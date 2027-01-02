@@ -26,6 +26,7 @@ use verbatim_core::{
     import::{Origin, Step},
     ipc::Event,
     mishear::Offer,
+    people::{Heard, with_guessed},
     record::{Keep, Record, Source},
     say,
     settings::Settings,
@@ -45,12 +46,13 @@ use super::{
     editing::{Edited, put_segments},
     engine::Engine,
     playing::Ask,
+    recognizing::Due,
     spawn,
 };
 use crate::{
     export,
     prefs::TOLD_TAPE,
-    records::{Reader, Records, set_name},
+    records::{Reader, Records},
     sent,
 };
 
@@ -104,6 +106,12 @@ pub(super) struct Dictation {
     permit: Option<Permit>,
     pub(super) refining: Refining,
     looking: Looking,
+    /// 화자마다 지금까지 들은 목소리.
+    pub(super) heard: Heard,
+    /// 말하는 동안 앱이 붙인 이름. 도중에 앱이 끝나면 남지 않도록 말을 마친 뒤에 기록으로 옮긴다.
+    pub(super) guessed: Vec<(i32, String)>,
+    /// 말을 마친 뒤 이름을 정하고 목소리에서 배웠는지 여부.
+    pub(super) settled: bool,
     /// 음성 파일을 받아쓰는 중인지 여부. 받아쓴 구간의 사이에는 기다리는 구간이 없어도 아직 끝난 것이 아니다.
     reading: bool,
 }
@@ -156,7 +164,13 @@ impl Dictation {
 
     pub(super) fn session(&self) -> Session {
         let Record { id: record, source, ref names, tape_ms, ended, .. } = self.record;
-        Session { record, source, names: names.clone(), me: self.record.me(), tape_ms, ended }
+        let names = with_guessed(names, &self.record.guessed_with(&self.guessed));
+        Session { record, source, names, me: self.record.me(), tape_ms, ended }
+    }
+
+    /// 이 받아쓰기의 목소리에서 배워도 되는지 여부.
+    pub(super) fn learns(&self) -> bool {
+        self.saved && !self.replayed
     }
 
     /// 지운 뒤에 되돌릴 수 있게 전사를 마친 구간만 남긴다. 되돌릴 글이 없으면 `None`.
@@ -170,6 +184,7 @@ impl Dictation {
         self.since = self.record.segments.last()?.id + 1;
         self.listening = false;
         self.looking = Looking::default();
+        self.heard = Heard::default();
         if self.refining != Refining::Done {
             self.refining = Refining::Needed;
         }
@@ -262,11 +277,11 @@ impl Sessions {
         self.live.as_ref().is_some_and(|live| live.record.id == id)
     }
 
-    fn all(&self) -> impl Iterator<Item = &Dictation> {
+    pub(super) fn all(&self) -> impl Iterator<Item = &Dictation> {
         self.closing.iter().chain(&self.typing).chain(&self.live).chain(&self.file)
     }
 
-    fn all_mut(&mut self) -> impl Iterator<Item = &mut Dictation> {
+    pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Dictation> {
         self.closing.iter_mut().chain(&mut self.typing).chain(&mut self.live).chain(&mut self.file)
     }
 
@@ -360,7 +375,7 @@ impl Controller {
             self.view.notice(say::app::tape_shared());
         }
         if let Some(latest) = latest.as_mut().filter(|latest| !shared && fits(latest)) {
-            (latest.since, latest.listening) = (first_segment, true);
+            (latest.since, latest.listening, latest.settled) = (first_segment, true, false);
             latest.replayed = self.view.read(|s| s.replaying);
             latest.taped = self.records.lock().unwrap().tape_samples(latest.record.id);
             latest.record.tape_ms = samples_to_ms(latest.taped as usize);
@@ -405,6 +420,9 @@ impl Controller {
             permit: saved.then(Permit::said_in_app),
             refining: Refining::Done,
             looking: Looking::default(),
+            heard: Heard::default(),
+            guessed: Vec::new(),
+            settled: false,
             reading: false,
         };
         self.aim_tape(&latest);
@@ -661,7 +679,8 @@ impl Controller {
     /// 할 일이 모두 끝난 기록을 저장한다. 저장하지 못한 기록은 두었다가 다음에 다시 저장한다.
     fn save_finished(&self, sessions: &mut Sessions) {
         let keep = self.view.settings().keep;
-        let (mut listed, mut silenced) = (false, false);
+        let (mut listed, mut silenced, mut named) = (false, false, false);
+        let live = sessions.live.as_ref().map(|live| live.record.id);
         for dictation in sessions.all_mut().filter(|d| d.changed && !d.busy()) {
             if !dictation.saved {
                 dictation.changed = false;
@@ -671,6 +690,8 @@ impl Controller {
                 listed |= self.save_file(dictation, keep);
                 continue;
             }
+            self.settle_people(dictation, keep);
+            named |= live == Some(dictation.record.id);
             let mut record = dictation.record.clone();
             record.segments.retain(|s| s.state == SegmentState::Done);
             let mut records = self.records.lock().unwrap();
@@ -703,6 +724,12 @@ impl Controller {
                     }
                 }
                 Err(e) => self.warn(dictation, &e),
+            }
+        }
+        if let Some(live) = sessions.live.as_ref().filter(|_| named) {
+            let session = live.session();
+            if self.view.read(|s| s.session.as_ref() != Some(&session)) {
+                self.view.update(|s| s.session = Some(session));
             }
         }
         sessions.closing.retain(|d| d.changed || d.busy());
@@ -750,7 +777,10 @@ impl Controller {
         if self.view.read(|s| s.unkept != unkept) {
             self.view.update(|s| s.unkept = unkept);
         }
-        self.view.answer(Event::Record(Box::new(record)));
+        if kept && !std::mem::replace(&mut dictation.settled, true) {
+            self.owe_hearing(Due::Names(record.id));
+        }
+        self.view.answer(Event::Record(Box::new(record.for_screen())));
         kept
     }
 
@@ -847,10 +877,13 @@ impl Controller {
             permit: None,
             refining: Refining::Done,
             looking: Looking::default(),
+            heard: Heard::default(),
+            guessed: Vec::new(),
+            settled: false,
             reading: true,
         });
         self.view.update(|s| s.unkept = None);
-        self.view.answer(Event::Record(Box::new(record)));
+        self.view.answer(Event::Record(Box::new(record.for_screen())));
     }
 
     /// 구간 `id`를 받아쓴 음성 모델을 그 기록에 적는다. 구간마다 모델이 다르면 마지막 것이 남는다.
@@ -906,7 +939,7 @@ impl Controller {
             if let Some(filling) = filling {
                 // 녹음은 그대로 둔다. 받아써 보았다는 것은 시작할 때 적었다.
                 let tape_ms = self.records.lock().unwrap().tape_ms(id);
-                self.view.answer(Event::Record(Box::new(Record { tape_ms, ..filling.record })));
+                self.view.answer(Event::Record(Box::new(Record { tape_ms, ..filling.record }.for_screen())));
             } else {
                 // 소리만 남지 않게 한다.
                 let removed = self.records.lock().unwrap().save_file(&Record { id, ..Record::default() }, false);
@@ -1636,24 +1669,36 @@ impl Controller {
     }
 
     /// 기록의 화자를 `edit`로 바꾸거나 되돌린다. 바꾸지 못했으면 `edit`가 false를 돌려준다.
-    pub(super) fn move_speaker(&self, id: u64, edit: impl Fn(&mut Record) -> bool) {
-        if matches!(
-            self.edit_record(id, false, (say::app::the_changed_speaker(), say::app::then_change()), edit),
-            Edited::Same
-        ) {
+    pub(super) fn move_speaker(&'static self, id: u64, edit: impl Fn(&mut Record) -> bool) {
+        if matches!(self.change_speakers(id, edit), Edited::Same) {
             self.view.notice(say::app::speaker_moved());
         }
     }
 
+    /// 기록의 화자를 바꾸고, 그 화자들에서 배운 것도 따라 옮긴다.
+    fn change_speakers(&'static self, id: u64, edit: impl Fn(&mut Record) -> bool) -> Edited {
+        let moved = RefCell::new(None);
+        let unsaved = (say::app::the_changed_speaker(), say::app::then_change());
+        let edited = self.edit_record(id, false, unsaved, |record| {
+            let before = record.clone();
+            let changed = edit(record);
+            *moved.borrow_mut() = changed.then(|| (before, record.clone()));
+            changed
+        });
+        if let (Edited::Done { .. }, Some((before, after))) = (&edited, moved.take()) {
+            self.follow_speakers(id, &before, &after);
+        }
+        edited
+    }
+
     /// 기록 `id`에 녹음에서 다시 구한 화자를 넣는다. 사람 수가 몇 명에서 몇 명이 되었는지 돌려주고, 바뀐 것이 없으면 안쪽이
     /// `None`이다. 저장하지 못했으면 알리고 바깥쪽이 `None`이다.
-    pub(super) fn put_speakers(&self, id: u64, found: &Found) -> Option<Option<(usize, usize)>> {
+    pub(super) fn put_speakers(&'static self, id: u64, found: &Found) -> Option<Option<(usize, usize)>> {
         let people = Cell::new(None);
-        let edited =
-            self.edit_record(id, false, (say::app::the_changed_speaker(), say::app::then_change()), |record| {
-                people.set(record.divide(found.clone()));
-                people.get().is_some()
-            });
+        let edited = self.change_speakers(id, |record| {
+            people.set(record.divide(found.clone()));
+            people.get().is_some()
+        });
         (!matches!(edited, Edited::Failed)).then(|| people.get())
     }
 
@@ -1702,13 +1747,6 @@ impl Controller {
     /// 말하고 있거나, 말한 글에 할 일이 남았는지 여부.
     pub(super) fn is_dictating(&self) -> bool {
         self.sessions.lock().unwrap().all().any(|d| !d.reading && d.busy())
-    }
-
-    pub(super) fn name_speaker(&self, id: u64, speaker: i32, name: &str) {
-        self.edit_record(id, false, (say::app::the_speaker_name(), say::app::then_name()), |record| {
-            set_name(&mut record.names, speaker, name);
-            true
-        });
     }
 
     /// 화자를 사용자라고 표시하거나 그 표시를 지운다.
@@ -2457,6 +2495,26 @@ pub(super) mod tests {
         assert_eq!(names(), [(1, "수아".to_owned())]);
         controller.delete_record(id);
         assert!(saved(controller).is_empty());
+    }
+
+    #[test]
+    fn a_guessed_name_gives_way_to_the_user() {
+        for name in ["수아", ""] {
+            let (controller, _dir) = controller();
+            let id = start(controller, false, Source::App, true, 0);
+            controller.start_segment(0, 0);
+            finish(controller, 0, "글");
+            stop(controller);
+            let guessed = [(1, "민지"), (2, "지은")].map(|(speaker, name)| (speaker, name.to_owned()));
+            controller.move_speaker(id, |record| {
+                record.guessed = guessed.to_vec();
+                true
+            });
+            controller.name_speaker(id, 1, name);
+            let record = controller.records.lock().unwrap().load(id).unwrap();
+            assert_eq!(record.guessed, guessed[1..]);
+            assert_eq!(record.names.len(), usize::from(!name.is_empty()));
+        }
     }
 
     #[test]
