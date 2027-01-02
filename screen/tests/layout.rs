@@ -272,10 +272,11 @@ impl Phone {
         self.shape.height - if self.shape.typing { self.shape.insets[2] } else { 0.0 }
     }
 
-    /// 맨 앞에 있는 `id`의 자리. 뒤의 페이지에도 같은 이름이 있을 수 있다.
+    /// 맨 앞에 있는 `id`의 자리. 뒤의 페이지에도 같은 이름이 있을 수 있다. 나란한 목록은 맨 앞이 아니다.
     fn place(&self, id: Id) -> Rect {
         let laid = self.screen.laid(self.now);
-        laid.iter().find(|laid| laid.front && laid.item.id == id).unwrap_or_else(|| panic!("no {id:?}")).rect
+        let found = laid.iter().filter(|laid| laid.item.id == id).max_by_key(|laid| laid.front);
+        found.unwrap_or_else(|| panic!("no {id:?}")).rect
     }
 
     /// `id`가 보일 때까지 민 뒤 가운데를 누른다.
@@ -296,7 +297,7 @@ impl Phone {
 
     fn fields(&self) -> Vec<Id> {
         let laid = self.screen.laid(self.now);
-        laid.iter().filter(|laid| laid.front && laid.item.field.is_some()).map(|laid| laid.item.id).collect()
+        laid.iter().filter(|laid| laid.item.field.is_some()).map(|laid| laid.item.id).collect()
     }
 
     /// 보이는 높이의 `part`만큼 위로 민다.
@@ -1033,8 +1034,10 @@ fn large_screens_keep_the_words_in_a_column() {
             let bar =
                 if large && size.width >= WIDE && size.width > size.height && key != "shortcut" { RAIL } else { 0.0 };
             let whole = size.width - size.insets[1] - size.insets[3] - bar - 40.0;
-            // 기록의 목록은 글의 자리를 비워 두고 막대의 옆에 붙는다.
-            let whole = if bar > 0.0 && key == "history" { LIST - 40.0 } else { whole };
+            // 기록의 목록은 막대의 옆에 붙고 그 오른쪽에 기록이 펼쳐진다.
+            let lists = bar > 0.0 && key == "history";
+            let whole = if lists { LIST - 40.0 } else { whole };
+            let end = if lists { size.insets[3] + bar + LIST } else { size.width };
             let width = if large { whole.min(620.0) } else { whole };
             let left = size.insets[3] + bar + 20.0 + (whole - width) / 2.0;
             let mut phone = Phone::new(Case::Usual, 1.0, size);
@@ -1043,7 +1046,10 @@ fn large_screens_keep_the_words_in_a_column() {
             let (inks, _) = phone.inks();
             let laid = phone.screen.laid(phone.now);
             // 화자의 줄처럼 옆으로 미는 것은 폭을 넘어도 된다.
-            for ink in inks.iter().filter(|ink| ink.rect.x >= bar * density && !slides(&laid, &ink.rect)) {
+            for ink in inks
+                .iter()
+                .filter(|ink| (bar * density..end * density).contains(&ink.rect.x) && !slides(&laid, &ink.rect))
+            {
                 let (from, to) = (ink.rect.x / density, (ink.rect.x + ink.rect.w) / density);
                 let name = format!("{} {key} {}: {:?} {from}~{to}", size.name, ink.item, ink.text);
                 let near = (1.5 / density).max(0.5);
