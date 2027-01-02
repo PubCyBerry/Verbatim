@@ -745,6 +745,58 @@ fn a_refused_paste_button_makes_way_for_suggestions() {
     }
 }
 
+/// 복사한 뒤 바로 글자를 치면 제안은 기다리지 않고 나오고, 붙여넣기 버튼은 제안의 글과 겹치지 않게 비킨다. 겹치지 않는 폭에서는 서서히 옅어진다.
+#[test]
+fn a_paste_button_gives_way_to_suggestions_at_once() {
+    in_both_languages(type_after_copying);
+}
+
+fn type_after_copying() {
+    let (mut found, mut slow) = (Vec::new(), 0);
+    for width in [320.0, 360.0, 384.0, 412.0, 480.0, 600.0, 700.0, 840.0, 1000.0, 1280.0] {
+        for (split, side) in [false, true]
+            .into_iter()
+            .flat_map(|split| [None, Some(Side::Left), Some(Side::Right)].map(|side| (split, side)))
+        {
+            for (preview, gap) in [(false, 30), (false, 90), (true, 30), (true, 90)] {
+                let mut phone = Phone::new(false, true, split);
+                phone.scene.resize(Shape { width, screen: if width < 600.0 { 780.0 } else { 1318.0 }, ..SHAPE });
+                lean(&mut phone.scene, side);
+                (0..60).for_each(|_| drop(phone.frame()));
+                phone.scene.set_copied(true);
+                phone.scene.set_preview(preview.then(|| Preview::Line("관리사무소 앞으로 와 주세요".to_owned())));
+                (0..gap).for_each(|_| drop(phone.frame()));
+                let key = phone.scene.keys().board().find(Code::Char('ㄱ')).expect("the letters are shown").rect;
+                let (x, y) = phone.scene.place(key).center();
+                phone.scene.down(0, x, y, phone.now);
+                (0..3).for_each(|_| drop(phone.watch(1)));
+                phone.scene.up(0, x, y, phone.now);
+                let name = format!("{width} {split} {side:?} {preview} {gap}");
+                let mut leaving = 0;
+                for frame in 0..30 {
+                    phone.frame();
+                    let words = phone.scene.suggested.iter().map(|word| What::Text(word.to_string()));
+                    let words: Vec<_> = words.collect();
+                    let strong = |what: &What| {
+                        let same = phone.last.iter().filter(|mark| mark.what == *what);
+                        same.map(|mark| mark.alpha).fold(0.0, f32::max)
+                    };
+                    // 가운데에서는 마이크 버튼이 비켜 주는 동안 나타나고, 한쪽에 모았으면 첫 프레임부터 있다.
+                    let there = words.first().is_some_and(|word| strong(word) > 0.95);
+                    assert!(there || side.is_none() && frame < 29, "{name} {frame}");
+                    leaving += usize::from(strong(&What::Icon(Icon::Paste)) > FAINT);
+                    found.extend(clashes(&phone.last).into_iter().map(|(a, b)| {
+                        format!("{name} {frame}: {} + {}", self::name(a, &phone.scene), self::name(b, &phone.scene))
+                    }));
+                }
+                slow += usize::from(leaving > 3);
+            }
+        }
+    }
+    assert!(found.is_empty(), "{:?} {}가지\n{}", locale(), found.len(), found.join("\n"));
+    assert!(slow > 50, "{slow}");
+}
+
 #[test]
 fn nothing_appears_or_disappears_in_a_single_frame() {
     in_both_languages(change_at_random);

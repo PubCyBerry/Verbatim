@@ -83,6 +83,32 @@ fn strength(marks: &[Mark]) -> f32 {
     marks.iter().map(of).fold(0.0, f32::max)
 }
 
+/// 글과 그림이 놓인 곳의 왼쪽 끝과 오른쪽 끝. 바탕은 뺀다.
+fn spans(marks: &[Mark], canvas: &mut dyn Canvas) -> Vec<(f32, f32)> {
+    let mut spans = Vec::new();
+    for mark in marks {
+        match mark {
+            Mark::Icon(_, (x, _), size, _) => spans.push((x - size / 2.0, x + size / 2.0)),
+            Mark::Picture(rect, ..) => spans.push((rect.x, rect.x + rect.w)),
+            Mark::Text(text, (x, _), align, kind, _) => {
+                let wide = canvas.width(text, *kind);
+                let from = match align {
+                    Align::Start => *x,
+                    Align::Center => x - wide / 2.0,
+                    Align::End => x - wide,
+                };
+                spans.push((from, from + wide));
+            }
+            Mark::Clipped(rect, marks) => {
+                let inside = |(from, to): (f32, f32)| (from.max(rect.x), to.min(rect.x + rect.w));
+                spans.extend(self::spans(marks, canvas).into_iter().map(inside));
+            }
+            Mark::Fill(..) | Mark::Shape(..) => {}
+        }
+    }
+    spans
+}
+
 fn replay(marks: &[Mark], canvas: &mut dyn Canvas) {
     for mark in marks {
         match mark {
@@ -307,10 +333,22 @@ impl Fades {
             }
         }
         leaving.retain(|old| !still && old.alpha(now) > 0.0);
+        // 제안은 앞의 것을 기다리지 않는다. 같은 자리에서 나가는 것이 제안이 진해진 만큼 먼저 비킨다.
+        let words = slots.iter().find(|slot| slot.part == Part::Suggestions && !leaving.is_empty());
+        let (words, strong) = words.map_or((Vec::new(), 0.0), |slot| {
+            (spans(&slot.marks, canvas), strength(&slot.marks) * spent(slot.since, FADE_IN, now))
+        });
+        let room = |old: &Leaving, canvas: &mut dyn Canvas| {
+            let met = is_in_row(old.part) && strong > 0.0 && {
+                let old = spans(&old.marks, canvas);
+                old.iter().any(|a| words.iter().any(|b| a.0 < b.1 && b.0 < a.1))
+            };
+            if met { 1.0 - strong } else { 1.0 }
+        };
         // 늘 있는 버튼은 옮겨 가며 그 줄의 다른 것을 덮고 있었다. 함께 사라질 때도 위에 그린다.
         for row in [true, false] {
             for old in leaving.iter().filter(|old| picks(old.part) && is_in_row(old.part) == row) {
-                let (fade, center) = (old.alpha(now), (0.0, 0.0));
+                let (fade, center) = (old.alpha(now).min(room(old, canvas)), (0.0, 0.0));
                 replay(&old.marks, &mut Faded { canvas, fade, scale: 1.0, center });
             }
         }
