@@ -98,29 +98,48 @@ pub enum When {
 ///
 /// 글의 끝은 비운다. 물은 말에 마침표를 붙이면 대답으로 읽힌다. 글의 가운데는 말한 글의 부호대로 둔다.
 pub fn unasked(said: &str, answer: &str) -> String {
-    const MARKS: [char; 3] = ['.', '?', '!'];
     let trusted = |sentence: &str| {
-        let sentence = sentence.trim();
         !has_hangul(sentence) || is_question(sentence) || FAVORS.iter().any(|end| sentence.ends_with(end))
     };
-    let (mut out, mut rest) = (String::new(), answer);
-    while let Some(at) = rest.find(MARKS) {
-        // "먹었어?!"처럼 부호가 이어질 수 있다.
-        let (sentence, next) = rest.split_at(at);
-        let (marks, next) = next.split_at(next.find(|c| !MARKS.contains(&c)).unwrap_or(next.len()));
-        let last = sentence.split_whitespace().next_back().unwrap_or_default();
-        // 음성 모델이 소리를 듣고 적은 물음표는 둔다.
-        let heard = || said.contains(&format!("{last}?"));
-        let stopped = !next.is_empty() && said.contains(&format!("{last}."));
-        out += sentence;
-        match marks.contains('?') && !trusted(sentence) && !heard() {
-            true if stopped => out.push('.'),
-            true => {}
-            false => out += marks,
+    let copy = Copy::new(said);
+    let (Some(early), Some(late)) = (copy.kept(answer, false), copy.kept(answer, true)) else {
+        return answer.to_owned();
+    };
+    // 음성 모델이 소리를 듣고 적은 물음표는 둔다.
+    let heard = |end| {
+        copy.words()
+            .zip(early.iter().zip(&late))
+            .any(|((_, marks), (early, late))| asks(marks) && (*early == Some(end) || *late == Some(end)))
+    };
+    let (mut out, mut from, mut sentence) = (String::new(), 0, 0);
+    for ((_, marks), end) in copy.words().zip(&late) {
+        let Some(end) = *end else { continue };
+        let written = marks_at(answer, end);
+        let next = end + written.len();
+        if asks(written) && !heard(end) && !trusted(answer[sentence..end].trim()) {
+            out += &answer[from..end];
+            // 글의 끝은 비운다. 묻는 말인지 알리는 말인지 알 수 없다.
+            out += if next < answer.len() { marks } else { "" };
+            from = next;
         }
-        rest = next;
+        if written.contains(STOPS) {
+            sentence = next;
+        }
     }
-    out + rest
+    out + &answer[from..]
+}
+
+const STOPS: [char; 6] = ['.', '?', '!', '。', '？', '！'];
+
+/// 글 `text`의 `at`에 이어진 부호.
+fn marks_at(text: &str, at: usize) -> &str {
+    let rest = &text[at..];
+    let is_mark = |c: char| STOPS.contains(&c) || matches!(c, ',' | '、' | ':');
+    &rest[..rest.find(|c| !is_mark(c)).unwrap_or(rest.len())]
+}
+
+fn asks(marks: &str) -> bool {
+    marks.contains(['?', '？'])
 }
 
 /// 억양이 없어도 부탁하며 묻는 말의 끝.
@@ -144,16 +163,19 @@ pub fn check(said: &str, answer: &str) -> Option<When> {
         return None;
     }
     let copy = Copy::new(said);
-    let words = |late| {
-        let kept = copy.kept(answer, late)?;
-        Some(copy.words().zip(kept).map(|((word, marks), kept)| Said { word, marks, kept }).collect::<Vec<_>>())
+    let words = |kept: &[Option<usize>]| -> Vec<Said> {
+        copy.words().zip(kept).map(|((word, marks), kept)| Said { word, marks, kept: kept.is_some() }).collect()
     };
-    let (early, late) = (words(false)?, words(true)?);
+    let (early, ends) = (copy.kept(answer, false)?, copy.kept(answer, true)?);
     // "우유 샀어?"의 물음표가 없어지면 물은 말이 알린 말이 된다.
-    let asks = |text: &str| text.matches(['?', '？']).count();
-    if asks(answer) < late.iter().filter(|word| word.kept && asks(word.marks) > 0).count() {
+    if copy
+        .words()
+        .zip(&ends)
+        .any(|((_, marks), end)| asks(marks) && end.is_some_and(|end| !asks(marks_at(answer, end))))
+    {
         return None;
     }
+    let (early, late) = (words(&early), words(&ends));
     // 같은 낱말이 여럿이면 앞의 것을 옮긴 것으로도, 뒤의 것을 옮긴 것으로도 읽힌다. 뒤에 한 말을 통째로 뺀 것으로 읽히면 안 된다.
     let end = early.iter().rposition(|word| word.kept).map_or(0, |last| last + 1);
     if end < early.len() {
