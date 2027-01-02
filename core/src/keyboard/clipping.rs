@@ -314,7 +314,7 @@ impl Scene {
                 canvas.round_rect(shot.inset(-self.dp(1.0)), self.dp(5.0), self.theme.ink_3.fade(fade));
                 canvas.picture(shot, self.dp(4.0), fade);
             } else {
-                canvas.icon(Icon::Paste, (x, y), self.dp(ICON_S), self.theme.ink_2.fade(fade));
+                self.draw_icon(canvas, Icon::Paste, (x, y), self.dp(ICON_S), self.theme.ink_2.fade(fade));
             }
             if !narrow {
                 canvas.clipped(room, &mut |canvas| canvas.text(&text, (room.x, y), Align::Start, kind, ink));

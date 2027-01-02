@@ -22,20 +22,13 @@ const EXCEPTIONS: [(&str, &str, &str); 7] = [
 ];
 
 /// 음성 키보드에서 수를 바로 적어도 되는 줄과 까닭. 줄에 이 글이 있으면 보지 않는다.
-const KEYBOARD: [(&str, &str); 27] = [
-    ("self.dp(27.0), ink)", "납작한 그림이라 크게 그려야 다른 그림과 같은 크기로 보인다"),
-    ("if i == BOARD { 25.0 }", "위와 같음"),
+const KEYBOARD: [(&str, &str); 22] = [
     ("self.dp(1.7)", "사선의 옆을 비우는 폭"),
     ("shot", "찍은 화면을 줄인 그림의 비례"),
     ("let (w, h) = (self.dp(", "위와 같음"),
-    ("step * 0.88", "바뀐 낱말의 바탕이 글의 바깥으로 나가는 폭"),
     ("self.dp(120.0)", "넓은 키인지 가르는 폭"),
-    ("drop = if self.drops", "키의 글자를 작은 기호만큼 내리는 거리"),
-    ("medium: false }", "키와 이모지의 글자 크기. 판의 크기에 맞춘다"),
     ("bulb(bar", "벽에 눌린 버튼의 모서리"),
     ("self.dp(100.0)", "마이크 버튼의 그림이 줄어들기 시작하는 높이"),
-    ("self.dp(38.0) * mix", "마이크 버튼의 그림"),
-    ("self.dp(36.0) * scale", "완료의 그림"),
     ("self.dp(46.0)", "파형의 가장 큰 높이"),
     ("mix(6.0, 8.0, lit)", "기다리는 점의 지름"),
     ("* self.dp(14.0)", "기다리는 점 사이의 거리"),
@@ -48,8 +41,10 @@ const KEYBOARD: [(&str, &str); 27] = [
     ("self.dp(52.0), self.dp(S2)", "파형을 담는 알약의 높이"),
     ("let most = self.dp(132.0)", "파형을 담는 알약의 폭"),
     ("swing * self.dp(5.0)", "버튼이 흔들리는 거리"),
-    ("self.dp(320.0)", "떠 있는 카드의 폭"),
     ("self.dp(42.0)", "이모지 하나의 폭"),
+    ("self.dp(SPEECH_END) + self.sp(", "가장 긴 언어의 이름이 들어가는 폭"),
+    ("self.dp(S10) + self.sp(", "그림과 네 글자의 이름이 들어가는 버튼의 폭"),
+    ("self.dp(TEXT + END) + self.sp(", "알약에 글이 두 글자도 들어가지 않는 폭"),
 ];
 
 /// 글에서 `name(`의 괄호 안의 것과, 그것이 시작하는 자리.
@@ -137,7 +132,7 @@ fn colors_and_lengths_come_from_the_tokens() {
     assert!(found.is_empty(), "토큰이 아닌 값 {}곳\n{}", found.len(), found.join("\n"));
 }
 
-/// 음성 키보드에서는 키와 고리의 생김새를 정하는 상수가 많아, 바로 적은 수만 본다.
+/// 음성 키보드에서는 키와 고리의 생김새를 정하는 상수가 많아, 바로 적은 수만 본다. 글자의 크기와 굵기, 그림의 선은 토큰에서만 정한다.
 #[test]
 fn the_keyboard_uses_the_same_tokens() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/src/keyboard");
@@ -146,13 +141,21 @@ fn the_keyboard_uses_the_same_tokens() {
         let text = fs::read_to_string(root.join(file)).unwrap();
         let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
         for (i, line) in text.lines().enumerate() {
-            let bare = calls(line, "dp(").iter().any(|(_, inside)| bare_numbers(inside));
-            if line.contains("Color(0x") || bare && !KEYBOARD.iter().any(|(known, _)| line.contains(known)) {
+            let bare =
+                ["dp(", "sp("].iter().any(|name| calls(line, name).iter().any(|(_, inside)| bare_numbers(inside)));
+            // 그림을 바로 그리면 선의 굵기를 그 자리에서 정하게 된다.
+            let icon = line.contains("canvas.icon(") && !line.contains("size, line, ink");
+            if icon || line.contains("Color(0x") || bare && !KEYBOARD.iter().any(|(known, _)| line.contains(known)) {
                 found.push(format!("{file}:{} {}", i + 1, line.trim()));
             }
         }
     }
     assert!(found.is_empty(), "토큰이 아닌 값 {}곳\n{}", found.len(), found.join("\n"));
+    // 쓰지 않는 예외를 남겨 두면 새로 적은 수를 놓친다.
+    let all = ["draw.rs", "scene.rs", "clipping.rs"].map(|file| fs::read_to_string(root.join(file)).unwrap()).concat();
+    for (known, why) in KEYBOARD {
+        assert!(all.contains(known), "쓰지 않는 예외: {known} ({why})");
+    }
 }
 
 #[test]

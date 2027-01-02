@@ -32,7 +32,7 @@ impl Canvas for Svg<'_> {
         let _ = write!(self.text, r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" fill="{fill}"/>"#);
     }
 
-    fn line_icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, line: f32, color: Color) {
+    fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, line: f32, color: Color) {
         let mut path = String::new();
         for step in icon.steps() {
             let _ = match step {

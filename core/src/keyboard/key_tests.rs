@@ -1,4 +1,4 @@
-//! 넓은 자판의 키에 적는 글자와 그림을 칠해지는 자리로 잰다. 정렬, 여백, 선의 굵기가 어느 판과 크기에서도 어긋나지 않는지 본다.
+//! 키에 적는 글자와 그림을 칠해지는 자리로 잰다. 정렬, 여백, 선의 굵기가 어느 판과 크기에서도 어긋나지 않는지 본다.
 
 use std::collections::BTreeMap;
 
@@ -32,7 +32,7 @@ impl Canvas for Inks {
         self.0.push(Ink::Fill(rect));
     }
 
-    fn line_icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, line: f32, _: Color) {
+    fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, line: f32, _: Color) {
         let (ink, scale) = (icon.ink(), size / Icon::BOX);
         let at = |from: f32, center: f32| center + (from - Icon::BOX / 2.0) * scale;
         self.0.push(Ink::Icon(icon, Rect::new(at(ink.x, x), at(ink.y, y), ink.w * scale, ink.h * scale), line));
@@ -90,7 +90,8 @@ fn board(size: Size, font: f32, split: bool, name: &str) -> (Scene, Inks) {
     };
     for code in steps {
         let at = scene.keys().board().keys().iter().position(|key| key.code == *code);
-        scene.press(Target::Key(at.expect("the key is on the board")), 0);
+        // 휴대폰에는 Ctrl이 없다.
+        at.into_iter().for_each(|at| scene.press(Target::Key(at), 0));
     }
     scene.draw(&mut Inks::default(), 0);
     let mut inks = Inks::default();
@@ -103,10 +104,10 @@ fn large_sizes() -> impl Iterator<Item = Size> {
 }
 
 #[test]
-fn letters_hints_and_icons_line_up_on_every_wide_board() {
+fn letters_hints_and_icons_line_up_on_every_board() {
     let mut found: BTreeMap<String, String> = BTreeMap::new();
     let (mut hints, mut icons) = (0, 0);
-    for size in large_sizes() {
+    for size in SIZES.into_iter().chain((0..60).map(random)) {
         for (split, font) in [false, true].into_iter().flat_map(|split| [0.9, 1.0, 1.3, 2.0].map(|font| (split, font)))
         {
             for name in BOARDS {

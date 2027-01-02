@@ -114,7 +114,7 @@ fn replay(marks: &[Mark], canvas: &mut dyn Canvas) {
     for mark in marks {
         match mark {
             Mark::Fill(rect, radius, color) => canvas.round_rect(*rect, *radius, *color),
-            Mark::Icon(icon, center, [size, line], color) => canvas.line_icon(*icon, *center, *size, *line, *color),
+            Mark::Icon(icon, center, [size, line], color) => canvas.icon(*icon, *center, *size, *line, *color),
             Mark::Shape(steps, round, color) => canvas.shape(steps, *round, *color),
             Mark::Picture(rect, radius, alpha) => canvas.picture(*rect, *radius, *alpha),
             Mark::Text(text, at, align, kind, color) => canvas.text(text, *at, *align, *kind, *color),
@@ -135,9 +135,9 @@ impl Canvas for Tape<'_> {
         self.canvas.round_rect(rect, radius, color);
     }
 
-    fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
         self.marks.push(Mark::Icon(icon, center, [size, line], color));
-        self.canvas.line_icon(icon, center, size, line, color);
+        self.canvas.icon(icon, center, size, line, color);
     }
 
     fn shape(&mut self, steps: &[Step], round: f32, color: Color) {

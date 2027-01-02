@@ -109,7 +109,7 @@ impl Canvas for Seen {
         self.add(What::Fill, rect, color);
     }
 
-    fn line_icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, _: f32, color: Color) {
+    fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, _: f32, color: Color) {
         self.add(What::Icon(icon), Rect::new(x - size / 2.0, y - size / 2.0, size, size), color);
     }
 

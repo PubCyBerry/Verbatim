@@ -19,7 +19,7 @@ use super::{
     paint::{Rect, Theme},
     sliding::Sliding,
 };
-use crate::tokens::{S1, S2, S6, S8, S10};
+use crate::tokens::{LARGE, S1, S2, S6, S8, S10};
 use crate::{
     catalog::LANGUAGES,
     clip::Preview,
@@ -46,10 +46,6 @@ const WIDEST: f32 = 640.0;
 /// 넓은 화면에서 천지인 판과 거기에서 연 판의 가장 넓은 폭(dp). 한 줄에 키가 넷뿐이라 더 넓히면 키가 옆으로 늘어진다. 가장
 /// 좁은 마침표와 마이크 키가 44 dp가 되는 폭이다.
 const WIDEST_CHEONJIIN: f32 = 464.0;
-
-/// 짧은 변이 이 값(dp) 이상이면 태블릿처럼 넓은 화면이다. 새 화면과 같은 기준이다.
-const LARGE: f32 = 600.0;
-
 /// 넓은 화면에서 키보드가 차지하는 가장 큰 높이. 화면의 높이에 대한 비율이다.
 const TALLEST: f32 = 0.405;
 
