@@ -17,6 +17,8 @@ mod field_tests;
 #[cfg(test)]
 mod fit_tests;
 pub mod hinting;
+#[cfg(test)]
+mod key_tests;
 pub mod leaving;
 pub mod left_out;
 pub mod listing;

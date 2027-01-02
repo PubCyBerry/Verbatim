@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     clip::Preview,
-    keys::{Code, Editor, Gestures, Layer, Memory, Side},
+    keys::{Code, Editor, Gestures, Key, Layer, Memory, Side},
     say::{Locale, within},
     sizes::{DEVICES, SIZES, Size, density, random},
 };
@@ -552,6 +552,69 @@ fn a_screen_that_changes_midway_keeps_what_was_going_on() {
         });
     }
     found.check();
+}
+
+/// 키에 적은 글자와 길게 누르는 글자는 키의 밖으로 나가지 않는다. 시스템의 글자를 키워도, 어느 언어와 판에서도 그렇다.
+#[test]
+fn the_letters_stay_inside_their_keys() {
+    let mut count = 0;
+    for (i, size) in sizes().into_iter().enumerate() {
+        for (split, font) in [false, true].into_iter().flat_map(|split| [0.9, 1.0, 1.3, 2.0].map(|font| (split, font)))
+        {
+            let case = Case { font, ..Case::new(size, i as u64) };
+            for turns in 0..4 {
+                let (mut scene, mut now) = (case.scene(false, true), 1_000);
+                scene.set_split([split; 2]);
+                scene.lay();
+                if turns % 2 == 1 {
+                    scene.switch_language(now);
+                }
+                let symbols = |key: &Key| turns > 1 && key.code == Code::Layer(Layer::Symbols);
+                let at = scene.keys().board().keys().iter().position(symbols);
+                if let Some(at) = at {
+                    scene.press(Target::Key(at), now);
+                }
+                let seen = case.wait(&mut scene, &mut now, 900);
+                let keys: Vec<_> = scene.keys().board().keys().iter().map(|key| key.rect).collect();
+                let caps: Vec<Rect> = keys.into_iter().map(|rect| scene.cap(rect)).collect();
+                for mark in seen.marks.iter().filter(|mark| matches!(mark.what, What::Text(_))) {
+                    let (cx, cy) = mark.rect.center();
+                    let Some(cap) = caps.iter().find(|cap| cap.contains(cx, cy)) else { continue };
+                    // 글자는 글의 줄보다 작다. 낱자 하나는 폭도 글의 폭보다 좁다.
+                    let single = matches!(&mark.what, What::Text(text) if text.chars().count() == 1);
+                    let side = if single { 0.15 } else { 0.0 };
+                    let ink = mark.rect.inset_by(mark.rect.w * side, mark.rect.h * 0.15);
+                    let inside = ink.x >= cap.x
+                        && ink.x + ink.w <= cap.x + cap.w
+                        && ink.y >= cap.y
+                        && ink.y + ink.h <= cap.y + cap.h;
+                    assert!(inside, "{} {:?} in {cap:?} {split} {turns} {case:?}", name(mark, &scene), mark.rect);
+                    count += 1;
+                }
+            }
+        }
+    }
+    assert!(count > 10_000, "{count}");
+}
+
+/// 넓은 자판의 글자는 시스템의 글자를 줄여도 작아지지 않는다. 휴대폰에서는 따라 작아진다.
+#[test]
+fn smaller_system_letters_do_not_shrink_the_wide_board() {
+    for (name, width, height) in [("태블릿", 824.0, 1318.0), ("펼친 화면", 841.0, 673.0), ("휴대폰", 412.0, 915.0)]
+    {
+        let tall = [0.85, 0.9, 1.0, 1.3].map(|font| {
+            let size = Size { name, width, height };
+            let case = Case { size, dp: 2.0, font, snug: false, bar: 24.0, side: None };
+            let (mut scene, mut now) = (case.scene(false, true), 1_000);
+            let seen = case.wait(&mut scene, &mut now, 900);
+            ["ㅂ", "!#1"].map(|text| {
+                let found = seen.marks.iter().find(|mark| mark.what == What::Text(text.to_owned()));
+                found.unwrap_or_else(|| panic!("no {text} on {name}")).rect.h
+            })
+        });
+        assert_eq!(tall[0] == tall[2] && tall[1] == tall[2], name != "휴대폰", "{name} {tall:?}");
+        assert!(tall[3][0] > tall[2][0], "{name} {tall:?}");
+    }
 }
 
 /// Ctrl을 누른 판도 나누든 나누지 않든 어느 화면에서나 들어간다.

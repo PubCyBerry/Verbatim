@@ -98,8 +98,11 @@ pub struct Wave {
 }
 
 impl Wave {
-    /// 파형에 남기는 막대의 수.
-    pub const BARS: usize = 64;
+    /// 파형에 남기는 막대의 수. 가장 넓은 화면의 막대도 채운다.
+    pub const BARS: usize = 256;
+
+    /// 방금 말했는지 볼 때 세는 막대의 수. 8초쯤이다. 그리려고 모아 두는 수와 상관없다.
+    const RECENT: usize = 64;
 
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -142,6 +145,17 @@ impl Wave {
             let height = if i == 0 { height * entered } else { height };
             (i as f32 - 1.0 + entered, height, voice)
         })
+    }
+
+    /// 최근 8초 안에 말소리가 있었는지 여부.
+    pub fn speaks(&self) -> bool {
+        self.bars.iter().rev().take(Self::RECENT).any(|&(_, voice)| voice)
+    }
+
+    /// 아직 듣지 않은 칸. `all`째 칸까지 [`Self::bars`]의 뒤에 이어진다.
+    pub fn unheard(&self, all: usize) -> impl Iterator<Item = (f32, f32, bool)> {
+        let entered = self.frame.min(FRAMES) as f32 / FRAMES as f32;
+        (self.bars.len()..all).map(move |i| (i as f32 - 1.0 + entered, 0.0, false))
     }
 }
 
@@ -254,6 +268,18 @@ mod tests {
         }
         assert_eq!((drawn, wave.wake()), (FRAMES, None));
         assert_eq!(wave.bars().next(), Some((0.0, 1.0, true)));
+    }
+
+    #[test]
+    fn a_word_counts_for_about_eight_seconds() {
+        let mut wave = Wave::default();
+        wave.push(Level { db: -14.0, voice: true }, 0);
+        let quiet = (1..).find(|i| {
+            wave.push(Level { db: -50.0, voice: false }, i * LEVEL_MS);
+            !wave.speaks()
+        });
+        let seconds = (quiet.unwrap() * LEVEL_MS) as f32 / 1000.0;
+        assert!((8.0..8.5).contains(&seconds), "{seconds}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! 화면의 시험. 360 x 780 dp인 휴대폰을 손가락으로 누른다.
 
+use super::fit_tests::ink::inked;
 use super::{
     Face, Field, Typing,
     draw::two_lines,
@@ -1956,7 +1957,7 @@ impl Canvas for Texts {
 
     fn shape(&mut self, _: &[Step], _: f32, _: Color) {}
 
-    fn icon(&mut self, _: Icon, _: (f32, f32), _: f32, _: Color) {}
+    fn line_icon(&mut self, _: Icon, _: (f32, f32), _: f32, _: f32, _: Color) {}
 
     fn picture(&mut self, _: Rect, _: f32, _: f32) {}
 
@@ -1969,6 +1970,11 @@ impl Canvas for Texts {
         text.chars().map(|c| if c.is_ascii() { 0.62 } else { 1.0 } * kind.size).sum()
     }
 
+    fn ink(&mut self, text: &str, kind: Type) -> Rect {
+        let [x, y, w, h] = inked(text, self.width(text, kind), kind.size);
+        Rect::new(x, y, w, h)
+    }
+
     fn clipped(&mut self, _: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
         draw(self);
     }
@@ -1979,12 +1985,16 @@ impl Canvas for Texts {
 struct Strokes(Vec<((f32, f32), String)>);
 
 impl Canvas for Strokes {
+    fn ink(&mut self, text: &str, kind: Type) -> Rect {
+        Texts::default().ink(text, kind)
+    }
+
     fn round_rect(&mut self, rect: Rect, radius: f32, color: Color) {
         self.0.push((rect.center(), format!("면 {rect:?} {radius} {:08x}", color.0)));
     }
 
-    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color) {
-        self.0.push((center, format!("그림 {icon:?} {center:?} {size} {:08x}", color.0)));
+    fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
+        self.0.push((center, format!("그림 {icon:?} {center:?} {size} {line} {:08x}", color.0)));
     }
 
     fn shape(&mut self, steps: &[Step], round: f32, color: Color) {
@@ -2970,6 +2980,15 @@ fn the_ring_follows_the_finger_and_can_be_carried_from_the_microphone() {
     scene.up(0, x - 60.0, y, 4100);
     let orders = scene.take_orders();
     assert!(has(&orders, &Order::Stop) && !has(&orders, &Order::Discard));
+    // 말하는 중이어도 다시 누른 손가락으로는 끌 수 있다.
+    let mut scene = open(TEXT, true);
+    scene.set_face(LISTENING, 1000);
+    for i in 0..20 {
+        scene.level(crate::ipc::Level { db: -20.0, voice: true }, 1000 + i * 128);
+    }
+    scene.down(0, x, y, 4000);
+    scene.drag(0, x - 60.0, y, 4200);
+    assert!(scene.is_carried() && !has(&scene.take_orders(), &Order::Discard));
     // 살짝 흔들린 것은 누른 것이고, 지우기를 누르고 있을 때는 끌지 않는다.
     let mut scene = open(TEXT, true);
     let (x, y) = rect(&scene, Target::Board, 0).center();
@@ -3416,11 +3435,15 @@ fn the_icons_of_the_ring_are_centered() {
     #[derive(Default)]
     struct Icons(Vec<(Icon, (f32, f32), f32)>);
     impl Canvas for Icons {
+        fn ink(&mut self, text: &str, kind: Type) -> Rect {
+            Texts::default().ink(text, kind)
+        }
+
         fn round_rect(&mut self, _: Rect, _: f32, _: Color) {}
         fn shape(&mut self, _: &[Step], _: f32, _: Color) {}
         fn picture(&mut self, _: Rect, _: f32, _: f32) {}
         fn text(&mut self, _: &str, _: (f32, f32), _: Align, _: Type, _: Color) {}
-        fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, _: Color) {
+        fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, _: f32, _: Color) {
             self.0.push((icon, center, size));
         }
         fn width(&mut self, text: &str, kind: Type) -> f32 {

@@ -46,7 +46,8 @@ const SMALL: f32 = 0.92;
 #[derive(Clone, Debug)]
 enum Mark {
     Fill(Rect, f32, Color),
-    Icon(Icon, (f32, f32), f32, Color),
+    /// 크기와 선의 굵기.
+    Icon(Icon, (f32, f32), [f32; 2], Color),
     Shape(Vec<Step>, f32, Color),
     Picture(Rect, f32, f32),
     Text(String, (f32, f32), Align, Type, Color),
@@ -88,7 +89,7 @@ fn spans(marks: &[Mark], canvas: &mut dyn Canvas) -> Vec<(f32, f32)> {
     let mut spans = Vec::new();
     for mark in marks {
         match mark {
-            Mark::Icon(_, (x, _), size, _) => spans.push((x - size / 2.0, x + size / 2.0)),
+            Mark::Icon(_, (x, _), [size, _], _) => spans.push((x - size / 2.0, x + size / 2.0)),
             Mark::Picture(rect, ..) => spans.push((rect.x, rect.x + rect.w)),
             Mark::Text(text, (x, _), align, kind, _) => {
                 let wide = canvas.width(text, *kind);
@@ -113,7 +114,7 @@ fn replay(marks: &[Mark], canvas: &mut dyn Canvas) {
     for mark in marks {
         match mark {
             Mark::Fill(rect, radius, color) => canvas.round_rect(*rect, *radius, *color),
-            Mark::Icon(icon, center, size, color) => canvas.icon(*icon, *center, *size, *color),
+            Mark::Icon(icon, center, [size, line], color) => canvas.line_icon(*icon, *center, *size, *line, *color),
             Mark::Shape(steps, round, color) => canvas.shape(steps, *round, *color),
             Mark::Picture(rect, radius, alpha) => canvas.picture(*rect, *radius, *alpha),
             Mark::Text(text, at, align, kind, color) => canvas.text(text, *at, *align, *kind, *color),
@@ -134,9 +135,9 @@ impl Canvas for Tape<'_> {
         self.canvas.round_rect(rect, radius, color);
     }
 
-    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color) {
-        self.marks.push(Mark::Icon(icon, center, size, color));
-        self.canvas.icon(icon, center, size, color);
+    fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
+        self.marks.push(Mark::Icon(icon, center, [size, line], color));
+        self.canvas.line_icon(icon, center, size, line, color);
     }
 
     fn shape(&mut self, steps: &[Step], round: f32, color: Color) {
@@ -156,6 +157,10 @@ impl Canvas for Tape<'_> {
 
     fn width(&mut self, text: &str, kind: Type) -> f32 {
         self.canvas.width(text, kind)
+    }
+
+    fn ink(&mut self, text: &str, kind: Type) -> Rect {
+        self.canvas.ink(text, kind)
     }
 
     fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {

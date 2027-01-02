@@ -3,6 +3,8 @@
 //! 키보드는 키를 누를 때마다 다시 그리므로, 그리는 동안 Java 객체를 만들지 않는다. Paint와 Path와 글자 배열은 처음에 한 번만
 //! 만들고, 메서드의 번호도 그때 찾아 둔다.
 
+use std::collections::HashMap;
+
 use jni::{
     JNIEnv,
     errors::Result as JniResult,
@@ -32,6 +34,9 @@ pub struct Tools {
     /// [`Icon::ALL`]의 순서대로.
     icons: Vec<GlobalRef>,
     letters: GlobalRef,
+    /// 글이 칠해지는 자리를 받는 Rect와, 크기가 1일 때의 그 자리(보통 굵기, 중간 굵기). 키에 적는 글은 몇십 개뿐이라 한 번씩만 잰다.
+    bounds: GlobalRef,
+    inks: [HashMap<String, Rect>; 2],
     picture: Option<Picture>,
     canvas: Methods,
     set_color: JMethodID,
@@ -46,7 +51,7 @@ struct Picture {
     size: [f32; 2],
 }
 
-/// Paint와 지금 정해진 색과 글자 크기. 같은 값을 다시 정하지 않는다.
+/// Paint와 지금 정해진 색과, 글자 크기나 아이콘의 선의 굵기. 같은 값을 다시 정하지 않는다.
 struct Brush {
     paint: GlobalRef,
     color: Color,
@@ -147,6 +152,7 @@ impl Tools {
         };
         let icons = Icon::ALL.into_iter().map(|icon| path(env, icon)).collect::<JniResult<_>>()?;
         let letters = env.new_char_array(TEXT as i32)?;
+        let bounds = env.new_object("android/graphics/Rect", "()V", &[])?;
         Ok(Self {
             fill: Brush::new(env)?,
             stroke: Brush::stroke(env)?,
@@ -155,12 +161,24 @@ impl Tools {
             medium: Brush::text(env, 500)?,
             icons,
             letters: env.new_global_ref(letters)?,
+            bounds: env.new_global_ref(bounds)?,
+            inks: Default::default(),
             picture: None,
             canvas,
             set_color: env.get_method_id("android/graphics/Paint", "setColor", "(I)V")?,
             set_text_size: env.get_method_id("android/graphics/Paint", "setTextSize", "(F)V")?,
             measure: env.get_method_id("android/graphics/Paint", "measureText", "([CII)F")?,
         })
+    }
+
+    /// 아이콘을 `color`와 24 x 24에서의 굵기 `width`로 그리는 Paint.
+    fn line(&mut self, env: &mut JNIEnv, width: f32, color: Color) -> JniResult<jvalue> {
+        if self.stroke.size != width {
+            self.stroke.size = width;
+            // SAFETY: setStrokeWidth(float)다.
+            unsafe { env.call_method_unchecked(&self.stroke.paint, self.shapes.set_width, VOID, &[float(width)])? };
+        }
+        dip(env, self.set_color, &mut self.stroke, color)
     }
 
     /// 버튼에 보여 줄 작은 그림(Bitmap)을 정한다.
@@ -204,7 +222,7 @@ impl Brush {
     fn stroke(env: &mut JNIEnv) -> JniResult<Self> {
         let brush = Self::outline(env, "STROKE")?;
         call(env, &brush.paint, "setStrokeWidth", "(F)V", &[JValue::Float(Icon::STROKE)])?;
-        Ok(brush)
+        Ok(Self { size: Icon::STROKE, ..brush })
     }
 
     /// 끝과 모서리가 둥근 선을 그리는 붓. `style`은 `Paint.Style`의 이름이다.
@@ -326,6 +344,32 @@ impl<'p, 'e> Pen<'p, 'e> {
     }
 }
 
+impl Pen<'_, '_> {
+    /// 크기가 1일 때 `text`가 칠해지는 자리. 밑선에서 잰다.
+    fn measure_ink(&mut self, text: &str, medium: bool) -> Rect {
+        // 자리는 정수로 오므로 크게 그린 것으로 잰다.
+        const SIZE: f32 = 500.0;
+        let length = self.load(text);
+        let paint = self.brush(Type { size: SIZE, medium }).paint.clone();
+        if self.result.is_err() {
+            return Rect::default();
+        }
+        let (letters, bounds) = (&self.tools.letters, &self.tools.bounds);
+        let mut measure = || {
+            let form = "([CIILandroid/graphics/Rect;)V";
+            let arguments = [letters.into(), JValue::Int(0), JValue::Int(length), bounds.into()];
+            call(self.env, &paint, "getTextBounds", form, &arguments)?;
+            let mut side = |name| JniResult::Ok(self.env.get_field(bounds, name, "I")?.i()? as f32 / SIZE);
+            let (left, top) = (side("left")?, side("top")?);
+            Ok(Rect::new(left, top, side("right")? - left, side("bottom")? - top))
+        };
+        measure().unwrap_or_else(|e| {
+            self.result = Err(e);
+            Rect::default()
+        })
+    }
+}
+
 /// `brush`의 색을 정하고 Paint를 돌려준다.
 fn dip(env: &mut JNIEnv, set_color: JMethodID, brush: &mut Brush, color: Color) -> JniResult<jvalue> {
     if brush.color != color {
@@ -357,19 +401,19 @@ impl Canvas for Pen<'_, '_> {
         }
     }
 
-    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color) {
+    fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
         if self.result.is_err() || color.0 >> 24 == 0 {
             return;
         }
-        let paint = match dip(self.env, self.tools.set_color, &mut self.tools.stroke, color) {
+        let scale = size / Icon::BOX;
+        let paint = match self.tools.line(self.env, line / scale, color) {
             Ok(paint) => paint,
             Err(e) => return self.result = Err(e),
         };
         let path = jvalue { l: self.tools.icons[icon as usize].as_raw() };
-        let scale = float(size / Icon::BOX);
         self.draw(self.tools.canvas.save, ReturnType::Primitive(Primitive::Int), &[]);
         self.draw(self.tools.canvas.translate, VOID, &[float(center.0), float(center.1)]);
-        self.draw(self.tools.canvas.scale, VOID, &[scale, scale]);
+        self.draw(self.tools.canvas.scale, VOID, &[float(scale), float(scale)]);
         self.draw(self.tools.canvas.path, VOID, &[path, paint]);
         self.draw(self.tools.canvas.restore, VOID, &[]);
     }
@@ -435,6 +479,17 @@ impl Canvas for Pen<'_, '_> {
     fn width(&mut self, text: &str, kind: Type) -> f32 {
         let length = self.load(text);
         self.measure(length, kind)
+    }
+
+    fn ink(&mut self, text: &str, kind: Type) -> Rect {
+        let known = self.tools.inks[usize::from(kind.medium)].get(text).copied();
+        let unit = known.unwrap_or_else(|| {
+            let unit = self.measure_ink(text, kind.medium);
+            self.tools.inks[usize::from(kind.medium)].insert(text.to_owned(), unit);
+            unit
+        });
+        let Rect { x, y, w, h } = unit;
+        Rect::new(x * kind.size, (y + MIDDLE) * kind.size, w * kind.size, h * kind.size)
     }
 
     fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {

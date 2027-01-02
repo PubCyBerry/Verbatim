@@ -281,3 +281,20 @@ pub const TALL_ROW: f32 = 56.0;
 pub const ICON_S: f32 = 18.0;
 pub const ICON_M: f32 = 22.0;
 pub const ICON_L: f32 = 24.0;
+
+// 자판 ----------------------------------------------------------------------
+
+/// 키에 적는 글자의 크기(sp). 나머지는 이것과 견줘 정한다.
+pub const LETTER: f32 = 21.0;
+
+/// 넓은 자판에서 휴대폰보다 키우는 배율. 글자, 낱말, 그림, 길게 누르는 글자다.
+pub const WIDE_LETTERS: f32 = 1.035;
+pub const WIDE_WORDS: f32 = 1.25;
+pub const WIDE_ICONS: f32 = 1.2;
+pub const WIDE_HINTS: f32 = 1.43;
+
+/// 글자의 크기에 대한 획의 굵기. 넓은 자판의 그림은 이 굵기로 그어 글자와 같은 무게로 보인다.
+pub const STEM: f32 = 0.08;
+
+/// 글자의 크기에 대한 비율이 이보다 작은 낱말은 중간 굵기로 적는다. 획이 글자와 비슷해진다.
+pub const SMALL_WORD: f32 = 0.8;

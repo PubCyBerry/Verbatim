@@ -1,5 +1,7 @@
 //! 음성 키보드를 SVG로 그린다. 예제 `keyboard`와 `tools/preview`가 함께 쓴다.
 
+mod ink;
+
 use std::fmt::Write;
 
 use verbatim_core::keyboard::paint::{Align, Canvas, Color, Icon, Rect, Step, Type};
@@ -30,7 +32,7 @@ impl Canvas for Svg<'_> {
         let _ = write!(self.text, r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" fill="{fill}"/>"#);
     }
 
-    fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, color: Color) {
+    fn line_icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, line: f32, color: Color) {
         let mut path = String::new();
         for step in icon.steps() {
             let _ = match step {
@@ -40,7 +42,8 @@ impl Canvas for Svg<'_> {
                 Step::Close => write!(path, "Z"),
             };
         }
-        let (scale, half, width, stroke) = (size / Icon::BOX, Icon::BOX / 2.0, Icon::STROKE, fill(color));
+        let (scale, half) = (size / Icon::BOX, Icon::BOX / 2.0);
+        let (width, stroke) = (line / scale, fill(color));
         let _ = write!(
             self.text,
             r#"<path transform="translate({x} {y}) scale({scale}) translate(-{half} -{half})" d="{path}" fill="none" stroke="{stroke}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"#,
@@ -87,6 +90,11 @@ impl Canvas for Svg<'_> {
 
     fn width(&mut self, text: &str, kind: Type) -> f32 {
         (self.wide)(text, kind)
+    }
+
+    fn ink(&mut self, text: &str, kind: Type) -> Rect {
+        let [x, y, w, h] = ink::inked(text, self.width(text, kind), kind.size);
+        Rect::new(x, y, w, h)
     }
 
     fn clipped(&mut self, Rect { x, y, w, h }: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
