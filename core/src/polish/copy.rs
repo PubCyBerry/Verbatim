@@ -113,32 +113,35 @@ impl Copy {
     }
 
     /// 다 적은 글 `answer`에 옮긴 낱말마다 그것이 끝나는 자리. 뺀 낱말은 `None`이고, 옮겨 적은 글이 아니면 전체가 `None`이다. 같은 낱말이
-    /// 여럿이면 `late`가 참일 때 뒤의 것을, 아니면 앞의 것을 옮긴 것으로 본다.
-    pub fn kept(&self, answer: &str, late: bool) -> Option<Vec<Option<usize>>> {
-        let mut steps: Vec<BTreeMap<Place, Place>> = Vec::new();
+    /// 여럿이면 첫째는 앞의 것을, 둘째는 뒤의 것을 옮긴 것으로 본다.
+    pub fn kept(&self, answer: &str) -> Option<[Vec<Option<usize>>; 2]> {
+        let mut steps: Vec<BTreeMap<Place, [Place; 2]>> = Vec::new();
         let mut places = vec![START];
         for &byte in answer.as_bytes() {
-            let mut from: BTreeMap<Place, Place> = BTreeMap::new();
+            let mut from: BTreeMap<Place, [Place; 2]> = BTreeMap::new();
             for &place in &places {
                 self.step(place, byte, &mut |next| {
-                    let old = from.entry(next).or_insert(place);
-                    *old = if late { (*old).max(place) } else { (*old).min(place) };
+                    let [early, late] = from.entry(next).or_insert([place; 2]);
+                    *early = place.min(*early);
+                    *late = place.max(*late);
                 });
             }
             places = from.keys().copied().collect();
             steps.push(from);
         }
-        let ends = places.into_iter().filter(|place| place.ends());
-        let mut place = if late { ends.max() } else { ends.min() }?;
-        let mut kept = vec![None; self.words.len()];
-        for (at, from) in steps.iter().enumerate().rev() {
-            // 줄의 끝에서만 쓰는 꼴은 뒤의 부호까지 `Ended`다. 거꾸로 가므로 낱말의 끝이 남는다.
-            if matches!(place.at, At::After(0) | At::Ended) {
-                kept[usize::from(place.next) - 1] = Some(at + 1);
+        let ends = || places.iter().copied().filter(|place| place.ends());
+        let back = |mut place: Place, side: usize| {
+            let mut kept = vec![None; self.words.len()];
+            for (at, from) in steps.iter().enumerate().rev() {
+                // 줄의 끝에서만 쓰는 꼴은 뒤의 부호까지 `Ended`다. 거꾸로 가므로 낱말의 끝이 남는다.
+                if matches!(place.at, At::After(0) | At::Ended) {
+                    kept[usize::from(place.next) - 1] = Some(at + 1);
+                }
+                place = from[&place][side];
             }
-            place = from[&place];
-        }
-        Some(kept)
+            kept
+        };
+        Some([back(ends().min()?, 0), back(ends().max()?, 1)])
     }
 
     /// 말한 낱말과 그 뒤의 부호.
@@ -424,7 +427,7 @@ mod tests {
             }
             copy.take(&[byte]);
         }
-        assert_eq!(copy.may_end(), copy.kept(answer, true).is_some());
+        assert_eq!(copy.may_end(), copy.kept(answer).is_some());
         copy.may_end()
     }
 
@@ -440,9 +443,9 @@ mod tests {
         assert!(!fits(said, "회의 는"));
         assert!(fits("문 좀 닫아줘.", "문 좀 닫아 줘."));
         assert_eq!(
-            Copy::new("가요 가요 나").kept("가요 나.", true),
-            Some(vec![None, Some(6), Some(10)]),
-            "the later of the same words is the one that was kept"
+            Copy::new("가요 가요 나").kept("가요 나."),
+            Some([vec![Some(6), None, Some(10)], vec![None, Some(6), Some(10)]]),
+            "either of the same words may be the one that was kept"
         );
     }
 
