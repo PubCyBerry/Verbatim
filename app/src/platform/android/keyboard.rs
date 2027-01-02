@@ -1734,7 +1734,7 @@ impl Keyboard {
         }
         let stranded = self.reader.is_stranded(uptime()) && !self.ours;
         if stranded || self.session.pen.is_due(uptime()) && self.must_ask() {
-            self.ask_field(env)?;
+            self.ask_field(env, Duration::ZERO)?;
         } else {
             self.learn(env)?;
         }
@@ -2522,7 +2522,7 @@ impl Keyboard {
             }
             Event::Segment(_) | Event::Dropped(_) if self.must_ask() => {
                 self.reader.queue(event);
-                self.ask_field(env)?;
+                self.ask_field(env, PROMPT)?;
             }
             Event::State(_) | Event::Segment(_) | Event::Dropped(_) => self.take_event(env, event)?,
             Event::Level(level) => self.scene.level(level, now),
@@ -2551,14 +2551,25 @@ impl Keyboard {
         !self.ours && !self.closed && !self.session.pen.desk.is_empty() && self.reader.must_ask(uptime())
     }
 
-    /// 다른 스레드에서 입력란을 읽게 한다. 답이 오면 [`Self::field_read`]가 이어 간다.
-    fn ask_field(&mut self, env: &mut JNIEnv) -> JniResult<()> {
+    /// 다른 스레드에서 입력란을 읽게 한다. `patience` 안에 답이 오면 바로 이어 가고, 아니면 답이 온 뒤에 [`Self::field_read`]가 이어 간다.
+    fn ask_field(&mut self, env: &mut JNIEnv, patience: Duration) -> JniResult<()> {
         let Some(number) = self.reader.ask(uptime()) else { return Ok(()) };
         let Some(connection) = self.peek_connection(env)? else {
             // 물을 곳이 없으면 읽지 못한 것이다.
             return self.field_read(env, number, FieldAnswer::default());
         };
-        ask_text(env.new_global_ref(connection)?, self.session.pen.desk.reach(), number);
+        let (reply, answered) = mpsc::sync_channel(0);
+        ask_text(Question {
+            connection: env.new_global_ref(connection)?,
+            length: self.session.pen.desk.reach(),
+            number,
+            reply,
+        });
+        // 답을 메인 스레드에 새 일로 넘기면 그리는 것이 끝날 때까지 기다린다. 대개 곧 답하므로 여기에서 잠깐 기다린다.
+        if let Ok(answer) = answered.recv_timeout(patience) {
+            return self.field_read(env, number, answer);
+        }
+        drop(answered);
         // 앱이 멈춰 있으면 읽지 못한 것으로 보고 이어 간다.
         Self::later(
             SLOW,
@@ -2584,7 +2595,7 @@ impl Keyboard {
         while let Some(event) = self.reader.take() {
             if !matches!(event, Event::State(_)) && self.must_ask() {
                 self.reader.put_back(event);
-                return self.ask_field(env);
+                return self.ask_field(env, PROMPT);
             }
             self.take_event(env, event)?;
         }
@@ -3887,15 +3898,28 @@ const STUCK: u64 = 2000;
 /// 입력란을 읽는 데 이보다 오래 걸린 앱에는 커서 뒤의 글자까지 묻지 않는다(ms).
 const QUICK: u64 = 50;
 
+/// 메인 스레드가 입력란의 답을 그 자리에서 기다리는 가장 긴 시간. 앱이 답하지 않아도 자판은 이만큼만 멈춘다.
+const PROMPT: Duration = Duration::from_millis(30);
+
+/// 입력란을 읽어 달라고 하는 것.
+struct Question {
+    connection: GlobalRef,
+    /// 커서 앞의 글을 읽을 길이(UTF-16).
+    length: usize,
+    number: u64,
+    /// 물은 쪽이 아직 기다리고 있으면 받는 곳.
+    reply: mpsc::SyncSender<FieldAnswer>,
+}
+
 /// 다른 스레드에서 입력란을 읽는다. 답은 [`Keyboard::field_read`]가 받는다.
 ///
 /// 읽는 호출도 글을 넣는 호출과 같은 연결로 차례대로 가므로, 먼저 넣은 글까지 읽힌다.
-fn ask_text(connection: GlobalRef, length: usize, number: u64) {
-    static QUEUE: OnceLock<mpsc::Sender<(GlobalRef, usize, u64)>> = OnceLock::new();
+fn ask_text(question: Question) {
+    static QUEUE: OnceLock<mpsc::Sender<Question>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
-        let (queue, asked) = mpsc::channel::<(GlobalRef, usize, u64)>();
+        let (queue, asked) = mpsc::channel::<Question>();
         thread::spawn(move || {
-            while let Ok((connection, length, number)) = asked.recv() {
+            while let Ok(Question { connection, length, number, reply }) = asked.recv() {
                 let asked = uptime();
                 let read = super::with_env(|env, _| {
                     env.with_local_frame(16, |env| {
@@ -3915,6 +3939,8 @@ fn ask_text(connection: GlobalRef, length: usize, number: u64) {
                     (None, None)
                 });
                 let answer = FieldAnswer { seen, before, length, took: uptime() - asked };
+                // 물은 쪽이 아직 기다리고 있으면 바로 건넨다.
+                let Err(mpsc::SendError(answer)) = reply.send(answer) else { continue };
                 post(0, move |env| {
                     with_keyboard(env, |keyboard, env| {
                         env.with_local_frame(64, |env| keyboard.field_read(env, number, answer))?;
@@ -3927,7 +3953,7 @@ fn ask_text(connection: GlobalRef, length: usize, number: u64) {
         });
         queue
     });
-    let _ = queue.send((connection, length, number));
+    let _ = queue.send(question);
 }
 
 /// 커서의 자리를 알려 달라고 하거나 그만 받는다. 자리는 `onUpdateCursorAnchorInfo`로 온다.
