@@ -1048,6 +1048,36 @@ fn the_paste_button_comes_before_the_words_that_follow() {
     assert!(offered(&phone).contains(&"🎉".to_owned()));
 }
 
+/// 사전에는 칸이 든 말도 있다.
+#[test]
+fn an_entry_of_two_words_is_picked_like_any_other() {
+    for (then, text) in [
+        ("ㅈㅜㅓ ", "생일 선물 줘 "),
+        ("<ㅇㅡㄹ ", "생일 선물을 "),
+        (".", "생일 선물."),
+        ("\n", "생일 선물 \n"),
+        ("<<", "생일 선"),
+        ("🎁", "생일 선물🎁 "),
+        ("", "생일 선물 "),
+    ] {
+        let mut keys = Keys::new(Shared::default());
+        keys.set_dictionary(&[Entry { word: "생일 선물".to_owned(), heard: Vec::new() }]);
+        let mut phone = Phone::with(keys, PLAIN, 0, "");
+        phone.type_keys("ㅅㅐㅇㅇㅣㄹ");
+        pick(&mut phone, "생일 선물");
+        assert_eq!(phone.text(), "생일 선물 ");
+        match then {
+            "." => mark(&mut phone, '.'),
+            "🎁" => pick(&mut phone, then),
+            _ => drop(phone.type_keys(then)),
+        }
+        // 키보드를 닫거나 앱의 버튼으로 보낸 것.
+        phone.run(Keys::finish);
+        phone.keys.leave();
+        assert_eq!(phone.text(), text, "{then:?}");
+    }
+}
+
 #[test]
 fn a_word_used_as_a_password_does_not_follow() {
     let mut phone = Phone::open(PLAIN, 0, "");
