@@ -1389,9 +1389,12 @@ impl Keys {
         match piece {
             Piece::Foreign => {}
             Piece::Picked(word) => {
-                let head = text.find(&*word).map_or("", |at| &before[..start + at + word.len()]);
-                let previous = leading(&head[..head.len() - word.len()], words::last_words(head).0);
-                self.memory.type_word(&permit, &word, previous, false);
+                // 사전의 "생일 선물"처럼 칸이 든 말은 조각 하나에 없다. 세는 것은 낱말 하나이므로 넘어간다.
+                if let Some(at) = text.find(&*word) {
+                    let head = &before[..start + at];
+                    let previous = leading(head, words::last_words(&before[..start + at + word.len()]).0);
+                    self.memory.type_word(&permit, &word, previous, false);
+                }
             }
             Piece::Typed => {
                 let mut end = start;
