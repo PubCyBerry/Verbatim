@@ -7,7 +7,7 @@ mod bar;
 mod tests;
 
 use std::{ops::Range, rc::Rc, time::Duration};
-use verbatim_core::tokens::{BAR, LARGE, MOST_BAR, RAIL, REACH, S2, S3, S4, S5, S8, TALL_BUTTON, WIDE};
+use verbatim_core::tokens::{BAR, LARGE, MOST_BAR, RAIL, REACH, S1, S3, S4, S5, S8, TALL_BUTTON, WIDE};
 
 use verbatim_core::{
     compare::{Compare, Comparison},
@@ -55,13 +55,16 @@ const TABS: [(PageName, Icon, Name); 4] = [
 const BESIDE: f32 = S4;
 const BELOW: f32 = S3;
 
-/// 탭 사이에 마이크 버튼이 놓이는 폭과, 그 버튼의 폭과 높이(dp).
-const GAP: f32 = 76.0;
-const MIC_WIDE: f32 = 68.0;
-const MIC_TALL: f32 = 48.0;
+/// 고른 탭의 바탕은 칸을 채우고 막대의 끝에서 이만큼 안쪽에 놓인다(dp). 모서리의 중심이 막대와 같아 끝의 칸에서 곡선이 나란하다.
+const INSIDE: f32 = S3 / 2.0;
+/// 마이크 버튼은 막대의 끝에서 이만큼 안쪽에 놓여 고른 탭의 바탕보다 두껍다(dp).
+const MIC_INSIDE: f32 = S1;
+/// 마이크 버튼과 옆의 칸의 사이(dp).
+const APART: f32 = S1;
+/// 탭 하나의 폭에 대한 마이크 버튼의 폭.
+const MAIN: f32 = 1.2;
 
-/// 왼쪽에 붙는 막대의 마이크 버튼의 지름과 탭의 높이(dp).
-const RAIL_MIC: f32 = 56.0;
+/// 왼쪽에 붙는 막대의 탭의 높이(dp).
 const RAIL_TAB: f32 = 72.0;
 
 /// 막대 위로 지나가는 글을 흐리는 높이(dp)와, 그 가운데 색이 다 찰 때까지의 비율.
@@ -340,22 +343,24 @@ impl Spots {
     /// 화면의 아래에 떠 있는 막대. 탭 사이에 마이크 버튼이 있다.
     fn below(room: &Room) -> Self {
         let ground = place(room);
-        // 좁은 화면에서는 마이크 버튼의 둘레와 양쪽 끝부터 줄여, 탭이 누르기 어려울 만큼 좁아지지 않게 한다.
-        let spare = ground.w - room.dp(REACH) * 4.0;
-        let gap = room.dp(GAP).min(spare);
-        let pad = room.dp(S2).min((spare - gap) / 2.0);
-        let each = (ground.w - 2.0 * pad - gap) / 4.0;
+        let (pad, h) = (room.density * INSIDE, room.dp(BAR - 2.0 * MIC_INSIDE));
+        let (inner, least) = (ground.w - 2.0 * pad, room.dp(REACH));
+        // 좁은 화면에서는 마이크 버튼의 둘레부터 줄여, 탭이 누르기 어려울 만큼 좁아지지 않게 한다.
+        let apart = room.dp(APART).min((inner - least * 4.0 - h) / 2.0).max(0.0);
+        let each = ((inner - 2.0 * apart) / (4.0 + MAIN)).max(least);
+        let gap = inner - each * 4.0;
         let tab = |i: usize| {
             let left = ground.x + pad + each * i as f32 + if i > 1 { gap } else { 0.0 };
             Rect { x: left, w: each, ..ground }
         };
-        let (w, h) = (room.dp(MIC_WIDE), room.dp(MIC_TALL));
+        // 탭 넷만으로 차는 아주 좁은 화면에서는 옆의 탭에 조금 걸친다.
+        let w = (gap - 2.0 * apart).max(h);
         let (x, y) = ground.center();
         Self {
             ground,
             beside: false,
             tabs: [0, 1, 2, 3].map(tab),
-            round: (ground.h - room.dp(S3)) / 2.0,
+            mark: room.dp(BAR) - 2.0 * pad,
             mic: Rect::new(x - w / 2.0, y - h / 2.0, w, h),
             pill: ground.inset_by(0.0, -room.dp(OVER)),
         }
@@ -364,7 +369,7 @@ impl Spots {
     /// 화면의 왼쪽에 붙은 막대. 마이크 버튼은 태블릿을 쥔 엄지가 닿게 맨 아래에 있고, 듣는 동안에는 아래의 막대로 옮겨 간다.
     fn beside(room: &Room) -> Self {
         let (left, wide) = (room.rail.start, room.rail.end - room.rail.start);
-        let (size, tall, pad) = (room.dp(RAIL_MIC), room.dp(RAIL_TAB), room.dp(S3));
+        let (size, tall, pad) = (room.dp(BAR - 2.0 * MIC_INSIDE), room.dp(RAIL_TAB), room.density * INSIDE);
         // 화면 키보드가 열려도 자리를 옮기지 않는다. 키보드가 그 위를 덮는다.
         let covered = if room.typing { 0.0 } else { room.insets[2] };
         let mic = room.height - covered - room.dp(S5) - size;
@@ -374,8 +379,7 @@ impl Spots {
             ground: Rect::new(0.0, 0.0, room.rail.end, room.height),
             beside: true,
             tabs: [0, 1, 2, 3].map(tab),
-            round: room.dp(S5),
-            mic: Rect::new(left + (wide - size) / 2.0, mic, size, size),
+            mic: Rect::new(left + room.dp(MIC_INSIDE), mic, wide - 2.0 * room.dp(MIC_INSIDE), size),
             ..Self::below(room)
         }
     }

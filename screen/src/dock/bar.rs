@@ -129,8 +129,8 @@ pub struct Spots {
     /// 면이 화면의 옆에 붙어 있는지 여부. 떠 있지 않으므로 그림자가 없고, 받아쓰는 동안에도 그대로 있다.
     pub beside: bool,
     pub tabs: [Rect; 4],
-    /// 고른 탭에 까는 면의 모서리.
-    pub round: f32,
+    /// 고른 탭의 바탕의 높이. 폭은 탭과 같다.
+    pub mark: f32,
     /// 마이크 버튼과, 그것이 다 늘어난 막대.
     pub mic: Rect,
     pub pill: Rect,
@@ -309,7 +309,7 @@ impl Bar {
     }
 
     fn draw_tabs(&self, now: Time, painter: &mut dyn Painter) {
-        let (Spots { ground, beside, tabs, round, .. }, colors) = (self.frame.spots, &self.frame.colors);
+        let (Spots { ground, beside, tabs, mark, .. }, colors) = (self.frame.spots, &self.frame.colors);
         let pose = self.behind(now, ground);
         if pose.alpha <= 0.0 {
             return;
@@ -322,8 +322,8 @@ impl Bar {
                 painter.raised(whole, ground.h / 2.0, colors.raised, colors.shadow);
             }
             let [x, y] = [0, 1].map(|i| self.here[i].at(now).at);
-            let face = Rect { x, y, ..tabs[0] }.shifted(-ground.x, -ground.y).inset_by(0.0, self.dp(S3) / 2.0);
-            painter.fill(face, round, colors.fill.fade(0.6));
+            let face = Rect { x, y, ..tabs[0] }.shifted(-ground.x, -ground.y).inset_by(0.0, (tabs[0].h - mark) / 2.0);
+            painter.fill(face, mark / 2.0, colors.fill.fade(0.6));
         });
     }
 
