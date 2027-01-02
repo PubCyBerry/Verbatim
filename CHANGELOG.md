@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.24.0](https://github.com/PubCyBerry/Verbatim/compare/v0.23.0...v0.24.0) (2027-01-02)
+
+
+### Features
+
+* **app:** 고른 탭을 막대의 끝과 나란하게 하고 마이크 버튼을 가장 크게 ([fd50124](https://github.com/PubCyBerry/Verbatim/commit/fd50124b9096252ce370498f38edd81e4bf4906e)), refs [#1075](https://github.com/PubCyBerry/Verbatim/issues/1075)
+* **app:** 넓은 화면에서 기록을 열면 가장 새로운 기록을 목록 옆에 표시 ([635e674](https://github.com/PubCyBerry/Verbatim/commit/635e6747c58b2baecff21bb34b26149fbac09a17)), refs [#1075](https://github.com/PubCyBerry/Verbatim/issues/1075)
+* **app:** 이름을 붙인 사람의 목소리를 배워 다음 녹음에서 이름으로 적기 ([fd8d55b](https://github.com/PubCyBerry/Verbatim/commit/fd8d55bc50eec03440544f77592698efc0b8fcfc)), refs [#1062](https://github.com/PubCyBerry/Verbatim/issues/1062)
+
+
+### Bug Fixes
+
+* **app:** 화면 낭독기로 만진 기록도 좁은 화면에서 유지 ([d7ae818](https://github.com/PubCyBerry/Verbatim/commit/d7ae8185db4d52d2156fb6a352120ad446fd195a)), refs [#1075](https://github.com/PubCyBerry/Verbatim/issues/1075)
+* **asr:** 음성 키보드에 대고 속삭인 말이 통째로 빠지던 문제 수정 ([bc7dd9d](https://github.com/PubCyBerry/Verbatim/commit/bc7dd9debc6c8e7c0a1b6adcd65926be02692332)), refs [#685](https://github.com/PubCyBerry/Verbatim/issues/685)
+
 ## [0.23.0](https://github.com/PubCyBerry/Verbatim/compare/v0.22.0...v0.23.0) (2027-01-02)
 
 
