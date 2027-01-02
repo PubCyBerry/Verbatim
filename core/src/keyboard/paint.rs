@@ -646,12 +646,15 @@ pub struct Faded<'a> {
     pub fade: f32,
     pub scale: f32,
     pub center: (f32, f32),
+    /// 옮겨 그리는 거리.
+    pub moved: (f32, f32),
 }
 
 impl Faded<'_> {
     fn point(&self, (x, y): (f32, f32)) -> (f32, f32) {
         let (cx, cy) = self.center;
-        (cx + (x - cx) * self.scale, cy + (y - cy) * self.scale)
+        let (aside, down) = self.moved;
+        (cx + (x - cx) * self.scale + aside, cy + (y - cy) * self.scale + down)
     }
 
     fn rect(&self, rect: Rect) -> Rect {
@@ -710,7 +713,7 @@ impl Canvas for Faded<'_> {
     }
 
     fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
-        let (fade, scale, center) = (self.fade, self.scale, self.center);
-        self.canvas.clipped(self.rect(rect), &mut |canvas| draw(&mut Faded { canvas, fade, scale, center }));
+        let (fade, scale, center, moved) = (self.fade, self.scale, self.center, self.moved);
+        self.canvas.clipped(self.rect(rect), &mut |canvas| draw(&mut Faded { canvas, fade, scale, center, moved }));
     }
 }

@@ -655,7 +655,7 @@ fn the_buttons_stay_at_the_hand_while_words_come_and_go() {
         scene.resize(Shape { width, ..SHAPE });
         scene.set_emojis(emojis);
         scene.move_to(side);
-        let kept = [Target::Board, Target::Mic, Target::Emojis];
+        let kept = [Target::Board, Target::Emojis, Target::Mic];
         let places = |scene: &Scene| {
             let nodes = scene.nodes(1000);
             kept.map(|target| nodes.iter().find(|node| node.target == target).map(|node| node.rect))
@@ -848,10 +848,10 @@ fn on_a_split_board_it_sits_between_the_two_microphones() {
             scene.set_preview(preview("회의는 3시에 본관 2층에서 하고, 자료는 메일로 보낼게요"));
             let pill = rect(&scene, Target::Paste, 0);
             let (one, other) = mics(&scene);
-            // 두 마이크 버튼은 그대로 있고 알약은 그 가운데에 있다.
+            // 두 마이크 버튼은 그대로 있고 알약은 줄의 가운데에 있다.
             assert_eq!((one, other), before, "{width} {emojis}");
             assert_eq!(scene.mic_drawn(30), other, "{width} {emojis}");
-            let middle = (one.x + other.x + other.w) / 2.0;
+            let middle = scene.strip().center().0;
             assert!((pill.center().0 - middle).abs() < 1.0 && pill.w >= 340.0, "{width} {emojis}: {pill:?}");
             for node in scene.nodes(0).iter().filter(|node| node.rect.y < 10.0 && node.target != Target::Paste) {
                 let Rect { x, w, .. } = node.rect;
@@ -885,7 +885,7 @@ fn offers_of_the_autofill_service_come_first() {
             assert!(scene.offer_area(0).is_none() && shown(&scene, Target::Paste));
         }
     }
-    // 나눈 판에서는 두 마이크 버튼의 가운데에 놓이고 마이크 버튼은 그대로 있다.
+    // 나눈 판에서는 줄의 가운데에 놓이고 마이크 버튼은 그대로 있다.
     for (width, screen) in [(673.0, 841.0), (640.0, 1024.0), (1318.0, 824.0)] {
         let mut scene = open(TEXT, false);
         scene.set_split([true; 2]);
@@ -894,7 +894,8 @@ fn offers_of_the_autofill_service_come_first() {
         let (one, other) = mics(&scene);
         scene.set_offers(true);
         let area = scene.offer_area(0).unwrap();
-        assert!((area.center().0 - (one.x + other.x + other.w) / 2.0).abs() < 1.0, "{width}: {area:?}");
+        assert!((area.center().0 - scene.strip().center().0).abs() < 1.0, "{width}: {area:?}");
+        assert!(area.x >= one.x + one.w && area.x + area.w <= other.x, "{width}: {area:?}");
         assert_eq!(mics(&scene), (one, other));
     }
     // 글을 치기 시작하면 낱말의 제안에 자리를 내준다.
@@ -3260,7 +3261,7 @@ fn a_split_board_has_a_microphone_at_both_ends() {
         assert_eq!(scene.mic_twin(), None);
         scene.set_split([true, true]);
         let (one, other) = (scene.mic_twin().unwrap(), scene.mic_button());
-        assert!(one.x < 63.0 && other.x + other.w > 1255.0 && one.w == other.w);
+        assert!(one.x < 160.0 && other.x + other.w > 1255.0 && one.w == other.w);
         // 글을 치기 시작해도 자리가 그대로다. 위의 줄의 나머지는 두 버튼의 사이에 있다.
         key(&mut scene, Code::Char('ㄱ'));
         assert_eq!((scene.mic_twin(), scene.mic_button()), (Some(one), other));

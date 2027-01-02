@@ -5,7 +5,10 @@
 
 use std::time::Duration;
 
-use super::paint::{Align, Canvas, Color, Faded, Icon, Rect, Step, Type};
+use super::{
+    paint::{Align, Canvas, Color, Faded, Icon, Rect, Step, Type},
+    sliding::{Lane, pushed},
+};
 use crate::spring::{FADE_IN, FADE_OUT, GLIDE, Place};
 
 /// 함께 나타나고 사라지는 한 덩어리.
@@ -37,6 +40,40 @@ pub enum Part {
     Clipped,
     /// 언어의 목록에서 고른 언어.
     Chosen,
+}
+
+/// 다른 자리로 옮길 때 옅어지지 않고 줄의 위쪽 끝으로 들어가고, 새 자리의 아래쪽 끝에서 나오는 것. 함께 위로 움직이므로 서로 만나지 않는다. 모서리로 가려면 마이크 버튼을 지나가야 한다.
+fn is_lifted(part: Part) -> bool {
+    matches!(part, Part::Paste | Part::Undo)
+}
+
+/// 지금 그리는 위의 줄.
+#[derive(Clone, Copy, Debug)]
+pub struct Row {
+    pub rect: Rect,
+    /// 버튼을 모은 쪽의 이름.
+    pub side: &'static str,
+    /// 마이크 버튼의 왼쪽과 오른쪽의 빈 곳.
+    pub lanes: [Lane; 2],
+}
+
+/// 줄의 끝으로 들어간 자리.
+#[derive(Clone, Copy, Debug)]
+struct Lift {
+    row: Rect,
+    /// 아래쪽 끝에 있는지 여부. 위쪽 끝이면 거짓이다.
+    below: bool,
+}
+
+impl Lift {
+    /// 줄의 끝으로 들어간 만큼 옮겨 그린다. `seen`은 나온 정도(0~1)이고 `aside`는 옆으로 밀린 거리다.
+    fn draw(&self, canvas: &mut dyn Canvas, [seen, fade]: [f32; 2], aside: f32, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        let far = self.row.h * (1.0 - seen * seen * (3.0 - 2.0 * seen));
+        let moved = (aside, if self.below { far } else { -far });
+        canvas.clipped(self.row, &mut |canvas| {
+            draw(&mut Faded { canvas, fade, scale: 1.0, center: (0.0, 0.0), moved });
+        });
+    }
 }
 
 /// 떠 있는 것이 나타날 때의 크기.
@@ -182,6 +219,10 @@ struct Slot {
     /// 이번에 그렸는지 여부.
     drawn: bool,
     marks: Vec<Mark>,
+    /// 위의 줄에서 나타났으면 그때 버튼을 모은 쪽의 이름. 쪽이 달라졌을 때만 옮겨 간 것이다.
+    side: Option<&'static str>,
+    /// 앞의 자리에서 옮겨 와 줄의 끝에서 나오고 있으면 그 끝.
+    lifted: Option<Lift>,
 }
 
 /// 옅어지고 있는 것.
@@ -193,11 +234,14 @@ struct Leaving {
     /// 옅어지기 시작할 때의 진하기.
     alpha: f32,
     marks: Vec<Mark>,
+    /// 다른 자리로 옮겨 가 줄의 끝으로 들어가고 있으면 그 끝과, 마이크 버튼의 오른쪽에 있었는지 여부.
+    lifted: Option<(Lift, bool)>,
 }
 
 impl Leaving {
     fn alpha(&self, now: u64) -> f32 {
-        self.alpha * (1.0 - spent(self.since, FADE_OUT, now))
+        // 들어가는 것은 빨리 움직이면 한 프레임에 없어진 것으로 보인다.
+        self.alpha * (1.0 - spent(self.since, if self.lifted.is_some() { FADE_IN } else { FADE_OUT }, now))
     }
 }
 
@@ -216,6 +260,8 @@ pub struct Fades {
     begun: bool,
     /// 움직임이 끝나는 때.
     until: u64,
+    /// 위의 줄. 음성 판에는 없다.
+    row: Option<Row>,
 }
 
 impl Fades {
@@ -226,9 +272,17 @@ impl Fades {
 
     /// 키보드의 높이가 바뀌어 화면에서 같은 자리가 `down`만큼 아래가 되었다.
     pub fn sink(&mut self, down: f32) {
+        let rows = self.slots.iter_mut().filter_map(|slot| slot.lifted.as_mut());
+        let rows = rows.chain(self.leaving.iter_mut().filter_map(|old| old.lifted.as_mut().map(|(row, _)| row)));
+        rows.for_each(|lift| lift.row.y += down);
         let slots = self.slots.iter_mut().map(|slot| &mut slot.marks);
         let leaving = self.leaving.iter_mut().map(|old| &mut old.marks);
         slots.chain(leaving).flatten().for_each(|mark| mark.sink(down));
+    }
+
+    /// 이번에 그리는 위의 줄을 적는다. 줄의 것을 그리기 전에 부른다. 음성 판이면 `None`이다.
+    pub fn set_row(&mut self, row: Option<Row>) {
+        self.row = row;
     }
 
     /// 이모지 판을 열 때 위의 줄에 있던 것을 옅어지는 것 없이 없앤다.
@@ -271,13 +325,19 @@ impl Fades {
         self.slots.iter().any(|slot| slot.part == part)
     }
 
+    /// `slot`을 그린 뒤에 버튼을 모은 쪽이 바뀌었는지 여부.
+    fn crosses(&self, slot: &Slot) -> bool {
+        slot.side.zip(self.row).is_some_and(|(side, row)| side != row.side)
+    }
+
     /// `part`를 이번에 그린다. 진하기와 크기를 돌려준다. `key`가 다르면 다른 것으로 본다.
-    fn enter(&mut self, part: Part, key: &str, grows: bool, still: bool, now: u64) -> (f32, f32) {
+    fn enter(&mut self, part: Part, key: &str, grows: bool, still: bool, now: u64) -> (f32, f32, Option<Lift>) {
         let known = self.slots.iter_mut().find(|slot| slot.part == part && slot.key == key);
-        let since = match known {
+        let (since, lifted) = match known {
             Some(slot) => {
                 slot.drawn = true;
-                slot.since
+                slot.side = self.row.map(|row| row.side);
+                (slot.since, slot.lifted)
             }
             None => {
                 let (full, now) = (FADE_IN.as_millis() as i64, now as i64);
@@ -291,10 +351,16 @@ impl Fades {
                 let clear = there.max(going).filter(|_| words).map(|since| since + FADE_OUT.as_millis() as i64);
                 // 사라지던 것이 돌아오면 그 진하기에서 이어 간다.
                 // 글이 아닌 것은 그사이에 자리나 진하기가 바뀌었을 수 있으므로 새로 나타난다.
-                let same_again = |old: &Leaving| words && old.part == part && old.key == key;
+                let same_again = |old: &Leaving| (words || old.lifted.is_some()) && old.part == part && old.key == key;
                 let back = self.leaving.iter().position(same_again);
                 let back = back.map(|at| self.leaving.remove(at));
-                let alpha = back.map_or(0.0, |old| old.alpha(now as u64) * strength(&old.marks));
+                // 들어가던 것이 돌아오면 그 끝에서 다시 나온다.
+                let again = back.as_ref().and_then(|old| old.lifted).map(|(lift, _)| lift);
+                let moves = |slot: &Slot| slot.part == part && slot.key != key && self.crosses(slot);
+                let fresh = self.row.filter(|_| is_lifted(part) && self.slots.iter().any(moves));
+                let lifted = again.or(fresh.map(|row| Lift { row: row.rect, below: true }));
+                let whole = |old: &Leaving| if lifted.is_some() { 1.0 } else { strength(&old.marks) };
+                let alpha = back.map_or(0.0, |old| old.alpha(now as u64) * whole(&old));
                 let settled = GLIDE.duration().as_millis() as i64;
                 // 제안은 반대쪽으로 옮길 때만 옅어졌다가 나타난다.
                 let at_once = part == Part::Suggestions && clear.is_none();
@@ -307,8 +373,16 @@ impl Fades {
                     now - (alpha * full as f32) as i64
                 };
                 self.until = self.until.max((since + if grows { settled } else { full }).max(0) as u64);
-                self.slots.push(Slot { part, key: key.to_owned(), since, drawn: true, marks: Vec::new() });
-                since
+                self.slots.push(Slot {
+                    part,
+                    key: key.to_owned(),
+                    since,
+                    drawn: true,
+                    marks: Vec::new(),
+                    side: self.row.map(|row| row.side),
+                    lifted,
+                });
+                (since, lifted)
             }
         };
         let scale = match grows {
@@ -318,6 +392,7 @@ impl Fades {
         (
             spent(since, FADE_IN, now),
             if now as i64 >= since + GLIDE.duration().as_millis() as i64 { 1.0 } else { scale },
+            lifted,
         )
     }
 
@@ -329,12 +404,24 @@ impl Fades {
 
     /// `picks`가 고른 것 가운데 이번에 그리지 않은 것을 옅게 그린다.
     fn leave(&mut self, canvas: &mut dyn Canvas, picks: impl Fn(Part) -> bool, still: bool, now: u64) {
-        let Self { slots, leaving, until, .. } = self;
+        let Self { slots, leaving, until, row, .. } = self;
+        // 다른 자리에 그린 것은 옮겨 간 것이다.
+        let moved: Vec<Part> =
+            slots.iter().filter(|slot| slot.drawn && is_lifted(slot.part)).map(|slot| slot.part).collect();
         for slot in slots.extract_if(.., |slot| picks(slot.part) && !std::mem::take(&mut slot.drawn)) {
             let alpha = spent(slot.since, FADE_IN, now);
             if !still && alpha > 0.0 {
-                *until = (*until).max(now + FADE_OUT.as_millis() as u64);
-                leaving.push(Leaving { part: slot.part, key: slot.key, since: now as i64, alpha, marks: slot.marks });
+                *until = (*until).max(now + FADE_IN.as_millis() as u64);
+                let lifted =
+                    row.filter(|row| slot.side.is_some_and(|side| side != row.side) && moved.contains(&slot.part));
+                let lifted = lifted.map(|Row { rect, lanes, .. }| {
+                    let from = spans(&slot.marks, canvas).iter().map(|span| span.0).fold(f32::MAX, f32::min);
+                    // 아직 다 나오지 않았으면 나오던 끝으로 돌아간다.
+                    let lift = slot.lifted.filter(|_| alpha < 1.0).unwrap_or(Lift { row: rect, below: false });
+                    (lift, from > (lanes[0].1 + lanes[1].0) / 2.0)
+                });
+                let (since, Slot { part, key, marks, .. }) = (now as i64, slot);
+                leaving.push(Leaving { part, key, since, alpha, marks, lifted });
             }
         }
         leaving.retain(|old| !still && old.alpha(now) > 0.0);
@@ -350,11 +437,26 @@ impl Fades {
             };
             if met { 1.0 - strong } else { 1.0 }
         };
+        // 나란히 있던 것은 함께 밀린다.
+        let asides = [false, true].map(|right| {
+            let beside = leaving.iter().filter(|old| old.lifted.is_some_and(|(_, side)| side == right));
+            let ends: Vec<_> = beside.flat_map(|old| spans(&old.marks, canvas)).collect();
+            let all = ends.into_iter().reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            all.zip(*row).map_or(0.0, |(all, row)| pushed(all, row.lanes[usize::from(right)]))
+        });
         // 늘 있는 버튼은 옮겨 가며 그 줄의 다른 것을 덮고 있었다. 함께 사라질 때도 위에 그린다.
-        for row in [true, false] {
-            for old in leaving.iter().filter(|old| picks(old.part) && is_in_row(old.part) == row) {
+        for below in [true, false] {
+            for old in leaving.iter().filter(|old| picks(old.part) && is_in_row(old.part) == below) {
+                if let Some((lift, right)) = old.lifted {
+                    // 그 자리에 알약이 펼쳐지면 글과 겹치지 않게 옅어지기도 한다.
+                    let (seen, fade) = (old.alpha(now), if row.is_some() { 1.0 } else { old.alpha(now) });
+                    lift.draw(canvas, [seen, fade], asides[usize::from(right)], &mut |canvas| {
+                        replay(&old.marks, canvas)
+                    });
+                    continue;
+                }
                 let (fade, center) = (old.alpha(now).min(room(old, canvas)), (0.0, 0.0));
-                replay(&old.marks, &mut Faded { canvas, fade, scale: 1.0, center });
+                replay(&old.marks, &mut Faded { canvas, fade, scale: 1.0, center, moved: (0.0, 0.0) });
             }
         }
     }
@@ -371,15 +473,19 @@ pub fn show(
     now: u64,
     draw: &mut dyn FnMut(&mut dyn Canvas),
 ) {
-    let (fade, scale) = fades.borrow_mut().enter(part, key, around.is_some(), still, now);
+    let (fade, scale, lifted) = fades.borrow_mut().enter(part, key, around.is_some(), still, now);
     let mut run = |canvas: &mut dyn Canvas| {
         let mut tape = Tape { canvas, marks: Vec::new() };
         draw(&mut tape);
         tape.marks
     };
-    let marks = if fade < 1.0 || scale != 1.0 {
+    let marks = if let Some(lift) = lifted.filter(|_| fade < 1.0) {
+        let mut marks = Vec::new();
+        lift.draw(canvas, [fade, 1.0], 0.0, &mut |canvas| marks = run(canvas));
+        marks
+    } else if fade < 1.0 || scale != 1.0 {
         let center = around.map_or((0.0, 0.0), Rect::center);
-        run(&mut Faded { canvas, fade, scale, center })
+        run(&mut Faded { canvas, fade, scale, center, moved: (0.0, 0.0) })
     } else {
         run(canvas)
     };

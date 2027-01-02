@@ -224,7 +224,7 @@ fn a_split_board_is_read_row_by_row() {
     assert_eq!(row, ["shift", "ㅋ", "ㅌ", "ㅊ", "ㅍ", "ㅠ", "ㅜ", "ㅡ", "쉼표", "마침표", "shift"]);
     let ends = entries.iter().filter(|entry| entry.name == "받아쓰기 시작").map(|entry| entry.rect.center().0);
     let ends: Vec<_> = ends.collect();
-    assert!(ends[0] < 160.0 && ends[1] > 1158.0, "{ends:?}");
+    assert!(ends[0] < 190.0 && ends[1] > 1158.0, "{ends:?}");
 }
 
 #[test]

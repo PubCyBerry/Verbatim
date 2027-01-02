@@ -330,11 +330,6 @@ impl Keys {
         }
     }
 
-    /// 판을 둘로 나눴는지 여부. 이모지 판은 나뉘지 않지만, 그 앞의 판이 나뉘었으면 참이다.
-    pub fn splits(&self) -> bool {
-        self.wide.is_some_and(|wide| wide.split)
-    }
-
     /// 넓은 화면의 판을 놓는 방법을 정한다. 화면의 크기가 바뀔 때마다 부른다.
     pub fn set_wide(&mut self, wide: Option<Wide>) {
         if self.wide != wide {
