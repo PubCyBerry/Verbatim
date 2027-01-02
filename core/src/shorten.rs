@@ -1,6 +1,6 @@
 //! 음성 모델이 "해 줘"를 "해 주어"로 풀어 적은 것을 말한 대로 "해 줘"로 적는다.
 //!
-//! 문법의 "주어"와 헷갈리지 않도록 동사의 이음꼴 뒤에서만 고친다. "주어야", "주어서", "주어진"은 그대로 둔다.
+//! 문법의 "주어"와 헷갈리지 않도록 동사의 이음꼴 뒤에서만 고친다. "주어야", "주어진"은 그대로 둔다.
 
 use crate::{dictionary, refine::words::is_hangul, speaker::Word};
 
@@ -13,8 +13,11 @@ const WHOLE: [&str; 20] = [
     "가", "나가", "사", "자", "타", "싸", "까", "짜", "따", "대", "재", "매", "서", "건네", "와", "도와", "나와", "가져와", "데려와", "사와",
 ];
 
-/// 이음꼴로 보이지만 아닌 말의 끝. "영어 주어 동사", "목적어 주어"
-const NOUNS: [&str; 9] = ["국어", "영어", "본어", "단어", "언어", "용어", "술어", "목적어", "보어"];
+/// 이음꼴로 보이지만 아닌 말의 끝. "영어 주어 동사", "목적어가 아니라 주어"
+#[rustfmt::skip]
+const NOUNS: [&str; 18] = [
+    "국어", "영어", "본어", "단어", "언어", "용어", "술어", "목적어", "보어", "부사어", "관형어", "수식어", "독립어", "외래어", "한자어", "접속어", "검색어", "아니라",
+];
 
 /// 고친 글과 그 글에 맞춘 단어 타임스탬프. 고칠 것이 없으면 `None`.
 pub fn shorten(text: &str, words: &[Word]) -> Option<(String, Vec<Word>)> {
@@ -23,13 +26,16 @@ pub fn shorten(text: &str, words: &[Word]) -> Option<(String, Vec<Word>)> {
         .filter_map(|(start, _)| {
             let rest: String = text[start..].chars().take_while(|&c| is_hangul(c)).collect();
             let short = match rest.as_str() {
-                "주어" | "주어요" => "줘",
+                "주어" | "주어요" | "주어서" | "주어서요" => "줘",
                 _ if rest.starts_with("주었") => "줬",
                 _ => return None,
             };
-            let before = text[..start].strip_suffix(' ').unwrap_or(&text[..start]);
+            let (before, apart) =
+                text[..start].strip_suffix(' ').map_or((&text[..start], false), |before| (before, true));
             let before = before.rsplit(|c| !is_hangul(c)).next().unwrap_or_default();
-            is_link(before).then(|| (start..start + "주어".len(), short.to_owned()))
+            // 붙여 적은 "가주어"는 "진주어"와 짝인 문법의 말이다.
+            let dummy = !apart && before == "가" && short == "줘";
+            (is_link(before) && !dummy).then(|| (start..start + "주어".len(), short.to_owned()))
         })
         .collect();
     (!swaps.is_empty()).then(|| dictionary::put(text, words, &swaps))
@@ -72,6 +78,10 @@ mod tests {
             ("동생이 청소를 도와주었어.", "동생이 청소를 도와줬어."),
             ("어제 알려 주었는데 잊었어", "어제 알려 줬는데 잊었어"),
             ("승인해 주었습니다.", "승인해 줬습니다."),
+            ("도와주어서 고마워.", "도와줘서 고마워."),
+            ("기다려 주어서요", "기다려 줘서요"),
+            ("은행에 가주었어", "은행에 가줬어"),
+            ("짐을 들어 주어서 편했어", "짐을 들어 줘서 편했어"),
         ] {
             assert_eq!(shortened(heard), said);
             assert_eq!(shortened(said), said);
@@ -91,7 +101,19 @@ mod tests {
             "주어.",
             "빠진 주어 찾아 줘",
             "먼저 말해 주어야 알지.",
-            "도와주어서 고마워.",
+            "누구에게 주어서 없어.",
+            "목적어가 아니라 주어.",
+            "가주어 it과 진주어",
+            "관형어 주어 서술어",
+            "부사어 주어",
+            "수식어 주어",
+            "독립어 주어",
+            "외래어 주어",
+            "한자어 주어",
+            "접속어 주어",
+            "검색어 주어",
+            "의미상의 주어",
+            "이 문장은 주어 동사",
             "나에게 주어진 시간",
             "기회가 주어지면 할게.",
             "둘을 견주어 봐.",
