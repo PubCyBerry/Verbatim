@@ -589,6 +589,10 @@ pub fn changes(said: &str, seen: &str) -> Vec<Change> {
         let start = old[from.start].0;
         let end = old[from.end - 1].0 + old[from.end - 1].1.len();
         let put = new[to].iter().map(|(_, word)| *word).collect::<Vec<_>>().join(" ");
+        // 받아쓴 글의 끝에 글자를 이어 친 것은 고친 것이 아니다. "했다" 뒤에 "고"를 쳤다.
+        if from.end == old.len() && put.starts_with(said[start..end].trim_end_matches(|c: char| !c.is_alphanumeric())) {
+            continue;
+        }
         let Some((wrong, right)) = alike::pair(said, start..end, &put) else { continue };
         let side = |at: Option<usize>| at.and_then(|at| old.get(at)).and_then(|(_, word)| stem(word));
         let next = side(Some(from.end));
@@ -700,6 +704,9 @@ mod tests {
         assert_eq!(fixed("가운누리", "가온누리 회의"), pair("가운누리", "가온누리"));
         // 붙이거나 띄어 적었다.
         assert_eq!(fixed("오늘 가운 누리 회의", "오늘 가온누리 회의"), pair("가운 누리", "가온누리"));
+        // 가운데로 돌아가 놓친 글자를 넣었다.
+        assert_eq!(fixed("제미나로 물어봐", "제미나이로 물어봐"), pair("제미나", "제미나이"));
+        assert_eq!(fixed("쿠버네티 배포하자", "쿠버네티스 배포하자"), pair("쿠버네티", "쿠버네티스"));
         // 고친 곳이 둘이다.
         assert_eq!(
             fixed("오늘 가운누리 회의는 입행 축제 얘기예요", "오늘 가온누리 회의는 이펭 축제 얘기예요"),
@@ -714,6 +721,13 @@ mod tests {
             ("오늘 회의해요", "오늘 다섯 시에 회의해요"),
             ("오늘 다섯 시에 회의해요", "오늘 회의해요"),
             ("퇴근", "퇴근..."),
+            // 말한 뒤에 이어 쳤다.
+            ("오늘 했다", "오늘 했다고"),
+            ("오늘 했다.", "오늘 했다고 들었어"),
+            ("어제 갔는데", "어제 갔는데요"),
+            ("취소했다", "취소했다뇨"),
+            ("이건 클로드", "이건 클로드가 했어"),
+            ("테슬라", "그리고 테슬라는"),
             ("오늘 회의해요", ""),
             ("오늘 회의가 있어서 조금 늦을 것 같아요", "미안 먼저 저녁 먹고 있어"),
             ("내일 세 시에 만나요", "내일 네 시에 만나요"),
