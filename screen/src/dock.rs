@@ -7,7 +7,7 @@ mod bar;
 mod tests;
 
 use std::{ops::Range, rc::Rc, time::Duration};
-use verbatim_core::tokens::{REACH, S2, S3, S4, S5, S8, TALL_BUTTON};
+use verbatim_core::tokens::{BAR, LARGE, MOST_BAR, RAIL, REACH, S2, S3, S4, S5, S8, TALL_BUTTON, WIDE};
 
 use verbatim_core::{
     compare::{Compare, Comparison},
@@ -21,12 +21,11 @@ use verbatim_core::{
     state::{Engine, State},
 };
 
-pub use self::bar::TALL;
 use self::bar::{Aim, Bar, EDGE, Face, Frame, OVER, Part, Piece, ROUND, Spots, Texts};
 use crate::{
     data::Data,
     item::{Act, Enter, Id, Item, Look, Node, Order, Press, Role},
-    page::{LARGE, Page, PageName, Plan, Room, Window},
+    page::{Page, PageName, Plan, Room, Window},
     pages::home::open_file,
     screen::Shape,
     stage::Time,
@@ -52,22 +51,18 @@ const TABS: [(PageName, Icon, Name); 4] = [
     (PageName::Settings, Icon::App, terms::settings),
 ];
 
-/// 막대의 양옆과 아래에 비워 두는 폭과, 막대의 가장 큰 폭(dp).
+/// 막대의 양옆과 아래에 비워 두는 폭(dp).
 const BESIDE: f32 = S4;
 const BELOW: f32 = S3;
-const WIDEST: f32 = 480.0;
 
 /// 탭 사이에 마이크 버튼이 놓이는 폭과, 그 버튼의 폭과 높이(dp).
 const GAP: f32 = 76.0;
 const MIC_WIDE: f32 = 68.0;
 const MIC_TALL: f32 = 48.0;
 
-/// 왼쪽에 붙는 막대의 폭과, 그 마이크 버튼의 지름과 탭의 높이(dp).
-const RAIL: f32 = 88.0;
+/// 왼쪽에 붙는 막대의 마이크 버튼의 지름과 탭의 높이(dp).
 const RAIL_MIC: f32 = 56.0;
 const RAIL_TAB: f32 = 72.0;
-/// 화면의 폭이 이보다 넓으면 막대를 왼쪽에 붙인다(dp).
-const WIDE: f32 = 800.0;
 
 /// 막대 위로 지나가는 글을 흐리는 높이(dp)와, 그 가운데 색이 다 찰 때까지의 비율.
 const VEIL: f32 = S8;
@@ -318,7 +313,7 @@ impl Default for Dock {
 pub(crate) fn place(room: &Room) -> Rect {
     let [_, right, bottom, left] = room.insets;
     let between = room.width - left - right;
-    let (width, tall) = ((between - 2.0 * room.dp(BESIDE)).min(room.dp(WIDEST)), room.dp(TALL));
+    let (width, tall) = ((between - 2.0 * room.dp(BESIDE)).min(room.dp(MOST_BAR)), room.dp(BAR));
     Rect::new(left + ((between - width) / 2.0).round(), room.height - bottom - room.dp(BELOW) - tall, width, tall)
 }
 

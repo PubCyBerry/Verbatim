@@ -11,7 +11,7 @@ mod row;
 mod tests;
 
 use std::time::Duration;
-use verbatim_core::tokens::{HAIR, ICON_L, S2, S3, S4, S5, S6, S10, TALL_BUTTON, TALL_ROW, TIGHT};
+use verbatim_core::tokens::{BAR, HAIR, ICON_L, S2, S3, S4, S5, S6, S10, TALL_BUTTON, TALL_ROW, TIGHT};
 
 use verbatim_core::{
     paint::{Color, Face, Icon, Letters, Metrics, Painter, Pose, Rect, Style},
@@ -42,8 +42,7 @@ pub use verbatim_core::tokens::REACH;
 /// 목록의 줄을 눌렀을 때 드러나는 면이 글의 양옆으로 나가는 폭(dp).
 pub const OUT: f32 = S3;
 
-/// 화면 아래의 막대가 차지하는 높이와, 내용의 끝에서 막대까지 비워 두는 높이(dp).
-const DOCK: f32 = 64.0;
+/// 내용의 끝에서 아래의 막대까지 비워 두는 높이(dp).
 const ABOVE_DOCK: f32 = S10;
 
 /// 한 줄로 쓴 글. `at`은 왼쪽 위다.
@@ -617,7 +616,7 @@ impl Stack {
 
     /// 화면 아래의 막대가 가리는 높이를 비우고 끝낸다.
     pub fn finish(self, room: &Room) -> Plan {
-        let height = self.y + room.insets[2] + room.dp(DOCK + ABOVE_DOCK);
+        let height = self.y + room.insets[2] + room.dp(BAR + ABOVE_DOCK);
         Plan { items: self.items, height, name: self.name, ..Plan::default() }
     }
 }

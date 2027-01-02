@@ -10,7 +10,7 @@ use verbatim_core::{
     say,
     spring::TINT,
     surface::{self, Cause, Ids, News},
-    tokens::PRESS,
+    tokens::{LIST, PRESS},
 };
 
 use crate::{
@@ -45,9 +45,6 @@ const CALM: Duration = Duration::from_millis(25);
 
 /// 손을 댄 뒤 이만큼은 주사율대로 그린다. 던진 스크롤이 멎고 페이지가 바뀌는 시간보다 길다.
 const LIVELY: Duration = Duration::from_secs(3);
-
-/// 글과 나란히 놓는 목록의 폭(dp).
-const LIST: f32 = 340.0;
 
 /// 기기가 정하는 화면의 모양. 길이의 단위는 px이다.
 #[derive(Clone, Copy, Debug, PartialEq)]

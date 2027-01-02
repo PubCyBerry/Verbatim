@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use verbatim_core::paint::Rect;
+use verbatim_core::tokens::{LIST, RAIL};
 use verbatim_screen::{
     Act, Calendar, Order, PageName, Placed, Screen, Shape, Touch, TouchKind,
     fake::{FakeCalendar, FakeStage},
@@ -15,7 +16,7 @@ const NARROW: Shape = Shape { width: 700.0, ..WIDE };
 /// 줄의 높이. 고른 줄은 아래의 선이 없어 그만큼 낮으므로, 높이는 견주지 않는다.
 const ROW: f32 = 70.0;
 /// 막대와 목록의 오른쪽 끝.
-const EDGE: f32 = 88.0 + 340.0;
+const EDGE: f32 = RAIL + LIST;
 
 struct Rig {
     screen: Screen,
@@ -96,7 +97,7 @@ impl Rig {
 fn a_record_opens_beside_the_list_and_the_list_stays_still() {
     let mut rig = Rig::new(WIDE);
     let rows = rig.rows();
-    assert!(rows.iter().all(|row| row.x >= 88.0 && row.x + row.w <= EDGE) && rig.chosen().is_none());
+    assert!(rows.iter().all(|row| row.x >= RAIL && row.x + row.w <= EDGE) && rig.chosen().is_none());
     rig.tap(rows[1].center());
     let first = rig.record();
     assert!(first.is_some());

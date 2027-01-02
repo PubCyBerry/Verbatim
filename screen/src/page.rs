@@ -1,7 +1,7 @@
 //! 페이지와 창이 지킬 약속.
 
 use std::{collections::HashMap, ops::Range};
-use verbatim_core::tokens::S5;
+use verbatim_core::tokens::{LARGE, MEASURE, S5};
 
 use verbatim_core::{
     alike::Offer,
@@ -272,16 +272,10 @@ pub struct Room<'a> {
 /// 화면의 양옆에 비워 두는 폭(dp).
 pub const MARGIN: f32 = S5;
 
-/// 화면의 짧은 변이 이보다 길면 큰 화면으로 본다(dp). Android가 태블릿을 나누는 기준과 같다.
-pub(crate) const LARGE: f32 = 600.0;
-
 /// 폭이 `width`(dp)인 화면에서 글자를 키울 수 있는 한도. 글자를 가장 크게 해도 맞는 360 dp보다 좁으면, 한 줄에 드는 글자가 그보다 줄지 않게 덜 키운다. 넓은 화면에서도 배치 시험이 보는 2.0배를 넘기지 않는다.
 pub fn most_text(width: f32) -> f32 {
     (width / 180.0).clamp(1.0, 2.0)
 }
-
-/// 큰 화면에서 내용의 가장 넓은 폭. 받아쓴 글의 글자 크기에 대한 비율이고, 한 줄에 한글이 40자쯤 들어간다.
-const MEASURE: f32 = 31.0;
 
 const PROSE: Face = Face::new(Style::Prose);
 

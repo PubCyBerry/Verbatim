@@ -314,7 +314,7 @@ fn a_panel_moves_its_words_in_only_where_it_is_covered() {
             .find(|placed| placed.node.role == Role::Heading)
             .expect("the name of the panel")
             .rect;
-        let left = (bar + width - WIDEST).max(0.0) / 2.0;
+        let left = (bar + width - MOST_PANEL).max(0.0) / 2.0;
         assert_eq!(title.x, left + expected + MARGIN, "{width}");
     }
 }

@@ -1,7 +1,7 @@
 //! 화면에 잠깐 보이는 알림. 창이 열려 있어도 보이도록 맨 위에 놓는다. 옆으로 밀어 치울 수 있다.
 
 use std::time::Duration;
-use verbatim_core::tokens::{HAIR, ROUND_L, S3, S4, S5, S8, TALL_BUTTON};
+use verbatim_core::tokens::{BAR, HAIR, MOST_NOTICE, ROUND_L, S3, S4, S5, S8, TALL_BUTTON};
 
 use verbatim_core::{
     haptic::Haptic,
@@ -12,7 +12,6 @@ use verbatim_core::{
 
 use crate::{
     data::Data,
-    dock,
     item::{Act, Drag, Enter, Grab, Id, Item, Look, Node, Order, Press, Role},
     page::{Page, Plan, Room},
     stage::Time,
@@ -25,9 +24,8 @@ const STAY: Duration = Duration::from_secs(4);
 /// 손을 뗀 뒤 멈출 자리가 이보다 멀면 치운다(dp).
 const AWAY: f32 = 96.0;
 
-/// 화면의 양옆에서 떨어진 폭, 가장 넓은 폭, 가장 낮은 높이(dp).
+/// 화면의 양옆에서 떨어진 폭과 가장 낮은 높이(dp).
 const SIDE: f32 = S5;
-const WIDEST: f32 = 440.0;
 const LOWEST: f32 = TALL_BUTTON;
 
 /// 막대와의 사이와, 창이 열려 있을 때 위쪽 끝에서 떨어진 폭(dp).
@@ -80,7 +78,7 @@ impl Page for Toast {
         self.density = room.density;
         let Some(notice) = &self.notice else { return Plan::default() };
         let colors = room.colors;
-        let width = (room.width - room.insets[1] - room.insets[3] - 2.0 * room.dp(SIDE)).min(room.dp(WIDEST));
+        let width = (room.width - room.insets[1] - room.insets[3] - 2.0 * room.dp(SIDE)).min(room.dp(MOST_NOTICE));
         let left = (room.insets[3] + (room.width - room.insets[1] - room.insets[3] - width) / 2.0).round();
         let (start, end, pad) = (room.dp(S5), room.dp(S4), room.dp(S3));
         let undo = notice.undo.as_ref().map(|undo| Words::single(undo.notice_label(), LABEL, room));
@@ -90,7 +88,7 @@ impl Page for Toast {
         let top = if self.over_window {
             room.insets[0] + room.dp(BELOW_TOP)
         } else {
-            room.height - room.insets[2] - room.dp(dock::TALL + ABOVE) - height
+            room.height - room.insets[2] - room.dp(BAR + ABOVE) - height
         };
         let x = self.sent.map_or(self.pulled, |side| side * (room.width + width) / 2.0);
         // 멀리 밀수록 흐려진다.

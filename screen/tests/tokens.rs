@@ -3,8 +3,12 @@
 //! - `Color(0x...)`를 직접 적지 않는다.
 //! - `dp()`에 수를 바로 적지 않는다. 곱하고 나누는 수는 괜찮다.
 //! - `dp()`에 넣는 상수의 값은 토큰이거나 4의 배수다.
+//! - 화면의 폭을 정하는 300 이상의 수는 상수로도 적지 않는다.
 
 use std::{fs, path::Path};
+
+/// 이보다 큰 길이는 부품이 아니라 화면의 폭을 정하는 값으로 본다(dp).
+const WIDTH: f32 = 300.0;
 
 /// 규칙에서 벗어나도 되는 상수와 까닭. 간격이 아니라 그림의 생김새를 정하는 값만 둔다.
 const EXCEPTIONS: [(&str, &str, &str); 7] = [
@@ -93,12 +97,16 @@ fn wrong(file: &str, text: &str) -> Vec<String> {
         let used = lengths
             .iter()
             .any(|(_, inside)| inside.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == name));
+        let value = value.split(';').next().unwrap_or_default();
+        let numbers = || value.split(['(', ')', ',', ' ']).filter_map(|part| part.parse::<f32>().ok());
+        if matches!(kind, "f32" | "(f32, f32)") && numbers().any(|number| number >= WIDTH) {
+            found.push(format!("{file}:{} {name} = {value} 화면의 폭은 토큰으로 적음", line(at)));
+            continue;
+        }
         if !matches!(kind, "f32" | "(f32, f32)") || !used || EXCEPTIONS.iter().any(|e| (e.0, e.1) == (file, name)) {
             continue;
         }
-        let value = value.split(';').next().unwrap_or_default();
-        let numbers = value.split(['(', ')', ',', ' ']).filter_map(|part| part.parse::<f32>().ok());
-        if numbers.into_iter().any(|number| number % 4.0 != 0.0) {
+        if numbers().any(|number| number % 4.0 != 0.0) {
             found.push(format!("{file}:{} {name} = {value}", line(at)));
         }
     }
@@ -155,5 +163,7 @@ fn a_value_that_is_not_a_token_is_found() {
     assert_eq!(found("let a = room.dp(S2 + 6.0);"), 1);
     assert_eq!(found("const PAD: f32 = 10.0;\nlet a = room.dp(PAD);"), 1);
     assert_eq!(found("const PAD: f32 = 12.0;\nlet a = room.dp(PAD);"), 0);
+    assert_eq!(found("const WIDEST: f32 = 480.0;\nlet a = room.dp(WIDEST);"), 1);
+    assert_eq!(found("const WIDE: f32 = 800.0;\nlet a = WIDE * density;"), 1);
     assert_eq!(found("let a = Color(0xff00_0000);"), 1);
 }
