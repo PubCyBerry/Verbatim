@@ -725,14 +725,17 @@ impl Scene {
     }
 
     fn draw_suggestions_at(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
-        for (i, word) in self.suggested.iter().enumerate() {
-            let rect = self.suggestion(i);
+        for (i, one) in self.suggested.iter().enumerate() {
+            let (word, rect) = (&*one.text, self.suggestion(i));
             self.draw_touch(canvas, rect, Target::Suggestion(i), now);
             if i > 0 {
                 let line = Rect::new(rect.x, rect.y + rect.h * 0.32, self.dp(HAIR), rect.h * 0.36);
                 canvas.round_rect(line, 0.0, self.theme.ink_3.fade(0.35 * room));
             }
-            let kind = Type { medium: i == 0, ..self.style(Style::Body) };
+            let kind = match one.what {
+                keys::What::Emoji => Type { size: self.dp(ICON_S), medium: false },
+                _ => Type { medium: i == 0, ..self.style(Style::Body) },
+            };
             let ink = if i == 0 { self.theme.ink } else { self.theme.ink_2 };
             let wide = canvas.width(word, kind);
             // 긴 낱말은 줄이지 않고 끝을 자른다. 앞부분으로 알아볼 수 있다.
