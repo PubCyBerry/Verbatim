@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Text, aim::Aim, emoji, words::Own};
+use super::{aim::Aim, emoji};
 use crate::{
     habits::{Habits, Old, Permit},
     record::Source,
@@ -87,14 +87,6 @@ impl Shared {
             inner.memory.aim.read(word);
             inner.changed = true;
         }
-    }
-
-    pub(super) fn suggest(&self, own: &Own, typed: &str, previous: &str, out: &mut Vec<Text>) {
-        self.habits.suggest(own, typed, previous, out);
-    }
-
-    pub(super) fn next_words(&self, own: &Own, previous: &str, least: f32, out: &mut Vec<Text>) {
-        self.habits.next_words(own, previous, least, out);
     }
 
     /// `true`면 손으로 적은 글도 받아쓴 글도 배우지 않는다. 이미 배운 것은 그대로 둔다.

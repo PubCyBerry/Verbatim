@@ -36,6 +36,23 @@ pub fn starts_number(word: &str) -> bool {
     is_number(word) || word.chars().take(2).filter(|&c| is_digit(c)).count() == 2
 }
 
+/// 숫자이거나 숫자를 읽은 말로 시작하는지 여부. "사팔", "삼십오", "이천만"과, 가를 수 없는 "이사", "일이"도 해당한다. "두 시"는 아니다.
+///
+/// 비밀번호나 계좌번호의 일부일 수 있어, 다음에 쓸 낱말로 내지 않는다.
+pub fn spells_number(word: &str) -> bool {
+    let numeral = |c| is_digit(c) || "십백천만억".contains(c);
+    !word.is_empty() && word.chars().take(2).all(numeral) && !word.starts_with("천천")
+}
+
+/// 번호나 비밀번호를 말하기 바로 앞의 낱말인지 여부. "카드 번호는", "계좌", "인증번호가"
+pub fn leads_to_secret(word: &str) -> bool {
+    const KOREAN: [&str; 5] = ["계좌", "비번", "암호", "패스워드", "주민등록"];
+    const ENGLISH: [&str; 4] = ["password", "passcode", "pin", "account"];
+    word.contains("번호")
+        || KOREAN.iter().any(|head| word.starts_with(head))
+        || ENGLISH.iter().any(|whole| word.eq_ignore_ascii_case(whole))
+}
+
 /// 배워도 되는 낱말인지 여부. 숫자가 있거나 숫자를 읽은 말이면 전화번호나 인증 번호일 수 있어 배우지 않는다.
 pub fn learnable(word: &str) -> bool {
     let letters = word.chars().all(|c| hangul::is_syllable(c) || (c.is_alphabetic() && !is_jamo(c)) || c == '\'');
@@ -76,6 +93,24 @@ pub fn spoken_words<'a>(text: &'a str, mut found: impl FnMut(&'a str, &'a str)) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_that_may_be_a_part_of_a_number_are_known() {
+        for word in ["사팔", "공일공", "일이", "사", "영", "십", "삼십오", "사팔입니다", "이천만", "48", "이사"]
+        {
+            assert!(spells_number(word), "{word}");
+        }
+        for word in ["두", "세", "한", "삼월", "오전", "이번", "일단", "천천히", "사람", ""] {
+            assert!(!spells_number(word), "{word}");
+        }
+        for word in ["비밀번호는", "계좌", "계좌번호", "번호는", "인증번호가", "주민번호", "비번", "Password"]
+        {
+            assert!(leads_to_secret(word), "{word}");
+        }
+        for word in ["번개", "카드", "pink", "계획", ""] {
+            assert!(!leads_to_secret(word), "{word}");
+        }
+    }
 
     #[test]
     fn numbers_addresses_and_passwords_are_not_plain() {

@@ -1024,6 +1024,63 @@ fn the_follower_is_put_after_the_word_being_typed() {
     assert_eq!(phone.text(), "생일 축하해🎉 생일 🎂 ");
 }
 
+#[test]
+fn the_paste_button_comes_before_the_words_that_follow() {
+    let phone = birthday(PLAIN, 0);
+    let mut phone = Phone::with(phone.keys, PLAIN, 0, "엄마 생일 ");
+    assert!(offered(&phone).is_empty(), "{:?}", offered(&phone));
+    phone.type_keys("<");
+    // 적던 낱말이 있으면 그것을 바꿀 것만 낸다.
+    assert!(
+        !offered(&phone).is_empty() && offered(&phone).iter().all(|one| one.starts_with('=')),
+        "{:?}",
+        offered(&phone)
+    );
+    phone.type_keys(" ");
+    assert_eq!(offered(&phone), [">축하해", "🎂"]);
+    // 쓰는 도중에 새로 복사했다.
+    phone.keys.set_clip(Some(1));
+    assert!(offered(&phone).is_empty());
+    phone.type_keys("ㅊㅜㄱㅎㅏㅎㅐ ");
+    assert!(offered(&phone).contains(&"🎉".to_owned()));
+    phone.keys.set_clip(Some(1));
+    phone.keys.set_clip(None);
+    assert!(offered(&phone).contains(&"🎉".to_owned()));
+}
+
+#[test]
+fn nothing_said_is_shown_or_learned_while_the_phone_is_locked() {
+    let mut phone = birthday(PLAIN, 0);
+    let habits = phone.keys.memory.habits.clone();
+    habits.lend(habits.take_back(), Lent::of(&["생일 케이크 샀어"]));
+    phone.keys.set_dictionary(&[Entry { word: "생일떡".to_owned(), heard: Vec::new() }]);
+    let open = |phone: Phone, locked: bool| {
+        let mut keys = phone.keys;
+        let cursor = Cursor { start: 0, end: 0, composed: -1 };
+        keys.open(Editor { locked, learns: !locked, ..Editor::from_editor(PLAIN, 0) }, "", cursor);
+        let mut phone = Phone { keys, text: vec![], cursor: (0, 0), composing: None, ..Phone::open(PLAIN, 0, "") };
+        phone.type_keys("ㅅㅐㅇㅇㅣㄹ");
+        phone
+    };
+    habits.take_changed();
+    let mut phone = open(phone, true);
+    let shown = offered(&phone);
+    assert!(shown.contains(&"🎂".to_owned()), "{shown:?}");
+    for word in ["생일떡", "생일상", "축하해", "케이크"] {
+        assert!(!shown.iter().any(|one| one.ends_with(word)), "{word}: {shown:?}");
+    }
+    pick(&mut phone, "🎂");
+    phone.type_keys("ㅈㅏㄹㅎㅐ ㅈㅏㄹㅎㅐ ");
+    phone.keys.leave();
+    assert!(habits.take_changed().is_none() && phone.keys.recent().is_empty());
+    // 잠금을 풀고 다시 열었다.
+    let shown = offered(&open(phone, false));
+    assert!(
+        shown[0] == "=생일떡" && shown.contains(&">케이크".to_owned()) || shown.contains(&">축하해".to_owned()),
+        "{shown:?}"
+    );
+}
+
 /// `before`와 `after`의 사이에 커서를 둔 키보드.
 fn between(before: &str, after: &str) -> Phone {
     let phone = birthday(PLAIN, 0);
@@ -1058,10 +1115,21 @@ fn a_pick_in_the_middle_fits_what_is_behind() {
         assert_eq!(phone.text(), next, "{after:?}");
     }
     let mut phone = between("엄마 생일", " 뒤");
+    phone.type_keys("ㅇ<");
     pick(&mut phone, "🎂");
     assert_eq!(phone.text(), "엄마 생일🎂 뒤");
     phone.type_keys("ㅇㅏ");
     assert_eq!(phone.text(), "엄마 생일🎂 아뒤");
+}
+
+#[test]
+fn a_new_line_starts_without_a_space() {
+    let mut phone = birthday(PLAIN, 0);
+    phone.type_keys("ㄱㅏ");
+    mark(&mut phone, '.');
+    phone.type_keys("\n");
+    pick(&mut phone, "생일");
+    assert_eq!(phone.text(), "가.\n생일 ");
 }
 
 #[test]

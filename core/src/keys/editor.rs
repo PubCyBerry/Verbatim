@@ -43,6 +43,8 @@ pub struct Editor {
     pub caps: Caps,
     /// 낱말을 제안해도 되는지 여부.
     pub suggest: bool,
+    /// 기기가 잠겨 있는 동안 열었는지 여부. 다른 사람이 볼 수 있어 사용자의 말에서 나온 것을 제안하지 않는다.
+    pub locked: bool,
     /// 적은 낱말과 누른 자리를 배워도 되는지 여부.
     pub learns: bool,
     /// 메신저의 대화 칸인지 여부. 앱의 이름을 아는 쪽이 정한다.
@@ -110,6 +112,7 @@ impl Editor {
             kind,
             caps,
             suggest,
+            locked: false,
             learns: suggest && !field.secret,
             talks: false,
             submits: ime_options & NO_ENTER_ACTION == 0 && (GO..=PREVIOUS).contains(&(ime_options & ACTION)),
