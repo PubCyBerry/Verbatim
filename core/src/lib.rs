@@ -66,6 +66,7 @@ pub mod screenshot;
 pub mod send;
 pub mod settings;
 pub mod shortcut;
+pub mod shorten;
 pub mod shown;
 pub mod sizes;
 pub mod sound;

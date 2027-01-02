@@ -3625,6 +3625,29 @@ pub(super) mod tests {
         }
     }
 
+    /// 음성 모델이 "줘"를 "주어"로 적어도, 말하는 도중부터 말한 대로 보인다.
+    #[test]
+    fn a_favor_is_written_as_it_was_said_from_the_first_text_on() {
+        for source in [Source::App, Source::Keyboard] {
+            let (controller, _dir) = controller();
+            start(controller, false, source, true, 0);
+            controller.start_segment(0, 0);
+            let shown = || match source {
+                Source::App => controller.view.segments().remove(0).text,
+                Source::Keyboard => controller.view.typed().remove(0).text,
+            };
+            let result = Transcript::written("문 좀 열어 주어.", 1000, 100);
+            controller.on_asr(AsrEvent::Partial { id: 0, result });
+            assert_eq!(shown(), "문 좀 열어 줘");
+            stop(controller);
+            hear_first(controller, 0, "문 좀 열어 주어.");
+            assert_eq!(shown(), "문 좀 열어 줘");
+            let result = Transcript::written("문 좀 열어 주어.", 1000, 100);
+            controller.on_asr(AsrEvent::Final { id: 0, result, pcm: Vec::new() });
+            assert_eq!(saved(controller), ["문 좀 열어 줘."]);
+        }
+    }
+
     #[test]
     fn moving_to_a_password_keeps_what_is_only_being_written_again() {
         // 다시 받아쓰지 않았으면 이미 끝났을 받아쓰기다. 뒤의 구간이 남았거나 듣고 있으면 비밀번호를 말했을 수 있다.

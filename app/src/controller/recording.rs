@@ -26,6 +26,7 @@ use verbatim_core::{
     refine::{Refined, refine},
     say,
     settings::Settings,
+    shorten::shorten,
     speaker::Word,
     state::{Engine, Segment, SegmentState, State, Unheard},
     vad::VadConfig,
@@ -882,8 +883,9 @@ impl Controller {
         }
     }
 
-    /// 사전의 단어와, 사용자가 고친 낱말에서 배운 말로 고친다.
+    /// 음성 모델이 적은 글을 말한 대로 줄이고, 사전의 단어와 사용자가 고친 낱말에서 배운 말로 고친다.
     pub(super) fn correct(&self, text: String, words: Vec<Word>) -> (String, Vec<Word>) {
+        let (text, words) = shorten(&text, &words).unwrap_or((text, words));
         let records = self.records.lock().unwrap();
         let learned = match self.view.read(|s| s.settings.lessons) {
             true => self.learned.lessons(|lessons| lessons.entries(&text, &records.dictionary, &self.learned.key)),
