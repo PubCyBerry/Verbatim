@@ -17,10 +17,10 @@ words! {
     checking_update { ko: "확인 중", en: "Checking", ja: "確認中", zh: "正在检查" }
     latest_version { ko: "최신 버전입니다", en: "You have the latest version", ja: "最新バージョンです", zh: "已是最新版本" }
     update_ready(number: &str, size: &str) {
-        ko: format!("{number} 버전으로 업데이트할 수 있습니다({size})"),
-        en: format!("Version {number} is available ({size})"),
-        ja: format!("バージョン {number}にアップデートできます({size})"),
-        zh: format!("可更新到版本 {number}（{size}）"),
+        ko: format!("새 버전 {number}, {size}"),
+        en: format!("New version {number}, {size}"),
+        ja: format!("新しいバージョン {number}、{size}"),
+        zh: format!("新版本 {number}，{size}"),
     }
     installing_update {
         ko: "설치하는 중입니다. 끝나면 앱이 닫힙니다",
