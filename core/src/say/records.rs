@@ -91,12 +91,6 @@ words! {
     more { ko: "더 보기", en: "More options", ja: "その他", zh: "更多" }
     show_tidied { ko: "정리된 텍스트 보기", en: "Show cleaned-up text", ja: "整理した文章を表示", zh: "查看整理后的文字" }
     show_as_spoken { ko: "원문 보기", en: "Show original", ja: "話したまま表示", zh: "查看原话" }
-    tidied_places(count: usize) {
-        ko: format!("정리 {count}"),
-        en: many(count, "edit", "edits"),
-        ja: format!("修正 {count}"),
-        zh: format!("整理 {count} 处"),
-    }
     still_listening { ko: "듣는 중입니다", en: "Listening", ja: "聞いています", zh: "正在聆听" }
     /// 화자의 이름 옆에 적는, 사용자 자신.
     me { ko: "나", en: "Me", ja: "自分", zh: "我" }
@@ -148,7 +142,7 @@ words! {
         ja: "録音を最初からもう一度聞きます",
         zh: "从头重新听录音",
     }
-    /// 날짜의 옆에 작게 적는다.
+    /// 기록의 제목 아래에 작게 적는다.
     redividing { ko: "화자 확인 중", en: "Checking speakers", ja: "話者を整理中", zh: "正在整理说话人" }
     dividing_now { ko: "화자를 구분하는 중입니다", en: "Labeling speakers", ja: "話者を分けています", zh: "正在区分说话人" }
     divides_last {
@@ -263,7 +257,6 @@ mod tests {
             (&["X", "7:05", "38"], || heading("X", "7:05", "38")),
             (&["1"], || speakers(1)),
             (&["7"], || speakers(7)),
-            (&["7"], || tidied_places(7)),
             (&["7"], || people_count(7)),
             (&["1", "X"], || talks(1, "X")),
             (&["7", "X"], || talks(7, "X")),

@@ -7,17 +7,17 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    mem,
     ops::Range,
     rc::Rc,
 };
-use verbatim_core::tokens::{BLACK, HAIR, REACH, ROUND_M, S1, S2, S3, S4, S5, S6, S8, TALL_ROW, TIGHT, WHITE};
+use verbatim_core::tokens::{HAIR, REACH, ROUND_M, S1, S2, S3, S4, S5, S6, S8, TIGHT};
 
 use verbatim_core::{
     flow::{Align, Block, Caret, Key, Part, Piece, Story, Text, Track, View, Way},
     fmt,
     ipc::{Event, Level},
     keyboard::moving::Wave,
-    moves::HAND,
     paint::{
         Bounds, Color, Colors, Face, Han, Letter, Letters, Metrics, Painter, Pose, Rect, Ruler, Spot, Style, Tint,
     },
@@ -32,7 +32,7 @@ use verbatim_core::{
 };
 
 use crate::{
-    avatar::Avatar,
+    avatar::{Avatar, Folk, Size},
     cover::At,
     item::{Act, Drag, Enter, Grab, Id, Item, Live, Look, Node, Order, Press, Role, Selection, TextBlock},
     page::{Chosen, Line, Measured, Room, Window},
@@ -47,6 +47,8 @@ use crate::{
 const PROSE: Face = Face::new(Style::Prose);
 const LABEL: Face = Face::new(Style::Label);
 const CAPTION: Face = Face { even_digits: true, ..Face::new(Style::Caption) };
+/// 사람을 늘어놓은 줄의 이름.
+const NAMED: Face = Face { strong: true, ..LABEL };
 
 /// 글의 위와 아래에 두는 빈 곳(dp).
 const ABOVE: f32 = S4;
@@ -55,27 +57,21 @@ const BELOW: f32 = S8;
 /// 글과, 뒤가 빠졌을 수 있다고 알리는 글의 사이(dp).
 const CUT: f32 = S1;
 
-/// 여러 명이 말한 기록은 문단마다 말풍선에 담는다. 글자의 모양과, 말풍선의 가장 넓은 폭, 안쪽의 여백, 모서리의 반지름, 화자의 이름이나 그림에
-/// 붙는 모서리의 반지름(dp). 폭이 큰 화면에서는 [`BUBBLE_SHARE`]만큼까지 넓어진다.
+/// 여러 명이 말한 기록은 문단마다 말풍선에 담는다. 글자의 모양과, 안쪽의 여백, 모서리의 반지름, 화자의 이름에 붙는 모서리의 반지름(dp).
 const TALK: Face = Face::new(Style::Body);
-const BUBBLE: f32 = 252.0;
-const BUBBLE_SHARE: f32 = 0.7;
 const PAD: (f32, f32) = (S3, S2);
 const ROUND: f32 = ROUND_M;
 const NOTCH: f32 = S1;
 
-/// 화자의 그림 옆의 빈 곳, 화자가 바뀔 때와 이어 말할 때의 말풍선 사이, 이름의 아래, 시각과 말풍선의 사이(dp).
+/// 화자의 그림 옆의 빈 곳, 화자가 바뀔 때와 이어 말할 때의 말풍선 사이, 이름의 아래, 이름과 시각의 사이(dp).
 const BESIDE: f32 = S2;
-const TURN: f32 = S4;
+const TURN: f32 = S5;
 const NEXT: f32 = S1;
 const BELOW_NAME: f32 = S1;
 const TO_TIME: f32 = S2;
 
 /// 듣고 있는 말풍선의 테두리와, 그 사이의 빈 곳의 두께(dp).
 const RING: f32 = TIGHT;
-
-/// 여러 명이 말한 기록은 화면의 옆을 이만큼 더 쓴다(dp).
-const WIDER: f32 = S1;
 
 /// 문단 사이와 화자의 이름이 차지하는 높이(dp).
 const GAP: f32 = S5;
@@ -84,9 +80,9 @@ const NAME: f32 = S6;
 /// 위아래 끝에서 글이 흐려지는 높이(dp).
 const EDGE: f32 = S5;
 
-/// 화자의 목록이 차지하는 높이와, 그 가운데 버튼이 눌리는 높이(dp).
-const PEOPLE: f32 = TALL_ROW;
-const ROW: f32 = REACH;
+/// 사람을 늘어놓는 줄에서 원과 원의 사이와, 이름이 원보다 양쪽으로 더 쓰는 폭(dp). 더 긴 이름은 줄인다.
+const APART: f32 = S8;
+const SPILL: f32 = S3;
 
 /// 한 번에 잴 글자가 이보다 많으면 다른 스레드에 맡긴다.
 const LONG: usize = 4_000;
@@ -125,18 +121,47 @@ struct Shape {
     end: f32,
 }
 
+/// 배치할 글과, 그 둘레에 놓을 것.
+struct Plotted {
+    blocks: Vec<Block>,
+    outline: Vec<Outline>,
+    turns: Vec<Turn>,
+    cut_short: Option<Rc<Words>>,
+}
+
+/// 글이나 그림이 놓인 자리와 크기. 위아래는 [`Reading::origin`]에서 잰다.
+#[derive(Clone, Copy)]
+struct Seat {
+    at: (f32, f32),
+    size: f32,
+}
+
+/// 글이 말풍선으로 바뀌거나 말풍선이 글로 돌아가는 움직임. 1에서 0으로 간다.
+struct Slide {
+    track: Track,
+    /// 새 자리에서 옛 자리까지의 거리와, 새 크기에 대한 옛 크기의 비율.
+    from: HashMap<Id, ((f32, f32), f32)>,
+    /// 글이 바뀌며 한 번에 스크롤한 거리. 글의 위에 있는 것은 이만큼만 옮겨 온다.
+    scrolled: f32,
+}
+
 /// 말풍선 하나.
 struct Turn {
     /// 화자가 바뀐 첫 말풍선이면 그 화자.
     speaker: Option<i32>,
     mine: bool,
-    /// 처음부터 이 말까지의 시간.
+    /// 처음부터 이 말까지의 시간. 화자가 바뀐 첫 말풍선에만 적는다.
     time: Rc<Words>,
     /// 기록의 소리에서 이 말이 있는 자리(ms). 소리에 없으면 `None`.
     sound: Option<Range<u64>>,
 }
 
 impl Source<'_> {
+    /// `speakers`는 이 글에 나오는 화자다.
+    fn folk<'a>(&'a self, speakers: &'a [i32]) -> Folk<'a> {
+        Folk { names: self.names, speakers, me: self.me }
+    }
+
     /// 전체를 복사할 때의 글. `as_it_was`면 다듬은 글 대신 말한 그대로의 글이고, 줄을 그어 보여 주는 말도 들어간다.
     pub fn whole_text(&self, as_it_was: bool) -> String {
         let cast = Cast::of(self.segments);
@@ -180,7 +205,13 @@ pub struct Reading {
     /// 마지막으로 배치한 폭과 글꼴.
     laid: Option<(f32, Metrics)>,
     /// 다른 스레드가 재기를 기다리는 글.
-    waiting: Option<Vec<Block>>,
+    waiting: Option<Plotted>,
+    /// 화면에 있는 글이 말풍선에 담겨 있는지 여부. [`Self::talk`]는 담으려는지 여부라, 재기를 기다리는 동안에는 다르다.
+    bubbled: bool,
+    /// 글이 말풍선으로 바뀔 때, 있던 자리에서 옮겨 오는 것.
+    slide: Option<Slide>,
+    /// 마지막으로 배치한 문단, 화자의 그림, 이름이 놓인 자리.
+    spots: HashMap<Id, Seat>,
     cast: Cast,
     /// 말풍선에 담아 보여 주는지 여부.
     talk: bool,
@@ -201,13 +232,14 @@ pub struct Reading {
     selected: bool,
     /// 고를 수 있는 글로 넘긴 문단. [`Selection::blocks`]의 차례다.
     selectable: Vec<usize>,
-    /// 화자마다 말한 비율의 처음과 폭. 0~1이다.
-    shares: Rc<RefCell<Shares>>,
-    /// 화자의 목록을 옆으로 민 거리와, 끌기 시작할 때의 거리.
+    /// 사람을 늘어놓은 줄을 옆으로 민 거리와, 끌기 시작할 때의 거리.
     people: (f32, f32),
     /// 마지막으로 보인 화자의 이름과, 이름이 마지막으로 바뀐 때.
     named: HashMap<i32, String>,
     renamed: Option<Time>,
+    /// 마지막으로 보인 화자와, 새 화자가 마지막으로 온 때.
+    known: Vec<i32>,
+    came: Option<Time>,
     /// 글의 위에서 함께 스크롤되는 줄이 차지하는 높이.
     pub above: f32,
     /// 마지막으로 배치한 [`Self::above`].
@@ -226,6 +258,9 @@ impl Reading {
             frame: (0.0, 0.0),
             laid: None,
             waiting: None,
+            bubbled: false,
+            slide: None,
+            spots: HashMap::new(),
             cast: Cast::default(),
             talk: false,
             outline: Vec::new(),
@@ -238,10 +273,11 @@ impl Reading {
             selecting: None,
             selected: false,
             selectable: Vec::new(),
-            shares: Rc::default(),
             people: (0.0, 0.0),
             named: HashMap::new(),
             renamed: None,
+            known: Vec::new(),
+            came: None,
             above: 0.0,
             was_above: 0.0,
         }
@@ -311,7 +347,7 @@ impl Reading {
         }
     }
 
-    /// 페이지의 [`crate::Page::dragged`]에서 부른다. 화자의 목록이 화면보다 길면 옆으로 민다.
+    /// 페이지의 [`crate::Page::dragged`]에서 부른다. 사람을 늘어놓은 줄이 화면보다 길면 옆으로 민다.
     pub fn dragged(&mut self, id: Id, drag: Drag) {
         if id == Id::one("people") {
             self.people.0 = self.people.1 - drag.by.0;
@@ -370,19 +406,28 @@ impl Reading {
         self.selected = false;
     }
 
-    /// 화자의 목록이 차지하는 높이. 화자가 한 명이면 0이다.
-    pub fn people_height(&mut self, source: Source, room: &mut Room) -> f32 {
+    /// 누가 말했는지 센다. 한 번 배치할 때 가장 먼저 부른다.
+    pub fn meet(&mut self, source: Source, now: Time) {
         self.cast = Cast::of(source.segments);
-        self.note_names(source, room.now);
+        self.note_names(source, now);
         // 말풍선에 담을지는 여기에서만 정한다. 혼자 말한 글은 큰 상자 하나가 되므로 글만 둔다. 받아쓰는 동안에도 글로 두었다가, 마치면
         // 말풍선으로 바꾼다. 말하는 도중에 화자가 늘 때마다 글의 크기가 달라지면 읽기 어렵다.
         self.talk = !self.cast.is_empty() && !source.live;
-        if self.cast.is_empty() { 0.0 } else { Self::people_row(room) + room.dp(PEOPLE - ROW) }
     }
 
-    /// 화자의 이름이 바뀌었으면 그때를 적는다. 배치하기 전에 부른다.
+    /// 이름을 보여 주는 화자의 수. 혼자 말했으면 0이다.
+    pub fn crowd(&self) -> usize {
+        self.cast.shares().len()
+    }
+
+    /// 화자의 이름이 바뀌었거나 새 화자가 왔으면 그때를 적는다. 기록을 열 때 있던 화자는 새로 온 것이 아니다.
     fn note_names(&mut self, source: Source, now: Time) {
-        for speaker in self.speakers() {
+        let speakers = self.speakers();
+        if !self.outline.is_empty() && speakers.iter().any(|speaker| !self.known.contains(speaker)) {
+            self.came = Some(now);
+        }
+        self.known.clone_from(&speakers);
+        for speaker in speakers {
             let name = speaker_name(source.names, speaker);
             let before = self.named.insert(speaker, name.clone());
             if before.is_some_and(|before| before != name) {
@@ -401,11 +446,6 @@ impl Reading {
         self.cast.shares().iter().map(|(speaker, _)| *speaker).collect()
     }
 
-    /// 화자의 버튼이 눌리는 높이. 글자가 커지면 늘어난다.
-    fn people_row(room: &mut Room) -> f32 {
-        room.dp(ROW).max(room.metrics(LABEL).line)
-    }
-
     /// 문단 위의 화자 이름이 차지하는 높이.
     fn name_height(room: &mut Room) -> f32 {
         room.dp(NAME).max(room.metrics(LABEL).line)
@@ -419,7 +459,7 @@ impl Reading {
         let turned = std::mem::replace(&mut self.frame, frame) != frame;
         let grown = self.above - std::mem::replace(&mut self.was_above, self.above);
         // 가운데를 읽고 있으면 글과 함께 스크롤되는 것의 높이가 달라진 만큼 스크롤해, 읽던 글을 그 자리에 둔다.
-        let kept = if self.opened && !turned && room.top > 0.0 { grown } else { 0.0 };
+        let kept = if self.opened && room.top > 0.0 { grown } else { 0.0 };
         let moved = moved - kept;
         if moved != 0.0 {
             // 화자의 목록이 생겨 글이 내려가면 있던 자리에서 이어서 옮긴다. 화면을 돌려 달라진 것은 바로 옮긴다.
@@ -429,11 +469,15 @@ impl Reading {
             self.lift = if still { Track::rest(0.0) } else { Track::launch(from, 0.0, Way::Spring(GLIDE), room.now) };
         }
         self.origin = origin;
-        let scrolled = kept + self.show(source, area, kept, room);
+        let was = self.bubbled;
+        let shown = self.show(source, area, kept, room);
+        // 화면을 돌려 달라진 것은 바로 옮긴다.
+        let changed = (was != self.bubbled && self.opened && !turned && !room.reduced).then_some(shown);
+        let scrolled = kept + shown;
         if let Some(at) = self.selecting.take() {
             self.select(at, scrolled, (area.top, room.height - area.bottom), room);
         }
-        self.place(source, scrolled, room, items);
+        self.place(source, scrolled, changed, room, items);
         let end = self.story.borrow().height() + self.tail(room);
         (origin + end + room.dp(BELOW) + area.bottom, scrolled)
     }
@@ -463,17 +507,15 @@ impl Reading {
         if !self.talk {
             return Shape { face: PROSE, talk: false, left, width, end: width };
         }
-        let (left, width) = (left - room.dp(WIDER), width + room.dp(WIDER) * 2.0);
-        // 한 시간이 넘는 기록의 시각까지 들어간다.
-        let time = room.line("0:00:00", CAPTION).width + room.dp(TO_TIME);
-        let beside = Avatar::size(room) + room.dp(BESIDE);
+        let beside = Size::M.of(room) + room.dp(BESIDE);
         let start = beside + room.dp(PAD.0);
-        let most = room.dp(BUBBLE).max(width * BUBBLE_SHARE).min(width - beside - time);
+        // 다른 쪽에도 그림의 자리만큼 비워, 누구의 말인지 말풍선의 자리로도 보이게 한다.
+        let most = width - beside * 2.0;
         let inner = (most - room.dp(PAD.0) * 2.0).max(room.metrics(TALK).em * 4.0).floor();
         Shape { face: TALK, talk: true, left: left + start, width: inner, end: width - start - room.dp(PAD.0) }
     }
 
-    /// 말풍선에 담아 보여 주는지 여부. [`Self::people_height`]를 부른 뒤에 안다.
+    /// 말풍선에 담아 보여 주는지 여부. [`Self::meet`]를 부른 뒤에 안다.
     pub fn talks(&self) -> bool {
         self.talk
     }
@@ -511,16 +553,17 @@ impl Reading {
             // 글이 그대로여도 화면이 낮아지면 끝을 보던 사람은 끝에 머문다. 아니면 그 뒤로 나오는 글이 화면의 밖에 있다.
             return if view.at_end { view.within(top, self.story.borrow().height()) - top } else { 0.0 };
         }
-        let blocks = match self.waiting.take() {
-            Some(blocks) if !self.stale => blocks,
-            _ => self.blocks(source, shape, room),
+        let plotted = match self.waiting.take() {
+            Some(plotted) if !self.stale => plotted,
+            _ => self.plot(source, shape, room),
         };
+        let blocks = &plotted.blocks;
         let mut story = self.story.borrow_mut();
         story.reduced = room.reduced;
         let missing: Vec<_> = {
             let letters = |block: &Block| (block.text.letters().clone(), Face { han: block.han, ..face });
             let faces: HashMap<u64, Face> = blocks.iter().map(letters).map(|(l, face)| (l.id(), face)).collect();
-            let missing = story.unmeasured(&blocks, room.ruler, face, width).cloned();
+            let missing = story.unmeasured(blocks, room.ruler, face, width).cloned();
             missing.map(|letters| (letters.clone(), faces[&letters.id()])).collect()
         };
         let unknown = missing.iter().filter(|text| !room.measured.contains_key(text));
@@ -528,14 +571,31 @@ impl Reading {
         if unknown.map(|(letters, _)| letters.units().len()).sum::<usize>() > LONG {
             // 이미 폭을 받은 글도 함께 맡긴다. 새로 받으면 앞서 받은 것은 없어지므로, 빼고 맡기면 그 글을 다시 재야 한다.
             room.order(Order::Measure(missing));
-            self.waiting = Some(blocks);
+            self.waiting = Some(plotted);
+            // 잴 때까지 있던 글을 그대로 둔다.
+            self.talk = self.bubbled;
             return 0.0;
         }
+        let Plotted { blocks, outline, turns, cut_short } = plotted;
+        (self.outline, self.turns, self.cut_short, self.bubbled) = (outline, turns, cut_short, shape.talk);
         let now = room.now;
         let scrolled = story.show(blocks, &mut Known(room.ruler, room.measured), face, width, view, now);
         self.laid = Some((width, metrics));
         self.opened = true;
         scrolled
+    }
+
+    /// 배치할 글을 만든다. 잴 때까지 기다릴 수 있으므로 화면에 있는 글의 것은 바꾸지 않는다.
+    fn plot(&mut self, source: Source, shape: Shape, room: &mut Room) -> Plotted {
+        let (outline, turns, cut_short) =
+            (mem::take(&mut self.outline), mem::take(&mut self.turns), self.cut_short.take());
+        let blocks = self.blocks(source, shape, room);
+        Plotted {
+            blocks,
+            outline: mem::replace(&mut self.outline, outline),
+            turns: mem::replace(&mut self.turns, turns),
+            cut_short: mem::replace(&mut self.cut_short, cut_short),
+        }
     }
 
     fn blocks(&mut self, source: Source, shape: Shape, room: &mut Room) -> Vec<Block> {
@@ -544,7 +604,8 @@ impl Reading {
         self.cast = Cast::of(source.segments);
         self.outline = outline(&source.segments.iter().collect::<Vec<_>>(), &self.cast, self.as_it_was);
         let cut = self.outline.iter().any(|outline| outline.cut_short);
-        let width = shape.width;
+        // 말풍선의 아래에서는 말풍선의 끝에 맞추므로 안쪽의 여백까지 쓴다.
+        let width = shape.width + if shape.talk { room.dp(PAD.0) * 2.0 } else { 0.0 };
         self.cut_short = cut.then(|| Rc::new(Words::new(say::models::cut_short(), CAPTION, width, room)));
         let known: HashMap<i32, &Segment> = source.segments.iter().map(|segment| (segment.id, segment)).collect();
         self.turns = if shape.talk { self.turns(source, &known, room) } else { Vec::new() };
@@ -576,7 +637,7 @@ impl Reading {
                     Some(_) => room.dp(PAD.1 + TURN),
                     None => room.dp(PAD.1 + NEXT),
                 };
-                let name = if turn.speaker.is_some() && !turn.mine { title } else { 0.0 };
+                let name = if turn.speaker.is_some() { title } else { 0.0 };
                 let side = match turn.mine {
                     true => Align::End(shape.end),
                     false => Align::Start(0.0),
@@ -623,8 +684,8 @@ impl Reading {
         self.outline.iter().enumerate().map(turn).collect()
     }
 
-    /// 보이는 문단과 그 가까이에 있는 문단을 놓는다.
-    fn place(&mut self, source: Source, scrolled: f32, room: &mut Room, items: &mut Vec<Item>) {
+    /// 보이는 문단과 그 가까이에 있는 문단을 놓는다. 글이 말풍선으로 바뀌었으면 `changed`는 글이 바뀌며 스크롤한 거리다.
+    fn place(&mut self, source: Source, scrolled: f32, changed: Option<f32>, room: &mut Room, items: &mut Vec<Item>) {
         let shape = self.shape(room);
         let Shape { left, width, .. } = shape;
         let (origin, now) = (self.origin, room.now);
@@ -642,6 +703,7 @@ impl Reading {
             .collect();
         let lift = self.lift;
         let ride = |index: usize| Ride { story: shared.clone(), index: Some(index), lift };
+        let (first, mut spots) = (items.len(), HashMap::new());
         for &(index, key, rest, version) in &frames {
             let number = number(key);
             let (top, height) = (origin + rest.y, rest.h);
@@ -649,26 +711,42 @@ impl Reading {
             let turn = self.turns.get(index);
             let mine = turn.is_some_and(|turn| turn.mine);
             if let Some(turn) = turn {
-                self.bubble(source, turn, number, rest.shifted(left, origin), || ride(index), room, items);
+                let text = rest.shifted(left, origin);
+                self.bubble(source, turn, number, text, || ride(index), (&mut spots, items), room);
             } else if let Some(speaker) = speaker {
-                items.extend(self.name(source, speaker, number, top, || ride(index), room));
+                items.extend(self.name(source, speaker, (number, top), || ride(index), &mut spots, room));
             }
             let look = Paragraph { ride: ride(index), version, colors: room.colors, mine, metrics, width };
             let rect = Rect::new(left + rest.x, top, width, height);
             let mut item = Item::new(Id("para", number), rect, Look::Live(Rc::new(look)));
             (item.glides, item.enter, item.bleed) = (false, Enter::None, metrics.line);
+            spots.insert(item.id, Seat { at: (rect.x, rect.y), size: metrics.em });
             items.push(item);
             if let Some(words) = self.cut_short.clone().filter(|_| self.outline.get(index).is_some_and(|o| o.cut_short))
             {
                 let below = if turn.is_some() { room.dp(PAD.1) } else { 0.0 } + room.dp(CUT);
-                let rect = Rect::new(left, top + height + below, width, words.height());
-                let look = CutShort { ride: ride(index), words, width, ink: room.colors.ink_2 };
+                // 말풍선의 끝에 맞춘다. 사용자의 말풍선은 오른쪽 끝이다.
+                let (wide, pad) = (words.width(), if turn.is_some() { room.dp(PAD.0) } else { 0.0 });
+                let (x, side) = match mine {
+                    true => (left + shape.end + pad - wide, Side::End),
+                    false => (left - pad, Side::Start),
+                };
+                let rect = Rect::new(x, top + height + below, wide, words.height());
+                let look = CutShort { ride: ride(index), words, width: wide, side, ink: room.colors.ink_2 };
                 let mut item = Item::new(Id("cut-short", number), rect, Look::Live(Rc::new(look)));
                 (item.glides, item.enter) = (false, Enter::Fade);
                 items.push(item.node(Role::Text, say::models::cut_short()));
             }
             self.touches(&story, index, (left, origin, scrolled), source, room, items);
         }
+        spots.values_mut().for_each(|seat| seat.at.1 -= origin);
+        self.slide(changed, &spots, now);
+        if let Some(slide) = &self.slide {
+            for item in &mut items[first..] {
+                slide.carry(item, &spots, origin);
+            }
+        }
+        self.spots = spots;
         let until = story.orphans_until();
         if now < until {
             let look = Orphans {
@@ -689,7 +767,7 @@ impl Reading {
         }
     }
 
-    /// 문단의 뒤에 놓는 말풍선과 그 옆의 시각. 화자가 바뀐 첫 말풍선이면 화자의 그림과 이름도 놓는다. `text`는 글이 놓인 자리다.
+    /// 문단의 뒤에 놓는 말풍선. 화자가 바뀐 첫 말풍선이면 그 위에 화자의 그림과 이름과 시각도 놓는다. `text`는 글이 놓인 자리다.
     #[allow(clippy::too_many_arguments)]
     fn bubble(
         &self,
@@ -698,12 +776,14 @@ impl Reading {
         number: u64,
         text: Rect,
         ride: impl Fn() -> Ride,
+        (spots, items): (&mut HashMap<Id, Seat>, &mut Vec<Item>),
         room: &mut Room,
-        items: &mut Vec<Item>,
     ) {
         let (pad, colors) = ((room.dp(PAD.0), room.dp(PAD.1)), room.colors);
-        // 글이 바로 나오므로 말풍선도 바로 보인다.
-        let enter = Enter::None;
+        // 글이 바로 나오므로 말풍선도 바로 보인다. 글로 돌아가면 있던 자리에서 흐려진다.
+        let id = Id("bubble", number);
+        let enter = if self.spots.contains_key(&id) { Enter::Fade } else { Enter::None };
+        spots.insert(id, Seat { at: (text.x, text.y), size: 1.0 });
         let playing = || Some(Sounding { heard: source.heard?, within: turn.sound.clone()? });
         let rect = Rect::new(text.x - pad.0, text.y - pad.1, text.w + pad.0 * 2.0, text.h + pad.1 * 2.0);
         let look = Bubble {
@@ -715,49 +795,90 @@ impl Reading {
             ring: (room.dp(RING), colors.canvas, colors.accent),
             playing: playing(),
         };
-        let mut item = Item::new(Id("bubble", number), rect, Look::Live(Rc::new(look)));
+        let mut item = Item::new(id, rect, Look::Live(Rc::new(look)));
         (item.glides, item.enter, item.bleed) = (false, enter, room.dp(RING) * 2.0);
         items.push(item);
 
-        let (gap, words) = (room.dp(TO_TIME), turn.time.clone());
-        let x = if turn.mine { rect.x - gap - words.width() } else { rect.x + rect.w + gap };
-        let at = Rect::new(x, rect.y + rect.h - words.height() - room.dp(TIGHT), words.width(), words.height());
-        let look = TimeMark { ride: ride(), words, inks: (colors.ink_3, colors.accent), playing: playing() };
-        let mut item = Item::new(Id("time", number), at, Look::Live(Rc::new(look)));
-        (item.glides, item.enter) = (false, enter);
-        items.push(item);
-
-        let Some(speaker) = turn.speaker.filter(|_| !turn.mine) else { return };
-        let name = speaker_name(source.names, speaker);
-        let (size, title) = (Avatar::size(room), Self::title_height(room));
-        let top = rect.y - title;
+        let Some(speaker) = turn.speaker else { return };
+        let (title, label) = (Self::title_height(room), room.metrics(LABEL));
+        let (top, near) = (rect.y - title, room.dp(TIGHT));
+        // 이름이 있으면 이름의 옆에, 사용자의 말풍선이면 그 끝에 맞춰 적는다. 밑선은 이름과 같다.
+        let words = turn.time.clone();
+        let mut mark = |x: f32, room: &mut Room| {
+            let down = label.baseline - room.metrics(CAPTION).baseline;
+            let at = Rect::new(x, top + down, words.width(), words.height());
+            let inks = (colors.ink_3, colors.accent);
+            let look = TimeMark { ride: ride(), words: words.clone(), inks, playing: playing() };
+            let item = Item::new(Id("time", number), at, Look::Live(Rc::new(look)));
+            items.push(Item { glides: false, enter, ..item });
+        };
+        if turn.mine {
+            return mark(rect.x + rect.w - near - turn.time.width(), room);
+        }
+        let (size, left, apart) = (Size::M.of(room), rect.x + near, room.dp(TO_TIME));
         let speakers = self.speakers();
-        let mut hash = DefaultHasher::new();
-        (&name, tint(speaker, &speakers, &colors).0).hash(&mut hash);
-        let avatar = Avatar::new(speaker, source.names, &speakers, room);
-        let look = Portrait { ride: ride(), avatar, version: hash.finish() };
-        let at = Rect::new(rect.x - room.dp(BESIDE) - size, top, size, size);
-        let enter = if self.is_renamed(room.now) { Enter::Follow } else { Enter::Fade };
-        let mut item = Item::new(named("avatar", number, &name), at, Look::Live(Rc::new(look)));
-        (item.glides, item.enter) = (false, enter);
-        items.push(item);
+        let name = source.folk(&speakers).name(speaker);
+        let space = Self::left(room) + Self::width(room) - left - apart - turn.time.width();
+        let words = shortened(&name, LABEL, space, room);
+        mark(left + words.width + apart, room);
 
+        let at = (rect.x - room.dp(BESIDE) - size, top);
+        items.push(self.portrait(source, (speaker, number), (at, Size::M), ride(), spots, room));
         // 그림과 이름을 함께 누른다. 눌리는 곳은 앞의 말풍선과의 사이까지 넓힌다.
-        let left = rect.x + room.dp(TIGHT);
-        let inside = left - at.x;
-        let above = room.dp(TURN);
-        let words = shortened(&name, LABEL, Self::width(room) - (left - Self::left(room)), room);
-        let width = inside + words.width;
-        let look =
-            Title { ride: ride(), words, inside, baseline: room.metrics(LABEL).baseline, above, ink: colors.ink_2 };
-        let height = above + title + pad.1;
-        let mut item = Item::new(
-            named("name", number, &name),
-            Rect::new(at.x, top - above, width, height),
-            Look::Live(Rc::new(look)),
-        );
-        (item.glides, item.enter) = (false, enter);
+        let (inside, above) = (left - at.0, room.dp(TURN - S1));
+        let rect = Rect::new(at.0, top - above, inside + words.width, above + title + pad.1);
+        let look = Title { ride: ride(), words, at: (inside, above + label.baseline), ink: colors.ink_2 };
+        let item = Item::new(named("name", number, &name), rect, Look::Live(Rc::new(look)));
+        let item = Item { glides: false, enter: self.naming(room.now), ..item };
+        let seat = Seat { at: (left, top + label.baseline), size: label.em };
+        spots.extend([(item.id, seat), (Id("time", number), seat)]);
         items.push(item.act(Act::Own("speaker", speaker as u64), Press::Small).node(Role::Button, name));
+    }
+
+    /// 글이 말풍선으로 바뀌었으면(`changed`) 있던 자리에서 새 자리(`spots`)로 옮겨 가기 시작한다.
+    fn slide(&mut self, changed: Option<f32>, spots: &HashMap<Id, Seat>, now: Time) {
+        self.slide = self.slide.take().filter(|slide| now < slide.track.end());
+        let Some(scrolled) = changed else { return };
+        let from = |(id, new): (&Id, &Seat)| {
+            let old = self.spots.get(id)?;
+            Some((*id, ((old.at.0 - new.at.0, old.at.1 - new.at.1 + scrolled), old.size / new.size)))
+        };
+        let from = spots.iter().filter_map(from).collect();
+        self.slide = Some(Slide { track: Track::new(1.0, 0.0, Way::Spring(GLIDE), now), from, scrolled });
+    }
+
+    /// 글의 위에 있어 함께 스크롤되는 것이, 글이 바뀌며 스크롤한 만큼 튀지 않고 옮겨 가게 한다.
+    pub fn steady(&self, items: &mut [Item]) {
+        if let Some(slide) = self.slide.as_ref().filter(|slide| slide.scrolled != 0.0) {
+            items.iter_mut().for_each(|item| slide.wrap(item, (0.0, slide.scrolled), 1.0, ((0.0, 0.0), false)));
+        }
+    }
+
+    /// 이름과 그림이 나타나는 모습.
+    fn naming(&self, now: Time) -> Enter {
+        if self.is_renamed(now) { Enter::Follow } else { Enter::Fade }
+    }
+
+    /// 이름의 옆에 놓는 화자의 그림.
+    fn portrait(
+        &self,
+        source: Source,
+        (speaker, number): (i32, u64),
+        (at, size): ((f32, f32), Size),
+        ride: Ride,
+        spots: &mut HashMap<Id, Seat>,
+        room: &mut Room,
+    ) -> Item {
+        let speakers = self.speakers();
+        let folk = source.folk(&speakers);
+        let (name, avatar, wide) = (folk.name(speaker), Avatar::new(speaker, folk, size, room), size.of(room));
+        let mut hash = DefaultHasher::new();
+        (&name, avatar.tone.back.0, avatar.tone.ink.0).hash(&mut hash);
+        let look = Portrait { ride, avatar, version: hash.finish() };
+        let rect = Rect::new(at.0, at.1, wide, wide);
+        let item = Item::new(named("avatar", number, &name), rect, Look::Live(Rc::new(look)));
+        spots.insert(item.id, Seat { at, size: wide });
+        Item { glides: false, enter: self.naming(room.now), ..item }
     }
 
     /// 문단의 구간마다 누르고 읽는 자리를 놓는다. 끝나지 않는 문단에는 구간이 수천 개일 수 있으므로, 문단처럼 보이는 곳과 그 가까이만 놓는다.
@@ -803,44 +924,35 @@ impl Reading {
         &self,
         source: Source,
         speaker: i32,
-        number: u64,
-        top: f32,
+        (number, top): (u64, f32),
         ride: impl Fn() -> Ride,
+        spots: &mut HashMap<Id, Seat>,
         room: &mut Room,
     ) -> [Item; 2] {
-        let (dot, gap, height) = (room.dp(S2), room.dp(S2), Self::name_height(room));
-        let name = speaker_name(source.names, speaker);
-        let line = shortened(&name, LABEL, Self::width(room) - dot - gap, room);
-        let metrics = room.metrics(LABEL);
+        let (size, gap, height) = (Size::S.of(room), room.dp(S2), Self::name_height(room));
+        let (left, metrics, speakers) = (Self::left(room), room.metrics(LABEL), self.speakers());
+        let name = source.folk(&speakers).name(speaker);
+        let words = shortened(&name, LABEL, Self::width(room) - size - gap, room);
         // 눌리는 곳은 앞 문단과의 사이까지 넓힌다. 아래로 넓히면 글의 첫 줄을 가린다.
         let above = (room.dp(REACH) - height).max(0.0);
-        let colors = room.colors;
-        let look = |letters: Option<Letters>| Name {
-            ride: ride(),
-            letters,
-            dot,
-            gap,
-            height,
-            metrics,
-            ink: colors.ink_2,
-            color: tint(speaker, &self.speakers(), &colors),
-            above,
-        };
-        let width = (dot + gap + line.width).max(room.dp(REACH));
-        let rect = Rect::new(Self::left(room), top - height - above, width, above + height);
-        let mut point = Item::new(Id("point", number), rect, Look::Live(Rc::new(look(None))));
-        let mut item = Item::new(named("name", number, &name), rect, Look::Live(Rc::new(look(Some(line.letters)))));
-        (point.glides, item.glides) = (false, false);
-        if self.is_renamed(room.now) {
-            item.enter = Enter::Follow;
-        }
-        [point, item.act(Act::Own("move", number), Press::Small).node(Role::Button, name)]
+        let at = (left, top - height + (height - size) / 2.0);
+        let face = self.portrait(source, (speaker, number), (at, Size::S), ride(), spots, room);
+        let width = (size + gap + words.width).max(room.dp(REACH));
+        let rect = Rect::new(left, top - height - above, width, above + height);
+        let baseline = above + (height - metrics.line) / 2.0 + metrics.baseline;
+        let look = Title { ride: ride(), words, at: (size + gap, baseline), ink: room.colors.ink_2 };
+        let item = Item::new(named("name", number, &name), rect, Look::Live(Rc::new(look)));
+        let item = Item { glides: false, enter: self.naming(room.now), ..item };
+        // 말풍선으로 바뀌면 시각은 이름의 옆에서 이름과 함께 옮겨 간다.
+        let seat = Seat { at: (left + size + gap, rect.y + baseline), size: metrics.em };
+        spots.extend([(item.id, seat), (Id("time", number), seat)]);
+        [face, item.act(Act::Own("move", number), Press::Small).node(Role::Button, name)]
     }
 
     /// 듣는 동안 글의 끝에 두는 점. 글이 없으면 그 자리에 `text`를 적는다.
     fn listen(&self, (left, width): (f32, f32), metrics: Metrics, text: &str, room: &mut Room, items: &mut Vec<Item>) {
         let mut silent = None;
-        if self.outline.is_empty() {
+        if self.outline.is_empty() && self.waiting.is_none() {
             let line = room.line(text, PROSE);
             let (all, color) = (0..line.letters.units().len(), room.colors.ink_3);
             let look = Look::paint(|painter| painter.glyphs(&line.letters, all, 0.0, metrics.baseline, PROSE, color));
@@ -874,101 +986,70 @@ impl Reading {
         items.push(item);
     }
 
-    /// 화자의 이름과 각자 말한 비율. `top`은 화면에서의 자리다.
-    pub fn people(&mut self, source: Source, top: f32, room: &mut Room, items: &mut Vec<Item>) {
+    /// 사람마다 원과 이름과 말한 비율을 늘어놓은 줄. 줄의 높이를 돌려주고, 혼자 말했으면 놓지 않는다.
+    ///
+    /// 글과 함께 스크롤된다. 말풍선마다 이름이 있으므로 읽는 동안 위에 붙여 둘 까닭이 없다.
+    pub fn people(&mut self, source: Source, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
         if self.cast.is_empty() {
-            return;
+            return 0.0;
         }
         let (left, width, colors) = (Self::left(room), Self::width(room), room.colors);
+        let (size, apart, near) = (Size::L.of(room), room.dp(APART), room.dp(S2));
+        let (label, wide) = (room.metrics(NAMED), size + apart);
+        let height = size + near + label.line + room.metrics(CAPTION).line;
         let (shares, speakers) = (self.cast.shares(), self.speakers());
-        let (dot, gap, apart) = (room.dp(S2), room.dp(S2), room.dp(S4));
-        let texts: Vec<_> = shares
-            .iter()
-            .map(|&(speaker, share)| {
-                let name = speaker_name(source.names, speaker);
-                let own = (source.me == Some(speaker)).then(|| room.line(say::records::me(), CAPTION));
-                (speaker, share, room.line(&name, LABEL), room.line(&format!("{share}%"), CAPTION), name, own)
-            })
-            .collect();
-        // "나"를 적는 표지의 폭. 앞의 빈 곳까지 센다.
-        let (pad, near) = (room.dp(S2), room.dp(S1));
-        let badge = |own: &Option<Line>| own.as_ref().map_or(0.0, |own| near + own.width + pad * 2.0);
-        let all: f32 = texts
-            .iter()
-            .map(|(_, _, name, share, _, own)| dot + 2.0 * gap + name.width + badge(own) + share.width + apart)
-            .sum();
-        self.people.0 = self.people.0.clamp(0.0, (all - apart - width).max(0.0));
+        let folk = source.folk(&speakers);
+        self.people.0 = self.people.0.clamp(0.0, (wide * shares.len() as f32 - apart - width).max(0.0));
 
-        // 버튼은 보이는 높이 32의 위아래로 더 눌린다.
-        let (y, height) = (top + room.dp((REACH - S8) / 2.0), Self::people_row(room));
-        let mut row = Item::new(Id::one("people"), Rect::new(0.0, y, room.width, height), Look::none()).pinned();
+        let mut row = Item::new(Id::one("people"), Rect::new(left, top, width, height), Look::none());
         row.grab = Grab::Across;
         items.push(row);
-        let (label, caption) = (room.metrics(LABEL), room.metrics(CAPTION));
-        let mut x = left - self.people.0;
-        for (speaker, share, name, percent, text, own) in texts {
-            let mark = badge(&own);
-            let wide = dot + 2.0 * gap + name.width + mark + percent.width;
-            let color = tint(speaker, &speakers, &colors);
-            let renamed = self.is_renamed(room.now);
-            let point = Look::paint(|painter| {
-                painter.fill(Rect::new(0.0, (height - dot) / 2.0, dot, dot), dot / 2.0, color);
-            });
-            let point = Item::new(Id("person-point", speaker as u64), Rect::new(x, y, dot, height), point).pinned();
-            items.push(Item { glides: renamed, ..point });
-            let look = Look::paint(|painter| {
-                let (at, all) = ((height - label.line) / 2.0 + label.baseline, 0..name.letters.units().len());
-                painter.glyphs(&name.letters, all, dot + gap, at, LABEL, colors.ink_2);
-                let (at, all) = (at, 0..percent.letters.units().len());
-                painter.glyphs(&percent.letters, all, dot + 2.0 * gap + name.width + mark, at, CAPTION, colors.ink_3);
-                if let Some(own) = &own {
-                    let back = Rect::new(
-                        dot + gap + name.width + near,
-                        (height - caption.line) / 2.0,
-                        mark - near,
-                        caption.line,
-                    );
-                    painter.fill(back, caption.line / 2.0, colors.accent);
-                    painter.glyphs(
-                        &own.letters,
-                        0..own.letters.units().len(),
-                        back.x + pad,
-                        at,
-                        CAPTION,
-                        colors.on_ink,
-                    );
-                }
-            });
-            let id = named("person", speaker as u64, &text);
-            let button = Item::new(id, Rect::new(x, y, wide, height), look).pinned();
-            let button = button.act(Act::Own("speaker", speaker as u64), Press::Small);
-            let value = if source.me == Some(speaker) {
-                format!("{}, {share}%", say::records::me())
-            } else {
-                format!("{share}%")
+        // 이름은 원의 가운데에 맞춘다. 원의 왼쪽 끝이 글과 버튼의 끝과 나란하다.
+        let mut x = left - apart / 2.0 - self.people.0;
+        // 새로 온 사람은 화면의 옆에서 밀려 들어오고, 있던 사람은 자리가 바뀌면 미끄러진다.
+        let came = self.came.is_some_and(|at| room.now < at + GLIDE.duration());
+        let enter = if came { Enter::Slide(room.width - left, 0.0) } else { self.naming(room.now) };
+        // 나란한 화면에서는 왼쪽에 목록이 있다. 밀려 나간 만큼은 놓지 않는다.
+        let edge = room.insets[3];
+        // 이름을 붙이지 않은 화자의 이름을 줄이면 몇 번인지 알 수 없다. 하나라도 들어가지 않으면 모두 번호만 적는다.
+        let most = size + room.dp(SPILL) * 2.0;
+        let mut numbered = speakers.iter().filter(|&&speaker| folk.number(speaker).is_some());
+        let whole = numbered.all(|&speaker| room.line(&folk.name(speaker), NAMED).width <= most);
+        for (speaker, share) in shares {
+            let out = (edge - x).max(0.0);
+            if out >= wide {
+                x += wide;
+                continue;
+            }
+            let (name, avatar) = (folk.name(speaker), Avatar::new(speaker, folk, Size::L, room));
+            let words = match folk.number(speaker) {
+                Some(number) if !whole => room.line(&number, NAMED),
+                _ => shortened(&name, NAMED, most, room),
             };
-            let enter = if renamed { Enter::Follow } else { button.enter };
-            items.push(Item {
-                glides: renamed,
-                enter,
-                node: Some(Node { value: Some(value), ..Node::new(Role::Button, text) }),
-                ..button
+            let percent = Words::single(&format!("{share}%"), CAPTION, room);
+            let mut draw = |painter: &mut dyn Painter| {
+                avatar.draw(painter, (apart / 2.0, 0.0));
+                let (all, at) = (0..words.letters.units().len(), (wide - words.width) / 2.0);
+                painter.glyphs(&words.letters, all, at, size + near + label.baseline, NAMED, colors.ink);
+                percent.draw(painter, (0.0, size + near + label.line), wide, Side::Center, colors.ink_3);
+            };
+            let look = Look::paint(|painter| {
+                if out == 0.0 {
+                    return draw(painter);
+                }
+                let seen = Rect::new(out, 0.0, wide - out, height);
+                painter.posed(Pose { x: -out, ..Pose::default() }, Some(seen), &mut draw);
             });
-            x += wide + apart;
+            let own = source.me == Some(speaker) && name != say::records::me();
+            let value = if own { format!("{}, {share}%", say::records::me()) } else { format!("{share}%") };
+            let item =
+                Item::new(named("person", speaker as u64, &name), Rect::new(x + out, top, wide - out, height), look);
+            let item = item.act(Act::Own("speaker", speaker as u64), Press::Small);
+            let node = Some(Node { value: Some(value), ..Node::new(Role::Button, name) });
+            items.push(Item { enter, node, ..item });
+            x += wide;
         }
-        let thick = room.dp(S1);
-        let changed = {
-            let bars = &self.shares.borrow().bars;
-            let now = bars.iter().map(|(speaker, _, wide)| (*speaker, (wide.target() * 100.0).round() as u32));
-            !now.eq(shares.iter().copied())
-        };
-        if changed {
-            self.shares.borrow_mut().set(&shares, room.reduced, room.now);
-        }
-        let look = Look::Live(Rc::new(Bars { shares: self.shares.clone(), size: (width, thick), colors }));
-        items.push(
-            Item::new(Id::one("shares"), Rect::new(left, y + height - room.dp(TIGHT), width, thick), look).pinned(),
-        );
+        height
     }
 
     /// 위아래에서 글을 가리는 면. 글보다 뒤에, 머리의 버튼보다 앞에 적는다.
@@ -1072,24 +1153,6 @@ fn han(segment: &Segment) -> Han {
     }
 }
 
-/// `speakers`가 함께 나오는 기록에서 `speaker`의 색. 모델이 구분하는 화자보다 색이 적으면 되풀이한다.
-///
-/// 사용자가 만든 화자는 아무도 쓰지 않는 첫 색을 쓴다. 번호로 정하면 다른 화자와 같은 색이 된다.
-pub(crate) fn tint(speaker: i32, speakers: &[i32], colors: &Colors) -> Color {
-    let count = colors.speakers.len();
-    let own = |speaker: i32| (speaker - 1).rem_euclid(count as i32) as usize;
-    if speaker <= HAND {
-        return colors.speakers[own(speaker)];
-    }
-    let mut used: Vec<usize> = speakers.iter().filter(|&&known| known <= HAND).map(|&known| own(known)).collect();
-    let made = speakers.iter().copied().filter(|&known| known > HAND && known < speaker);
-    let free = |used: &[usize], speaker: i32| (0..count).find(|hue| !used.contains(hue)).unwrap_or(own(speaker));
-    for known in made {
-        used.push(free(&used, known));
-    }
-    colors.speakers[free(&used, speaker)]
-}
-
 /// 다른 스레드에서 잰 폭이 있으면 그것을 쓰는 [`Ruler`].
 struct Known<'a>(&'a mut dyn Ruler, &'a Measured);
 
@@ -1118,112 +1181,84 @@ impl Ruler for Known<'_> {
     }
 }
 
-/// 화자의 막대가 움직이는 값.
-#[derive(Default)]
-struct Shares {
-    /// 화자, 왼쪽 끝, 폭. 전체의 폭을 1로 본다.
-    bars: Vec<(i32, Track, Track)>,
-    /// 없어진 화자의 막대. 다 줄어들 때까지 남는다.
-    gone: Vec<Gone>,
-    count: u64,
-}
-
-struct Gone {
-    speaker: i32,
-    /// 있을 때 함께 있던 화자. 색을 그대로 지킨다.
-    among: Vec<i32>,
-    left: Track,
-    wide: Track,
-}
-
-impl Shares {
-    fn set(&mut self, shares: &[(i32, u32)], still: bool, now: Time) {
-        let mut from = 0.0;
-        let old = std::mem::take(&mut self.bars);
-        let known: Vec<i32> = old.iter().map(|(speaker, ..)| *speaker).collect();
-        self.gone.retain(|gone| now < gone.wide.end());
-        for &(speaker, share) in shares {
-            let share = share as f32 / 100.0;
-            let known = old.iter().find(|(known, ..)| *known == speaker).filter(|_| !still);
-            let (mut left, mut wide) = match known {
-                Some(&(_, left, wide)) => (left, wide),
-                None if still || old.is_empty() => (Track::rest(from), Track::rest(share)),
-                // 새 화자의 막대는 앞의 막대가 지금 끝나는 곳에서 늘어난다.
-                None => {
-                    let end = |(_, left, wide): &(i32, Track, Track)| left.at(now).at + wide.at(now).at;
-                    (Track::rest(self.bars.last().map_or(0.0, end)), Track::rest(0.0))
-                }
-            };
-            left.go(from, Way::Spring(GLIDE), now, now);
-            wide.go(share, Way::Spring(GLIDE), now, now);
-            self.bars.push((speaker, left, wide));
-            from += share;
-        }
-        // 없어진 화자의 막대는 남은 이웃의 사이로 줄어든다.
-        let mut edge = 0.0;
-        for &(speaker, mut left, mut wide) in old.iter().filter(|_| !still) {
-            if let Some((_, left, wide)) = self.bars.iter().find(|(other, ..)| *other == speaker) {
-                edge = left.target() + wide.target();
-                continue;
-            }
-            left.go(edge, Way::Spring(GLIDE), now, now);
-            wide.go(0.0, Way::Spring(GLIDE), now, now);
-            self.gone.push(Gone { speaker, among: known.clone(), left, wide });
-        }
-        self.count += 1;
+impl Slide {
+    /// 있던 자리에서 옮겨 오게 한다. 말풍선과 알리는 글은 문단을, 시각은 이름이 있으면 이름을 따라간다.
+    fn carry(&self, item: &mut Item, spots: &HashMap<Id, Seat>, origin: f32) {
+        let leader = match item.id.0 {
+            "bubble" | "cut-short" => Id("para", item.id.1),
+            "time" if !self.from.contains_key(&item.id) => Id("para", item.id.1),
+            _ => item.id,
+        };
+        let (Some(&(by, scale)), Some(seat)) = (self.from.get(&leader), spots.get(&leader)) else { return };
+        let scale = if matches!(item.id.0, "time" | "cut-short") { 1.0 } else { scale };
+        let pivot = (seat.at.0 - item.rect.x, seat.at.1 + origin - item.rect.y);
+        // 글과 이름은 처음부터 보이고, 말풍선의 면과 시각은 그 뒤와 옆에서 드러난다.
+        let hidden = item.id.0 == "bubble" && !self.from.contains_key(&item.id) || item.id.0 == "time";
+        self.wrap(item, by, scale, (pivot, hidden));
     }
 
-    fn end(&self) -> Time {
-        let bars = self.bars.iter().map(|(_, left, wide)| left.end().max(wide.end()));
-        bars.chain(self.gone.iter().map(|gone| gone.wide.end())).max().unwrap_or_default()
+    fn wrap(&self, item: &mut Item, by: (f32, f32), scale: f32, (pivot, hidden): ((f32, f32), bool)) {
+        // 커진 만큼 항목의 밖으로 나간다.
+        item.bleed += (scale - 1.0).max(0.0) * item.rect.w.max(item.rect.h);
+        let look = mem::replace(&mut item.look, Look::none());
+        item.look = Look::Live(Rc::new(Carried { look, by, scale, pivot, hidden, track: self.track }));
     }
 }
 
-/// 화자마다 말한 비율을 나타내는 막대.
-struct Bars {
-    shares: Rc<RefCell<Shares>>,
-    size: (f32, f32),
-    colors: Colors,
+/// 있던 자리와 크기에서 옮겨 오는 것.
+struct Carried {
+    look: Look,
+    by: (f32, f32),
+    /// 처음의 크기와, 커지거나 줄어도 움직이지 않는 자리.
+    scale: f32,
+    pivot: (f32, f32),
+    /// 처음에는 보이지 않는지 여부.
+    hidden: bool,
+    track: Track,
 }
 
-impl Live for Bars {
+impl Live for Carried {
     fn version(&self) -> u64 {
-        self.shares.borrow().count << 8 | u64::from(self.colors.tone())
+        let mut hash = DefaultHasher::new();
+        self.track.end().hash(&mut hash);
+        if let Look::Live(look) = &self.look {
+            look.version().hash(&mut hash);
+        }
+        hash.finish()
     }
 
     fn next(&self, now: Time) -> Next {
-        if now < self.shares.borrow().end() { Next::Vsync } else { Next::Rest }
+        match &self.look {
+            _ if (self.hidden || self.scale != 1.0) && now < self.track.end() => Next::Vsync,
+            Look::Live(look) => look.next(now),
+            Look::Marks(_) => Next::Rest,
+        }
     }
 
     fn draw(&self, now: Time, painter: &mut dyn Painter) {
-        let (width, thick) = self.size;
-        let shares = self.shares.borrow();
-        for gone in &shares.gone {
-            let part = (gone.wide.at(now).at - 0.006).max(0.0) * width;
-            let color = tint(gone.speaker, &gone.among, &self.colors);
-            painter.fill(Rect::new(gone.left.at(now).at * width, 0.0, part, thick), 0.0, color);
+        let part = self.track.at(now).at;
+        let scale = 1.0 + (self.scale - 1.0) * part;
+        let alpha = if self.hidden { (1.0 - part).clamp(0.0, 1.0) } else { 1.0 };
+        if (scale, alpha) == (1.0, 1.0) {
+            return self.look.draw(now, painter);
         }
-        let speakers: Vec<i32> = shares.bars.iter().map(|(speaker, ..)| *speaker).collect();
-        for (i, (speaker, left, wide)) in shares.bars.iter().enumerate() {
-            // 막대 사이를 조금 비운다.
-            let apart = if i + 1 == shares.bars.len() { 0.0 } else { 0.006 };
-            let part = (wide.at(now).at - apart).max(0.004) * width;
-            let color = tint(*speaker, &speakers, &self.colors);
-            let rect = Rect::new(left.at(now).at * width, 0.0, part, thick);
-            // 전체의 양 끝만 둥글다.
-            let (first, last) = (i == 0, i + 1 == shares.bars.len());
-            let round = (thick / 2.0).min(part / 2.0);
-            let straight = Rect {
-                x: rect.x + if first { round } else { 0.0 },
-                w: part - if first { round } else { 0.0 } - if last { round } else { 0.0 },
-                ..rect
-            };
-            if first || last {
-                painter.fill(rect, round, color);
-            }
-            // 둥근 면의 안쪽 끝까지 곧게 채운다.
-            painter.fill(straight, 0.0, color);
+        let pose = Pose { scale, alpha, pivot: self.pivot, ..Pose::default() };
+        painter.posed(pose, None, &mut |painter| self.look.draw(now, painter));
+    }
+
+    fn pressed(&self, on: bool, now: Time) {
+        if let Look::Live(look) = &self.look {
+            look.pressed(on, now);
         }
+    }
+
+    fn shift(&self, now: Time) -> ((f32, f32), Time) {
+        let ((x, y), until) = match &self.look {
+            Look::Live(look) => look.shift(now),
+            Look::Marks(_) => ((0.0, 0.0), Time::ZERO),
+        };
+        let part = self.track.at(now).at;
+        ((x + self.by.0 * part, y + self.by.1 * part), until.max(self.track.end()))
     }
 }
 
@@ -1335,7 +1370,7 @@ impl Bubble {
     }
 }
 
-/// 말풍선 옆의 시각. 듣고 있는 말이면 색이 다르다.
+/// 말풍선 위의 시각. 듣고 있는 말이면 색이 다르다.
 struct TimeMark {
     ride: Ride,
     words: Rc<Words>,
@@ -1382,7 +1417,6 @@ impl Live for Bubble {
     fn draw(&self, now: Time, painter: &mut dyn Painter) {
         if self.playing.as_ref().is_some_and(|playing| playing.is_on(now)) {
             let (thick, apart, color) = self.ring;
-            // "나"의 말풍선은 테두리와 색이 같으므로 사이를 비운다.
             self.fill(thick * 2.0, color, painter);
             self.fill(thick, apart, painter);
         }
@@ -1394,7 +1428,7 @@ impl Live for Bubble {
     }
 }
 
-/// 말풍선 옆의 화자의 그림.
+/// 이름의 옆에 있는 화자의 그림.
 struct Portrait {
     ride: Ride,
     avatar: Avatar,
@@ -1419,15 +1453,12 @@ impl Live for Portrait {
     }
 }
 
-/// 말풍선 위의 화자 이름.
+/// 글의 위에 적는 화자의 이름.
 struct Title {
     ride: Ride,
     words: Line,
-    baseline: f32,
-    /// 이름의 왼쪽에 있는 그림의 폭.
-    inside: f32,
-    /// 이름의 위로 더 눌리는 높이.
-    above: f32,
+    /// 눌리는 곳에서 글의 왼쪽 끝과 밑선.
+    at: (f32, f32),
     ink: Color,
 }
 
@@ -1442,7 +1473,7 @@ impl Live for Title {
 
     fn draw(&self, _: Time, painter: &mut dyn Painter) {
         let all = 0..self.words.letters.units().len();
-        painter.glyphs(&self.words.letters, all, self.inside, self.above + self.baseline, LABEL, self.ink);
+        painter.glyphs(&self.words.letters, all, self.at.0, self.at.1, LABEL, self.ink);
     }
 
     fn shift(&self, now: Time) -> ((f32, f32), Time) {
@@ -1451,24 +1482,20 @@ impl Live for Title {
 }
 
 pub(crate) fn bubble_color(mine: bool, colors: &Colors) -> Color {
-    if mine { colors.accent } else { colors.bubble }
+    if mine { colors.accent_soft } else { colors.bubble }
 }
 
-/// 말풍선의 글을 고를 때 덮는 색. 글자도 함께 덮으므로, "나"의 말풍선은 글자에서 멀어지는 쪽으로 조금만 바꾼다.
+/// 말풍선의 글을 고를 때 덮는 색. 글자도 함께 덮으므로 조금만 바꾼다.
 pub(crate) fn chosen_veil(mine: bool, colors: &Colors) -> Color {
     let base = bubble_color(mine, colors);
-    if !mine {
-        return veil(base, base.mix(colors.accent, 0.24));
-    }
-    let far = if colors.is_dark() { WHITE } else { BLACK };
-    veil(base, base.mix(far, 0.2))
+    veil(base, base.mix(colors.accent, 0.24))
 }
 
 struct Paragraph {
     ride: Ride,
     version: u64,
     colors: Colors,
-    /// "나"의 말풍선에 있어 글자색을 뒤집는지 여부.
+    /// "나"의 말풍선에 있는지 여부.
     mine: bool,
     metrics: Metrics,
     width: f32,
@@ -1491,7 +1518,8 @@ impl Live for Paragraph {
         let Some(frame) = story.paragraph(index, now) else { return };
         let mut colors = self.colors;
         if self.mine {
-            (colors.ink, colors.ink_3) = (colors.on_ink, colors.on_ink.mix(colors.accent, 0.3));
+            // 바탕에 색이 있어 `ink_3`로는 명암비가 모자란다.
+            colors.ink_3 = colors.ink_2;
         }
         if frame.by_system {
             let tint = |tone: verbatim_core::flow::Tone| Tint {
@@ -1536,48 +1564,12 @@ impl Live for Orphans {
     }
 }
 
-struct Name {
-    ride: Ride,
-    /// 적을 이름. `None`이면 그 앞의 점이다. 이름이 바뀌어도 점은 그대로 있게 따로 그린다.
-    letters: Option<Letters>,
-    dot: f32,
-    gap: f32,
-    height: f32,
-    metrics: Metrics,
-    ink: Color,
-    color: Color,
-    /// 이름의 위로 더 눌리는 높이.
-    above: f32,
-}
-
-impl Live for Name {
-    fn version(&self) -> u64 {
-        self.letters.as_ref().map_or(0, Letters::id) << 32 | u64::from(self.color.0)
-    }
-
-    fn next(&self, _: Time) -> Next {
-        Next::Rest
-    }
-
-    fn draw(&self, _: Time, painter: &mut dyn Painter) {
-        let Self { dot, gap, height, metrics, above, .. } = *self;
-        let Some(letters) = &self.letters else {
-            return painter.fill(Rect::new(0.0, above + (height - dot) / 2.0, dot, dot), dot / 2.0, self.color);
-        };
-        let baseline = above + (height - metrics.line) / 2.0 + metrics.baseline;
-        painter.glyphs(letters, 0..letters.units().len(), dot + gap, baseline, LABEL, self.ink);
-    }
-
-    fn shift(&self, now: Time) -> ((f32, f32), Time) {
-        self.ride.shift(now)
-    }
-}
-
 /// 뒤가 빠졌을 수 있는 구간의 아래에 알리는 글.
 struct CutShort {
     ride: Ride,
     words: Rc<Words>,
     width: f32,
+    side: Side,
     ink: Color,
 }
 
@@ -1591,7 +1583,7 @@ impl Live for CutShort {
     }
 
     fn draw(&self, _: Time, painter: &mut dyn Painter) {
-        self.words.draw(painter, (0.0, 0.0), self.width, Side::Start, self.ink);
+        self.words.draw(painter, (0.0, 0.0), self.width, self.side, self.ink);
     }
 
     fn shift(&self, now: Time) -> ((f32, f32), Time) {

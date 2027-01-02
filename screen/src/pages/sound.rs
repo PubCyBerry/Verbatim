@@ -29,9 +29,6 @@ use crate::{
     widgets::{Button, CAPTION, LABEL, NUMBER, REACH, Side, Words, link, shortened},
 };
 
-/// 버튼의 보이는 높이(dp). 눌리는 높이는 [`REACH`]다.
-const HEIGHT: f32 = 36.0;
-
 /// 소리 줄에 보일 것.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sound {
@@ -183,46 +180,53 @@ fn progress(file: &Importing) -> String {
 /// 줄을 놓고 그 높이를 돌려준다. `top`은 내용의 맨 위에서 잰다.
 ///
 /// 말하는 동안과 마친 뒤의 높이가 같다. 다르면 마칠 때 읽던 글이 움직인다.
-///
 pub fn place(sound: &Sound, again: Again, top: f32, room: &mut Room, items: &mut Vec<Item>) -> f32 {
     let (left, width) = room.column();
     match sound {
-        Sound::Silent => room.dp(REACH).max(shown(room)),
+        Sound::Silent => tall(room),
         Sound::Taping => {
             let words = Words::new(say::records::saving_recording(), CAPTION, width, room);
-            let height = room.dp(REACH).max(shown(room)).max(words.height());
+            let height = tall(room).max(words.height());
             let at = (left, top + (height - words.height()) / 2.0);
             items.push(note(Id::one("taping"), say::records::saving_recording(), words, at, room));
             height
         }
         Sound::Saved { name, length_ms, heard, until_ms, before } => {
-            let gap = room.dp(S2);
-            let tool = (again != Again::No).then(|| {
-                let button = Button::new(Id::one("again"), terms::transcribe_again(), Act::Own("again", 0)).small();
-                let size = button.size(room);
-                (button, size)
-            });
-            let beside = tool.as_ref().map_or(0.0, |(_, size)| gap + size.0);
-            // 이름이 길면 줄여서 옆자리를 남긴다. 그래도 읽을 수 있는 폭은 지킨다.
-            let named = if width - beside >= width * 0.55 { width - beside } else { width };
-            let listen = play(name.as_deref(), *length_ms, *heard, (left, top, named), room);
-            let (mut wide, mut height) = (listen.rect.w, listen.rect.h);
-            let mut above = 0.0;
-            items.push(listen);
-            if let Some((button, (tool, tall))) = tool {
-                let row = room.dp(REACH).max(tall + gap);
-                let fits = wide + gap + tool <= width;
-                if !fits && again == Again::Beside {
-                    return above + until(*until_ms, (left, top, width), (wide, height), room, items);
-                }
-                let at = if fits { (wide + gap, (height - tall) / 2.0) } else { (0.0, height + (row - tall) / 2.0) };
-                let item = button.place((left + at.0, top + at.1), None, room);
+            let (gap, high) = (room.dp(S2), tall(room));
+            let (listen, tool) = (Listen::new(*length_ms, *heard, room), room.line(terms::transcribe_again(), LABEL));
+            // 둘 다 반쪽에 들어가야 나란히 둔다.
+            let half = (width - gap) / 2.0;
+            let fits = listen.inner.max(room.dp(ICON_S) + gap + tool.width) + room.dp(S2) * 2.0 <= half;
+            let tool = (again == Again::Always || again == Again::Beside && fits).then_some(tool);
+            let wide = if tool.is_some() && fits { half } else { width };
+            items.push(listen.place(name.as_deref(), Rect::new(left, top, wide, high), room));
+            let mut above = high;
+            if let Some(line) = tool {
+                let at = if fits { (left + width - half, top) } else { (left, top + high + gap) };
+                items.push(from_start(line, Rect::new(at.0, at.1, wide, high), room));
+                above = at.1 - top + high;
+            }
+            if name.is_none() && until_ms.is_none() && !before {
+                return above;
+            }
+            // 버튼의 아래에 무엇을 어디까지 받아썼는지 적는다. 앞의 기록으로 가는 글이 있으면 눌리는 높이만큼 비운다.
+            let (earlier, caption) = (room.line(say::records::earlier(), LABEL).width, room.metrics(CAPTION));
+            let space = if *before { width - earlier - room.dp(S3) } else { width };
+            let height = if *before { room.dp(REACH).max(room.metrics(LABEL).line) } else { caption.line };
+            // 층의 사이를 똑같이 비운다. 눌리는 높이에는 위아래의 빈 곳이 이미 있다.
+            above += if *before { 0.0 } else { room.dp(S4) };
+            // 이름이 없으면 어디까지 받아썼는지가 맨 앞에 온다.
+            let mut wide = -room.dp(S3);
+            if let Some(name) = name {
+                let line = shortened(name, CAPTION, space, room);
+                let (all, color) = (0..line.letters.units().len(), room.colors.ink_2);
+                let look = Look::paint(|painter| {
+                    painter.glyphs(&line.letters, all, 0.0, caption.baseline, CAPTION, color);
+                });
+                let rect = Rect::new(left, top + above + (height - caption.line) / 2.0, line.width, caption.line);
+                let item = Item::new(Id::one("file"), rect, look).node(Role::Text, name.as_str());
                 items.push(Item { enter: Enter::Fade, ..item });
-                if fits {
-                    wide += gap + tool;
-                } else {
-                    (above, wide, height) = (height, tool, row);
-                }
+                wide = line.width;
             }
             let (top, size) = (top + above, (wide, height));
             let height = above + until(*until_ms, (left, top, width), size, room, items);
@@ -246,7 +250,7 @@ pub fn place(sound: &Sound, again: Again, top: f32, room: &mut Room, items: &mut
         }
         Sound::Missing(why) => {
             let words = Words::new(why, CAPTION, width, room);
-            let height = room.dp(REACH).max(shown(room)).max(words.height());
+            let height = tall(room).max(words.height());
             let at = (left, top + (height - words.height()) / 2.0);
             items.push(note(Id::one("missing"), why, words, at, room));
             height
@@ -254,7 +258,7 @@ pub fn place(sound: &Sound, again: Again, top: f32, room: &mut Room, items: &mut
         Sound::Read { name, until_ms } => {
             let line = shortened(name, LABEL, width, room);
             let metrics = room.metrics(LABEL);
-            let height = room.dp(REACH).max(shown(room)).max(metrics.line);
+            let height = tall(room).max(metrics.line);
             let (all, color) = (0..line.letters.units().len(), room.colors.ink_2);
             let look = Look::paint(|painter| painter.glyphs(&line.letters, all, 0.0, metrics.baseline, LABEL, color));
             let rect = Rect::new(left, top + (height - metrics.line) / 2.0, line.width, metrics.line);
@@ -292,9 +296,9 @@ fn until(
     if fits { height } else { height + room.dp(S1) + tall }
 }
 
-/// 버튼의 보이는 높이. 글자가 커지면 늘어난다.
-fn shown(room: &mut Room) -> f32 {
-    room.dp(HEIGHT).max(room.metrics(NUMBER).line + room.dp(S2))
+/// 버튼의 높이. 글자가 커지면 늘어난다.
+fn tall(room: &mut Room) -> f32 {
+    room.dp(REACH).max(room.metrics(LABEL).line + room.dp(S4))
 }
 
 /// 누를 수 없는 작은 글.
@@ -305,60 +309,74 @@ fn note(id: Id, text: &str, words: Words, at: (f32, f32), room: &Room) -> Item {
     Item { enter: Enter::Fade, ..Item::new(id, rect, look).node(Role::Text, text) }
 }
 
-/// 누르면 듣고, 듣는 중에 누르면 멈추는 버튼. 듣는 동안에도 폭이 같다.
-fn play(
-    name: Option<&str>,
-    length: u64,
+/// 처음부터 다시 받아쓰는 버튼. 듣는 버튼과 모양이 같다.
+fn from_start(line: Line, rect: Rect, room: &mut Room) -> Item {
+    let (icon, gap, metrics, colors) = (room.dp(ICON_S), room.dp(S2), room.metrics(LABEL), room.colors);
+    let start = (rect.w - icon - gap - line.width) / 2.0;
+    let look = Look::paint(|painter| {
+        painter.fill(Rect::new(0.0, 0.0, rect.w, rect.h), rect.h / 2.0, colors.surface);
+        painter.icon(Icon::Again, (start + icon / 2.0, rect.h / 2.0), icon, 0.0, colors.ink);
+        let baseline = (rect.h - metrics.line) / 2.0 + metrics.baseline;
+        painter.glyphs(&line.letters, 0..line.letters.units().len(), start + icon + gap, baseline, LABEL, colors.ink);
+    });
+    let item = Item::new(Id::one("again"), rect, look).act(Act::Own("again", 0), Press::Small);
+    Item { glides: false, enter: Enter::Follow, ..item.node(Role::Button, terms::transcribe_again()) }
+}
+
+/// 누르면 듣고, 듣는 중에 누르면 멈추는 버튼에 적는 것.
+struct Listen {
+    line: Line,
+    total: Line,
+    slash: Line,
+    /// "0:00", "00:00", "0:00:00"의 폭. 숫자의 폭이 모두 같아 흐르는 시각의 폭은 자릿수로 정해진다.
+    widths: [f32; 3],
+    /// 그림과 글을 더한 폭. 들을 때와 듣지 않을 때 가운데 넓은 쪽이라, 듣기 시작해도 그림이 움직이지 않는다.
+    inner: f32,
     heard: Option<Heard>,
-    (left, top, width): (f32, f32, f32),
-    room: &mut Room,
-) -> Item {
-    let (start, end, gap, icon) = (room.dp(S3), room.dp(S4), room.dp(S2), room.dp(ICON_S));
-    let (label, whole) = (name.unwrap_or(terms::play_recording()), fmt::clock(length));
-    let (total, slash) = (room.line(&whole, NUMBER), room.line("/", NUMBER));
-    let line = shortened(label, LABEL, width - start - icon - gap * 2.0 - total.width - end, room);
-    let inner = (line.width + gap + total.width).max(total.width * 2.0 + slash.width + gap);
-    let wide = (start + icon + gap + inner + end).min(width).ceil();
-    let (text, numbers) = (room.metrics(LABEL), room.metrics(NUMBER));
-    let shown = shown(room);
-    let tall = room.dp(REACH).max(shown);
-    // 숫자의 폭이 모두 같아 흐르는 시각의 폭은 자릿수로 정해진다.
-    let widths = [0, 600_000, 3_600_000].map(|ms| room.line(&fmt::clock(ms), NUMBER).width);
-    let playing = heard.is_some_and(|heard| heard.since.is_some());
-    // 화면 낭독기는 무엇을 하는 버튼인지와 길이를 이름으로 읽는다.
-    let named = name.map_or_else(|| label.to_owned(), say::records::play);
-    let spoken =
-        if playing { say::records::stop_playing().to_owned() } else { format!("{named}, {}", fmt::duration(length)) };
-    let value = heard.map(|heard| format!("{} / {whole}", fmt::clock(heard.at(room.now, length))));
-    let look = Pill {
-        line,
-        total,
-        slash,
-        widths,
-        heard,
-        length,
-        size: (wide, tall, shown),
-        pads: (start, gap, icon),
-        metrics: (text, numbers),
-        colors: room.colors,
-    };
-    let rect = Rect::new(left, top, wide, tall);
-    let item = Item::new(Id::one("play"), rect, Look::Live(Rc::new(look))).act(Act::Own("play", 0), Press::Small);
-    let node = Node { value, ..Node::new(Role::Button, spoken) };
-    Item { node: Some(node), glides: false, enter: Enter::Fade, ..item }
+    length: u64,
+}
+
+impl Listen {
+    fn new(length: u64, heard: Option<Heard>, room: &mut Room) -> Self {
+        let (line, gap) = (room.line(terms::listen(), LABEL), room.dp(S2));
+        let (total, slash) = (room.line(&fmt::clock(length), NUMBER), room.line("/", NUMBER));
+        let widths = [0, 600_000, 3_600_000].map(|ms| room.line(&fmt::clock(ms), NUMBER).width);
+        let text = (line.width + gap + total.width).max(total.width * 2.0 + slash.width + gap);
+        let inner = room.dp(ICON_S) + gap + text;
+        Self { line, total, slash, widths, inner, heard, length }
+    }
+
+    /// `name`은 받아쓴 음성 파일의 이름이다.
+    fn place(self, name: Option<&str>, rect: Rect, room: &mut Room) -> Item {
+        let Self { heard, length, .. } = self;
+        let playing = heard.is_some_and(|heard| heard.since.is_some());
+        // 화면 낭독기는 무엇을 하는 버튼인지와 길이를 이름으로 읽는다.
+        let named = name.map_or_else(|| terms::listen().to_owned(), say::records::play);
+        let spoken = if playing {
+            say::records::stop_playing().to_owned()
+        } else {
+            format!("{named}, {}", fmt::duration(length))
+        };
+        let value = heard.map(|heard| format!("{} / {}", fmt::clock(heard.at(room.now, length)), fmt::clock(length)));
+        let look = Pill {
+            size: (rect.w, rect.h),
+            pads: ((rect.w - self.inner) / 2.0, room.dp(S2), room.dp(ICON_S)),
+            metrics: (room.metrics(LABEL), room.metrics(NUMBER)),
+            colors: room.colors,
+            listen: self,
+        };
+        let item = Item::new(Id::one("play"), rect, Look::Live(Rc::new(look))).act(Act::Own("play", 0), Press::Small);
+        let node = Node { value, ..Node::new(Role::Button, spoken) };
+        // 말을 마치면 "녹음 저장 중"이 있던 자리에 나타난다. 그것이 사라진 뒤라야 겹쳐 보이지 않는다.
+        Item { node: Some(node), glides: false, enter: Enter::Follow, ..item }
+    }
 }
 
 /// 듣는 버튼의 모습. 듣는 동안에는 1초에 한 번 다시 그린다.
 struct Pill {
-    line: Line,
-    total: Line,
-    slash: Line,
-    /// "0:00", "00:00", "0:00:00"의 폭.
-    widths: [f32; 3],
-    heard: Option<Heard>,
-    length: u64,
-    /// 폭, 눌리는 높이, 보이는 높이.
-    size: (f32, f32, f32),
+    listen: Listen,
+    /// 폭과 높이.
+    size: (f32, f32),
     /// 왼쪽의 빈 곳, 사이, 아이콘의 크기.
     pads: (f32, f32, f32),
     /// 이름과 수.
@@ -369,27 +387,30 @@ struct Pill {
 impl Live for Pill {
     fn version(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
-        (self.line.letters.id(), self.length, self.heard.map(|heard| (heard.at_ms, heard.since))).hash(&mut hasher);
-        let (wide, tall, shown) = self.size;
-        [wide, tall, shown, self.pads.2, self.metrics.0.em].map(f32::to_bits).hash(&mut hasher);
+        let Listen { line, heard, length, .. } = &self.listen;
+        (line.letters.id(), length, heard.map(|heard| (heard.at_ms, heard.since))).hash(&mut hasher);
+        [self.size.0, self.size.1, self.pads.0, self.pads.2, self.metrics.0.em].map(f32::to_bits).hash(&mut hasher);
         (self.metrics.0.fonts, self.colors.surface.0, self.colors.ink.0).hash(&mut hasher);
         hasher.finish()
     }
 
     fn next(&self, now: Time) -> Next {
-        let Some((heard, since)) = self.heard.and_then(|heard| Some((heard, heard.since?))) else { return Next::Rest };
-        let at = heard.at(now, self.length);
+        let Some((heard, since)) = self.listen.heard.and_then(|heard| Some((heard, heard.since?))) else {
+            return Next::Rest;
+        };
+        let at = heard.at(now, self.listen.length);
         // 끝까지 들으면 앱이 멈춘 것을 알린다.
-        if at >= self.length {
+        if at >= self.listen.length {
             return Next::Rest;
         }
         Next::At(since + Time::from_millis((at / 1000 + 1) * 1000 - heard.at_ms))
     }
 
     fn draw(&self, now: Time, painter: &mut dyn Painter) {
-        let ((wide, tall, shown), (start, gap, icon), colors) = (self.size, self.pads, self.colors);
-        painter.fill(Rect::new(0.0, (tall - shown) / 2.0, wide, shown), shown / 2.0, colors.surface);
-        let playing = self.heard.is_some_and(|heard| heard.since.is_some());
+        let ((wide, tall), (start, gap, icon), colors) = (self.size, self.pads, self.colors);
+        let Listen { line, total, slash, widths, heard, length, .. } = &self.listen;
+        painter.fill(Rect::new(0.0, 0.0, wide, tall), tall / 2.0, colors.surface);
+        let playing = heard.is_some_and(|heard| heard.since.is_some());
         let glyph = if playing { Icon::Pause } else { Icon::Play };
         painter.icon(glyph, (start + icon / 2.0, tall / 2.0), icon, 0.0, colors.ink);
         let baseline = |metrics: Metrics| (tall - metrics.line) / 2.0 + metrics.baseline;
@@ -398,15 +419,15 @@ impl Live for Pill {
             painter.glyphs(letters, 0..letters.units().len(), x, y, face, color);
         };
         let x = start + icon + gap;
-        let Some(heard) = self.heard else {
-            write(&self.line.letters, x, text, LABEL, colors.ink);
-            return write(&self.total.letters, x + self.line.width + gap, numbers, NUMBER, colors.ink_3);
+        let Some(heard) = heard else {
+            write(&line.letters, x, text, LABEL, colors.ink);
+            return write(&total.letters, x + line.width + gap, numbers, NUMBER, colors.ink_3);
         };
-        let at = heard.at(now, self.length);
+        let at = heard.at(now, *length);
         write(&Letters::from(fmt::clock(at).as_str()), x, numbers, NUMBER, colors.ink);
-        let slash = x + self.widths[usize::from(at >= 600_000) + usize::from(at >= 3_600_000)] + gap / 2.0;
-        write(&self.slash.letters, slash, numbers, NUMBER, colors.ink_3);
-        write(&self.total.letters, slash + self.slash.width + gap / 2.0, numbers, NUMBER, colors.ink_3);
+        let after = x + widths[usize::from(at >= 600_000) + usize::from(at >= 3_600_000)] + gap / 2.0;
+        write(&slash.letters, after, numbers, NUMBER, colors.ink_3);
+        write(&total.letters, after + slash.width + gap / 2.0, numbers, NUMBER, colors.ink_3);
     }
 }
 

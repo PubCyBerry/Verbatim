@@ -16,7 +16,7 @@ use std::{
 use verbatim_core::{
     ipc::Command,
     paint::{Icon, Rect, Ruler},
-    say::Locale,
+    say::{self, Locale},
     settings::Change,
 };
 use verbatim_screen::{
@@ -38,14 +38,13 @@ const MARGIN: f32 = 24.0;
 
 const SIZES: [(f32, f32); 5] = [(360.0, 780.0), (412.0, 915.0), (673.0, 841.0), (824.0, 1318.0), (1318.0, 824.0)];
 
-/// 여러 명이 말한 기록의 배치는 `layout.rs`에서만 본다. 말풍선은 글의 길이를 따라 끝이 저마다 다르다.
 /// "녹음을 끝낼까요"는 물을 때만 떠서 뒤의 기록이 보인다.
-const TALK: [&str; 6] = ["record", "history", "dictation", "segment", "listed", "ended"];
+const HIDDEN: [&str; 2] = ["listed", "ended"];
 
 /// 아래의 막대와 흐리는 면.
 const BARS: [&str; 10] = ["tab", "tabs", "mic", "pill", "veil", "brim", "ground", "away", "scrim", "chosen"];
 
-/// 끝에 맞추지 않는 것. 까닭은 `docs/standards/design.md`의 "정렬"에 있다.
+/// 끝에 맞추지 않는 것. 사람의 이름은 원의 가운데에 맞춘다. 까닭은 `docs/standards/design.md`의 "정렬"에 있다.
 const APART: [&str; 7] = ["days", "weekdays", "slider", "only", "sort", "phrase", "known"];
 
 /// 그린 것 하나. 길이의 단위는 dp다.
@@ -207,7 +206,7 @@ impl Phone {
 /// 줄마다 왼쪽의 첫 것과 오른쪽의 끝 것을 견줘, 조금 다른 것을 찾는다.
 fn uneven_ends(things: &[Thing]) -> Vec<String> {
     let mut rows: BTreeMap<(i32, i32, &str), Vec<&Thing>> = BTreeMap::new();
-    for thing in things.iter().filter(|thing| !APART.contains(&thing.item)) {
+    for thing in things.iter().filter(|thing| !APART.contains(&thing.item) && !(thing.item == "person" && thing.text)) {
         let at = |length: f32| (length * DENSITY).round() as i32;
         rows.entry((at(thing.on.y), at(thing.on.x), thing.item)).or_default().push(thing);
     }
@@ -325,15 +324,16 @@ fn faults(phone: &mut Phone, window: bool) -> Vec<String> {
 #[test]
 fn everything_lines_up() {
     let names = pages(0).map(|(key, ..)| (key, false)).into_iter().chain(windows(0).map(|(key, ..)| (key, true)));
-    let keys: Vec<_> = names.filter(|(key, _)| !TALK.contains(key)).collect();
+    let keys: Vec<_> = names.filter(|(key, _)| !HIDDEN.contains(key)).collect();
     let (next, found) = (AtomicUsize::new(0), Mutex::new(BTreeMap::<String, String>::new()));
     let look = || {
         while let Some(&(key, window)) = keys.get(next.fetch_add(1, Ordering::Relaxed)) {
             for size in SIZES {
                 for (text, locale) in [(1.0, Locale::Korean), (1.0, Locale::English), (1.3, Locale::Korean)] {
                     for case in [Case::Usual, Case::Crowded] {
-                        let mut phone = Phone::new(case, size, text, key, locale);
-                        for fault in faults(&mut phone, window) {
+                        let found_here =
+                            say::within(locale, || faults(&mut Phone::new(case, size, text, key, locale), window));
+                        for fault in found_here {
                             let at = format!("{}x{}, {text:.1}, {locale:?}", size.0, size.1);
                             found.lock().unwrap().entry(format!("{key}: {fault}")).or_insert(at);
                         }
@@ -380,4 +380,19 @@ fn a_shift_of_one_dp_is_found() {
     assert!(!uneven_gaps(&moved(&page, &|thing| thing.item == "section", (0.0, 1.0), true)).is_empty());
     let heading = |thing: &Thing| thing.item == "heading";
     assert!(uneven_titles(&list, &moved(&page, &heading, (0.0, 1.0), false)).is_some());
+}
+
+/// 이름을 붙이지 않은 화자는 줄이면 몇 번인지 알 수 없다.
+#[test]
+fn numbered_speakers_are_never_cut() {
+    for (locale, name) in [(Locale::Korean, "화자 1"), (Locale::English, "Speaker 1")] {
+        for text in [1.0, 1.3, 2.0] {
+            let things =
+                say::within(locale, || Phone::new(Case::Usual, SIZES[0], text, "record", locale).things(false));
+            let people = things.into_iter().filter(|thing| thing.item == "person" && thing.text);
+            let words: Vec<_> = people.map(|thing| thing.what).collect();
+            assert!(words.iter().all(|word| !word.contains('…')), "{words:?}");
+            assert!(text > 1.0 || words.iter().any(|word| word == name), "{words:?}");
+        }
+    }
 }

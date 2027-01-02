@@ -65,7 +65,7 @@ mod tests {
         for colors in [Colors::LIGHT, Colors::DARK] {
             for mine in [false, true] {
                 let bubble = bubble_color(mine, &colors);
-                let ink = if mine { colors.on_ink } else { colors.ink };
+                let ink = colors.ink;
                 let plain = contrast(over(ink, ink), over(bubble, bubble));
                 let veil = chosen_veil(mine, &colors);
                 let back = over(veil, bubble);

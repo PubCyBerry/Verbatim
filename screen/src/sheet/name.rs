@@ -12,7 +12,7 @@ use verbatim_core::{
 
 use super::Body;
 use crate::{
-    avatar::Avatar,
+    avatar::{Avatar, Folk, Size},
     data::Data,
     item::{Act, Id, Item, Keys, Look, Order},
     page::Room,
@@ -113,11 +113,12 @@ impl Body for Naming {
             return (stack.items, stack.y);
         }
         stack.space(16.0, room);
+        let me = data.me(self.record);
         // 적는 동안 그림의 글자도 함께 바뀐다.
         let draft = [(self.speaker, self.draft.clone())];
         let shown = if self.draft.trim().is_empty() { &[][..] } else { &draft[..] };
-        let avatar = Avatar::new(self.speaker, shown, &speakers, room);
-        let (size, hint) = (Avatar::size(room), speaker_name(&[], self.speaker));
+        let avatar = Avatar::new(self.speaker, Folk { names: shown, speakers: &speakers, me }, Size::L, room);
+        let (size, hint) = (Size::L.of(room), speaker_name(&[], self.speaker));
         let left = size + room.dp(S3);
         let input = Input {
             name: say::sheets::name(),

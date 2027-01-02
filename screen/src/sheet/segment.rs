@@ -11,7 +11,6 @@ use verbatim_core::{
     paint::{Face, Icon, Letters, Metrics, Rect, Spot, Tint},
     play::{Play, Playing},
     prose,
-    record::speaker_name,
     say::{self, terms},
     shown::is_removed,
     speaker::Cast,
@@ -24,10 +23,11 @@ use super::{
     speaker::{Line, Mark},
 };
 use crate::{
+    avatar::{Avatar, Folk, Size},
     data::Data,
     item::{Act, Id, Item, Look, Order, Role, Selection, TextBlock},
     page::{Room, Window},
-    reading::{tint, word_at},
+    reading::word_at,
     stage::Time,
     widgets::{BODY, Button, CAPTION, Fact, LABEL, Living, REACH, Row, Side, Stack, Words},
 };
@@ -86,9 +86,9 @@ impl Body for Detail {
             };
             let rows = guesses.iter().enumerate().map(row).collect();
             stack.group(say::sheets::corrected(), rows, &mut self.living, room);
-            stack.space(16.0, room);
         }
         let similar = offered(segment);
+        let grouped = !guesses.is_empty() || !similar.is_empty();
         if !similar.is_empty() {
             let row = |(at, offer): (usize, &Offer)| {
                 let row = Row::new(1_000 + at as u64, &offer.right);
@@ -97,6 +97,8 @@ impl Body for Detail {
             };
             let rows = similar.into_iter().enumerate().map(row).collect();
             stack.group(say::sheets::similar_in_dictionary(), rows, &mut self.living, room);
+        }
+        if grouped {
             stack.space(16.0, room);
         }
         if let Some(said) = &segment.said {
@@ -226,6 +228,7 @@ fn place_speakers(record: u64, segment: &Segment, data: &Data, stack: &mut Stack
     }
     let cast = Cast::of(segments);
     let speakers: Vec<i32> = cast.shares().iter().map(|(speaker, _)| *speaker).collect();
+    let folk = Folk { names, speakers: &speakers, me: data.me(record) };
     let paragraphs = prose::paragraphs(segments, &cast);
     let part =
         |(speaker, part): (Option<i32>, &prose::Part)| (part.segment == segment.id).then_some((part.run, speaker));
@@ -234,8 +237,8 @@ fn place_speakers(record: u64, segment: &Segment, data: &Data, stack: &mut Stack
     for (i, &(run, speaker)) in runs.iter().enumerate() {
         let line = Line {
             id: Id("speaker", run as u64),
-            mark: speaker.map_or(Mark::None, |speaker| Mark::Dot(tint(speaker, &speakers, &room.colors))),
-            name: speaker.map_or_else(|| terms::speaker().to_owned(), |speaker| speaker_name(names, speaker)),
+            mark: speaker.map_or(Mark::None, |speaker| Mark::Person(Avatar::new(speaker, folk, Size::S, room))),
+            name: speaker.map_or_else(|| terms::speaker().to_owned(), |speaker| folk.name(speaker)),
             value: say::sheets::change().to_owned(),
             lined: i + 1 < runs.len(),
             act: Act::Own("speaker", run as u64),

@@ -225,7 +225,9 @@ impl Phone {
     fn lines(&self, more: f32) -> Vec<(f32, String)> {
         let (top, end) = (self.top(), self.shape.height - self.shape.insets[2]);
         let mut all = Vec::new();
-        for laid in self.screen.laid(self.now).iter().filter(|laid| laid.front && !laid.item.pinned) {
+        // 화자의 이름은 폭이 좁으면 줄여 적으므로 읽던 글로 찾을 수 없다.
+        let words = |laid: &&Laid| laid.front && !laid.item.pinned && laid.item.id.0 != "name";
+        for laid in self.screen.laid(self.now).iter().filter(words) {
             let marks = record(|painter| laid.item.draw((laid.item.rect.w, laid.item.rect.h), self.now, painter));
             collect(&marks, (laid.rect.x, laid.rect.y), &mut all);
         }

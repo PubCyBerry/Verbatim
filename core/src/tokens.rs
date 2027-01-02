@@ -18,7 +18,7 @@ pub struct Colors {
     pub surface: Color,
     pub raised: Color,
     pub fill: Color,
-    /// 다른 사람의 말풍선. 사용자의 말풍선은 `accent`이고 글은 `on_ink`다.
+    /// 다른 사람의 말풍선. 사용자의 말풍선은 `accent_soft`다.
     pub bubble: Color,
     pub line: Color,
     pub ink: Color,
@@ -34,8 +34,15 @@ pub struct Colors {
     pub on_pill_2: Color,
     pub scrim: Color,
     pub shadow: Shadow,
-    /// 순서를 바꾸지 않는다. 이웃한 색끼리 색각 이상에서도 구별된다.
-    pub speakers: [Color; 8],
+    /// 순서를 바꾸지 않는다. 밝기를 번갈아 두어, 이웃한 바탕끼리 색각 이상에서도 구별된다.
+    pub speakers: [Tone; 8],
+}
+
+/// 사람을 나타내는 원의 바탕과, 그 위에 적는 글자의 색.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tone {
+    pub back: Color,
+    pub ink: Color,
 }
 
 impl Colors {
@@ -65,14 +72,14 @@ impl Colors {
         scrim: Color(0x5c0a_0b0e),
         shadow: Shadow { drop: 8.0, blur: 28.0, color: Color(0x1a11_1318), edge: Color(0) },
         speakers: [
-            Color(0xff25_7de0),
-            Color(0xfff4_7230),
-            Color(0xff00_b894),
-            Color(0xfff2_a600),
-            Color(0xffee_7fac),
-            Color(0xff00_8a17),
-            Color(0xff6a_4ce2),
-            Color(0xffec_4647),
+            Tone { back: Color(0xffcf_f7eb), ink: Color(0xff00_5545) },
+            Tone { back: Color(0xffff_d1bf), ink: Color(0xff7a_2a01) },
+            Tone { back: Color(0xffef_e9fe), ink: Color(0xff53_347e) },
+            Tone { back: Color(0xffff_cbe2), ink: Color(0xff74_2651) },
+            Tone { back: Color(0xffdb_f1fe), ink: Color(0xff02_4e6e) },
+            Tone { back: Color(0xffd0_e5b7), ink: Color(0xff37_5101) },
+            Tone { back: Color(0xfffe_e9ce), ink: Color(0xff62_4001) },
+            Tone { back: Color(0xfffe_cfce), ink: Color(0xff7b_252b) },
         ],
     };
 
@@ -97,14 +104,14 @@ impl Colors {
         scrim: Color(0x9900_0000),
         shadow: Shadow { drop: 12.0, blur: 32.0, color: Color(0x9900_0000), edge: Color(0xff26_282e) },
         speakers: [
-            Color(0xff33_8ced),
-            Color(0xffe7_6624),
-            Color(0xff00_a888),
-            Color(0xffd2_8e05),
-            Color(0xffe2_4d8b),
-            Color(0xff0a_ac23),
-            Color(0xff98_87ef),
-            Color(0xffeb_6263),
+            Tone { back: Color(0xff05_392f), ink: Color(0xffb0_f1df) },
+            Tone { back: Color(0xff61_3e30), ink: Color(0xfffe_d8c9) },
+            Tone { back: Color(0xff35_2a48), ink: Color(0xffe6_dafe) },
+            Tone { back: Color(0xff5e_3b4c), ink: Color(0xffff_d3e6) },
+            Tone { back: Color(0xff0e_3448), ink: Color(0xffc2_e7fe) },
+            Tone { back: Color(0xff3f_4d2d), ink: Color(0xffd4_ebb9) },
+            Tone { back: Color(0xff40_2c0c), ink: Color(0xfffd_dbae) },
+            Tone { back: Color(0xff62_3b3b), ink: Color(0xffff_d6d5) },
         ],
     };
 }
@@ -279,6 +286,11 @@ pub const PRESS: f32 = 48.0;
 /// 크게 눌러야 하는 버튼과 입력란의 높이, 목록과 설정의 줄의 높이. 글자가 커지면 더 높아진다.
 pub const TALL_BUTTON: f32 = 48.0;
 pub const TALL_ROW: f32 = 56.0;
+
+/// 사람을 나타내는 원의 지름. 이름의 옆, 말풍선의 옆, 사람을 늘어놓는 줄에 쓴다. 글자가 커지면 함께 커진다.
+pub const PERSON_S: f32 = S6;
+pub const PERSON_M: f32 = 36.0;
+pub const PERSON_L: f32 = 48.0;
 
 // 화면의 폭 ------------------------------------------------------------------
 

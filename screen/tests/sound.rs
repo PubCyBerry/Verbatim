@@ -150,6 +150,8 @@ impl Phone {
 }
 
 const PLAY: Id = Id::one("play");
+/// 사람의 줄과 그 위아래의 빈 곳을 더한 높이.
+const PEOPLE: f32 = 108.0;
 
 #[test]
 fn a_recording_is_heard_stopped_and_heard_on() {
@@ -325,16 +327,16 @@ fn the_top_of_the_page_stays_when_the_speakers_come() {
     let before = phone.find(Id::one("importing")).unwrap().rect.y;
     state.importing = None;
     show(&mut phone, id, &state, true);
-    // 화자의 목록이 위에 생긴 만큼만 내려가고, 목록에 가려지지 않는다.
-    assert_eq!(phone.find(PLAY).unwrap().rect.y - before, 56.0);
+    // 사람의 줄이 위에 생긴 만큼만 내려가고, 그 줄과 겹치지 않는다.
+    assert_eq!(phone.find(PLAY).unwrap().rect.y - before, PEOPLE);
     // 글자 크기를 바꿔도 가려지지 않는다.
     for text in [2.0, 1.0] {
         phone.stage.scale = text;
         phone.screen.resize(Shape { dark: text > 1.0, ..SHAPE }, phone.now);
         phone.settle();
-        let list = phone.find(Id::one("shares")).unwrap().rect;
+        let list = phone.find(Id::one("people")).unwrap().rect;
         let play = phone.find(PLAY).unwrap().rect;
-        assert!(play.y >= list.y + list.h, "{text}: {play:?} is behind {list:?}");
+        assert!(play.y >= list.y + list.h, "{text}: {play:?} is over {list:?}");
     }
 }
 
@@ -349,18 +351,18 @@ fn what_was_being_read_stays_when_the_speakers_come() {
     for _ in 0..4 {
         phone.drag(600.0, 200.0);
     }
-    // 머리의 아래에 걸쳐 있는 구간.
+    // 머리의 아래에서 가장 위에 보이는 구간.
     let top = 24.0 + 60.0;
     let read = |phone: &Phone, segment: u64| phone.find(Id("read", segment << 12)).map(|laid| laid.rect);
-    let reading = (0..60).find(|&i| read(&phone, i).is_some_and(|rect| rect.y <= top && rect.y + rect.h > top));
+    let reading = (0..60).find(|&i| read(&phone, i).is_some_and(|rect| rect.y + rect.h > top));
     let reading = reading.expect("the page is in the middle of the words");
     let before = read(&phone, reading).unwrap();
     state.importing = None;
     show(&mut phone, id, &state, true);
     let after = read(&phone, reading).expect("it is still shown");
-    // 화자의 목록이 위에 생긴 만큼 내려가고, 문단이 새 줄에서 시작해 한 줄까지 더 옮겨 갈 수 있다.
+    // 사람의 줄이 위에 생겨도 읽던 자리에 있다. 문단이 새 줄에서 시작해 한 줄까지 옮겨 갈 수 있다.
     let moved = after.y - before.y;
-    assert!((56.0..=56.0 + 32.0).contains(&moved), "{moved}");
+    assert!((0.0..=32.0).contains(&moved), "{moved}");
 }
 
 #[test]
@@ -379,7 +381,7 @@ fn a_recording_is_transcribed_again_and_compared_with_the_first() {
     assert_ne!(new, old);
     assert!(phone.text(importing).starts_with("다시 받아쓰는 중"), "{}", phone.text(importing));
     phone.wait(12_000);
-    assert!(phone.text(PLAY).starts_with("녹음 재생"), "{}", phone.text(PLAY));
+    assert!(phone.text(PLAY).starts_with("듣기"), "{}", phone.text(PLAY));
     phone.asked.clear();
     phone.tap(before);
     phone.wait(1_000);

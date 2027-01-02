@@ -889,7 +889,7 @@ fn everything_fits_above_the_keyboard() {
 const NEAR: f32 = 6.0;
 
 /// 끝에 맞추지 않은 것. 까닭은 `docs/standards/design.md`의 "정렬"에 있다.
-const APART: [&str; 9] = ["avatar", "name", "weekdays", "days", "switch", "slider", "said", "caret", "caret-left"];
+const APART: [&str; 7] = ["weekdays", "days", "switch", "slider", "said", "caret", "caret-left"];
 
 /// 글의 길이를 따라 놓여 오른쪽 끝에는 맞추지 않는 것.
 const LOOSE: [&str; 4] = ["sort", "only", "lesson", "phrase"];
@@ -921,7 +921,12 @@ impl Phone {
             let marks = record(|painter| item.draw(size, self.now, painter));
             let mut flat = Vec::new();
             flatten(&marks, (rect.x, rect.y, 1.0), None, &mut flat);
+            // 원의 가운데에 적는 글자는 끝에 맞추지 않는다.
+            let mut round: Option<Rect> = None;
             for (mark, (x, _, scale), _) in flat {
+                if let Mark::Fill { rect, .. } = mark {
+                    round = Some(*rect).filter(|rect| rect.w == rect.h);
+                }
                 let (what, from, to) = match mark {
                     Mark::Icon { icon, center, size, turn: 0.0, .. } => {
                         let (ink, unit) = (icon.ink(), size / Icon::BOX);
@@ -936,6 +941,9 @@ impl Phone {
                         ("면".to_owned(), rect.x, wide.then_some(rect.x + rect.w))
                     }
                     // 오른쪽에서 왼쪽으로 쓰는 글은 오른쪽 끝에서 시작하고, 넘치면 왼쪽 끝에 말줄임표가 온다.
+                    Mark::Glyphs { left, .. } if round.is_some_and(|rect| (rect.x..rect.x + rect.w).contains(left)) => {
+                        continue;
+                    }
                     Mark::Glyphs { text, range, left, .. } if !text.leftward() && text.units() != [0x2026] => {
                         (short(&text.units()[range.clone()]), *left, None)
                     }
