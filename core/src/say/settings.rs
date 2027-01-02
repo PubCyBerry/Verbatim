@@ -65,10 +65,10 @@ words! {
         zh: "无法安装更新",
     }
     update_waits {
-        ko: "받아쓰거나 화자를 확인하는 중에는 설치하지 않습니다. 끝난 뒤 다시 누르세요",
-        en: "Not installed while transcribing or checking speakers. Try again when it's done",
-        ja: "文字起こし中や話者の確認中はインストールしません。終わってから、もう一度押してください",
-        zh: "转写或确认说话人期间不会安装。请在结束后重试",
+        ko: "지금 하는 일이 끝난 뒤 다시 누르세요",
+        en: "Try again when the current task is done",
+        ja: "今の処理が終わってから、もう一度押してください",
+        zh: "请在当前任务结束后重试",
     }
     auto_update { ko: "자동 업데이트", en: "Auto-update", ja: "自動アップデート", zh: "自动更新" }
     auto_update_note {
