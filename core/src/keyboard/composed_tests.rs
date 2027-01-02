@@ -770,3 +770,206 @@ fn a_letter_that_was_erased_is_not_looked_for() {
         }
     }
 }
+
+/// 말하는 동안 글쇠를 치며 말도 이어서 들어온다. 친 글자는 갈라지지 않고 말의 뒤에 온전하게 남는다. 글이 바뀔 때마다 다시 여는 입력란은
+/// 아직 갈라진다(#1120).
+#[test]
+fn letters_typed_while_speaking_stay_whole() {
+    let more = [("ㄱㅏㅂXㄴㅏ", "가나"), ("ㄷㅔㅂXXㅏ", "다"), ("ㅇㅏㄴㄴㅕㅇ", "안녕")];
+    let all = WORDS.iter().chain(&more).map(|&(keys, word)| (keys, word, false));
+    let strokes = [
+        ("ㄴㆍㆍㅡ", "뇨"),
+        ("ㅇㅣㅂㅂㆍㅣㅣㅇ", "이펭"),
+        ("ㄱㅣㆍㅂㅅㅇㅣ", "값이"),
+        ("ㅅㅅㆍㆍㅣㅇ", "형"),
+        ("ㄴㆍXㆍㆍㅡ", "뇨"),
+        ("ㄴㆍㆍㅡXㅡ ㄴㅣ", "뇨 니"),
+    ];
+    let all: Vec<_> = all.chain(strokes.map(|(keys, word)| (keys, word, true))).collect();
+    let partials = ["내일", "내일 아침", "내일 아침에", "내일 아침에 만나", "내일 아침에 만나요"];
+    let mut wrong = Vec::new();
+    for app in [App::Plain, App::Messenger, App::Paragraphs] {
+        for &(keys, word, cheonjiin) in &all {
+            let count = keys.chars().count();
+            // `from`번째 글쇠부터 `every`개마다 말이 바뀌고, `done`번째 뒤에 말이 끝난다.
+            for (from, every) in [(0, 99), (0, 1), (0, 2), (1, 2), (1, 3)] {
+                for done in (0..=count).chain([99]) {
+                    for told_late in [false, true] {
+                        let mut keyboard = typist(app, ("앞말 ", ""), cheonjiin);
+                        keyboard.listening = true;
+                        keyboard.start();
+                        let speak = |keyboard: &mut Keyboard, state, text: &str| {
+                            keyboard.next = keyboard.next.max(1);
+                            keyboard.hear(&Segment { id: 0, state, text: text.to_owned(), ..Segment::default() });
+                            keyboard.tidy();
+                        };
+                        speak(&mut keyboard, SegmentState::Listening, partials[0]);
+                        keyboard.wait(300);
+                        let (mut said, mut ended) = (0, false);
+                        for (i, key) in keys.chars().enumerate() {
+                            if i == done {
+                                speak(&mut keyboard, SegmentState::Done, "내일 아침에 만나요.");
+                                ended = true;
+                            }
+                            press(&mut keyboard, key);
+                            if !ended && i >= from && (i - from) % every == 0 {
+                                said = (said + 1).min(partials.len() - 1);
+                                speak(&mut keyboard, SegmentState::Listening, partials[said]);
+                            }
+                            if told_late {
+                                keyboard.wait(300);
+                            }
+                        }
+                        if !ended {
+                            speak(&mut keyboard, SegmentState::Done, "내일 아침에 만나요.");
+                        }
+                        press(&mut keyboard, ' ');
+                        keyboard.wait(5000);
+                        let text = keyboard.input.text();
+                        let whole = ["", ".", " ", ". "].map(|gap| format!("앞말 내일 아침에 만나요{gap}{word} "));
+                        if !whole.contains(&text) {
+                            wrong.push(format!("{app:?} {keys} {from}/{every} {done} {told_late}: {text:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let count = |app: &str| wrong.iter().filter(|line| line.starts_with(app)).count();
+    let counts = ["Plain", "Messenger", "Paragraphs"].map(count);
+    assert!(wrong.is_empty(), "{counts:?}\n{}", wrong[..wrong.len().min(40)].join("\n"));
+}
+
+/// 말과 글쇠를 아무 때나 섞는다. 말과 친 낱말은 모두 한 번씩, 갈라지지 않고 남는다.
+#[test]
+fn speech_and_keys_mixed_at_any_time_both_stay_whole() {
+    let plain =
+        [("ㄴㅛ", "뇨"), ("ㄱㅏㅂㅅㅇㅣ", "값이"), ("ㅇㅣㅍㅔㅇ", "이펭"), ("ㅎㅕㅇ", "형"), ("ㄷㅔㅂXXㅏ", "다")];
+    let strokes =
+        [("ㄴㆍㆍㅡ", "뇨"), ("ㄱㅣㆍㅂㅅㅇㅣ", "값이"), ("ㅇㅣㅂㅂㆍㅣㅣㅇ", "이펭"), ("ㅅㅅㆍㆍㅣㅇ", "형")];
+    let speech = [
+        ["내일", "내일 아침", "내일 아침에 만나요."],
+        ["회의", "회의실도", "회의실도 예약해 줘."],
+        ["그럼", "그럼 저녁", "그럼 저녁은 나중에."],
+    ];
+    let keep = ["내일 아침에 만나", "회의실도 예약해", "그럼 저녁은 나중에"];
+    let mut wrong = Vec::new();
+    for lag in [0, 20, 60] {
+        for app in [App::Plain, App::Messenger, App::Paragraphs] {
+            let mut dice = dice(1120);
+            for round in 0..100 {
+                LAG.set(lag);
+                let cheonjiin = round % 2 == 1;
+                let words: Vec<_> = if cheonjiin { strokes.to_vec() } else { plain.to_vec() };
+                let mut keyboard = typist(app, ("앞말 ", ""), cheonjiin);
+                keyboard.listening = true;
+                keyboard.start();
+                let mut log = String::new();
+                let (mut typed, mut left) = (Vec::new(), Vec::new());
+                let (mut id, mut part) = (0, 0);
+                loop {
+                    // 새 말이 글자를 조합하는 중에 시작하면 그 글자는 말의 앞에서 끝난다.
+                    let speaks = id < 3
+                        && (part > 0 || left.is_empty())
+                        && (dice(2) == 0 || typed.len() == words.len() && left.is_empty());
+                    if speaks {
+                        let state = if part == 2 { SegmentState::Done } else { SegmentState::Listening };
+                        keyboard.next = keyboard.next.max(id as i32 + 1);
+                        let text = speech[id][part].to_owned();
+                        log += &format!("[{text}]");
+                        keyboard.hear(&Segment { id: id as i32, state, text, ..Segment::default() });
+                        keyboard.tidy();
+                        part += 1;
+                        if part == 3 {
+                            (id, part) = (id + 1, 0);
+                        }
+                    } else {
+                        if left.is_empty() {
+                            if typed.len() == words.len() {
+                                break;
+                            }
+                            let (keys, word) = words[typed.len()];
+                            left = keys.chars().rev().collect();
+                            left.insert(0, ' ');
+                            typed.push(word);
+                        }
+                        let key = left.pop().unwrap();
+                        log.push(key);
+                        press(&mut keyboard, key);
+                        keyboard.input.now -= 150;
+                    }
+                    let rest = [0, 0, 5, 30, 100, 300][dice(6)];
+                    log += &format!("{rest}");
+                    keyboard.wait(rest);
+                    if dice(3) > 0 {
+                        while !keyboard.input.updates.is_empty() {
+                            keyboard.select();
+                        }
+                        log.push('!');
+                    }
+                }
+                keyboard.wait(5000);
+                let text = keyboard.input.text();
+                let split = text.chars().any(|c| ('ㄱ'..='ㅣ').contains(&c) || c == 'ㆍ');
+                let once = |word: &&str| text.matches(*word).count() == 1;
+                let why = if !keep.iter().all(once) {
+                    "말"
+                } else if split {
+                    "갈라짐"
+                } else if !typed.iter().all(once) {
+                    "글자"
+                } else {
+                    continue;
+                };
+                wrong.push(format!("{why} {lag} {app:?} {round}: {text:?}\n      {log}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
+}
+
+/// 말하며 이어 친다. 마지막 결과의 앞과 뒤의 사이(ms)와, 앱이 글을 늦게 반영하는 시간을 바꾼다.
+#[test]
+fn a_late_app_keeps_the_speech_and_the_letters() {
+    let words = [
+        ("ㄴㅛ", "뇨", false),
+        ("ㄱㅏㅂㅅㅇㅣ", "값이", false),
+        ("ㄴㆍㆍㅡ", "뇨", true),
+        ("ㅅㅅㆍㆍㅣㅇ", "형", true),
+    ];
+    let gaps = [0, 30, 300].into_iter().flat_map(|a| [0, 30, 300].map(|b| (a, b)));
+    let cases: Vec<_> = [(App::Plain, 20), (App::Plain, 150), (App::Plain, 400)]
+        .into_iter()
+        .flat_map(|(app, lag)| gaps.clone().map(move |(before, after)| (app, lag, before, after)))
+        .collect();
+    for (app, lag, before, after) in cases {
+        LAG.set(lag);
+        for (keys, word, cheonjiin) in words {
+            for done in 0..=keys.chars().count() {
+                let mut keyboard = typist(app, ("앞말 ", ""), cheonjiin);
+                keyboard.listening = true;
+                keyboard.start();
+                keyboard.next = 1;
+                let speak = |keyboard: &mut Keyboard, state, text: &str| {
+                    keyboard.hear(&Segment { id: 0, state, text: text.to_owned(), ..Segment::default() });
+                    keyboard.tidy();
+                };
+                speak(&mut keyboard, SegmentState::Listening, "내일");
+                keyboard.wait(300);
+                for (i, key) in keys.chars().chain([' ']).enumerate() {
+                    if i == done {
+                        speak(&mut keyboard, SegmentState::Listening, "내일 아침");
+                        keyboard.wait(before);
+                        speak(&mut keyboard, SegmentState::Done, "내일 아침에 만나요.");
+                        keyboard.wait(after);
+                    }
+                    press(&mut keyboard, key);
+                }
+                keyboard.wait(5000);
+                let text = keyboard.input.text();
+                let whole = ["", ".", " ", ". "].map(|gap| format!("앞말 내일 아침에 만나요{gap}{word} "));
+                assert!(whole.contains(&text), "{app:?} {lag} {before} {after} {keys} {done}: {text:?}");
+            }
+        }
+    }
+}

@@ -295,6 +295,11 @@ fn speech_goes_on_after_a_letter_that_shows_late() {
         let end = run(App::Plain, PLACES[1].1, name, "첫 말 뒤", 0, true, false);
         assert_eq!(broken(App::Plain, "글의 뒤", name, "첫 말 뒤", true, &end), None, "{end:?}");
     }
+    // 모두 골라 글자로 바꾸고 바로 말한다. 말을 시작할 때 읽은 것은 글자를 치기 전의 글이다.
+    for name in ["글자", "줄 바꿈"] {
+        let end = run(App::Plain, PLACES[6].1, name, "말하기 전", 0, true, false);
+        assert_eq!(broken(App::Plain, "모두 고름", name, "말하기 전", true, &end), None, "{end:?}");
+    }
 }
 
 /// 골라 둔 글을 말로 바꾸는 순간에 연결이 끊기거나 앱이 늦게 답해도, 고른 글은 말로 한 번 바뀐다.
