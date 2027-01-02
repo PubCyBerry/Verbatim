@@ -9,7 +9,14 @@ use std::{
     time::Instant,
 };
 
-use verbatim_core::{audio::SAMPLE_RATE, catalog, check::similarity, sample::Sample};
+use verbatim_core::{
+    audio::SAMPLE_RATE,
+    catalog,
+    check::similarity,
+    polish::{self, Tongue},
+    rewrite::Writer as Kind,
+    sample::Sample,
+};
 use verbatim_engine::{
     asr::{Asr, AsrOptions, Placement},
     check,
@@ -29,6 +36,19 @@ const REPEATS: usize = 9;
 /// 행렬곱의 차이가 가장 큰 값의 이만큼을 넘으면 틀린 것으로 본다. 반올림의 차이는 이보다 훨씬 작다.
 const WRONG: f32 = 1e-3;
 const MIB: u64 = 1 << 20;
+/// 받아쓴 글처럼 정리하게 하는 글. 토큰의 점수를 모두 읽어 와 고르므로 [`check::writer`]와 다른 길로 실행된다.
+const SPOKEN: [&str; 10] = [
+    "음 내일 회의는 세 시, 아니 네 시에 해요.",
+    "그 보고서 그 보고서 금요일까지 보내 줘.",
+    "마트에서 우유랑 계란이랑 두부 그리고 대파 좀 사 와 줘.",
+    "창문은 닫지 말고 불은 꺼 주세요.",
+    "은행에 들러 줘. 은행은 벌써 닫았겠다. 우체국에 들러 줘.",
+    "세탁기가 자꾸 세탁기에서 물이 새는데 언제 오실 수 있나요?",
+    "먼저 전원을 끄고 그다음에 뚜껑을 열고 마지막으로 필터를 꺼내세요.",
+    "약은 하루에 두 번 아침이랑 저녁에 먹어야 돼.",
+    "표는 어른 두 장이랑 아이 한 장이요. 아 잠깐만요, 아이 두 장이요.",
+    "저기 이번 달에는 뭐 외식을 좀 줄이려고 하는데 혹시 도시락 같이 쌀 사람 있어요?",
+];
 
 /// 한 곳에서 전사한 결과. 글은 CPU의 것과 견주기만 하고 적지 않는다.
 struct Heard {
@@ -105,9 +125,10 @@ fn run(report: &mut Report, models: &[PathBuf]) {
     }
     if let Some(writer) = &writer {
         report.line(format!("\n[{}]", name(writer)));
-        part(report, "CPU", |report| edit(report, writer, None));
+        let tidied = part(report, "CPU", |report| edit(report, writer, None, None));
         for gpu in &found {
-            part(report, &gpu.name, |report| edit_next_to(report, writer, speech.last().map(|path| &**path), gpu));
+            let (speech, tidied) = (speech.last().map(|path| &**path), tidied.as_ref());
+            part(report, &gpu.name, |report| edit_next_to(report, writer, speech, gpu, tidied));
         }
     }
     report.line("\nFinished");
@@ -255,7 +276,13 @@ fn hear(report: &mut Report, model: &Path, place: Placement, expected: Option<&H
 }
 
 /// 자리가 있으면 음성 모델을 올려 둔 채 언어 모델도 올린다. 없으면 언어 모델만 올려 본다.
-fn edit_next_to(report: &mut Report, writer: &Path, speech: Option<&Path>, gpu: &Gpu) -> Result<(), String> {
+fn edit_next_to(
+    report: &mut Report,
+    writer: &Path,
+    speech: Option<&Path>,
+    gpu: &Gpu,
+    expected: Option<&Tidied>,
+) -> Result<(), String> {
     let mut asr = speech.map(|path| Asr::open(path, cores().min(8), Placement::Gpu(&gpu.id))).transpose()?;
     let room = gpu::room(&gpu.id).ok();
     let both = gpu::fits_writer(room);
@@ -263,7 +290,7 @@ fn edit_next_to(report: &mut Report, writer: &Path, speech: Option<&Path>, gpu: 
     if !both {
         asr = None;
     }
-    edit(report, writer, Some(&gpu.id))?;
+    edit(report, writer, Some(&gpu.id), expected)?;
     if let Some(asr) = &mut asr {
         let result = check::run(asr);
         let right = result.passed() && asr.on_gpu();
@@ -272,8 +299,9 @@ fn edit_next_to(report: &mut Report, writer: &Path, speech: Option<&Path>, gpu: 
     Ok(())
 }
 
-/// 언어 모델을 열어 짧은 글을 고치게 한다. 두 번째는 쉬게 한 뒤에 한다.
-fn edit(report: &mut Report, model: &Path, id: Option<&str>) -> Result<(), String> {
+/// 언어 모델을 열어 짧은 글을 고치게 하고, 받아쓴 글을 정리하게 한다. 고치는 것은 쉬게 한 뒤에 한 번 더 한다. `expected`는 CPU가 정리한
+/// 것이다.
+fn edit(report: &mut Report, model: &Path, id: Option<&str>, expected: Option<&Tidied>) -> Result<Tidied, String> {
     let (start, threads) = (Instant::now(), cores().min(8));
     let mut writer = match id {
         Some(id) => Writer::open_on_gpu(model, threads, id)?,
@@ -289,10 +317,42 @@ fn edit(report: &mut Report, model: &Path, id: Option<&str>) -> Result<(), Strin
         report.line(format!("  two edits{when}: {verdict}, {} ms", result.wall_ms));
         writer.trim();
     }
+    let found = tidy(&mut writer)?;
+    let mut line =
+        format!("  {} dictations tidied: {} ms, {} ms the longest", found.texts.len(), found.ms, found.longest);
+    if let Some(expected) = expected {
+        let same = found.texts.iter().zip(&expected.texts).filter(|(one, other)| one == other).count();
+        line += &format!(", CPU {} ms, {same} of {} the same as the CPU", expected.ms, expected.texts.len());
+    }
+    report.line(line);
     if id.is_some() && !writer.on_gpu() {
         return Err("the GPU failed and the CPU took over".to_owned());
     }
-    Ok(())
+    Ok(found)
+}
+
+/// 정리한 글과 걸린 시간. 글은 CPU의 것과 견주기만 하고 적지 않는다.
+struct Tidied {
+    texts: Vec<String>,
+    ms: u128,
+    longest: u128,
+}
+
+/// [`SPOKEN`]을 앱처럼 정리한다. 지시문을 읽는 시간은 넣지 않는다.
+fn tidy(writer: &mut Writer) -> Result<Tidied, String> {
+    let opening = polish::opening(Kind::Gemma4, Tongue::Korean);
+    writer.prepare(&opening, &|| false)?;
+    let mut found = Tidied { texts: Vec::new(), ms: 0, longest: 0 };
+    for said in SPOKEN {
+        let start = Instant::now();
+        let order = polish::order(Kind::Gemma4, said, Tongue::Korean);
+        let done = writer.tidy(&opening, &order, said, &|| false).map_err(|e| format!("{e:?}"))?;
+        let ms = start.elapsed().as_millis();
+        found.texts.push(done.map_or_else(String::new, |done| done.text));
+        found.ms += ms;
+        found.longest = found.longest.max(ms);
+    }
+    Ok(found)
 }
 
 fn left(id: &str) -> String {
