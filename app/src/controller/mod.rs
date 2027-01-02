@@ -56,8 +56,6 @@ use verbatim_core::{
 };
 use verbatim_engine::{asr::Abort, diarizer::DiarizerWeights, error, followup::SpeakerLabeler, info};
 
-#[cfg(target_os = "android")]
-pub use self::update::Unfinished;
 use self::{
     compare::{Comparing, Heard},
     engine::Engine,

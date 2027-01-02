@@ -15,7 +15,7 @@ use verbatim_engine::error;
 use super::{Controller, spawn};
 use crate::{
     VERSION, platform,
-    update::{self, Turn},
+    update::{self, Ended, Turn},
 };
 
 #[derive(Default)]
@@ -31,15 +31,6 @@ impl Updating {
     pub(super) fn is_broken(&self) -> bool {
         self.found.is_poisoned()
     }
-}
-
-/// 설치를 맡긴 뒤 시스템이 알려 준 것.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unfinished {
-    /// 사용자가 설치하지 않기로 했다.
-    Canceled,
-    Failed,
 }
 
 /// 파일을 받지 못한 까닭에서.
@@ -81,7 +72,9 @@ impl Controller {
 
     /// 찾은 새 버전을 받아 설치한다. 설치를 마치면 시스템이 앱을 끝낸다.
     pub(super) fn update_app(&'static self) {
-        let Some(release) = self.updating.found.lock().unwrap().clone() else { return self.check_update() };
+        let found = self.updating.found.lock().unwrap().clone();
+        let prepared = || update::prepared(&self.dirs.files, VERSION).map(|kept| kept.release);
+        let Some(release) = found.or_else(prepared) else { return self.check_update() };
         // 허용하지 않은 채 설치를 맡기면, 사용자가 허용하러 간 사이에 시스템이 그 설치를 취소한다.
         if !platform::may_install() {
             self.updating.asked.store(true, Ordering::Relaxed);
@@ -91,7 +84,6 @@ impl Controller {
         self.updating.cancel.store(false, Ordering::Relaxed);
         self.show_update(Status::Receiving(Transfer { total_bytes: release.bytes, ..Transfer::default() }));
         spawn("verbatim-update", move || {
-            let _turn = turn;
             let report = |transfer| self.show_update(Status::Receiving(transfer));
             let watch = Watch { cancel: &self.updating.cancel, report: &report, metered: None };
             let path = match update::receive(platform::get, &self.dirs.files, &release, &watch) {
@@ -109,8 +101,10 @@ impl Controller {
             }
             // 시스템의 답이 먼저 올 수 있으므로 맡기기 전에 적는다.
             self.show_update(Status::Installing);
-            if let Err(trouble) = update::install(&path, &release, true) {
-                self.show_update(Status::Failed(trouble));
+            match update::install(turn, &path, &release, true) {
+                Ended::Failed(trouble) => self.show_update(Status::Failed(trouble)),
+                Ended::Canceled | Ended::Waits => self.show_update(Status::Prepared { version: release.version }),
+                Ended::Replaced => {}
             }
         });
     }
@@ -119,6 +113,18 @@ impl Controller {
     pub(super) fn go_on_updating(&'static self) {
         if self.updating.asked.swap(false, Ordering::Relaxed) && platform::may_install() {
             self.update_app();
+        } else {
+            self.show_prepared();
+        }
+    }
+
+    /// 받아 두고 설치하지 못한 새 버전이 있으면 앱 정보에서 설치할 수 있게 한다. 하고 있는 일이 있으면 그대로 둔다.
+    pub fn show_prepared(&self) {
+        let quiet = |status| matches!(status, Status::Unknown | Status::Latest | Status::Ready { .. });
+        if self.view.read(|s| quiet(s.update))
+            && let Some(kept) = update::prepared(&self.dirs.files, VERSION)
+        {
+            self.show_update(Status::Prepared { version: kept.release.version });
         }
     }
 
@@ -129,16 +135,5 @@ impl Controller {
     /// 지금 프로세스가 끝나면 말한 것이나 받아쓰던 글을 잃는지 여부.
     fn would_lose_words(&self) -> bool {
         self.busy() || self.is_taken() || self.is_comparing()
-    }
-
-    /// 설치를 맡긴 뒤 시스템이 알려 준 것을 화면에 적는다. 설치됐으면 프로세스가 끝나므로 부르지 않는다.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    pub fn update_ended(&self, ended: Unfinished) {
-        let found = self.updating.found.lock().unwrap().as_ref().map(|found| (found.version, found.bytes));
-        self.show_update(match (ended, found) {
-            (Unfinished::Canceled, Some((version, bytes))) => Status::Ready { version, bytes },
-            (Unfinished::Canceled, None) => Status::Unknown,
-            (Unfinished::Failed, _) => Status::Failed(Trouble::Install),
-        });
     }
 }

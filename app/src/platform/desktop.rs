@@ -198,9 +198,13 @@ pub fn installed() -> Result<Package, String> {
     Err("a PC does not install an APK".to_owned())
 }
 
-pub fn install(_path: &Path, _release: &Release, _by_user: bool) -> Result<(), String> {
+pub fn install(_path: &Path, _release: &Release, _by_user: bool) -> Result<i32, String> {
     Err("a PC does not install an APK".to_owned())
 }
+
+pub fn abandon(_session: i32) {}
+
+pub fn follow_locale() {}
 
 pub fn schedule_updates(_on: bool) {}
 

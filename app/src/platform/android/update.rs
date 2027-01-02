@@ -18,6 +18,7 @@ use jni::{
 };
 use verbatim_core::{
     inflate::sha256,
+    record::Source,
     say,
     update::{Package, Release},
 };
@@ -26,7 +27,10 @@ use verbatim_engine::{error, info};
 use super::{
     APP, App, describe, dirs, language_tags, on_ui_thread, package_uri, service, system_service, to_text, with_env,
 };
-use crate::{CONTROLLER, VERSION, controller::Unfinished, prefs, update};
+use crate::{
+    CONTROLLER, VERSION, prefs,
+    update::{self, Reply},
+};
 
 const RECEIVER: &str = "dev.verbatim.demo.Updated";
 const JOB: &str = "dev.verbatim.demo.UpdateJob";
@@ -122,8 +126,8 @@ impl Read for Copying {
     }
 }
 
-/// 설치를 맡긴다. 결과는 [`on_updated`]로 온다. 시스템이 허락하면 묻지 않고 설치한다.
-pub fn install(path: &Path, release: &Release, by_user: bool) -> Result<(), String> {
+/// 설치를 맡기고 그 번호를 돌려준다. 결과는 [`on_updated`]로 온다. 시스템이 허락하면 묻지 않고 설치한다.
+pub fn install(path: &Path, release: &Release, by_user: bool) -> Result<i32, String> {
     // SessionParams.MODE_FULL_INSTALL, USER_ACTION_NOT_REQUIRED
     const WHOLE: i32 = 1;
     const WITHOUT_ASKING: i32 = 2;
@@ -152,7 +156,18 @@ pub fn install(path: &Path, release: &Release, by_user: bool) -> Result<(), Stri
     if done.is_err() {
         _ = with_env(|env, _| env.call_method(&session, "abandon", "()V", &[])?.v());
     }
-    done
+    done.map(|()| id)
+}
+
+/// 맡긴 설치를 버린다. 이미 끝났거나 시스템이 확인하고 있으면 버려지지 않는다.
+pub fn abandon(session: i32) {
+    let done = with_env(|env, context| {
+        let installer = installer(env, context)?;
+        env.call_method(&installer, "abandonSession", "(I)V", &[JValue::Int(session)])?.v()
+    });
+    if let Err(e) = done {
+        info!("Verbatim", "update: the session was not abandoned: {e}");
+    }
 }
 
 fn copy(path: &Path, release: &Release, session: &JObject) -> Result<(), String> {
@@ -191,6 +206,7 @@ fn commit(id: i32, session: &JObject, release: &Release, by_user: bool) -> Resul
         let arguments = [context.into(), JValue::Int(id), (&intent).into(), JValue::Int(FLAGS)];
         let pending = env.call_static_method("android/app/PendingIntent", "getBroadcast", form, &arguments)?.l()?;
         let sender = env.call_method(&pending, "getIntentSender", "()Landroid/content/IntentSender;", &[])?.l()?;
+        update::hand_over(id);
         env.call_method(session, "commit", "(Landroid/content/IntentSender;)V", &[(&sender).into()])?;
         env.call_method(session, "close", "()V", &[])?.v()
     })
@@ -232,8 +248,13 @@ fn updated(env: &mut JNIEnv, intent: &JObject) -> JniResult<()> {
     let arguments = [(&key).into(), JValue::Bool(0)];
     let by_user = env.call_method(intent, "getBooleanExtra", "(Ljava/lang/String;Z)Z", &arguments)?.z()?;
     let number = extra_text(env, intent, NUMBER)?;
+    let key = env.new_string("android.content.pm.extra.SESSION_ID")?;
+    let arguments = [(&key).into(), JValue::Int(0)];
+    let session = env.call_method(intent, "getIntExtra", "(Ljava/lang/String;I)I", &arguments)?.i()?;
+    // 묻는 창은 사용자가 시켰고 앱을 보고 있을 때만 연다.
+    let seen = by_user && CONTROLLER.get().is_some_and(|controller| controller.view.watches(Source::App));
     match status {
-        ASKS if by_user => {
+        ASKS if seen => {
             let key = env.new_string("android.intent.extra.INTENT")?;
             let form = "(Ljava/lang/String;)Landroid/os/Parcelable;";
             let asks = env.call_method(intent, "getParcelableExtra", form, &[(&key).into()])?.l()?;
@@ -242,11 +263,7 @@ fn updated(env: &mut JNIEnv, intent: &JObject) -> JniResult<()> {
                 env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[(&asks).into()])?.v()
             });
         }
-        // 저절로 하던 것이면 묻는 창을 갑자기 띄우지 않고 알림만 남긴다.
-        ASKS => {
-            follow_locale();
-            service::tell_received(&say::app::update_needs_you(&number));
-        }
+        ASKS => update::answer(session, Reply::Asks),
         DONE => {
             info!("Verbatim", "update: installed");
             update::tidy(&dirs().files, VERSION);
@@ -258,16 +275,14 @@ fn updated(env: &mut JNIEnv, intent: &JObject) -> JniResult<()> {
         _ => {
             let why = extra_text(env, intent, "android.content.pm.extra.STATUS_MESSAGE")?;
             error!("Verbatim", "update: status {status}, {why}");
-            if let Some(controller) = CONTROLLER.get().filter(|_| by_user) {
-                controller.update_ended(if status == ABORTED { Unfinished::Canceled } else { Unfinished::Failed });
-            }
+            update::answer(session, if status == ABORTED { Reply::Canceled } else { Reply::Failed });
         }
     }
     Ok(())
 }
 
-/// 제어부가 없으면 화면의 언어를 아직 고르지 않았다.
-fn follow_locale() {
+/// 알림에 적을 글의 언어를 정한다. 제어부가 없으면 아직 고르지 않았다.
+pub fn follow_locale() {
     if CONTROLLER.get().is_none() {
         let chosen = prefs::saved_settings(&dirs().files).locale;
         say::choose(say::pick(chosen, &language_tags()));

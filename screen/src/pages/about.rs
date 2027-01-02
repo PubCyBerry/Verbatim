@@ -44,6 +44,7 @@ fn version(status: Status) -> Row {
         Status::Ready { version, bytes } => {
             install(row.detail(say::settings::update_ready(&version.to_string(), &fmt::bytes(bytes))))
         }
+        Status::Prepared { version } => install(row.detail(say::settings::update_prepared(&version.to_string()))),
         Status::Receiving(transfer) => row.below(transfer).button(terms::cancel(), ask(Command::CancelUpdate)),
         // 시스템이 묻는 창을 닫고 돌아왔을 수 있어 다시 누를 수 있게 둔다.
         Status::Installing => install(row.detail(say::settings::installing_update())),

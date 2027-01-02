@@ -47,7 +47,7 @@ impl Display for Version {
 }
 
 /// 공개한 버전 하나와 그 APK.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
     pub version: Version,
     pub url: String,
@@ -116,6 +116,10 @@ pub enum Status {
         bytes: u64,
     },
     Receiving(Transfer),
+    /// 받아 두었다. 시스템이 사용자에게 물어야 설치할 수 있거나, 설치하다가 멈춰 그만두었다. 사용자가 누르면 다시 설치한다.
+    Prepared {
+        version: Version,
+    },
     /// 시스템이 설치하거나, 설치할지 사용자에게 묻고 있다. 설치되면 앱이 닫힌다.
     Installing,
     Failed(Trouble),

@@ -22,6 +22,12 @@ words! {
         ja: format!("新しいバージョン {number}、{size}"),
         zh: format!("新版本 {number}，{size}"),
     }
+    update_prepared(number: &str) {
+        ko: format!("{number} 버전을 설치할 준비가 됐습니다"),
+        en: format!("Version {number} is ready to install"),
+        ja: format!("バージョン {number}をインストールできます"),
+        zh: format!("版本 {number} 已准备好安装"),
+    }
     installing_update {
         ko: "설치하는 중입니다. 끝나면 앱이 닫힙니다",
         en: "Installing. The app closes when it's done",
@@ -66,10 +72,10 @@ words! {
     }
     auto_update { ko: "자동 업데이트", en: "Auto-update", ja: "自動アップデート", zh: "自动更新" }
     auto_update_note {
-        ko: "앱을 사용하지 않을 때 Wi-Fi로 다운로드해 설치합니다",
-        en: "Downloads over Wi-Fi and installs while you're not using the app",
-        ja: "アプリを使っていないときに、Wi-Fiでダウンロードしてインストールします",
-        zh: "在不使用应用时通过 Wi-Fi 下载并安装",
+        ko: "앱을 사용하지 않을 때 Wi-Fi로 다운로드해 설치합니다. 휴대폰이 물으면 한 번 눌러야 합니다",
+        en: "Downloads over Wi-Fi and installs while you're not using the app. If your phone asks, you'll need to confirm",
+        ja: "アプリを使っていないときに、Wi-Fiでダウンロードしてインストールします。端末が確認を求めたら、一度押す必要があります",
+        zh: "在不使用应用时通过 Wi-Fi 下载并安装。如果手机询问，需要点按确认一次",
     }
     changes { ko: "변경 사항", en: "What's new", ja: "変更点", zh: "更新内容" }
     report { ko: "문제 신고", en: "Report a problem", ja: "問題を報告", zh: "反馈问题" }
@@ -197,6 +203,7 @@ mod tests {
             (&["7"], || buzz_level(7)),
             (&["X1"], || version("X1")),
             (&["X1", "X2"], || update_ready("X1", "X2")),
+            (&["X1"], || update_prepared("X1")),
         ]);
     }
 }

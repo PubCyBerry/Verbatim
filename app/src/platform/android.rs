@@ -56,7 +56,9 @@ pub use self::{
     player::Player,
     sending::send,
     service::{nudge, pause_work, set_work, tell_received},
-    update::{ask_to_install, inspect, install, installed, is_awake, may_install, schedule_updates},
+    update::{
+        abandon, ask_to_install, follow_locale, inspect, install, installed, is_awake, may_install, schedule_updates,
+    },
 };
 use super::{Battery, BatteryStatus, Dirs, Permission};
 use crate::{

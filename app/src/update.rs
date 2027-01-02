@@ -7,13 +7,18 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use verbatim_core::{
     download::{Failure, Get, Reason, Request, Result, Watch, fetch_patiently},
     inflate::sha256,
+    say,
     update::{LATEST, Release, Trouble, Version},
 };
 use verbatim_engine::{error, info};
@@ -28,6 +33,9 @@ const LARGEST: u64 = 300_000_000;
 
 /// 답의 크기로 믿을 수 있는 한도.
 const LONGEST_ANSWER: u64 = 1 << 20;
+
+/// 설치를 맡기고 답을 기다리는 시간. 시스템이나 Play Protect가 사용자에게 묻는 창을 띄우고 답을 기다리면 끝없이 멈춰 있을 수 있다.
+const PATIENCE: Duration = Duration::from_secs(180);
 
 /// 업데이트하는 쪽이 갖는 것. 사용자가 시킨 것과 저절로 하는 것이 같은 파일을 함께 쓰지 않게 한다.
 pub struct Turn(());
@@ -96,8 +104,9 @@ pub fn receive(get: Get, files: &Path, release: &Release, watch: &Watch) -> Resu
     fs::create_dir_all(&folder)?;
     let path = folder.join(format!("{}.apk", release.version));
     let part = folder.join(format!("{}.part", release.version));
+    let note = note(&folder, release.version);
     // 다른 버전을 받다 만 것은 이제 쓸 곳이 없다.
-    for entry in fs::read_dir(&folder)?.flatten().filter(|entry| ![&path, &part].contains(&&entry.path())) {
+    for entry in fs::read_dir(&folder)?.flatten().filter(|entry| ![&path, &part, &note].contains(&&entry.path())) {
         _ = fs::remove_file(entry.path());
     }
     let same = |path: &Path| -> Result<bool> {
@@ -105,6 +114,7 @@ pub fn receive(get: Get, files: &Path, release: &Release, watch: &Watch) -> Resu
         Ok(sha256(File::open(path)?, || watch.keep_going())? == release.sha256)
     };
     if path.exists() && same(&path)? {
+        remember(&folder, release, false)?;
         return Ok(path);
     }
     fetch_patiently(get, &release.url, 0, release.bytes, &part, watch)?;
@@ -113,11 +123,124 @@ pub fn receive(get: Get, files: &Path, release: &Release, watch: &Watch) -> Resu
         return Err(Failure::new(Reason::Damaged, "the file is not the one that was announced").into());
     }
     fs::rename(&part, &path)?;
+    remember(&folder, release, false)?;
     Ok(path)
 }
 
-/// 받은 파일이 이 앱의 새 버전인지 보고 설치를 시작한다. 결과는 시스템이 나중에 알린다.
-pub fn install(path: &Path, release: &Release, by_user: bool) -> std::result::Result<(), Trouble> {
+/// 받아 둔 새 버전. 앱을 다시 켜도 설치할 수 있게 파일의 옆에 적는다.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prepared {
+    pub release: Release,
+    /// 저절로 설치하려 했지만 사용자가 답해야 했는지 여부. 날마다 묻지 않도록, 이 버전은 사용자가 누를 때만 설치한다.
+    pub asks: bool,
+}
+
+fn note(folder: &Path, version: Version) -> PathBuf {
+    folder.join(format!("{version}.json"))
+}
+
+/// 이미 `asks`로 적어 둔 것은 그대로 둔다.
+fn remember(folder: &Path, release: &Release, asks: bool) -> Result<()> {
+    let path = note(folder, release.version);
+    let known = fs::read(&path).ok().and_then(|text| serde_json::from_slice::<Prepared>(&text).ok());
+    let asks = asks || known.is_some_and(|known| known.asks && known.release == *release);
+    Ok(fs::write(path, serde_json::to_vec(&Prepared { release: release.clone(), asks })?)?)
+}
+
+/// 받아 두었고 `mine`보다 새로운 버전. 파일이 맞는지는 설치할 때 다시 확인한다.
+pub fn prepared(files: &Path, mine: &str) -> Option<Prepared> {
+    let (folder, mine) = (folder(files), mine.parse::<Version>().ok()?);
+    let notes = fs::read_dir(&folder).ok()?.flatten().map(|entry| entry.path());
+    let notes = notes.filter(|path| path.extension().is_some_and(|kind| kind == "json"));
+    let read = |path: PathBuf| serde_json::from_slice::<Prepared>(&fs::read(path).ok()?).ok();
+    let ready =
+        |kept: &Prepared| kept.release.version > mine && folder.join(format!("{}.apk", kept.release.version)).exists();
+    notes.filter_map(read).filter(ready).max_by_key(|kept| kept.release.version)
+}
+
+/// 맡긴 설치에 시스템이 준 답. 설치됐으면 프로세스가 끝나므로 여기에 없다.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// 사용자에게 물어야 하는데 지금은 물을 수 없다.
+    Asks,
+    /// 사용자가 설치하지 않기로 했다.
+    Canceled,
+    Failed,
+}
+
+/// 마지막으로 맡긴 설치의 번호와 그 답.
+static HANDED: Mutex<(i32, Option<Reply>)> = Mutex::new((0, None));
+static ANSWERED: Condvar = Condvar::new();
+
+/// `session`에 설치를 맡긴다. 답이 먼저 올 수 있으므로 맡기기 전에 부른다.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn hand_over(session: i32) {
+    *HANDED.lock().unwrap() = (session, None);
+    ANSWERED.notify_all();
+}
+
+/// 시스템의 답이 왔다. 버린 설치의 답은 읽지 않는다.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn answer(session: i32, reply: Reply) {
+    let mut handed = HANDED.lock().unwrap();
+    if handed.0 == session {
+        handed.1 = Some(reply);
+        ANSWERED.notify_all();
+    }
+}
+
+/// 맡긴 설치가 끝난 모습.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Failed(Trouble),
+    /// 사용자가 설치하지 않기로 했다.
+    Canceled,
+    /// 사용자가 답해야 하거나 답이 오지 않아 그만두었다. 받은 파일은 그대로 있다.
+    Waits,
+    /// 그사이에 새로 맡겼다. 결과는 그쪽이 본다.
+    Replaced,
+}
+
+/// `session`의 답을 `patience`까지 기다린다.
+fn wait_for(session: i32, patience: Duration) -> Ended {
+    let until = Instant::now() + patience;
+    let mut handed = HANDED.lock().unwrap();
+    loop {
+        match *handed {
+            (now, _) if now != session => return Ended::Replaced,
+            (_, Some(Reply::Canceled)) => return Ended::Canceled,
+            (_, Some(Reply::Failed)) => return Ended::Failed(Trouble::Install),
+            (_, Some(Reply::Asks)) => return Ended::Waits,
+            (_, None) => {}
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ended::Waits;
+        }
+        handed = ANSWERED.wait_timeout(handed, left).unwrap().0;
+    }
+}
+
+/// 받은 파일이 이 앱의 새 버전인지 보고 설치를 맡긴 뒤, 끝날 때까지 지켜본다. 설치되면 프로세스가 끝나 돌아오지 않는다.
+///
+/// 기다리는 동안 사용자가 다시 누를 수 있도록 `turn`은 맡기자마자 놓는다.
+pub fn install(turn: Turn, path: &Path, release: &Release, by_user: bool) -> Ended {
+    let session = match hand_to_system(path, release, by_user) {
+        Ok(session) => session,
+        Err(trouble) => return Ended::Failed(trouble),
+    };
+    drop(turn);
+    let ended = wait_for(session, PATIENCE);
+    if ended == Ended::Waits {
+        info!("Verbatim", "update: the installation waits for the user");
+        // 답하지 않은 창이 나중에 눌려 갑자기 설치되지 않게 한다.
+        platform::abandon(session);
+    }
+    ended
+}
+
+fn hand_to_system(path: &Path, release: &Release, by_user: bool) -> std::result::Result<i32, Trouble> {
     let packages = platform::inspect(path).and_then(|new| Ok((new, platform::installed()?)));
     let (new, mine) = packages.map_err(|e| {
         error!("Verbatim", "update: the file cannot be read: {e}");
@@ -161,19 +284,31 @@ pub fn by_itself(cancel: &AtomicBool) {
     if !prefs::saved_settings(&files).updates || in_use() {
         return;
     }
-    let Some(_turn) = Turn::take() else { return };
+    let Some(turn) = Turn::take() else { return };
     let watch = Watch { cancel, report: &|_| {}, metered: Some(&platform::is_metered) };
     let received = find(platform::get, VERSION, true).and_then(|release| {
-        let Some(release) = release else { return Ok(None) };
+        let waits = |release: &Release| {
+            prepared(&files, VERSION).is_some_and(|kept| kept.asks && kept.release.version >= release.version)
+        };
+        let Some(release) = release.filter(|release| !waits(release)) else { return Ok(None) };
         let path = receive(platform::get, &files, &release, &watch)?;
         Ok(Some((path, release)))
     });
-    match received {
-        Ok(None) => info!("Verbatim", "update: this is the latest version"),
-        // 받는 사이에 쓰기 시작했으면 다음에 설치한다.
-        Ok(Some(_)) if cancel.load(Ordering::Relaxed) || in_use() => {}
-        Ok(Some((path, release))) => _ = install(&path, &release, false),
-        Err(e) => error!("Verbatim", "update: {e}"),
+    let (path, release) = match received {
+        Ok(Some(received)) => received,
+        Ok(None) => return info!("Verbatim", "update: nothing to do"),
+        Err(e) => return error!("Verbatim", "update: {e}"),
+    };
+    // 받는 사이에 쓰기 시작했으면 다음에 설치한다.
+    if !cancel.load(Ordering::Relaxed) && !in_use() && install(turn, &path, &release, false) == Ended::Waits {
+        if let Err(e) = remember(&folder(&files), &release, true) {
+            error!("Verbatim", "update: {e}");
+        }
+        platform::follow_locale();
+        platform::tell_received(&say::settings::update_prepared(&release.version.to_string()));
+    }
+    if let Some(controller) = CONTROLLER.get() {
+        controller.show_prepared();
     }
 }
 
@@ -184,7 +319,7 @@ mod tests {
     use tempfile::tempdir;
     use verbatim_core::{download::Answer, state::Transfer};
 
-    use super::*;
+    use super::{answer as answer_to, *};
 
     const APK: &[u8] = b"not really an app";
 
@@ -308,6 +443,53 @@ mod tests {
     /// PC에는 APK를 읽는 것이 없다. 읽지 못하는 파일을 설치하지 않는 것과 같은 길이다.
     #[test]
     fn a_file_that_cannot_be_read_is_not_installed() {
-        assert_eq!(install(Path::new("none"), &release("1.2.0", APK), true), Err(Trouble::Refused));
+        assert_eq!(hand_to_system(Path::new("none"), &release("1.2.0", APK), true), Err(Trouble::Refused));
+    }
+
+    #[test]
+    fn a_received_version_is_offered_again_after_a_restart() {
+        let (dir, cancel) = (tempdir().unwrap(), AtomicBool::new(false));
+        let watch = Watch { cancel: &cancel, report: &|_| {}, metered: None };
+        let get: Get = |_| Ok(answer(200, APK));
+        let kept = |mine| prepared(dir.path(), mine);
+        assert_eq!(kept("1.0.0"), None);
+        let new = release("1.2.0", APK);
+        let path = receive(get, dir.path(), &new, &watch).unwrap();
+        assert_eq!(kept("1.1.0"), Some(Prepared { release: new.clone(), asks: false }));
+        assert_eq!(kept("1.2.0"), None);
+        // 사용자가 답해야 한다고 적은 것은 다시 받아도 남는다.
+        remember(&folder(dir.path()), &new, true).unwrap();
+        receive(get, dir.path(), &new, &watch).unwrap();
+        assert!(kept("1.1.0").unwrap().asks);
+        // 더 새로운 버전은 다시 저절로 해 본다.
+        receive(get, dir.path(), &release("1.3.0", APK), &watch).unwrap();
+        let newer = kept("1.1.0").unwrap();
+        assert!(newer.release.version.to_string() == "1.3.0" && !newer.asks && !path.exists());
+        // 파일이 없으면 준비된 것이 아니다.
+        fs::remove_file(folder(dir.path()).join("1.3.0.apk")).unwrap();
+        assert_eq!(kept("1.1.0"), None);
+    }
+
+    #[test]
+    fn an_installation_without_an_answer_is_given_up() {
+        let (short, long) = (Duration::from_millis(30), Duration::from_secs(60));
+        hand_over(7);
+        assert_eq!(wait_for(7, short), Ended::Waits);
+        for (given, expected) in [
+            (Reply::Asks, Ended::Waits),
+            (Reply::Canceled, Ended::Canceled),
+            (Reply::Failed, Ended::Failed(Trouble::Install)),
+        ] {
+            hand_over(8);
+            let waiting = std::thread::spawn(move || wait_for(8, long));
+            // 앞에서 버린 설치의 답은 이 설치의 것이 아니다.
+            answer_to(7, Reply::Canceled);
+            answer_to(8, given);
+            assert_eq!(waiting.join().unwrap(), expected);
+        }
+        hand_over(9);
+        let waiting = std::thread::spawn(move || wait_for(9, long));
+        hand_over(10);
+        assert_eq!(waiting.join().unwrap(), Ended::Replaced);
     }
 }

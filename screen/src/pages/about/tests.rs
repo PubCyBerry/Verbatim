@@ -30,13 +30,17 @@ fn ready() -> Status {
     Status::Ready { version, bytes }
 }
 
-fn every() -> [Status; 11] {
+fn prepared() -> Status {
+    Status::Prepared { version: "0.99.10".parse().unwrap() }
+}
+
+fn every() -> [Status; 12] {
     let transfer = Transfer { done_bytes: 9_000_000, total_bytes: 19_465_468, ..Transfer::default() };
     let failed = [Trouble::Ask, Trouble::Receive, Trouble::Space, Trouble::Refused, Trouble::Install, Trouble::Busy];
     let [ask, receive, space, refused, install, busy] = failed.map(Status::Failed);
     [Status::Unknown, Status::Asking, Status::Latest, ready(), Status::Receiving(transfer), ask, receive, space]
         .into_iter()
-        .chain([refused, install, busy])
+        .chain([refused, install, busy, prepared()])
         .collect::<Vec<_>>()
         .try_into()
         .unwrap()
@@ -81,6 +85,7 @@ fn each_state_offers_the_one_thing_to_do_next() {
     asks(Status::Failed(Trouble::Ask), "업데이트 확인", Command::CheckUpdate);
     asks(ready(), "업데이트", Command::Update);
     asks(Status::Installing, "업데이트", Command::Update);
+    asks(prepared(), "업데이트", Command::Update);
     asks(Status::Failed(Trouble::Busy), "업데이트", Command::Update);
     asks(Status::Receiving(Transfer { total_bytes: 9, ..Transfer::default() }), "취소", Command::CancelUpdate);
     // 확인하는 동안에는 다시 누를 수 없다.
