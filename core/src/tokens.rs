@@ -304,17 +304,24 @@ pub const MOST_DIALOG: f32 = 400.0;
 pub const ICON_S: f32 = 18.0;
 pub const ICON_M: f32 = 22.0;
 pub const ICON_L: f32 = 24.0;
+/// 마이크처럼 화면에서 하나뿐인 큰 버튼의 그림.
+pub const ICON_XL: f32 = 36.0;
+/// 키보드처럼 납작한 그림. 크게 그려야 다른 그림과 같은 크기로 보인다.
+pub const ICON_FLAT: f32 = 26.0;
 
 // 자판 ----------------------------------------------------------------------
 
 /// 키에 적는 글자의 크기(sp). 나머지는 이것과 견줘 정한다.
 pub const LETTER: f32 = 21.0;
 
-/// 넓은 자판에서 휴대폰보다 키우는 배율. 글자, 낱말, 그림, 길게 누르는 글자다.
-pub const WIDE_LETTERS: f32 = 1.035;
-pub const WIDE_WORDS: f32 = 1.25;
-pub const WIDE_ICONS: f32 = 1.2;
-pub const WIDE_HINTS: f32 = 1.43;
+/// 이모지의 크기(dp). 글자처럼 커지지 않는다.
+pub const EMOJI: f32 = 26.0;
+
+/// 큰 화면의 자판에서 휴대폰보다 키우는 배율. 글자, 낱말, 그림, 길게 누르는 글자다.
+pub const LARGE_LETTERS: f32 = 1.035;
+pub const LARGE_WORDS: f32 = 1.34;
+pub const LARGE_ICONS: f32 = 1.2;
+pub const LARGE_HINTS: f32 = 1.43;
 
 /// 글자의 크기에 대한 획의 굵기. 넓은 자판의 그림은 이 굵기로 그어 글자와 같은 무게로 보인다.
 pub const STEM: f32 = 0.08;

@@ -401,7 +401,7 @@ impl Canvas for Pen<'_, '_> {
         }
     }
 
-    fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
         if self.result.is_err() || color.0 >> 24 == 0 {
             return;
         }
@@ -485,7 +485,10 @@ impl Canvas for Pen<'_, '_> {
         let known = self.tools.inks[usize::from(kind.medium)].get(text).copied();
         let unit = known.unwrap_or_else(|| {
             let unit = self.measure_ink(text, kind.medium);
-            self.tools.inks[usize::from(kind.medium)].insert(text.to_owned(), unit);
+            // 재지 못한 것을 기억하면 그 글자가 계속 치우친다.
+            if self.result.is_ok() {
+                self.tools.inks[usize::from(kind.medium)].insert(text.to_owned(), unit);
+            }
             unit
         });
         let Rect { x, y, w, h } = unit;

@@ -103,12 +103,7 @@ pub trait Canvas {
     fn round_rect(&mut self, rect: Rect, radius: f32, color: Color);
 
     /// 24 x 24로 그린 아이콘을 `center`에 `size` 크기로 그린다. `line`은 선의 굵기다.
-    fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color);
-
-    /// 선의 굵기가 크기를 따르는 아이콘.
-    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, color: Color) {
-        self.line_icon(icon, center, size, size * Icon::STROKE / Icon::BOX, color);
-    }
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color);
 
     /// `steps`의 안을 칠하고 바깥으로 `round`만큼 둥글게 넓힌다.
     fn shape(&mut self, steps: &[Step], round: f32, color: Color);
@@ -651,9 +646,9 @@ impl Canvas for Faded<'_> {
         self.canvas.round_rect(self.rect(rect), radius * self.scale, color.fade(self.fade));
     }
 
-    fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
         let (center, scale) = (self.point(center), self.scale);
-        self.canvas.line_icon(icon, center, size * scale, line * scale, color.fade(self.fade));
+        self.canvas.icon(icon, center, size * scale, line * scale, color.fade(self.fade));
     }
 
     fn shape(&mut self, steps: &[Step], round: f32, color: Color) {

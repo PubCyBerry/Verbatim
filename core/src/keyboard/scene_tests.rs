@@ -1957,7 +1957,7 @@ impl Canvas for Texts {
 
     fn shape(&mut self, _: &[Step], _: f32, _: Color) {}
 
-    fn line_icon(&mut self, _: Icon, _: (f32, f32), _: f32, _: f32, _: Color) {}
+    fn icon(&mut self, _: Icon, _: (f32, f32), _: f32, _: f32, _: Color) {}
 
     fn picture(&mut self, _: Rect, _: f32, _: f32) {}
 
@@ -1993,7 +1993,7 @@ impl Canvas for Strokes {
         self.0.push((rect.center(), format!("면 {rect:?} {radius} {:08x}", color.0)));
     }
 
-    fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
+    fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, line: f32, color: Color) {
         self.0.push((center, format!("그림 {icon:?} {center:?} {size} {line} {:08x}", color.0)));
     }
 
@@ -2081,10 +2081,7 @@ fn the_names_of_keys_stay_inside_the_keys() {
             let mut texts = Texts::default();
             scene.draw(&mut texts, 1000);
             let (_, at, wide) = texts.0.iter().find(|(text, ..)| text == name).expect("the name is drawn");
-            assert!(
-                at.0 - wide / 2.0 >= cap.x && at.0 + wide / 2.0 <= cap.x + cap.w,
-                "{name} {width} {font}: {wide} in {cap:?}"
-            );
+            assert!(at.0 >= cap.x && at.0 + wide <= cap.x + cap.w, "{name} {width} {font}: {wide} in {cap:?}");
         }
     }
 }
@@ -3415,7 +3412,7 @@ fn the_letters_of_a_row_stand_on_one_line() {
             let cap = scene.cap(key.rect);
             // 작게 적은 글자는 키의 가운데에서 멀다.
             let inside = |(_, (x, y), _): &&(String, (f32, f32), f32)| {
-                (x - cap.center().0).abs() < 0.5 && (y - cap.center().1).abs() < cap.h / 4.0
+                (x - cap.x - cap.w / 4.0).abs() < cap.w / 4.0 && (y - cap.center().1).abs() < cap.h / 4.0
             };
             let (_, (_, y), _) = texts.0.iter().find(inside).expect("the letter is on the key");
             match rows.iter_mut().find(|(top, _)| (*top - cap.y).abs() < 0.5) {
@@ -3443,7 +3440,7 @@ fn the_icons_of_the_ring_are_centered() {
         fn shape(&mut self, _: &[Step], _: f32, _: Color) {}
         fn picture(&mut self, _: Rect, _: f32, _: f32) {}
         fn text(&mut self, _: &str, _: (f32, f32), _: Align, _: Type, _: Color) {}
-        fn line_icon(&mut self, icon: Icon, center: (f32, f32), size: f32, _: f32, _: Color) {
+        fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, _: f32, _: Color) {
             self.0.push((icon, center, size));
         }
         fn width(&mut self, text: &str, kind: Type) -> f32 {

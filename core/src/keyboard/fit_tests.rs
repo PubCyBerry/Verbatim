@@ -67,7 +67,7 @@ impl Canvas for Page {
 
     fn shape(&mut self, _: &[Step], _: f32, _: Color) {}
 
-    fn line_icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, _: f32, color: Color) {
+    fn icon(&mut self, icon: Icon, (x, y): (f32, f32), size: f32, _: f32, color: Color) {
         let rect = Rect::new(x - size / 2.0, y - size / 2.0, size, size);
         self.put(format!("그림 {icon:?}"), false, rect, color);
     }
@@ -286,7 +286,7 @@ fn words_that_are_cut_or_covered_are_found() {
     };
     assert_eq!(drawn(&cut), 1);
     let covered = |page: &mut Page| {
-        page.icon(Icon::Undo, (15.0, 10.0), 20.0, ink);
+        page.icon(Icon::Undo, (15.0, 10.0), 20.0, 1.5, ink);
         page.text("Paste", (10.0, 10.0), Align::Start, kind, ink);
         page.text("Undo", (12.0, 10.0), Align::Start, kind, ink);
     };
