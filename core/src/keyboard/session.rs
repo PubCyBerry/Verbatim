@@ -4,6 +4,7 @@
 
 use super::{
     BEFORE, Edit, Field, Reading, Typing,
+    patch::selected,
     pen::{Grip, Line, Pen, Written},
     resuming::Resuming,
     spacing::Around,
@@ -125,15 +126,31 @@ pub struct Session {
 
 impl Session {
     /// 다시 열린 입력란에 남아 있을 수 있는 밑줄을 푼다. 글을 넣거나 지우기 직전에 부른다.
-    pub fn loosen<L: Line>(&mut self, line: &mut L) -> Result<(), L::Error> {
-        if self.resuming.must_loosen() { line.loosen() } else { Ok(()) }
+    pub fn loosen<L: Line + Paper<Error = <L as Line>::Error>>(
+        &mut self,
+        line: &mut L,
+    ) -> Result<(), <L as Line>::Error> {
+        if !self.resuming.must_loosen() {
+            return Ok(());
+        }
+        self.pen.desk.loosened();
+        line.loosen()
     }
 
     /// 다시 열린 입력란에서 받아쓰던 글을 이어 간다. 넣을 글을 돌려준다. 받아쓰던 칸인지 알 수 없으면 `None`이고, 받아쓰던 글을
     /// 잊는다.
     pub fn reopen(&mut self, opening: Opening) -> Option<Vec<Edit>> {
         let Opening { way, field, reading, before, after, restless, strange, named, next } = opening;
-        let mut typing = self.typing.take()?;
+        let Some(mut typing) = self.typing.take() else {
+            if way != Way::Again {
+                // 다른 칸이다. 앞의 칸에 다 적지 못한 말을 여기에 적지 않는다.
+                self.pen.desk.forget();
+            }
+            return None;
+        };
+        self.pen.rebase(&mut typing);
+        self.pen.desk.hold(self.left.is_some());
+        self.pen.desk.loosened();
         let untouched = reading == Reading::Untouched;
         if restless {
             typing.restless();
@@ -142,10 +159,82 @@ impl Session {
             typing.strange();
         }
         let edits = match way {
-            Way::Again => typing.reopen(field, reading, next),
-            Way::Renewed => typing.renew(field, reading, after, next),
-            Way::Anew => typing.rejoin(field, reading, after, next)?,
+            // 같은 칸이면 무엇이 들어갔는지는 펜이 읽어서 맞춘다.
+            Way::Again
+                if !untouched && !matches!(reading, Reading::Emptied | Reading::Apart(_)) && !typing.is_unseen() =>
+            {
+                self.pen.desk.restless();
+                typing.reconfigure(field);
+                typing.finish_hand()
+            }
+            Way::Again => {
+                if matches!(reading, Reading::Apart(_)) {
+                    // 커서를 넣은 글의 앞으로 옮겼다.
+                    self.pen.desk.leave();
+                }
+                typing.reopen(field, reading, next)
+            }
+            Way::Renewed | Way::Anew => {
+                let behind = match reading {
+                    Reading::Text(before) | Reading::Told(before) => {
+                        after.is_some_and(|after| self.pen.desk.is_behind(before, after))
+                    }
+                    _ => false,
+                };
+                let was = typing.clone();
+                typing.rebased = None;
+                let rest = self.pen.desk.rest();
+                let mut desk = std::mem::replace(&mut self.pen.desk, rest);
+                let shown = match reading {
+                    Reading::Text(before) | Reading::Told(before) => {
+                        // 웹은 옮겨 간 다른 칸도 같은 칸으로 알린다.
+                        let whole = desk.is_unseen() && typing.began_at(before);
+                        field.waits() && !strange && !behind && (whole || desk.is_shown(before))
+                    }
+                    _ => false,
+                };
+                let edits = match way {
+                    _ if shown => Vec::new(),
+                    Way::Renewed => typing.renew(field, reading, after, next),
+                    _ => {
+                        let edits = typing.rejoin(field, reading, after, next);
+                        if edits.is_none() && reading == Reading::Failed {
+                            // 답이 오면 [`Host::learn`]이 받아쓰던 칸인지 보고 마저 넣는다.
+                            let mut was = was;
+                            was.go_on().into_iter().for_each(|edit| desk.edit(edit));
+                            desk.strayed();
+                            self.pen.desk = desk;
+                            return None;
+                        }
+                        edits?
+                    }
+                };
+                if behind {
+                    typing.lose();
+                    self.stale = true;
+                    Vec::new()
+                } else if reading != Reading::Failed && typing.rebased.is_some() && !typing.still_waits(&was) {
+                    // 다른 칸이다. 앞의 칸에 넣으려던 글은 잊는다.
+                    edits
+                } else {
+                    // 읽지 못했으면 같은 칸인지 모르므로, 보낸 글을 다시 넣지 않는다.
+                    if reading == Reading::Failed {
+                        desk.strayed()
+                    } else {
+                        desk.turned()
+                    }
+                    self.pen.desk = desk;
+                    typing = was;
+                    typing.reconfigure(field);
+                    typing.finish_hand()
+                }
+            }
         };
+        if untouched && before == Some("") && self.pen.desk.has_told() {
+            // 화면을 돌리기 전에 사용자가 보냈다.
+            self.pen.forget_sent(&mut typing);
+            self.stale = true;
+        }
         if untouched {
             // 앱이 화면을 다시 만들면 이 글로 같은 칸인지 알아본다.
             if let Some(before) = before {
@@ -176,30 +265,14 @@ impl Session {
     }
 
     /// 이번에 말한 글을 입력란에서 없애고 받아쓰기를 끝낸다. 그사이에 사용자가 고쳤으면 그대로 둔다.
-    pub fn take_back<L: Line>(&mut self, line: &mut L) -> Result<(), L::Error> {
+    pub fn take_back<L: Line + Paper<Error = <L as Line>::Error>>(
+        &mut self,
+        line: &mut L,
+    ) -> Result<(), <L as Line>::Error> {
         match self.typing.take() {
             Some(mut typing) => self.pen.take_back(line, &mut typing),
             None => Ok(()),
         }
-    }
-
-    /// 두 번 적힌 글이 있어 [`Self::undouble`]을 불러야 하는지 여부. `busy`이거나 아니면 다시 읽을 때를 잊는다.
-    pub fn must_undouble(&mut self, busy: bool) -> bool {
-        let doubled = !busy && !self.stale && self.typing.as_ref().is_some_and(Typing::is_doubled);
-        if !doubled {
-            self.pen.stop_undoubling();
-        }
-        doubled
-    }
-
-    /// 두 번 적힌 글에서 앞의 것을 지울 수 있으면 그 일을 돌려준다. 늘 읽을 수 없는 칸(`readable`이 거짓)에서는 기다려도 확인하지
-    /// 못하므로 그대로 둔다.
-    pub fn undouble<L: Line>(&mut self, line: &mut L, readable: bool) -> Result<Option<Swap>, L::Error> {
-        let Some(typing) = &mut self.typing else { return Ok(None) };
-        if !readable {
-            typing.leave_doubled();
-        }
-        self.pen.undouble(line, typing)
     }
 
     /// 등록한 글이나 정리한 글이 들어갔는지 아직 몰라 기다리는지 여부. 그동안에는 커서가 옮겨졌는지도 알 수 없다.
@@ -228,12 +301,14 @@ impl Session {
     }
 
     /// 밑줄 친 글이 그대로 있는지 읽는다. 사용자가 커서를 옮겼으면 말한 글은 보이는 대로 두고, 다음에 말하는 것을 새 자리에 이어 적는다.
-    pub fn stays<L: Line>(&mut self, line: &mut L) -> Result<bool, L::Error> {
+    pub fn stays<L: Line + Paper<Error = <L as Line>::Error>>(
+        &mut self,
+        line: &mut L,
+    ) -> Result<bool, <L as Line>::Error> {
         let Some(typing) = &mut self.typing else { return Ok(true) };
-        if self.pen.stays(line, typing)? {
+        if self.pen.sync(line, typing)? != Grip::Moved {
             return Ok(true);
         }
-        self.pen.leave(line, typing)?;
         self.stale = true;
         Ok(false)
     }
@@ -253,6 +328,7 @@ impl Session {
             } else {
                 typing.retell(text, held);
             }
+            typing.put_from(&to);
         }
     }
 
@@ -341,7 +417,7 @@ pub trait Host {
     /// 다음에 말한 글은 커서의 앞뒤를 다시 읽고 넣는다.
     fn grip(&mut self, env: &mut Self::Env<'_>) -> Result<Grip, Self::Error> {
         // 키를 누를 때마다 부르므로, 할 일이 있을 때만 입력란을 부른다.
-        if self.session().typing.as_ref().is_none_or(|typing| typing.composed().is_empty()) {
+        if self.session().pen.desk.is_empty() {
             return Ok(Grip::Held);
         }
         self.with_line(env, Grip::Unread, |session, line| {
@@ -356,7 +432,7 @@ pub trait Host {
     fn let_be(&mut self, env: &mut Self::Env<'_>) -> Result<bool, Self::Error> {
         self.with_line(env, false, |session, line| {
             let Some(typing) = &mut session.typing else { return Ok(false) };
-            let grip = session.pen.grip_again(line, typing)?;
+            let grip = session.pen.grip(line, typing)?;
             session.stale |= grip == Grip::Moved;
             if grip == Grip::Unread { session.pen.let_be(line, typing) } else { Ok(false) }
         })
@@ -365,24 +441,29 @@ pub trait Host {
     /// 다듬던 글을 보이는 대로 확정한다.
     fn confirm(&mut self, env: &mut Self::Env<'_>) -> Result<(), Self::Error> {
         self.with_line(env, (), |session, line| {
-            let typing = session.typing.as_mut().filter(|typing| typing.bundle().is_some());
-            if let Some(typing) = typing {
+            if let Some(typing) = &mut session.typing {
+                session.pen.rebase(typing);
                 session.stale |= session.pen.confirm(line, typing)? == Written::Lost;
             }
             Ok(())
-        })
+        })?;
+        self.put_anew(env).map(drop)
     }
 
     /// 글을 바꾸다가 두고 온 것이 있으면, 고른 채 남은 글을 풀고 커서를 말한 글의 끝에 둔다. 그대로 두면 다음에 넣는 글이 그것을 덮는다.
     /// 여러 줄 가운데 일부만 바뀌었으면 나머지를 마저 바꾸고, 새 글이 잘렸으면 되돌린다. 그러면 앱이 입력란을 또 열 수 있고, 그때 이어서 한다.
     fn release(&mut self, env: &mut Self::Env<'_>) -> Result<(), Self::Error> {
         if self.session().left.is_none() {
+            self.session().pen.desk.hold(false);
             return Ok(());
         }
         let ours = self.with_line(env, false, |session, line| {
             let Some(seen) = line.seen()? else { return Ok(false) };
             let Some(left) = session.left.take() else { return Ok(false) };
             let (ours, left) = left.settle(line, &seen)?;
+            if left.is_none() {
+                session.pen.desk.hold(false);
+            }
             session.left = left;
             Ok(ours)
         })?;
@@ -392,16 +473,21 @@ pub trait Host {
         Ok(())
     }
 
-    /// 확정한 글의 끝에 커서를 두지 못했으면 다시 둔다. `last`는 바로 뒤에 글을 넣는지 여부다.
-    fn catch_up(&mut self, env: &mut Self::Env<'_>, last: bool) -> Result<(), Self::Error> {
-        if !self.session().pen.is_short() {
-            return Ok(());
-        }
-        self.with_line(env, (), |session, line| session.pen.catch_up(line, last))
-    }
-
     /// 앱이 답하지 않아 짐작한, 말한 글의 앞에 있는 글을 앱이 다시 답할 때 바로잡는다.
     fn learn(&mut self, env: &mut Self::Env<'_>) -> Result<(), Self::Error> {
+        let now = self.now();
+        if self.session().pen.is_due(now) {
+            if self.session().pen.desk.is_held() {
+                self.release(env)?;
+            }
+            self.with_line(env, (), |session, line| {
+                let mut none = Typing::default();
+                let typing = session.typing.as_mut().unwrap_or(&mut none);
+                session.stale |= session.pen.sync(line, typing)? == Grip::Moved;
+                Ok(())
+            })?;
+        }
+        self.put_anew(env)?;
         let session = self.session();
         if session.stale || !session.typing.as_ref().is_some_and(Typing::is_guessing) {
             session.pen.stop_learning();
@@ -412,19 +498,32 @@ pub trait Host {
         })
     }
 
+    /// 커서가 앞의 글을 떠나 넣지 못한 글이 있으면 지금 자리에 넣는다.
+    fn put_anew(&mut self, env: &mut Self::Env<'_>) -> Result<bool, Self::Error> {
+        if !self.session().stale || !self.session().typing.as_ref().is_some_and(Typing::is_homeless) {
+            return Ok(false);
+        }
+        self.look_around(env)?;
+        let edits = self.session().typing.as_mut().map(Typing::go_on).unwrap_or_default();
+        self.write(env, edits)?;
+        Ok(true)
+    }
+
     /// 말한 글이 바뀌었다.
     fn hear(&mut self, env: &mut Self::Env<'_>, segment: &Segment) -> Result<Heard, Self::Error> {
         self.insert_called(env)?;
         // 밑줄 친 글이 그대로 있지 않으면 앞의 글을 그 자리에 두고, 이 글은 커서의 자리에 새로 넣는다.
         let grip = self.grip(env)?;
         let silent = segment.text.trim().is_empty();
-        let adds = |typing: &Typing| !silent && typing.expects(segment.id) && !typing.has_heard(segment.id);
-        let settled = grip == Grip::Unread && self.session().typing.as_ref().is_some_and(adds) && self.let_be(env)?;
         let session = self.session();
+        if let Some(typing) = session.typing.as_ref().filter(|_| session.composing.is_empty()) {
+            session.pen.desk.settle_hand(typing.composed());
+        }
         let composing = session.composing.clone();
         let Some(typing) = session.typing.as_mut().filter(|typing| typing.expects(segment.id)) else {
             return Ok(Heard::Nothing);
         };
+        session.pen.desk.hear();
         let new = !typing.shows(segment.id);
         session.unheard.retain(|id| *id != segment.id);
         if silent && segment.pending() {
@@ -437,7 +536,7 @@ pub trait Host {
         }
         if new && silent && !composing.is_empty() {
             // 글이 올 때까지 자리만 잡아 두고, 손으로 조합하는 글은 끊지 않는다.
-            if !typing.speaks() {
+            if !typing.speaks() && !session.pen.desk.is_pending() {
                 let mut around = self.around(env)?;
                 let rest = around.before.strip_suffix(composing.as_str()).unwrap_or_default().len();
                 around.before.truncate(rest);
@@ -449,10 +548,13 @@ pub trait Host {
             self.finish_hand(env)?;
         }
         let session = self.session();
-        if !silent && !session.stale && session.typing.as_ref().is_some_and(Typing::needs_look) {
+        if !silent
+            && !session.stale
+            && session.typing.as_ref().is_some_and(|typing| typing.is_unseen() && typing.needs_look())
+        {
             // 보낸 뒤 비워졌거나 커서를 옮긴 것을 시스템이 아직 알리지 않았을 수 있다.
             // 방금 읽지 못했으면 또 기다리지 않는다.
-            let before = if settled { None } else { self.near(env)? };
+            let before = if grip == Grip::Unread { None } else { self.near(env)? };
             let session = self.session();
             session.stale = session.typing.as_mut().is_some_and(|typing| typing.has_left(before.as_deref()));
         }
@@ -479,39 +581,61 @@ pub trait Host {
         if action != Action::Finish {
             self.session().resuming.typed();
             self.release(env)?;
+            self.put_anew(env)?;
             // 지우거나 떠나는 키는 넣지 않은 말을 잊게 한다.
             self.give_in(env)?;
-            self.catch_up(env, true)?;
         }
         let mut action = action;
-        let types = matches!(action, Action::Commit(_) | Action::Compose(_));
-        // 확정한 말의 뒤에 친 글까지 알아야, 화면을 돌린 뒤에 같은 칸인지 가릴 수 있다.
-        let follows = self.grip(env)? == Grip::Unread && types && self.let_be(env)?;
+        let types = matches!(action, Action::Commit(_) | Action::Compose(_) | Action::Finish);
+        self.grip(env)?;
         if let (true, Action::Commit(text) | Action::Compose(text)) = (fresh, &action)
             && !text.is_empty()
         {
             self.hold_words(env)?;
         }
-        let Session { typing, stale, .. } = self.session();
+        let Session { typing, stale, pen, .. } = self.session();
+        if let Some(typing) = typing.as_ref().filter(|_| fresh) {
+            pen.desk.settle_hand(typing.composed());
+        }
+        // 아직 들어가지 않은 말이 있으면 친 글자가 그 앞에 들어가지 않게 한다.
+        let follows = types && pen.desk.must_queue() || pen.desk.last_unsure().is_some();
         if let Some(typing) = typing.as_mut().filter(|typing| typing.speaks() || typing.withholds() || follows) {
             // 말한 글이 아직 확정되지 않았거나 등록한 글로 바꾸는 중이므로 손으로 친 글을 그 뒤에 줄 세운다.
             let edits = match &action {
                 Action::Commit(text) => Some(typing.hand(text, true)),
                 Action::Compose(text) => Some(typing.hand(text, false)),
-                Action::Finish => Some(typing.finish_hand()),
+                Action::Finish => {
+                    let edits = typing.finish_hand();
+                    // 앞의 받아쓰기에서 치던 글자다.
+                    let left = edits.is_empty() && typing.composed().is_empty();
+                    Some(if left { vec![Edit::Settle] } else { edits })
+                }
                 Action::Erase => typing.erase(1),
                 Action::Delete(length) => typing.erase((*length).into()),
                 _ => None,
             };
             if let Some(edits) = edits {
-                // 말한 글을 잃었어도 친 글은 아래에서 넣는다.
-                if self.write(env, edits)? != Written::Lost {
+                self.session().pen.desk.hurry(true);
+                let written = self.write(env, edits);
+                self.session().pen.desk.hurry(false);
+                // 말한 글을 잃었으면 친 글은 새 자리에 넣는다.
+                if written? != Written::Lost || self.put_anew(env)? {
                     return Ok(Acted::Queued);
                 }
             } else {
                 // 말한 글을 고치거나 떠나는 일이다. 보이는 대로 확정하고 나서 한다.
                 let edits = typing.settle();
                 self.write(env, edits)?;
+                let last = self.session().pen.desk.last_unsure();
+                if let (Some(last), Action::Erase | Action::Delete(_)) = (last, &action) {
+                    // 아직 들어가지 않은 글의 끝을 지운다.
+                    self.session().pen.desk.erase();
+                    self.write(env, vec![Edit::Settle, Edit::Remove(last.to_string())])?;
+                    let session = self.session();
+                    session.typing.iter_mut().for_each(|typing| typing.moved(""));
+                    session.stale = true;
+                    return Ok(Acted::Queued);
+                }
             }
             if let Action::Delete(_) = action {
                 // 자판의 로직이 센 길이는 말한 글의 글자와 맞지 않는다.
@@ -529,12 +653,15 @@ pub trait Host {
         }
         // 여기부터는 자판이 입력란을 직접 고친다.
         let session = self.session();
+        session.pen.desk.unmark_hand(false);
         session.unsure = None;
         session.typing.iter_mut().for_each(|typing| typing.moved(""));
         session.stale = true;
-        if fresh {
-            self.with_line(env, (), |session, line| session.loosen(line))?;
-        }
+        self.release(env)?;
+        self.with_line(env, (), |session, line| {
+            session.pen.desk.let_go(line, true)?;
+            if fresh { session.loosen(line) } else { Ok(()) }
+        })?;
         Ok(Acted::Left(action))
     }
 
@@ -567,13 +694,22 @@ pub trait Host {
     /// 커서 앞의 글 `before`가 말해서 넣은 글이 아니면, 다음에 말한 글을 넣을 때 커서 앞을 다시 읽게 한다. 앱이 글을 비우는 사이에 넣은
     /// 글이 비운 칸에 늦게 들어갔으면 앞 문장의 마침표를 뗀다.
     fn compare(&mut self, env: &mut Self::Env<'_>, before: Option<&str>) -> Result<(), Self::Error> {
+        let Session { typing: Some(typing), pen, .. } = self.session() else { return Ok(()) };
+        // 아직 들어가지 않은 글은 커서 앞에 없는 것이 맞다.
+        let Some(before) = before.filter(|_| !pen.desk.is_pending()) else { return Ok(()) };
+        let here = typing.is_at(before);
+        if !here
+            && self.with_line(env, false, |_, line| Ok(line.seen()?.is_some_and(|seen| selected(&seen).is_some())))?
+        {
+            // 글을 고른 것뿐이다. 말은 원래 자리에 이어진다.
+            return Ok(());
+        }
         let Session { typing: Some(typing), stale, .. } = self.session() else { return Ok(()) };
-        let Some(before) = before else { return Ok(()) };
         if let Some(edits) = typing.trim_late(before) {
             *stale = false;
             return self.write(env, edits).map(drop);
         }
-        if !*stale && !typing.is_at(before) {
+        if !*stale && !here {
             *stale = true;
             // 커서가 옮겨져 더는 지울 수 없다.
             self.show_undo();
@@ -588,6 +724,8 @@ pub trait Host {
             return Ok(());
         }
         session.stale = false;
+        // 우리가 고른 채 남은 글이 있으면 커서 앞이 빈 것으로 보인다.
+        self.with_line(env, (), |session, line| session.pen.desk.let_go(line, false))?;
         let around = self.around(env)?;
         let Some(typing) = &mut self.session().typing else { return Ok(()) };
         typing.follow(around);
@@ -665,7 +803,10 @@ pub trait Host {
                     session.called = Some(until);
                     return Ok(());
                 }
-                session.typing.iter_mut().for_each(|typing| typing.inserted(&put.text));
+                if let Some(typing) = &mut session.typing {
+                    typing.inserted(&put.text);
+                    typing.put_from(&swap.to);
+                }
             }
             Err(Miss::Unanswered) if !self.session().typing.as_ref().is_some_and(Typing::is_kept_out) => {
                 self.session().calling = Some(calling);

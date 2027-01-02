@@ -128,7 +128,7 @@ impl Page {
 
     /// 다음에 [`Self::tidy`]를 부를 시각.
     pub fn next(&self) -> Option<u64> {
-        self.pen.next(&self.tidying)
+        self.pen.next(&self.tidying, false)
     }
 
     /// 확정한 글과, 아직 바뀔 수 있는 글. 말하기 전부터 있던 글은 뺀다.
@@ -212,6 +212,10 @@ impl Line for Sheet {
         self.now
     }
 
+    fn is_hidden(&self) -> bool {
+        false
+    }
+
     fn before(&mut self, units: usize) -> Result<Option<String>, Infallible> {
         Ok(Some(self.text[self.back(self.text.len(), units)..].to_owned()))
     }
@@ -246,10 +250,6 @@ impl Line for Sheet {
 
     fn underline_last_line(&mut self, _text: &str) -> Result<bool, Infallible> {
         Ok(false)
-    }
-
-    fn pick_behind(&mut self, _before: &str, _text: &str) -> Result<Option<bool>, Infallible> {
-        Ok(None)
     }
 
     fn underline_behind(&mut self, text: &str) -> Result<bool, Infallible> {
