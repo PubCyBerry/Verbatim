@@ -39,6 +39,8 @@ pub struct View {
     focus: Focus,
     /// 시스템에 마지막으로 알린, 고리를 띄운 동안 손가락을 받는 자리.
     footprint: Option<[Rect; 3]>,
+    /// 내비게이션 막대의 모습을 앱에 맡겼는지 여부.
+    yields_bar: bool,
     /// 화면 낭독기에 알리는 글과, 이때까지 항목으로 둔다는 시각.
     said: Option<(String, u64)>,
 }
@@ -98,6 +100,9 @@ impl Event {
 
 impl View {
     pub fn new(env: &mut JNIEnv, service: &JObject) -> JniResult<Self> {
+        // 고리를 띄운 채 키보드를 새로 만들면 창에는 앞의 상태가 남아 있다.
+        let window = window(env, service)?;
+        draw_bar(env, &window, true)?;
         let class = load_class(env, service, "dev.verbatim.demo.KeyboardView")?;
         let view = env.new_object(class, "(Landroid/content/Context;)V", &[service.into()])?;
         let class = load_class(env, service, "dev.verbatim.demo.KeyNodes")?;
@@ -115,6 +120,7 @@ impl View {
             event: Event::find(env)?,
             focus: Focus::default(),
             footprint: None,
+            yields_bar: false,
             said: None,
         })
     }
@@ -151,6 +157,7 @@ impl View {
             super::post(0, |env| {
                 with_keyboard(env, |keyboard, env| {
                     keyboard.view.request_layout(env)?;
+                    keyboard.view.yield_bar(env, &keyboard.service)?;
                     let claimed = keyboard.scene.claimed(super::uptime());
                     let claimed = claimed.map(|ring| ring.shifted(0.0, keyboard.scene.headroom()));
                     keyboard.view.claim_edge(env, claimed)?;
@@ -160,6 +167,17 @@ impl View {
                 Ok(())
             });
         }
+    }
+
+    /// 고리를 띄운 동안 내비게이션 막대의 버튼을 앱이 정한 색으로 둔다. 그때 막대의 뒤에 보이는 것은 키보드가 아니라 앱이므로, 키보드의 색을 쓰면 어두운
+    /// 앱에서 버튼이 보이지 않는다. 시스템은 막대의 바탕까지 그린다고 알린 키보드의 색만 쓴다.
+    fn yield_bar(&mut self, env: &mut JNIEnv, service: &JObject) -> JniResult<()> {
+        let yields = self.is_raised();
+        if std::mem::replace(&mut self.yields_bar, yields) == yields {
+            return Ok(());
+        }
+        let window = window(env, service)?;
+        draw_bar(env, &window, !yields)
     }
 
     /// `area`의 옆면에서 시작한 손짓을 시스템이 뒤로 가기로 가져가지 않게 한다. `None`이면 모두 뒤로 가기로 둔다.
@@ -292,12 +310,24 @@ pub fn read_shape(env: &mut JNIEnv, service: &JObject) -> JniResult<(Shape, bool
     Ok((shape, night))
 }
 
+fn window<'a>(env: &mut JNIEnv<'a>, service: &JObject) -> JniResult<JObject<'a>> {
+    let dialog = env.call_method(service, "getWindow", "()Landroid/app/Dialog;", &[])?.l()?;
+    env.call_method(&dialog, "getWindow", "()Landroid/view/Window;", &[])?.l()
+}
+
+/// 내비게이션 막대의 바탕까지 키보드가 그리는지 시스템에 알린다.
+fn draw_bar(env: &mut JNIEnv, window: &JObject, draws: bool) -> JniResult<()> {
+    // WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+    const DRAWS: i32 = i32::MIN;
+    let flags = [if draws { DRAWS } else { 0 }, DRAWS].map(JValue::Int);
+    call(env, window, "setFlags", "(II)V", &flags)
+}
+
 /// 내비게이션 막대가 키보드의 바탕과 이어지게 한다. 시스템은 버튼이 있는 막대의 뒤에 반투명한 면을 깐다.
 pub fn match_bar(env: &mut JNIEnv, service: &JObject, dark: bool) -> JniResult<()> {
     // WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
     const LIGHT: i32 = 16;
-    let dialog = env.call_method(service, "getWindow", "()Landroid/app/Dialog;", &[])?.l()?;
-    let window = env.call_method(&dialog, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+    let window = window(env, service)?;
     call(env, &window, "setNavigationBarContrastEnforced", "(Z)V", &[JValue::Bool(0)])?;
     let bars = env.call_method(&window, "getInsetsController", "()Landroid/view/WindowInsetsController;", &[])?.l()?;
     if bars.is_null() {
