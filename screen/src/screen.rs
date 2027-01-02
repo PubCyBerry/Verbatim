@@ -10,7 +10,7 @@ use verbatim_core::{
     say,
     spring::TINT,
     surface::{self, Cause, Ids, News},
-    tokens::{LIST, PRESS},
+    tokens::{BESIDE_LIST, LARGE, LIST, PRESS},
 };
 
 use crate::{
@@ -1016,8 +1016,9 @@ impl Screen {
         if handled || self.close(now) {
             return true;
         }
-        // 나란히 보이는 기록과 목록은 함께 떠난다. 기록만 닫으면 그 자리를 다른 기록으로 채워야 한다.
-        if let Some(list) = self.list().filter(|_| matches!(self.page_name(), PageName::Record(_))) {
+        // 나란히 보이는 둘은 함께 떠난다. 옆의 것만 닫으면 그 자리를 다른 것으로 채워야 한다.
+        let both = |list: &usize| self.pages.len() == list + 2 && self.page_name() != PageName::Dictation;
+        if let Some(list) = self.list().filter(both) {
             let (seen, turn) = (self.seen(), self.pages[list].turn.back());
             let closed = self.pages.split_off(list);
             self.turn(turn, closed, seen.clone(), now);
@@ -1027,24 +1028,27 @@ impl Screen {
         self.leave(Turn::back, now)
     }
 
-    /// 목록이 나란하면 옆에 가장 새로운 기록을 열고, 목록이 나란하지 않게 되면 앱이 연 기록을 닫는다. 사용자가 연 것은 그대로 둔다.
+    /// 목록이 나란하면 옆에 가장 새로운 기록이나 설정의 첫 페이지를 열고, 나란하지 않게 되면 앱이 연 것을 닫는다. 사용자가 연 것은 그대로 둔다.
     fn fill(&mut self) -> Vec<Open> {
         let (last, beside) = (self.pages.len() - 1, self.list());
         if beside.is_none() && self.pages[last].by_app {
             return self.pages.split_off(last);
         }
-        if beside == Some(last)
-            && let Some(newest) = self.data.records.first().map(|record| record.id)
-        {
-            let name = PageName::Record(newest);
-            self.orders.push(Order::Ask(Command::OpenRecord(newest)));
+        let first = match self.pages[last].name {
+            PageName::Settings => Some(PageName::Models),
+            _ => self.data.records.first().map(|record| PageName::Record(record.id)),
+        };
+        if let Some(name) = first.filter(|_| beside == Some(last)) {
+            if let PageName::Record(id) = name {
+                self.orders.push(Order::Ask(Command::OpenRecord(id)));
+            }
             let (page, board) = (pages::open(name, &self.data), self.new_board(Cause::Open));
             self.pages.push(Open { name, page, board, turn: Turn::Side(true), by_app: true });
         }
         Vec::new()
     }
 
-    /// 앱이 대신 연 기록을 사용자가 고르거나 만졌다.
+    /// 앱이 대신 연 것을 사용자가 고르거나 만졌다.
     fn choose(&mut self) {
         self.pages.last_mut().expect(HOME).by_app = false;
     }
@@ -1131,7 +1135,7 @@ impl Screen {
     }
 
     /// `row`가 있으면 그 줄을 펼쳐서 연다.
-    fn open(&mut self, name: PageName, row: Option<Id>, now: Time) {
+    fn open(&mut self, name: PageName, row: Option<Id>, by: Place, now: Time) {
         self.offered = None;
         let from = self.pages.last().expect(HOME);
         if from.name == name {
@@ -1143,9 +1147,16 @@ impl Screen {
         let (seen, list) = (self.seen(), self.list());
         let kept = match (name, list) {
             // 탭은 홈 바로 위에 연다.
-            _ if name.tab() == name && !(name == PageName::History && list.is_some()) => 1,
-            // 옆에 있는 목록은 그대로 두고 글만 바꾼다.
-            (PageName::History | PageName::Record(_), Some(list)) => list + 1,
+            _ if name.tab() == name && list.is_none_or(|list| self.pages[list].name != name) => 1,
+            // 설정의 하위 페이지에서 더 들어가면 그 위에 쌓는다.
+            (_, Some(list))
+                if name.tab() == PageName::Settings
+                    && self.pages[list + 1..].iter().any(|open| open.board.place == by) =>
+            {
+                self.pages.len()
+            }
+            // 옆에 있는 목록은 그대로 두고 옆만 바꾼다.
+            (_, Some(list)) if name.tab() == self.pages[list].name && name != PageName::Dictation => list + 1,
             _ => self.pages.len(),
         };
         let closed = self.pages.split_off(kept);
@@ -1392,13 +1403,19 @@ impl Screen {
         let rail = insets[3]..insets[3] + dock::beside(&self.shape, self.page_name());
         insets[3] = rail.end;
         let (mut colors, mut beside, edge) = (self.colors(), None, self.edge());
-        let list = self.list().map(|list| self.pages[list].board.place);
+        let index = self.list();
+        // 목록의 옆에 연 것. 거기에서 더 들어가도 목록은 그것을 고른 채로 있고, 말하는 동안에는 고른 것이 없다.
+        let last = self.pages.len() - 1;
+        let side = |list: usize| if self.page_name() == PageName::Dictation { last } else { last.min(list + 1) };
+        let chosen = index.map(|list| &self.pages[side(list)]).map(|open| (open.name, open.board.place));
+        let list = index.map(|list| self.pages[list].board.place);
         if list == Some(place) {
             // 목록의 바탕은 왼쪽의 막대와 이어진다.
             std::mem::swap(&mut colors.canvas, &mut colors.surface);
-            (insets[1], beside) = (width - edge, Some(self.page_name()));
+            (insets[1], beside) = (width - edge, chosen.map(|(name, _)| name));
         } else if list.is_some() && self.windows.iter().all(|(_, board)| board.place != place) {
-            (insets[3], beside) = (edge, Some(PageName::History));
+            insets[3] = edge;
+            beside = chosen.filter(|(_, at)| *at == place).map(|(name, _)| name.tab());
         }
         let (page, board): (&mut dyn Page, &mut Board) = if place == DOCK {
             (&mut self.dock, &mut self.dock_board)
@@ -1461,6 +1478,9 @@ impl Screen {
             (ground.back, ground.solid) = (Some((0.0, colors.canvas)), true);
             items.insert(0, ground);
             items.push(dock::brim(0.0..edge, &room));
+            if room.rail.is_empty() && !typing {
+                items.push(dock::veil(0.0..edge, &room));
+            }
         }
         let cause = if reduced { Cause::Still } else { cause };
         let news = News { cause, view: (board.laid_at, board.laid_at + height), scrolled: board.laid_at - top };
@@ -1565,11 +1585,14 @@ impl Screen {
         moves
     }
 
-    /// 글의 왼쪽에 나란히 보이는 목록이 몇 번째 페이지인지. 넓은 화면의 기록 탭에만 있고, 글을 열지 않았으면 목록만 보인다.
+    /// 왼쪽에 나란히 보이는 목록이 몇 번째 페이지인지. 둘이 들어가는 화면의 기록과 설정에만 있다.
     fn list(&self) -> Option<usize> {
         let name = self.page_name();
-        let wide = name.tab() == PageName::History && dock::beside(&self.shape, name) > 0.0;
-        self.pages.iter().position(|open| open.name == PageName::History).filter(|_| wide)
+        let Shape { width, height, density, insets, .. } = self.shape;
+        let rest = width - insets[1] - self.edge();
+        let wide = rest >= BESIDE_LIST * density && width.min(height) >= LARGE * density;
+        let lists = matches!(name.tab(), PageName::History | PageName::Settings) && name != PageName::Shortcut;
+        self.pages.iter().position(|open| open.name == name.tab()).filter(|_| wide && lists)
     }
 
     /// 나란히 보이는 목록의 오른쪽 끝.
@@ -1685,8 +1708,8 @@ impl Screen {
                     self.offered = Some((id, self.page_name()));
                     self.run(vec![Act::Do(Order::Ask(Command::OpenRecord(id)))], place, now);
                 }
-                Act::Open(name) => self.open(name, None, now),
-                Act::Unfold { page, row } => self.open(page, Some(row), now),
+                Act::Open(name) => self.open(name, None, place, now),
+                Act::Unfold { page, row } => self.open(page, Some(row), place, now),
                 Act::Focus(id) => {
                     (self.editing, self.field) = (Some((place, id)), None);
                     self.reveals = true;

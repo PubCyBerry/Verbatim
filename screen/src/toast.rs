@@ -78,8 +78,9 @@ impl Page for Toast {
         self.density = room.density;
         let Some(notice) = &self.notice else { return Plan::default() };
         let colors = room.colors;
-        let width = (room.width - room.insets[1] - room.insets[3] - 2.0 * room.dp(SIDE)).min(room.dp(MOST_NOTICE));
-        let left = (room.insets[3] + (room.width - room.insets[1] - room.insets[3] - width) / 2.0).round();
+        let (from, across) = room.floor();
+        let width = (across - 2.0 * room.dp(SIDE)).min(room.dp(MOST_NOTICE));
+        let left = (from + (across - width) / 2.0).round();
         let (start, end, pad) = (room.dp(S5), room.dp(S4), room.dp(S3));
         let undo = notice.undo.as_ref().map(|undo| Words::single(undo.notice_label(), LABEL, room));
         let taken = undo.as_ref().map_or(0.0, |undo| undo.width() + room.dp(S4));

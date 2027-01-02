@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use verbatim_core::catalog;
 use verbatim_core::ipc::Event;
 use verbatim_core::paint::Rect;
 use verbatim_core::tokens::{LIST, RAIL};
@@ -69,6 +70,22 @@ impl Rig {
 
     fn named(&self, name: &str) -> Option<&Placed> {
         self.screen.nodes().iter().find(|placed| placed.node.name.starts_with(name))
+    }
+
+    /// 이름이 `name`으로 시작하는 `id`를 보일 때까지 민 뒤의 가운데.
+    fn first_in(&mut self, id: &str, name: &str, height: f32) -> (f32, f32) {
+        for _ in 0..20 {
+            let laid = self.screen.laid(self.at());
+            let named = |laid: &&Laid| laid.item.node.as_ref().is_some_and(|node| node.name.starts_with(name));
+            let found = laid.iter().filter(|laid| laid.item.id.0 == id).find(named).map(|laid| laid.rect.center());
+            drop(laid);
+            if let Some(at) = found.filter(|at| at.1 < height - 100.0) {
+                return at;
+            }
+            self.screen.nudge(150.0, self.at());
+            self.wait(400);
+        }
+        panic!("no {name}")
     }
 
     /// 목록에 보이는 기록의 줄.
@@ -277,7 +294,7 @@ fn leaving_the_records_takes_the_list_and_the_words_together() {
     rig.wait(600);
     rig.tap(rig.named("설정").unwrap().rect.center());
     rig.wait(600);
-    assert_eq!(rig.screen.page_name(), PageName::Settings);
+    assert_eq!(rig.screen.page_name(), PageName::Models);
     assert!(rig.rows().is_empty() && rig.chosen().is_none());
     rig.screen.back(rig.at());
     rig.wait(600);
@@ -296,5 +313,70 @@ fn an_open_window_survives_turning_the_screen() {
         rig.screen.resize(shape, rig.at());
         rig.wait(600);
         assert!(rig.named("기록 삭제").is_some());
+    }
+}
+
+const TALL: Shape = Shape { width: 824.0, height: 1318.0, insets: [24.0, 0.0, 24.0, 0.0], ..WIDE };
+
+/// 설정도 목록의 옆에 고른 페이지를 놓고, 거기에서 더 들어가면 그 자리에 쌓는다.
+#[test]
+fn settings_open_beside_their_list() {
+    for (shape, left) in [(WIDE, RAIL), (TALL, 0.0)] {
+        let mut rig = Rig::new(shape);
+        // 모델이 둘이어야 견줄 수 있다.
+        let started = App::new(Case::Crowded, FakeCalendar.now()).start();
+        let mut state =
+            started.into_iter().find_map(|event| if let Event::State(state) = event { Some(state) } else { None });
+        let state = state.as_mut().unwrap();
+        catalog::ALL.iter().for_each(|&model| state.model_mut(model).file.installed = true);
+        rig.screen.apply(Event::State(state.clone()), rig.at());
+        rig.tap(rig.named("설정").unwrap().rect.center());
+        rig.wait(600);
+        assert_eq!(rig.screen.page_name(), PageName::Models);
+        let row = |rig: &Rig, name| rig.named(name).unwrap().rect;
+        assert!(row(&rig, "언어 모델").x >= left && row(&rig, "언어 모델").x + 300.0 < left + LIST);
+        assert!(rig.named("뒤로").is_none());
+        // 더 들어간 페이지에서 뒤로 가면 그 앞의 페이지다.
+        let compare = rig.first_in("row", "모델 비교", shape.height);
+        rig.tap(compare);
+        rig.wait(600);
+        assert_eq!(rig.screen.page_name(), PageName::Compare);
+        assert!(rig.named("뒤로").unwrap().rect.x > left + LIST && rig.named("인식 언어").is_some());
+        assert!(rig.screen.back(rig.at()));
+        rig.wait(600);
+        assert_eq!(rig.screen.page_name(), PageName::Models);
+        // 목록에서 고르면 옆만 바뀐다.
+        rig.tap(row(&rig, "언어 모델").center());
+        rig.wait(600);
+        assert_eq!(rig.screen.page_name(), PageName::Writers);
+        let back = rig.named("언어 모델").is_some() && rig.named("음성 모델").is_some();
+        assert!(back && rig.screen.back(rig.at()));
+        rig.wait(600);
+        assert_eq!(rig.screen.page_name(), PageName::Home);
+    }
+}
+
+/// 세로로 든 태블릿에서는 탭을 바꿔도 아래의 막대가 움직이지 않고, 목록의 끝까지 밀면 마지막 줄이 막대의 위에 있다.
+#[test]
+fn the_bar_below_stays_and_does_not_cover_the_list() {
+    let mut rig = Rig::new(TALL);
+    let mic = |rig: &Rig| rig.named("받아쓰기 시작").unwrap().rect;
+    let at = mic(&rig);
+    assert_eq!(at.center().0, TALL.width / 2.0);
+    for name in ["설정", "사전", "홈", "기록"] {
+        rig.tap(rig.named(name).unwrap().rect.center());
+        rig.wait(600);
+        assert_eq!(mic(&rig), at, "{name}");
+        if ["설정", "기록"].contains(&name) {
+            (0..30).for_each(|_| {
+                rig.screen.wheel(LIST / 2.0, 2_000.0, rig.at());
+                rig.wait(300);
+            });
+            let laid = rig.screen.laid(rig.at());
+            let rows =
+                laid.iter().filter(|laid| ["row", "record"].contains(&laid.item.id.0) && laid.rect.x < LIST / 2.0);
+            let end = rows.map(|laid| laid.rect.y + laid.rect.h).fold(0.0, f32::max);
+            assert!(end > 0.0 && end < at.y, "{name}: {end} {at:?}");
+        }
     }
 }

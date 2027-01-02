@@ -511,6 +511,10 @@ impl Stack {
         let face = Face::new(Style::Head);
         let button = room.dp(REACH);
         let height = room.dp(TALL_BUTTON).max(room.metrics(face).line);
+        // 목록이 옆에 있으면 돌아갈 곳이 없다.
+        if room.beside.is_some() {
+            return self.heading(name, self.left, face, room);
+        }
         let at = (self.left, self.y + ((height - button) / 2.0).round());
         self.items.push(icon_button(Id::one("back"), Icon::Left, terms::back(), at, true, Act::Back, room));
         self.heading(name, at.0 + button + room.dp(S3), face, room);
@@ -545,10 +549,14 @@ impl Stack {
     pub fn block(&mut self, rows: Vec<Row>, living: &mut Living, room: &mut Room) {
         let Some(number) = rows.first().map(Row::number) else { return };
         let (top, mut lines, mut inside) = (self.y, Vec::new(), Vec::new());
+        let mut above = true;
         for row in rows {
-            if self.y > top {
+            // 고른 줄의 위아래에는 선을 긋지 않는다.
+            let chosen = row.is_chosen(room);
+            if !(above || chosen) {
                 lines.push(self.y - top);
             }
+            above = chosen;
             self.y += row.place((self.left, self.y), self.width, living, room, &mut inside);
         }
         let (size, colors) = ((self.width, self.y - top), room.colors);

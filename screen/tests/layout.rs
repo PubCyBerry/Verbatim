@@ -16,7 +16,7 @@ use std::{
 };
 
 use verbatim_core::guide::Step;
-use verbatim_core::tokens::{LARGE, LIST, RAIL, WIDE};
+use verbatim_core::tokens::{BESIDE_LIST, LARGE, LIST, RAIL, WIDE};
 use verbatim_core::{
     compare::Compare,
     ipc::Command,
@@ -1033,8 +1033,8 @@ fn large_screens_keep_the_words_in_a_column() {
             let bar =
                 if large && size.width >= WIDE && size.width > size.height && key != "shortcut" { RAIL } else { 0.0 };
             let whole = size.width - size.insets[1] - size.insets[3] - bar - 40.0;
-            // 기록의 목록은 막대의 옆에 붙고 그 오른쪽에 기록이 펼쳐진다.
-            let lists = bar > 0.0 && key == "history";
+            // 기록과 설정의 목록은 왼쪽 끝에 붙고 그 오른쪽에 고른 것이 펼쳐진다.
+            let lists = large && ["history", "settings"].contains(&key) && whole + 40.0 - LIST >= BESIDE_LIST;
             let whole = if lists { LIST - 40.0 } else { whole };
             let end = if lists { size.insets[3] + bar + LIST } else { size.width };
             let width = if large { whole.min(620.0) } else { whole };
@@ -1051,6 +1051,10 @@ fn large_screens_keep_the_words_in_a_column() {
             {
                 let (from, to) = (ink.rect.x / density, (ink.rect.x + ink.rect.w) / density);
                 let name = format!("{} {key} {}: {:?} {from}~{to}", size.name, ink.item, ink.text);
+                // 아래의 막대는 두 면에 걸친다.
+                if lists && ink.item.starts_with("tab(") {
+                    continue;
+                }
                 let near = (1.5 / density).max(0.5);
                 assert!(from >= left - near && to <= left + width + near, "{name} is outside {left}~{}", left + width);
             }

@@ -1,6 +1,6 @@
 //! 묶음 안의 줄.
 
-use verbatim_core::tokens::{ICON_S, S2, S3, S4, TALL_ROW};
+use verbatim_core::tokens::{ICON_S, ROUND_M, S2, S3, S4, TALL_ROW};
 use verbatim_core::{
     haptic::Haptic,
     ipc::Command,
@@ -138,6 +138,11 @@ impl Row {
         Self { tail: Tail::Progress(transfer), ..self }
     }
 
+    /// 이 줄이 여는 페이지가 옆에 열려 있는지 여부.
+    pub(super) fn is_chosen(&self, room: &Room) -> bool {
+        matches!((&self.act, room.beside), (Some(Act::Open(page)), Some(open)) if *page == open)
+    }
+
     pub(super) fn number(&self) -> u64 {
         self.number
     }
@@ -229,6 +234,7 @@ impl Row {
         }
         let height = (tallest + pad_y * 2.0).max(room.dp(HEIGHT));
 
+        let chosen = self.is_chosen(room);
         let opens = matches!(self.tail, Tail::Open);
         let look = Look::paint(|painter| {
             let top = (height - left_height) / 2.0;
@@ -262,6 +268,7 @@ impl Row {
             node.value = (!self.value.is_empty()).then_some(self.value);
             node.on = if let Tail::Switch(on) = self.tail { Some(on) } else { None };
         }
+        item.back = chosen.then_some((room.dp(ROUND_M), colors.fill));
         if let Some(act) = self.act {
             item = item.act(act, Press::Wide);
         }

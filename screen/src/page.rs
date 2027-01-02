@@ -254,7 +254,7 @@ pub struct Room<'a> {
     pub insets: [f32; 4],
     /// 왼쪽에 붙은 막대의 왼쪽과 오른쪽 끝. `insets`의 왼쪽에 이미 들어 있고, 막대가 아래에 있으면 비어 있다.
     pub rail: Range<f32>,
-    /// 나란히 놓인 다른 페이지. 넓은 화면에서 기록의 목록과 글이 서로를 안다.
+    /// 나란히 놓인 다른 페이지. 넓은 화면에서 목록과 그 옆에 연 것이 서로를 안다. 거기에서 더 들어간 페이지에는 비어 있다.
     pub beside: Option<PageName>,
     /// 화면 키보드가 열려 있는지 여부.
     pub typing: bool,
@@ -304,6 +304,12 @@ impl Room<'_> {
     /// 태블릿처럼 큰 화면인지 여부.
     pub fn large(&self) -> bool {
         self.width.min(self.height) >= self.dp(LARGE)
+    }
+
+    /// 아래의 막대와 알림을 가운데에 놓을 자리의 왼쪽 끝과 폭. 막대가 아래에 있으면 옆에 목록이 있어도 화면의 가운데라, 탭을 바꿔도 막대가 움직이지 않는다.
+    pub fn floor(&self) -> (f32, f32) {
+        let left = if self.rail.is_empty() { self.rail.start } else { self.insets[3] };
+        (left, self.width - self.insets[1] - left)
     }
 
     /// 폭이 `width`인 창을 가운데에 놓을 때의 왼쪽 끝. 왼쪽에 막대가 있으면 막대를 뺀 나머지의 가운데라, 뒤에 있는 내용과 가운데가 같다.
