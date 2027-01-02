@@ -3010,7 +3010,7 @@ impl Keyboard {
         let next = controller().next_typed();
         self.session.typing.take_if(|_| touched);
         let heard = self.session.typing.clone();
-        let edits = self.session.reopen(Opening {
+        let opening = Opening {
             way,
             field: self.field,
             reading,
@@ -3020,7 +3020,11 @@ impl Keyboard {
             strange: strange && !untouched,
             named: self.is_named(),
             next,
-        });
+        };
+        // 고른 글이 있거나 키 입력만 받는 칸이면 자판이 조합을 이어 가지 않는다.
+        let goes_on = !editor.raw && self.selected.is_none();
+        let keys = goes_on.then(|| self.scene.keys());
+        let edits = self.session.reopen(opening, keys);
         // 말하던 칸인지 알 수 없어 넣지 않는 말은 앱의 기록에 있다고 알린다.
         match (&heard, &self.session.typing) {
             (Some(heard), None) => self.leave_words(heard, i32::MAX, kept),

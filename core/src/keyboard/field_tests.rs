@@ -1117,6 +1117,7 @@ impl Keyboard {
         self.opened = true;
         self.input.reader.open();
         self.session.pen.open();
+        let mut early = None;
         let composing = std::mem::take(&mut self.session.composing);
         if self.typing().composed().is_empty() {
             let before = self.input.near().filter(|_| self.input.chosen.is_none());
@@ -1129,14 +1130,13 @@ impl Keyboard {
             } else {
                 done(self.leave_hand(&mut ()));
             }
-            if let Some(keys) = &mut self.keys {
-                let at = self.input.place(self.input.cursor);
-                keys.hold_on();
-                keys.open(editor(), &before.unwrap_or_default(), Cursor { start: at, end: at, composed: -1 });
-            }
+            early = before;
+        } else if let Some(keys) = &mut self.keys {
+            keys.leave_aside();
         }
         self.make_sure();
         let before = self.input.near().or_else(|| self.input.told());
+        let known = early.or_else(|| before.clone()).unwrap_or_default();
         let chosen = done(self.input.seen()).is_some_and(|seen| super::patch::selected(&seen).is_some());
         // 앱은 웹의 칸이면 커서의 자리를 보고 다른 빈 칸인지 가린다.
         let reading = match before.as_deref() {
@@ -1150,7 +1150,12 @@ impl Keyboard {
             before => before.map_or(Reading::Failed, Reading::Text),
         };
         let opening = Opening { restless: true, ..self.opening(Way::Again, reading) };
-        let edits = self.session.reopen(opening).expect("it goes on");
+        let edits = self.session.reopen(opening, self.keys.as_mut()).expect("it goes on");
+        if let Some(keys) = &mut self.keys {
+            let at = self.input.place(self.input.cursor);
+            keys.hold_on();
+            keys.open(editor(), &known, Cursor { start: at, end: at, composed: -1 });
+        }
         self.write(edits);
     }
 
@@ -1176,7 +1181,8 @@ impl Keyboard {
         self.input.reader.wrote();
         self.see(told);
         // 자판의 로직은 커서가 조합하던 글의 바로 뒤에 없으면 조합을 끝낸다. 앞서 한 일의 늦은 알림은 가려낸다.
-        if self.input.touched && !self.typing().speaks() {
+        // 자판이 있으면 그 시험이 자판에 직접 알린다.
+        if self.input.touched && !self.typing().speaks() && self.keys.is_none() {
             self.finish_hand();
         }
         self.input.touched &= !self.input.updates.is_empty();
@@ -1186,6 +1192,9 @@ impl Keyboard {
         self.session.pen.told(told.composed.map_or(-1, |end| end as i32));
         self.typing().stand();
         if done(Host::select(self, &mut (), told.composed == Some(told.cursor))) {
+            if self.keys.is_some() {
+                composed::told(self);
+            }
             self.compare();
         }
     }
@@ -1205,7 +1214,7 @@ impl Keyboard {
             self.let_be();
         }
         let opening = Opening { before: read.as_deref(), ..self.opening(Way::Again, Reading::Untouched) };
-        let edits = self.session.reopen(opening).expect("it goes on");
+        let edits = self.session.reopen(opening, None).expect("it goes on");
         self.write(edits);
         self.closed = true;
         if let Some(range) = self.input.underlined.clone().filter(|_| forgets) {
@@ -1231,7 +1240,7 @@ impl Keyboard {
         let reading = read.as_deref().map_or(Reading::Failed, Reading::Text);
         let way = if self.restarts { Way::Renewed } else { Way::Anew };
         let opening = Opening { after: after.as_deref(), strange: self.strange, ..self.opening(way, reading) };
-        let edits = self.session.reopen(opening);
+        let edits = self.session.reopen(opening, None);
         let goes_on = edits.is_some();
         match edits {
             Some(edits) => {

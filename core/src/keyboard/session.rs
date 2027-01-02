@@ -12,7 +12,7 @@ use super::{
     undoing::{Miss, Undo},
 };
 use crate::{
-    keys::Action,
+    keys::{Action, Keys, Standing},
     state::{Segment, SegmentState},
 };
 
@@ -139,7 +139,9 @@ impl Session {
 
     /// 다시 열린 입력란에서 받아쓰던 글을 이어 간다. 넣을 글을 돌려준다. 받아쓰던 칸인지 알 수 없으면 `None`이고, 받아쓰던 글을
     /// 잊는다.
-    pub fn reopen(&mut self, opening: Opening) -> Option<Vec<Edit>> {
+    ///
+    /// 자판 `keys`가 말한 글의 뒤에 줄 세운 글자를 조합하는 중이면 그 글자도 이어서 조합한다. 다음에 [`Keys::open`]을 부른다.
+    pub fn reopen(&mut self, opening: Opening, keys: Option<&mut Keys>) -> Option<Vec<Edit>> {
         let Opening { way, field, reading, before, after, restless, strange, named, next } = opening;
         let Some(mut typing) = self.typing.take() else {
             if way != Way::Again {
@@ -165,7 +167,15 @@ impl Session {
             {
                 self.pen.desk.restless();
                 typing.reconfigure(field);
-                typing.finish_hand()
+                match keys.filter(|keys| typing.is_composing(&keys.composed())) {
+                    Some(keys) => {
+                        // 친 글자도 둔 글이므로 펜이 말한 글과 함께 맞춘다.
+                        keys.keep(Standing::Queued);
+                        self.composing = keys.composed().to_string();
+                        Vec::new()
+                    }
+                    None => typing.finish_hand(),
+                }
             }
             Way::Again => {
                 if matches!(reading, Reading::Apart(_)) {
@@ -599,7 +609,9 @@ pub trait Host {
         }
         // 아직 들어가지 않은 말이 있으면 친 글자가 그 앞에 들어가지 않게 한다.
         let follows = types && pen.desk.must_queue() || pen.desk.last_unsure().is_some();
-        if let Some(typing) = typing.as_mut().filter(|typing| typing.speaks() || typing.withholds() || follows) {
+        if let Some(typing) =
+            typing.as_mut().filter(|typing| typing.speaks() || typing.withholds() || typing.composes() || follows)
+        {
             // 말한 글이 아직 확정되지 않았거나 등록한 글로 바꾸는 중이므로 손으로 친 글을 그 뒤에 줄 세운다.
             let edits = match &action {
                 Action::Commit(text) => Some(typing.hand(text, true)),
@@ -672,7 +684,7 @@ pub trait Host {
         if self.session().waits() {
             return Ok(false);
         }
-        if let Some(typing) = self.session().typing.as_ref().filter(|typing| typing.speaks()) {
+        if let Some(typing) = self.session().typing.as_ref().filter(|typing| typing.speaks() || typing.composes()) {
             if typing.composed().is_empty() {
                 let before = self.near(env)?;
                 self.compare(env, before.as_deref())?;

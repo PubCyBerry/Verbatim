@@ -75,7 +75,7 @@ impl Resuming {
                 }
                 _ => false,
             },
-            Standing::Changed => false,
+            Standing::Queued | Standing::Changed => false,
         };
         if goes_on {
             self.unsure = false;

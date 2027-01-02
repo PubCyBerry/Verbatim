@@ -1833,6 +1833,21 @@ impl Typing {
         self.flush()
     }
 
+    /// 줄 세운 글의 끝에 손으로 조합하는 글.
+    fn hand_open(&self) -> Option<&str> {
+        self.waiting.last().filter(|last| last.id.is_none() && !last.is_done()).map(|last| last.text.as_str())
+    }
+
+    /// 줄 세운 글의 끝에 손으로 조합하는 글이 있는지 여부.
+    pub fn composes(&self) -> bool {
+        self.hand_open().is_some_and(|text| !text.is_empty())
+    }
+
+    /// 줄 세운 글의 끝에 손으로 조합하는 글이 `text`인지 여부.
+    pub fn is_composing(&self, text: &str) -> bool {
+        self.composes() && self.hand_open() == Some(text)
+    }
+
     /// 말한 글의 뒤에 손으로 친 글을 끝에서부터 UTF-16 단위로 `length`만큼 지운다. 길이가 글자의 중간이면 그 글자까지 지운다.
     ///
     /// 손으로 친 글이 더 짧으면 그것만 지운다. 자판의 로직은 아직 확정되지 않은 말한 글을 모르므로, 남은 길이는 다른 글의 길이다.

@@ -25,6 +25,8 @@ pub enum Standing {
     Lost,
     /// 마지막 글쇠가 바꾸기 전의 글이 있다. 글쇠를 누른 순간에 입력란이 다시 열려, 바꾼 글이 옛 입력란으로 가서 없어졌다.
     Behind,
+    /// 말한 글의 뒤에 줄 세운 글이다. 입력란의 글은 말한 글과 함께 맞추므로 견주지 않는다.
+    Queued,
     /// 앱이 글을 바꿨거나 비웠거나, 다른 입력란이다.
     Changed,
 }
@@ -197,6 +199,13 @@ impl Sheet {
                 let put = units(&self.underlined()) as i32 - units(&old) as i32;
                 self.read(&format!("{rest}{joined}"));
                 Some(put)
+            }
+            (Standing::Queued, _) => {
+                let underlined = self.underlined();
+                let joined = underlined.strip_suffix(&*composed).unwrap_or_default();
+                let rest = before.strip_suffix(&*underlined).unwrap_or(before);
+                self.read(&format!("{rest}{joined}"));
+                None
             }
             _ => {
                 self.read(before.strip_suffix(&*composed).unwrap_or(before));

@@ -378,7 +378,7 @@ fn words_left_behind_do_not_go_to_the_next_field() {
             keyboard.input.now = now + 5000;
             keyboard.session.typing = None;
             let opening = keyboard.opening(Way::Anew, Reading::Text(next));
-            assert!(keyboard.session.reopen(opening).is_none());
+            assert!(keyboard.session.reopen(opening, None).is_none());
             let around = keyboard.around();
             keyboard.session.typing = Some(Typing::new(around, FIELD, 2));
             choose(&mut keyboard, 0..next.chars().count());
@@ -418,7 +418,7 @@ fn nothing_is_written_in_a_field_that_cannot_be_told_apart() {
             keyboard.session.pen.open();
             let opening = keyboard.opening(Way::Anew, Reading::Failed);
             keyboard.closed = false;
-            let edits = keyboard.session.reopen(opening);
+            let edits = keyboard.session.reopen(opening, None);
             if keyboard.session.typing.is_none() {
                 keyboard.session.typing = Some(Typing::new("", FIELD, 2));
             }
@@ -481,7 +481,7 @@ fn a_tail_is_not_added_to_a_field_that_does_not_answer() {
                 keyboard.session.pen.open();
                 let opening = keyboard.opening(way, Reading::Failed);
                 keyboard.closed = false;
-                let edits = keyboard.session.reopen(opening);
+                let edits = keyboard.session.reopen(opening, None);
                 if edits.is_none() {
                     // 앱에는 받아쓰는 글이 없다.
                     keyboard.session.typing = Some(Typing::default());

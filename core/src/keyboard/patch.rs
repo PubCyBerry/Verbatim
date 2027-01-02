@@ -427,7 +427,7 @@ impl Patch {
     /// 입력란에 있는 글 `old`를 밑줄 친 글만 바꾸거나 커서에 더해서 `rest`로 만드는 일. 그렇게 할 수 없으면 `None`이다.
     fn join(&self, old: &str, rest: &str, soft: usize) -> Option<Step> {
         let from = self.under.unwrap_or(old.len());
-        if old == rest && (self.under.is_none() || soft == 0 && !rest.contains('\n')) {
+        if old == rest && (self.under.is_none() || soft == 0 && !rest[from..].contains('\n')) {
             // 글이 그대로면 밑줄만 푼다. 다시 넣으면, 읽지 못하는 사이에 사용자가 보낸 칸에 그 글이 또 적힌다.
             return Some(if soft == 0 && self.marked { Step::Finish } else { Step::Keep });
         }
