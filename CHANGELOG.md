@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.25.0](https://github.com/PubCyBerry/Verbatim/compare/v0.24.0...v0.25.0) (2027-01-02)
+
+
+### Features
+
+* **app:** 글꼴 Pretendard를 앱에 담아 앱과 키보드의 글에 사용 ([d657d49](https://github.com/PubCyBerry/Verbatim/commit/d657d49c5fb5cd782f91055aa4c55a2986fa132d)), refs [#1099](https://github.com/PubCyBerry/Verbatim/issues/1099)
+* **app:** 넓은 화면에서 설정을 목록과 나란히 놓고 태블릿의 세로에도 적용 ([388998c](https://github.com/PubCyBerry/Verbatim/commit/388998c6ee54164b9b1c7634e12c717e25f63e5e)), refs [#1075](https://github.com/PubCyBerry/Verbatim/issues/1075)
+* **app:** 넓은 화면에서 홈과 사전을 두 열로 배치 ([5887da5](https://github.com/PubCyBerry/Verbatim/commit/5887da547fd4b5d920174570ccbbe8fda971c791)), refs [#1075](https://github.com/PubCyBerry/Verbatim/issues/1075)
+* **app:** 앱 정보에서 새 버전 확인과 설치, 자동 업데이트 ([4214182](https://github.com/PubCyBerry/Verbatim/commit/4214182b0b0137e4bec3544a116e8f0c88e4af2f)), refs [#1098](https://github.com/PubCyBerry/Verbatim/issues/1098)
+* **app:** 여러 명이 말한 기록의 화면을 제목, 사람, 버튼의 세 층으로 정리 ([b2874c6](https://github.com/PubCyBerry/Verbatim/commit/b2874c6e4fa29fba94208a95b3ab0c0621a6981d)), refs [#1094](https://github.com/PubCyBerry/Verbatim/issues/1094)
+* **win:** Windows 앱, 미리 보기, 시험도 앱에 담은 글꼴 사용 ([c009622](https://github.com/PubCyBerry/Verbatim/commit/c009622669efe2937603dff7f7ef9796174db6b4)), refs [#1099](https://github.com/PubCyBerry/Verbatim/issues/1099)
+
+
+### Bug Fixes
+
+* **app:** 기록이 스스로 닫힌 뒤에도 목록의 옆에 다음 기록을 표시 ([ca8ec3c](https://github.com/PubCyBerry/Verbatim/commit/ca8ec3cdbfd232439d159a677ba522978a58954d)), refs [#1075](https://github.com/PubCyBerry/Verbatim/issues/1075)
+* **app:** 기록이 없는 홈을 한 열의 폭으로 유지 ([24e25e4](https://github.com/PubCyBerry/Verbatim/commit/24e25e4f7b9280cec9730fad4479c373d91f1e57)), refs [#1075](https://github.com/PubCyBerry/Verbatim/issues/1075)
+* **app:** 나란한 두 쪽의 제목과 직접 입력 줄의 그림을 맞추고 정렬을 재는 시험 추가 ([49fa400](https://github.com/PubCyBerry/Verbatim/commit/49fa400121c8608fe20a51896cdb6e59d2e6b1ea)), refs [#1099](https://github.com/PubCyBerry/Verbatim/issues/1099)
+* **app:** 나란한 화면에서 화면 낭독기와 Page Down이 읽는 쪽을 밀게 함 ([55ff2aa](https://github.com/PubCyBerry/Verbatim/commit/55ff2aaa38f20b169e2cab61b3d75e11549fc326)), refs [#1106](https://github.com/PubCyBerry/Verbatim/issues/1106)
+* **app:** 담은 글꼴을 읽지 못하면 시스템의 글꼴 사용 ([5ae4a38](https://github.com/PubCyBerry/Verbatim/commit/5ae4a38ae436d96003aa75b9ba5ffb686e594a9a)), refs [#1099](https://github.com/PubCyBerry/Verbatim/issues/1099)
+* **app:** 사전에서 찾는 동안 남아 있는 단어가 깜박이지 않게 함 ([0e07527](https://github.com/PubCyBerry/Verbatim/commit/0e07527d58aeca59de528c040ae379f5aafb055f)), refs [#1075](https://github.com/PubCyBerry/Verbatim/issues/1075)
+* **app:** 사전의 단어가 옆 열로 사라졌다 나타나지 않고 미끄러지게 함 ([ddf924e](https://github.com/PubCyBerry/Verbatim/commit/ddf924e9f887b64c93de5a36173940c5865f7bec)), refs [#1075](https://github.com/PubCyBerry/Verbatim/issues/1075)
+* **app:** 설치를 미룰 때의 안내를 모든 경우에 맞춤 ([795c235](https://github.com/PubCyBerry/Verbatim/commit/795c2350c936dcdc2ad34a52d248592a9bd3e478)), refs [#1098](https://github.com/PubCyBerry/Verbatim/issues/1098)
+* **app:** 작은 글의 글자 사이를 글꼴이 정한 대로 두고 글자의 가운데를 상수로 통일 ([088c0c3](https://github.com/PubCyBerry/Verbatim/commit/088c0c34a15a5187dbd7af6697a116a388829410)), refs [#1099](https://github.com/PubCyBerry/Verbatim/issues/1099)
+* **app:** 홈의 큰 숫자가 칠해지는 자리를 아래 글의 왼쪽 끝에 맞춤 ([6b98486](https://github.com/PubCyBerry/Verbatim/commit/6b9848652ec6453e27ef95efb784542e32582709)), refs [#1099](https://github.com/PubCyBerry/Verbatim/issues/1099)
+* **keyboard:** 나눈 자판에서 마이크 버튼을 늘 바깥쪽 끝에 유지 ([4d5794a](https://github.com/PubCyBerry/Verbatim/commit/4d5794adc909a119033ac229d79eb4e553e668ba)), refs [#1090](https://github.com/PubCyBerry/Verbatim/issues/1090)
+* **keyboard:** 옮긴 마이크 버튼이 곧 눌리고 완료가 그 자리에 있게 함 ([fdb68f5](https://github.com/PubCyBerry/Verbatim/commit/fdb68f552e54ce3c8e68361c5ffe38ca2572db4d)), refs [#1090](https://github.com/PubCyBerry/Verbatim/issues/1090)
+* **keyboard:** 위쪽 줄의 버튼이 옅어지지 않고 모서리로 드나들게 함 ([30d3383](https://github.com/PubCyBerry/Verbatim/commit/30d3383d2629724ea47afe1159c5d7caf1bc79c4)), refs [#1090](https://github.com/PubCyBerry/Verbatim/issues/1090)
+* **keyboard:** 작은 글자를 새 글꼴에서 가장 높은 글자에 맞춰 키의 위 끝에서 띄움 ([1a22a4c](https://github.com/PubCyBerry/Verbatim/commit/1a22a4cd5668c87d99245f162706a03810da66e6)), refs [#1099](https://github.com/PubCyBerry/Verbatim/issues/1099)
+* **refine:** "혹시"로 물은 말의 물음표를 남기고, 확인의 셈을 한 번으로 줄임 ([02bc084](https://github.com/PubCyBerry/Verbatim/commit/02bc08474248c871886891c9a3e064d4c0e8a55b)), refs [#432](https://github.com/PubCyBerry/Verbatim/issues/432)
+* **refine:** 물음표가 다른 문장으로 옮겨진 답을 버리고, 뗀 자리의 부호와 긴 수의 넘침을 고침 ([af34602](https://github.com/PubCyBerry/Verbatim/commit/af346024ac597f6a0584c3eae9ec6245e7c6ffd1)), refs [#432](https://github.com/PubCyBerry/Verbatim/issues/432)
+* 두 번 두드린 곳으로 옮겨지는 마이크 버튼 ([694194d](https://github.com/PubCyBerry/Verbatim/commit/694194ddc330e95eefcf7a93b44adc262c5beb3d)), refs [#1090](https://github.com/PubCyBerry/Verbatim/issues/1090)
+
 ## [0.24.0](https://github.com/PubCyBerry/Verbatim/compare/v0.23.0...v0.24.0) (2027-01-02)
 
 
