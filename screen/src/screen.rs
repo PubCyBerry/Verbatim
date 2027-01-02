@@ -266,6 +266,8 @@ struct Open {
     board: Board,
     /// 이 페이지를 연 방향.
     turn: Turn,
+    /// 목록의 옆이 비지 않게 앱이 대신 연 것인지 여부. 사용자가 만지면 직접 연 것이 된다.
+    by_app: bool,
 }
 
 /// 크기가 바뀌어도 화면에 남길 항목.
@@ -406,7 +408,7 @@ impl Screen {
         Self {
             data,
             shape,
-            pages: vec![Open { name: PageName::Home, page, board, turn: Turn::Side(false) }],
+            pages: vec![Open { name: PageName::Home, page, board, turn: Turn::Side(false), by_app: false }],
             dock: Dock::new(),
             dock_board,
             toast: Toast::default(),
@@ -522,6 +524,14 @@ impl Screen {
             }
             _ => {}
         }
+        if matches!(event, Event::Records(_)) {
+            // 보던 기록을 지웠거나, 비어 있던 목록에 기록이 생겼다.
+            let seen = self.seen();
+            let closed = self.fill();
+            if self.seen() != seen {
+                self.turn(Turn::Side(true), closed, seen, now);
+            }
+        }
         self.change(Cause::Change);
         for place in self.places() {
             if let Some((page, data)) = self.page(place) {
@@ -576,8 +586,9 @@ impl Screen {
             }
         }
         self.shape = shape;
+        let closed = self.fill();
         if self.seen() != seen {
-            self.turn(Turn::Side(true), Vec::new(), seen.clone(), now);
+            self.turn(Turn::Side(true), closed, seen.clone(), now);
             self.reappear(&seen, now);
         }
         // 글자의 크기나 글꼴도 바뀌었을 수 있다. 바뀌지 않았으면 배치한 글이 폭을 이미 갖고 있다.
@@ -662,6 +673,7 @@ impl Screen {
 
     fn down(&mut self, pointer: i32, at: (f32, f32), now: Time) {
         let scrolls = self.scrolls_at(at.0);
+        self.handle(scrolls);
         let caught = self.board_mut(scrolls).is_some_and(|board| board.scroll.stop(now));
         let (mut on, mut grab, mut act) = (None, None, None);
         'search: for place in self.places().into_iter().rev() {
@@ -892,6 +904,7 @@ impl Screen {
             self.cancel_touch(now);
         }
         let (place, still) = (self.scrolls_at(x), self.shape.reduced);
+        self.handle(place);
         if let Some(board) = self.board_mut(place) {
             if still {
                 board.scroll.jump(board.scroll.at(now) + by);
@@ -986,14 +999,52 @@ impl Screen {
             self.unselect(now);
             return true;
         }
+        // 나란한 목록에서 찾던 것도 뒤로 가면 끝난다.
+        let list = self.list();
         let handled = match self.windows.last_mut() {
             Some((page, _)) => page.back(),
-            None => self.pages.last_mut().is_some_and(|open| open.page.back()),
+            None => {
+                self.pages.last_mut().is_some_and(|open| open.page.back())
+                    || list.is_some_and(|list| self.pages[list].page.back())
+            }
         };
         if handled {
             self.change(Cause::Change);
         }
-        handled || self.close(now) || self.leave(Turn::back, now)
+        if handled || self.close(now) {
+            return true;
+        }
+        // 나란히 보이는 기록과 목록은 함께 떠난다. 기록만 닫으면 그 자리를 다른 기록으로 채워야 한다.
+        if let Some(list) = self.list().filter(|_| matches!(self.page_name(), PageName::Record(_))) {
+            let (seen, turn) = (self.seen(), self.pages[list].turn.back());
+            let closed = self.pages.split_off(list);
+            self.turn(turn, closed, seen.clone(), now);
+            self.reappear(&seen, now);
+            return true;
+        }
+        self.leave(Turn::back, now)
+    }
+
+    /// 목록이 나란하면 옆에 가장 새로운 기록을 열고, 목록이 나란하지 않게 되면 앱이 연 기록을 닫는다. 사용자가 연 것은 그대로 둔다.
+    fn fill(&mut self) -> Vec<Open> {
+        let (last, beside) = (self.pages.len() - 1, self.list());
+        if beside.is_none() && self.pages[last].by_app {
+            return self.pages.split_off(last);
+        }
+        if beside == Some(last)
+            && let Some(newest) = self.data.records.first().map(|record| record.id)
+        {
+            let name = PageName::Record(newest);
+            self.orders.push(Order::Ask(Command::OpenRecord(newest)));
+            let (page, board) = (pages::open(name, &self.data), self.new_board(Cause::Open));
+            self.pages.push(Open { name, page, board, turn: Turn::Side(true), by_app: true });
+        }
+        Vec::new()
+    }
+
+    /// 앱이 대신 연 기록을 사용자가 고르거나 만졌다.
+    fn choose(&mut self) {
+        self.pages.last_mut().expect(HOME).by_app = false;
     }
 
     /// 글 고르기를 끝내고 시스템에 알린다.
@@ -1030,6 +1081,10 @@ impl Screen {
         }
         let seen = self.seen();
         let left = self.pages.pop().expect("there are at least two");
+        // 기록은 지웠을 때 닫힌다. 지운 것을 다시 열지 않게 목록이 새로 올 때 채운다.
+        if left.name == PageName::Dictation {
+            self.fill();
+        }
         self.turn(turn(left.turn), vec![left], seen.clone(), now);
         self.reappear(&seen, now);
         true
@@ -1078,6 +1133,7 @@ impl Screen {
         self.offered = None;
         let from = self.pages.last().expect(HOME);
         if from.name == name {
+            self.choose();
             while self.close(now) {}
             return;
         }
@@ -1094,10 +1150,18 @@ impl Screen {
         if name != PageName::Home && self.page_name() != name {
             let page = pages::open(name, &self.data);
             let board = self.new_board(Cause::Open);
-            self.pages.push(Open { name, page, board, turn });
+            self.pages.push(Open { name, page, board, turn, by_app: false });
         }
+        self.fill();
         while self.close(now) {}
         self.turn(turn, closed, seen, now);
+    }
+
+    /// 사용자가 `place`를 만졌다.
+    fn handle(&mut self, place: Place) {
+        if self.pages.last().is_some_and(|open| open.board.place == place) {
+            self.choose();
+        }
     }
 
     fn new_board(&mut self, cause: Cause) -> Board {

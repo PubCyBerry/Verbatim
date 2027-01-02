@@ -9,6 +9,7 @@ use std::{
     thread,
 };
 
+use verbatim_core::tokens::{LIST, RAIL};
 use verbatim_core::{
     compare::Compare,
     ipc::Command,
@@ -16,7 +17,7 @@ use verbatim_core::{
     sizes::{SIZES, Size, any_density},
 };
 use verbatim_screen::{
-    Act, Calendar, Id, Mark, Next, Order, PageName, Screen, Shape, Time, Touch, TouchKind,
+    Act, Calendar, Id, Laid, Mark, Next, Order, PageName, Screen, Shape, Time, Touch, TouchKind,
     fake::{FakeCalendar, FakeStage},
     most_text, record,
     sample::{App, Case, pages, windows},
@@ -46,6 +47,8 @@ struct Phone {
     shape: Shape,
     text: f32,
     now: Time,
+    /// 기록의 목록을 보는지 여부. 넓으면 옆에 기록이 펼쳐지므로 목록의 것만 본다.
+    lists: bool,
 }
 
 impl Phone {
@@ -64,7 +67,7 @@ impl Phone {
         let app = app(case);
         let screen = Screen::new(Box::new(FakeCalendar), shape);
         let stage = FakeStage { scale: text.min(most_text(size.width)) * density, exact: true, ..FakeStage::default() };
-        let mut phone = Self { screen, stage, app, shape, text, now: Time::ZERO };
+        let mut phone = Self { screen, stage, app, shape, text, now: Time::ZERO, lists: key == "history" };
         for event in phone.app.start() {
             phone.screen.apply(event, phone.now);
         }
@@ -100,6 +103,14 @@ impl Phone {
     fn ask(&mut self, command: Command) {
         for event in self.app.ask(command, FakeCalendar.now() + self.now.as_millis() as u64) {
             self.screen.apply(event, self.now);
+        }
+    }
+
+    /// 읽는 글이나 목록을 민다. 나란하면 목록은 왼쪽의 막대 옆에 있다.
+    fn scroll(&mut self, by: f32) {
+        match self.lists {
+            true => self.screen.wheel((RAIL + LIST / 2.0) * self.shape.density, by, self.now),
+            false => self.screen.nudge(by, self.now),
         }
     }
 
@@ -180,20 +191,27 @@ impl Phone {
         clip.map_or(self.shape.insets[0], |clip| clip.y)
     }
 
-    /// 맨 앞의 것 가운데 `id`가 조금이라도 보이는지 여부. 내용이 다 들어가면 밀리지 않는 항목이 되기도 한다.
+    /// 읽는 곳의 것인지 여부.
+    fn reads(&self, laid: &Laid) -> bool {
+        let beside = laid.rect.x > (RAIL + LIST) * self.shape.density;
+        if self.lists { ["record", "day"].contains(&laid.item.id.0) && !beside } else { laid.front }
+    }
+
+    /// 읽는 곳의 것 가운데 `id`가 조금이라도 보이는지 여부. 내용이 다 들어가면 밀리지 않는 항목이 되기도 한다.
     fn shows(&self, id: Id) -> bool {
         let (top, end) = (self.top(), self.shape.height - self.shape.insets[2]);
         let laid = self.screen.laid(self.now);
-        laid.iter().any(|laid| laid.front && laid.item.id == id && laid.rect.y < end && laid.rect.y + laid.rect.h > top)
+        laid.iter()
+            .any(|laid| self.reads(laid) && laid.item.id == id && laid.rect.y < end && laid.rect.y + laid.rect.h > top)
     }
 
-    /// 맨 앞의 글이나 목록에서 가려지지 않고 보이는 것. 위에서부터다.
+    /// 읽는 글이나 목록에서 가려지지 않고 보이는 것. 위에서부터다.
     fn readable(&self) -> Vec<(Id, Rect)> {
         let (top, bottom) = (self.top(), self.shape.height - self.shape.insets[2]);
         let laid = self.screen.laid(self.now);
         let mut shown: Vec<_> = laid
             .iter()
-            .filter(|laid| laid.front && !laid.item.pinned && laid.rect.h > 0.0)
+            .filter(|laid| self.reads(laid) && !laid.item.pinned && laid.rect.h > 0.0)
             .filter(|laid| laid.rect.y + laid.rect.h > top + 1.0 && laid.rect.y < bottom - 1.0)
             .map(|laid| (laid.item.id, laid.rect))
             .collect();
@@ -307,12 +325,13 @@ fn a_resized_screen_is_the_same_as_one_opened_at_that_size() {
         if phone.shape.typing {
             return;
         }
-        let (before, page) = (phone.seen(), phone.screen.page_name());
+        let before = phone.seen();
         phone.turn(to);
-        if phone.screen.page_name() != page {
+        let new = Phone::new(Case::Crowded, to, text, key);
+        if phone.screen.page_name() != new.screen.page_name() {
             report.add(format!("{key}: 다른 페이지로 바뀜"), at);
         }
-        if let Some(other) = unlike(&phone.seen(), &Phone::new(Case::Crowded, to, text, key).seen()) {
+        if let Some(other) = unlike(&phone.seen(), &new.seen()) {
             report.add(format!("{key}: 처음부터 그 크기로 연 것과 다름. {other}"), at);
         }
         phone.turn(from);
@@ -331,7 +350,7 @@ fn what_was_being_read_stays_on_the_screen() {
             if phone.shape.typing {
                 return;
             }
-            phone.screen.nudge(phone.shape.height * part, phone.now);
+            phone.scroll(phone.shape.height * part);
             phone.settle();
             let Some(&(item, _)) = phone.readable().iter().find(|(_, rect)| rect.y >= phone.top()) else { return };
             // 글은 줄이 다시 나뉘므로 항목이 아니라 적힌 말로 찾는다.
@@ -454,11 +473,11 @@ fn scrolling_after_a_turn_is_not_taken_back() {
             if phone.shape.typing || key == "dictation" {
                 return;
             }
-            phone.screen.nudge(phone.shape.height * part, phone.now);
+            phone.scroll(phone.shape.height * part);
             phone.settle();
             phone.turn(to);
             for by in [-0.3, 0.4] {
-                phone.screen.nudge(phone.shape.height * by, phone.now);
+                phone.scroll(phone.shape.height * by);
                 phone.settle();
                 let was = first(&phone);
                 // 크기가 아닌 까닭으로 다시 배치한다.
@@ -486,7 +505,7 @@ fn a_finger_or_a_fling_goes_on_over_a_turn() {
             }
             phone.shape.reduced = false;
             phone.screen.resize(phone.shape, phone.now);
-            phone.screen.nudge(phone.shape.height, phone.now);
+            phone.scroll(phone.shape.height);
             phone.settle();
             let (x, mut y) = (
                 from.width.min(to.width) * 0.5 * phone.shape.density,
@@ -537,7 +556,7 @@ fn an_anchor_that_is_gone_is_let_go() {
     for (a, b) in TURNS {
         for (from, to) in [(SIZES[a], SIZES[b]), (SIZES[b], SIZES[a])] {
             let mut phone = Phone::new(Case::Crowded, from, 1.0, "history");
-            phone.screen.nudge(phone.shape.height * 1.5, phone.now);
+            phone.scroll(phone.shape.height * 1.5);
             phone.settle();
             let Some((id, _)) = first(&phone) else { continue };
             phone.fit(to);
@@ -548,7 +567,7 @@ fn an_anchor_that_is_gone_is_let_go() {
             let gone = !phone.screen.laid(phone.now).iter().any(|laid| laid.item.id == id);
             let here = phone.readable();
             let step = phone.shape.height * 0.25;
-            phone.screen.nudge(step, phone.now);
+            phone.scroll(step);
             phone.settle();
             let was = first(&phone);
             let there = phone.readable();

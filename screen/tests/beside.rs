@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
+use verbatim_core::ipc::Event;
 use verbatim_core::paint::Rect;
 use verbatim_core::tokens::{LIST, RAIL};
 use verbatim_screen::{
-    Act, Calendar, Order, PageName, Placed, Screen, Shape, Touch, TouchKind,
+    Act, Calendar, Laid, Order, PageName, Placed, Screen, Shape, Touch, TouchKind,
     fake::{FakeCalendar, FakeStage},
     sample::{App, Case},
 };
@@ -97,7 +98,7 @@ impl Rig {
 fn a_record_opens_beside_the_list_and_the_list_stays_still() {
     let mut rig = Rig::new(WIDE);
     let rows = rig.rows();
-    assert!(rows.iter().all(|row| row.x >= RAIL && row.x + row.w <= EDGE) && rig.chosen().is_none());
+    assert!(rows.iter().all(|row| row.x >= RAIL && row.x + row.w <= EDGE));
     rig.tap(rows[1].center());
     let first = rig.record();
     assert!(first.is_some());
@@ -116,10 +117,84 @@ fn a_record_opens_beside_the_list_and_the_list_stays_still() {
     rig.wait(600);
     assert!(rig.record().is_some() && rig.record() != first);
     assert_eq!((rig.rows(), rig.chosen()), (rows.clone(), Some(rows[2])));
-    // 쌓이지 않으므로 한 번에 목록만 남는다.
+    // 쌓이지 않고, 나란한 목록과 함께 떠난다.
     assert!(rig.screen.back(rig.at()));
     rig.wait(600);
-    assert_eq!((rig.screen.page_name(), rig.rows(), rig.chosen()), (PageName::History, rows, None));
+    assert_eq!(rig.screen.page_name(), PageName::Home);
+}
+
+/// 고른 것이 없으면 가장 새로운 기록이 옆에 펼쳐져 있고, 좁아지면 닫힌다.
+#[test]
+fn the_newest_record_opens_by_itself_and_closes_when_the_list_is_alone() {
+    let mut rig = Rig::new(WIDE);
+    let newest = Some(rig.app.newest());
+    for _ in 0..2 {
+        assert_eq!((rig.record(), rig.chosen()), (newest, Some(rig.rows()[0])));
+        assert!(rig.named("더 보기").unwrap().rect.x > EDGE);
+        rig.screen.resize(NARROW, rig.at());
+        rig.wait(600);
+        assert_eq!((rig.screen.page_name(), rig.chosen()), (PageName::History, None));
+        rig.screen.resize(WIDE, rig.at());
+        rig.wait(600);
+    }
+    // 뒤로 가면 기록을 다시 열지 않고 탭을 떠난다.
+    assert!(rig.screen.back(rig.at()));
+    rig.wait(600);
+    assert_eq!(rig.screen.page_name(), PageName::Home);
+}
+
+/// 앱이 펼친 기록이라도 고르거나 만졌으면 좁아져도 남는다.
+#[test]
+fn a_record_that_was_touched_stays_when_the_list_goes() {
+    let ways: [fn(&mut Rig); 3] = [
+        |rig| rig.tap(rig.rows()[0].center()),
+        |rig| rig.tap((EDGE + 200.0, 700.0)),
+        |rig| rig.screen.wheel(EDGE + 200.0, 60.0, rig.at()),
+    ];
+    for touch in ways {
+        let mut rig = Rig::new(WIDE);
+        let newest = rig.record();
+        touch(&mut rig);
+        rig.wait(600);
+        rig.screen.resize(NARROW, rig.at());
+        rig.wait(600);
+        assert!(newest.is_some() && rig.record() == newest && rig.named("뒤로").is_some());
+        assert!(rig.screen.back(rig.at()));
+        rig.wait(600);
+        assert_eq!(rig.screen.page_name(), PageName::History);
+    }
+    // 목록만 밀었으면 기록을 만진 것이 아니다.
+    let mut rig = Rig::new(WIDE);
+    rig.screen.wheel(EDGE - 200.0, 60.0, rig.at());
+    rig.wait(600);
+    rig.screen.resize(NARROW, rig.at());
+    rig.wait(600);
+    assert_eq!(rig.screen.page_name(), PageName::History);
+}
+
+/// 목록에서 찾는 중이면 뒤로 가도 찾기만 끝난다.
+#[test]
+fn going_back_ends_the_search_before_leaving() {
+    let mut rig = Rig::new(WIDE);
+    let search = |laid: &&Laid| laid.item.id.0 == "search";
+    let at = rig.screen.laid(rig.at()).iter().find(search).unwrap().rect.center();
+    rig.tap(at);
+    rig.wait(600);
+    let searches = |rig: &Rig| rig.screen.laid(rig.at()).iter().any(|laid| laid.item.field.is_some());
+    assert!(searches(&rig));
+    assert!(rig.screen.back(rig.at()));
+    rig.wait(600);
+    assert!(!searches(&rig) && rig.record() == Some(rig.app.newest()));
+}
+
+#[test]
+fn nothing_opens_beside_an_empty_list() {
+    let mut rig = Rig::new(WIDE);
+    rig.screen.apply(Event::Records(Vec::new()), rig.at());
+    rig.screen.back(rig.at());
+    rig.screen.go(Act::Open(PageName::History), rig.at());
+    rig.wait(600);
+    assert_eq!((rig.screen.page_name(), rig.chosen()), (PageName::History, None));
 }
 
 #[test]
@@ -173,7 +248,7 @@ fn the_list_hides_and_returns_with_the_width() {
 #[test]
 fn a_record_deleted_from_the_list_closes_beside_it() {
     let mut rig = Rig::new(WIDE);
-    let row = rig.rows()[0].center();
+    let (row, deleted) = (rig.rows()[0].center(), rig.record());
     rig.tap(row);
     rig.wait(600);
     rig.touch(TouchKind::Down, row);
@@ -182,7 +257,9 @@ fn a_record_deleted_from_the_list_closes_beside_it() {
     rig.wait(600);
     rig.tap(rig.named("기록 삭제").unwrap().rect.center());
     rig.wait(600);
-    assert_eq!((rig.screen.page_name(), rig.chosen()), (PageName::History, None));
+    // 그 자리에는 다음으로 새로운 기록이 펼쳐진다.
+    assert_eq!((rig.record(), rig.chosen()), (Some(rig.app.newest()), Some(rig.rows()[0])));
+    assert_ne!(rig.record(), deleted);
 }
 
 #[test]
