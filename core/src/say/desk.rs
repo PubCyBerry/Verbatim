@@ -44,6 +44,13 @@ words! {
         ja: "選択したGPU (未接続)",
         zh: "所选 GPU（未连接）",
     }
+    /// 새 버전을 받는 페이지를 연다.
+    get_update(number: &str) {
+        ko: format!("{number} 버전 다운로드"),
+        en: format!("Download version {number}"),
+        ja: format!("バージョン {number}をダウンロード"),
+        zh: format!("下载版本 {number}"),
+    }
     exit { ko: "종료", en: "Exit", ja: "終了", zh: "退出" }
     download_model { ko: "음성 모델 다운로드", en: "Download speech model", ja: "音声モデルをダウンロード", zh: "下载语音模型" }
     downloading_model {
@@ -199,6 +206,7 @@ mod tests {
             (&["X1", "Y2"], || other_keys("X1", "Y2")),
             (&["37"], || click_to_stop("37")),
             (&["X1"], || click_to_download("X1")),
+            (&["X1"], || get_update("X1")),
             (&["X1"], || microphone_failed("X1")),
         ]);
     }

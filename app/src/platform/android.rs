@@ -16,6 +16,7 @@ mod screenshots;
 mod sending;
 mod service;
 mod typeface;
+mod update;
 
 use std::{
     ffi::CString,
@@ -56,6 +57,9 @@ pub use self::{
     player::Player,
     sending::send,
     service::{nudge, pause_work, set_work, tell_received},
+    update::{
+        abandon, ask_to_install, follow_locale, inspect, install, installed, is_awake, may_install, schedule_updates,
+    },
 };
 use super::{Battery, BatteryStatus, Dirs, Permission};
 use crate::{
@@ -453,15 +457,20 @@ fn is_silent(env: &mut JNIEnv, activity: &JObject, permission: Permission) -> Jn
     Ok(!env.call_method(activity, method, "(Ljava/lang/String;)Z", &[(&name).into()])?.z()?)
 }
 
+/// 시스템의 설정에서 이 앱을 가리키는 주소.
+fn package_uri<'a>(env: &mut JNIEnv<'a>, context: &JObject) -> JniResult<JObject<'a>> {
+    let package = env.call_method(context, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
+    let scheme = env.new_string("package")?;
+    let none = JObject::null();
+    let signature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;";
+    let arguments = [(&scheme).into(), (&package).into(), (&none).into()];
+    env.call_static_method("android/net/Uri", "fromParts", signature, &arguments)?.l()
+}
+
 /// 시스템의 앱 정보 화면을 연다.
 pub fn open_app_settings() {
     on_ui_thread(|env, activity| {
-        let package = env.call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
-        let scheme = env.new_string("package")?;
-        let none = JObject::null();
-        let signature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;";
-        let arguments = [(&scheme).into(), (&package).into(), (&none).into()];
-        let uri = env.call_static_method("android/net/Uri", "fromParts", signature, &arguments)?.l()?;
+        let uri = package_uri(env, activity)?;
         let action = env.new_string("android.settings.APPLICATION_DETAILS_SETTINGS")?;
         let signature = "(Ljava/lang/String;Landroid/net/Uri;)V";
         let intent = env.new_object("android/content/Intent", signature, &[(&action).into(), (&uri).into()])?;

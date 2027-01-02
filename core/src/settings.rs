@@ -86,6 +86,8 @@ pub struct Settings {
     pub locale: Option<Locale>,
     /// 찍은 화면을 클립보드에 넣을지 여부. 음성 키보드를 골라 두고 사진을 볼 수 있게 허용해야 동작한다.
     pub screenshots: bool,
+    /// 새 버전이 나오면 앱을 쓰지 않을 때 저절로 받아 설치할지 여부. 켜지 않으면 사용자가 누를 때만 확인한다.
+    pub updates: bool,
 
     // 앱이 정하는 값. 화면에서 고를 수 없고 자동 시험만 바꾼다. 저장하지 않으므로, 고를 수 있던 앱이 저장한 값은 읽지 않는다.
     /// 말하는 도중에 중간 결과를 보여 줄지 여부.
@@ -139,6 +141,7 @@ impl Default for Settings {
             gestures: Gestures::default(),
             locale: None,
             screenshots: true,
+            updates: false,
         }
     }
 }
@@ -177,6 +180,7 @@ pub enum Change {
     Gestures(Gestures),
     Locale(Option<Locale>),
     Screenshots(bool),
+    Updates(bool),
 }
 
 impl Settings {
@@ -211,6 +215,7 @@ impl Settings {
             Change::Gestures(v) => self.gestures = v.fitted(),
             Change::Locale(v) => self.locale = v,
             Change::Screenshots(v) => self.screenshots = v,
+            Change::Updates(v) => self.updates = v,
         }
     }
 
@@ -423,6 +428,7 @@ mod tests {
             gestures: Gestures::default(),
             locale: None,
             screenshots: true,
+            updates: false,
             // 고를 수 있던 앱이 저장한 값은 읽지 않는다.
             partials: true,
             word_timestamps: true,

@@ -58,7 +58,6 @@ const ENGLISH: &[&str] = &[
     "clear",
     "forget",
     "allow-images",
-    "license",
     "delete-model",
     "delete-npu",
     "history",
@@ -1152,7 +1151,6 @@ fn every_page_and_window_is_listed() {
         Window::Pace => 12,
         Window::AllowNotifications(_) => 13,
         Window::Switch => 14,
-        Window::License => 15,
         Window::Phrase(None) => 16,
         Window::Phrase(Some(_)) => 17,
         Window::Fix(_) => 21,
@@ -1169,12 +1167,12 @@ fn every_page_and_window_is_listed() {
         Window::Trim(_) => 29,
         Window::CostsData(_) => 30,
         Window::Appearance => 26,
-        Window::Person(_) => 32,
+        Window::Person(_) => 15,
     };
     let listed: BTreeSet<_> = pages(0).iter().map(|(.., name)| page(name)).collect();
     assert_eq!(listed, (0..15).collect());
     let listed: BTreeSet<_> = windows(0).iter().map(|(.., name)| window(name)).collect();
-    assert_eq!(listed, (0..33).collect());
+    assert_eq!(listed, (0..32).collect());
     let case = |case: &Case| match case {
         Case::Usual => 0,
         Case::Crowded => 1,

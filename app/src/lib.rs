@@ -26,6 +26,7 @@ mod records;
 mod sent;
 mod sound;
 mod tape;
+mod update;
 mod view;
 
 use std::sync::OnceLock;

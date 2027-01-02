@@ -53,7 +53,8 @@ enum Tail {
     /// 누르면 열린다는 표시.
     Open,
     Switch(bool),
-    Button(Button),
+    /// 왼쪽부터 차례로 놓는다.
+    Buttons(Vec<Button>),
     Progress(Transfer),
     /// 제목의 아래에 놓는다.
     Slider(Slider),
@@ -120,14 +121,23 @@ impl Row {
 
     /// 줄 안의 작은 버튼. 줄은 눌리지 않는다.
     pub fn button(self, text: impl Into<String>, act: Act) -> Self {
-        let button = Button::new(Id("button", self.number), text, act).small();
-        Self { tail: Tail::Button(button), ..self }
+        self.buttons([(text.into(), act)])
+    }
+
+    /// 줄 안에 나란히 놓는 작은 버튼. 셋까지 놓는다.
+    pub fn buttons(self, buttons: impl IntoIterator<Item = (String, Act)>) -> Self {
+        let kinds = ["button", "second-button", "third-button"];
+        let buttons = kinds.into_iter().zip(buttons);
+        let buttons = buttons.map(|(kind, (text, act))| Button::new(Id(kind, self.number), text, act).small());
+        Self { tail: Tail::Buttons(buttons.collect()), ..self }
     }
 
     /// 줄 안의 버튼을 누를 수 있는지 여부.
     pub fn enabled(self, enabled: bool) -> Self {
         let tail = match self.tail {
-            Tail::Button(button) => Tail::Button(button.enabled(enabled)),
+            Tail::Buttons(buttons) => {
+                Tail::Buttons(buttons.into_iter().map(|button| button.enabled(enabled)).collect())
+            }
             tail => tail,
         };
         Self { tail, ..self }
@@ -177,17 +187,30 @@ impl Row {
         }
         let (pad_x, pad_y, gap, colors) = (room.dp(PAD_X), room.dp(PAD_Y), room.dp(GAP), room.colors);
         let inner = width - pad_x * 2.0;
-        if let Tail::Button(button) = &self.tail {
+        let apart = room.dp(S2);
+        let across = |buttons: &[Button], room: &mut Room| {
+            let wide: f32 = buttons.iter().map(|button| button.size(room).0).sum();
+            wide + apart * buttons.len().saturating_sub(1) as f32
+        };
+        if let Tail::Buttons(buttons) = &self.tail {
             let least = narrowest(&self.title, BODY, room).max(narrowest(&self.detail, CAPTION, room));
-            let size = button.size(room);
-            if inner - gap - size.0 < least {
-                // 글자가 커서 제목의 낱말이 잘리면 버튼을 글의 아래에 놓는다.
-                let button = button.clone();
-                let (wide, tall) = button.within(inner, room);
+            let whole = across(buttons, room);
+            if inner - gap - whole < least {
+                // 글자가 커서 제목의 낱말이 잘리면 버튼을 글의 아래에 놓는다. 나란히 놓을 수 없으면 한 줄에 하나씩 놓는다.
+                let buttons = buttons.clone();
                 self.tail = Tail::None;
-                let height = self.arrange(at, width, living, room, items) - pad_y + room.dp(S2);
-                items.push(button.place((at.0 + pad_x, at.1 + height), Some(wide), room));
-                return height + tall + pad_y;
+                let mut height = self.arrange(at, width, living, room, items) - pad_y;
+                let (mut left, beside) = (0.0, whole <= inner);
+                for (i, button) in buttons.into_iter().enumerate() {
+                    let (wide, tall) = if beside { button.size(room) } else { button.within(inner, room) };
+                    if i == 0 || !beside {
+                        height += apart + tall;
+                    }
+                    let corner = (at.0 + pad_x + left, at.1 + height - tall);
+                    items.push(button.place(corner, Some(wide), room));
+                    left += if beside { wide + apart } else { 0.0 };
+                }
+                return height + pad_y;
             }
         }
         let chevron = room.dp(CHEVRON);
@@ -202,7 +225,7 @@ impl Row {
             Tail::None | Tail::Slider(_) => 0.0,
             Tail::Open => (chevron * Icon::Right.ink().w / Icon::BOX).ceil() + gap,
             Tail::Switch(_) => room.dp(live::SWITCH.0) + gap,
-            Tail::Button(button) => button.size(room).0 + gap,
+            Tail::Buttons(buttons) => across(buttons, room) + gap,
             Tail::Progress(_) => bar + gap,
         };
         let space = inner - tail;
@@ -289,9 +312,13 @@ impl Row {
                 items[index].look = look;
                 items.push(item);
             }
-            Tail::Button(button) => {
-                let size = button.size(room);
-                items.push(button.place((right - size.0, middle(size.1)), None, room));
+            Tail::Buttons(buttons) => {
+                let mut left = right - across(&buttons, room);
+                for button in buttons {
+                    let size = button.size(room);
+                    items.push(button.place((left, middle(size.1)), None, room));
+                    left += size.0 + apart;
+                }
             }
             Tail::Progress(transfer) => {
                 let at = (right - bar, middle(Living::progress_height(transfer, bar, room)));
