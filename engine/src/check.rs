@@ -14,7 +14,7 @@ use crate::{
     error,
     npu::length::Lengths,
     samples,
-    writer::Writer,
+    writer::{Allows, Writer},
 };
 
 /// 내용을 아는 음성을 차례로 전사해 기준 글과 비교한다. 하나라도 다르면 거기서 멈춘다.
@@ -33,6 +33,9 @@ pub fn run(asr: &mut Asr) -> DeviceCheck {
     })
 }
 
+/// [`EDITS`]의 맞는 답에는 말한 글에 없는 낱말이 있다. 받아쓴 글을 다듬을 때처럼 제한하면 맞는 GPU도 늘 틀린다.
+const ALLOWS: Allows = Allows::Anything;
+
 /// 언어 모델이 답을 아는 두 가지 부탁을 제대로 하는지 본다. 드라이버가 오류 없이 틀린 값을 내는 GPU를 가린다.
 ///
 /// 읽어 둔 앞부분이 사라지므로 그 뒤에 [`Writer::prepare`]를 부른다. 통과하지 못했는데 [`Writer::on_gpu`]가 false이면 답이 틀린 것이
@@ -43,7 +46,7 @@ pub fn writer(writer: &mut Writer) -> DeviceCheck {
     let opening = edit_opening();
     let mut check = DeviceCheck::default();
     for edit in &EDITS {
-        let answer = writer.tidy(&opening, &edit.request(), edit.text, &|| false);
+        let answer = writer.ask(&opening, &edit.request(), edit.text, ALLOWS, &|| false);
         check.failure = match answer {
             _ if writer.on_gpu() != first => Some(say::app::gpu_error().to_owned()),
             Err(e) => Some(format!("{e:?}")),
@@ -110,6 +113,14 @@ fn check(clips: &[Clip], error: &str, mut transcribe: impl FnMut(&[f32]) -> (Tra
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_writer_can_give_the_right_answers() {
+        for edit in EDITS {
+            assert!(ALLOWS.writes(edit.text, &edit.right()), "{}", edit.text);
+            assert!(!Allows::Copied.writes(edit.text, &edit.right()), "{}", edit.text);
+        }
+    }
 
     #[test]
     fn every_graph_is_checked_once() {

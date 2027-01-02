@@ -45,6 +45,26 @@ impl Rule for Within {
     }
 }
 
+/// 답에 적을 수 있는 것.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Allows {
+    /// 말한 낱말을 차례대로 옮긴 것.
+    Copied,
+    Anything,
+}
+
+impl Allows {
+    fn rule(self, said: &str) -> Option<Within> {
+        matches!(self, Self::Copied).then(|| Within(Copy::new(said)))
+    }
+
+    /// `said`에 `answer`라고 답할 수 있는지 여부.
+    #[cfg(test)]
+    pub(crate) fn writes(self, said: &str, answer: &str) -> bool {
+        self.rule(said).is_none_or(|rule| rule.fits(answer.as_bytes()))
+    }
+}
+
 impl Writer {
     /// `path`는 받은 GGUF나 그것으로 만든 파일이다.
     pub fn open(path: &Path, threads: usize, keep: &Keep) -> std::result::Result<Self, OpenError> {
@@ -108,6 +128,18 @@ impl Writer {
         said: &str,
         aborted: &dyn Fn() -> bool,
     ) -> std::result::Result<Option<Done>, Failure> {
+        self.ask(opening, order, said, Allows::Copied, aborted)
+    }
+
+    /// [`tidy`](Self::tidy)와 같고, 답에 적을 수 있는 것을 `allows`로 정한다.
+    pub(crate) fn ask(
+        &mut self,
+        opening: &[Message],
+        order: &Message,
+        said: &str,
+        allows: Allows,
+        aborted: &dyn Fn() -> bool,
+    ) -> std::result::Result<Option<Done>, Failure> {
         let turns: Vec<Turn> = opening.iter().chain([order]).map(turn).collect();
         let question = Question {
             turns: &turns,
@@ -119,7 +151,11 @@ impl Writer {
             seed: 0,
         };
         let mut listener = Listener { aborted, piece: &mut |_| {} };
-        let answer = self.0.answer_within(&question, &mut listener, &mut Within(Copy::new(said))).map_err(failure)?;
+        let answer = match &mut allows.rule(said) {
+            Some(rule) => self.0.answer_within(&question, &mut listener, rule),
+            None => self.0.answer(&question, &mut listener),
+        };
+        let answer = answer.map_err(failure)?;
         let (times, tokens) = (answer.times, answer.tokens);
         info!(
             "Verbatim",
