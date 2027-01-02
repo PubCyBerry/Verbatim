@@ -544,7 +544,8 @@ impl Patch {
             return Step::Finish;
         }
         match rest.strip_prefix(self.last.as_str()) {
-            Some(tail) if now >= until && !self.chosen && safe && !tail.is_empty() => {
+            // 받아쓰던 칸인지 모르면(`moved`) 읽을 수 있을 때까지 아무것도 적지 않는다.
+            Some(tail) if now >= until && !self.chosen && !self.moved && safe && !tail.is_empty() => {
                 Step::Add { text: tail.to_owned(), soft: 0 }
             }
             // 이어지지 않는 글은 읽을 수 있을 때까지 둔다. 처음부터 쓰면 두 번 적힌다.
