@@ -54,6 +54,9 @@ fn name(place: Option<Side>) -> &'static str {
     }
 }
 
+/// 이름과 가운데와, 옅어진 정도.
+type Body = (String, (f32, f32), f32);
+
 /// 위의 줄의 버튼의 그림만 적는 그림판. 진하기는 그 그림의 색에 견준다.
 #[derive(Default)]
 struct Buttons {
@@ -61,7 +64,7 @@ struct Buttons {
     width: f32,
     /// 알약의 바탕의 색.
     fill: u32,
-    found: Vec<(String, (f32, f32), f32)>,
+    found: Vec<Body>,
 }
 
 impl Canvas for Buttons {
@@ -198,7 +201,7 @@ impl Rig {
     }
 
     /// 위의 줄에 보이는 버튼의 그림마다 이름과 가운데와, 옅어진 정도.
-    fn bodies(&mut self) -> Vec<(String, (f32, f32), f32)> {
+    fn bodies(&mut self) -> Vec<Body> {
         self.now += 16;
         let (strip, width, fill) =
             (self.scene.strip(), self.scene.shape.width, self.scene.theme().fill.0 & 0x00ff_ffff);
@@ -567,6 +570,48 @@ fn there_is_room_to_tap_beside_a_pill() {
             assert!(free.len() >= 40, "{} {place:?} {row}: {}", board.0, free.len());
             let (x, y) = rig.scene.pill_button().center();
             assert_eq!(rig.scene.vacant(x, y, rig.now), None);
+        }
+    }
+}
+
+/// 쪽을 옮기지 않아도, 옆에 버튼이 생기거나 없어져 자리가 바뀐 버튼은 이어서 미끄러진다.
+#[test]
+fn a_button_that_gives_way_slides_to_its_new_place() {
+    type Act = fn(&mut Scene, u64);
+    let undone: Act = |scene, now| scene.set_tidied(false, now);
+    let tidied: Act = |scene, now| scene.set_tidied(true, now);
+    let pasted: Act = |scene, _| scene.set_copied(false);
+    let copied: Act = |scene, _| scene.set_copied(true);
+    for (board, place) in BOARDS.iter().flat_map(|board| PLACES.map(|place| (board, place))) {
+        for (row, act) in [
+            ("붙여넣기와 되돌리기", undone),
+            ("붙여넣기 버튼", tidied),
+            ("붙여넣기와 되돌리기", pasted),
+            ("되돌리기", copied),
+        ] {
+            for emojis in [true, false] {
+                let mut rig = Rig::new(board, place, row);
+                rig.scene.set_emojis(emojis);
+                rig.wait(1_500);
+                let mut last = rig.bodies();
+                let first = last.clone();
+                act(&mut rig.scene, rig.now);
+                let frames: Vec<_> = (0..60).map(|_| rig.bodies()).collect();
+                let after = frames.last().unwrap();
+                let there = |all: &[Body], name: &str| all.iter().any(|(other, ..)| other == name);
+                // 앞에도 뒤에도 있는 것만 본다. 생기거나 없어지는 것은 제자리에서 나타나고 사라진다.
+                for name in ["Paste", "Undo"].into_iter().filter(|name| there(&first, name) && there(after, name)) {
+                    for (frame, bodies) in frames.iter().enumerate() {
+                        let case = format!("{} {place:?} {row} {emojis} {frame} {name}", board.0);
+                        let find = |all: &[Body]| all.iter().filter(|body| body.0 == name).cloned().collect::<Vec<_>>();
+                        let (now, was) = (find(bodies), find(&last));
+                        assert!(now.len() == 1 && now[0].2 > 0.99, "{case}: {now:?}");
+                        assert!((now[0].1.0 - was[0].1.0).abs() < 44.0, "{case}: {was:?} {now:?}");
+                        last.clone_from(bodies);
+                    }
+                    last.clone_from(&first);
+                }
+            }
         }
     }
 }
