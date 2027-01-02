@@ -592,7 +592,7 @@ fn what_was_copied_is_shown_before_it_is_pasted() {
             let (pill, mic) = (node.rect, rect(&scene, Target::Mic, 0));
             let left = rect(&scene, Target::Board, 0);
             assert!(mic.w >= 44.0 && pill.x >= left.x + left.w && pill.x + pill.w <= mic.x, "{what}: {pill:?} {mic:?}");
-            assert!(undo || pill.w >= (width - 120.0 - 52.0).min(400.0), "{what}: {pill:?}");
+            assert!(undo || pill.w >= (width - 120.0 - 52.0 - 44.0).min(300.0), "{what}: {pill:?}");
             if undo {
                 let undo = rect(&scene, Target::Undo, 0);
                 assert!(pill.x + pill.w <= undo.x && undo.x + undo.w <= mic.x + 0.1, "{what}: {pill:?} {undo:?}");
@@ -853,7 +853,7 @@ fn on_a_split_board_it_sits_between_the_two_microphones() {
             assert_eq!((one, other), before, "{width} {emojis}");
             assert_eq!(scene.mic_drawn(30), other, "{width} {emojis}");
             let middle = scene.strip().center().0;
-            assert!((pill.center().0 - middle).abs() < 1.0 && pill.w >= 340.0, "{width} {emojis}: {pill:?}");
+            assert!((pill.center().0 - middle).abs() < 1.0 && pill.w >= 250.0, "{width} {emojis}: {pill:?}");
             for node in scene.nodes(0).iter().filter(|node| node.rect.y < 10.0 && node.target != Target::Paste) {
                 let Rect { x, w, .. } = node.rect;
                 assert!(x + w <= pill.x || x >= pill.x + pill.w, "{width} {emojis}: {node:?} {pill:?}");
@@ -3566,15 +3566,11 @@ fn two_taps_beside_the_buttons_bring_them_back_to_the_middle() {
 #[test]
 fn two_taps_do_not_move_the_buttons_when_the_row_is_in_use() {
     type Act = fn(&mut Scene);
-    let cases: [(&str, Act); 5] = [
+    let cases: [(&str, Act); 4] = [
         ("낱말의 제안", |scene| {
             let mut now = 0;
             tap_key(scene, &mut now, Code::Char('ㅂ'));
             assert!(scene.suggestions_shown());
-        }),
-        ("복사한 글", |scene| {
-            scene.set_copied(true);
-            scene.set_preview(Some(Preview::Line("회의".to_owned())));
         }),
         ("듣기", |scene| scene.set_face(LISTENING, 0)),
         ("낮은 화면", |scene| scene.resize(Shape { width: 780.0, screen: 360.0, ..SHAPE })),

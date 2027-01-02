@@ -99,7 +99,7 @@ pub(super) const MIC: f32 = 52.0;
 /// 마이크 버튼의 폭(dp). 왼쪽, 가운데, 오른쪽이 같다. 한쪽에 모았으면 치든 안 치든 그대로다. 좁은 화면에서는 글이 들어갈 자리를 남기려고 [`MIC`]까지 줄인다.
 const MIC_LONG: f32 = 2.0 * S10;
 /// 위의 줄의 버튼 하나의 폭(dp).
-const SEAT: f32 = 44.0;
+pub(super) const SEAT: f32 = 44.0;
 
 /// 음성 판에서 마이크 버튼을 둘러싼 고리의 가장 큰 반지름과 버튼 사이의 틈(dp).
 const RING: f32 = 110.0;
@@ -1529,11 +1529,11 @@ impl Scene {
     /// 있거나, 버튼을 옮길 수 없는 판이면 없다.
     pub(super) fn vacant(&self, x: f32, y: f32, now: u64) -> Option<Option<Side>> {
         let empty = match self.strip_row() {
-            Row::Calm => true,
+            Row::Calm | Row::Hint | Row::Clip => true,
             Row::Words => self.suggested.is_empty(),
             _ => false,
         };
-        let moves = self.keys.gestures().moves && self.mic_above() && !self.low();
+        let moves = self.can_move();
         // 되돌리기나 붙여넣기가 곧 나오거나 방금 없어진 자리를 거듭 누르는 것은 두드린 것이 아니다.
         let held = |target| self.held.iter().any(|(held, until)| *held == target && now < *until);
         let kept = (self.undo_placed() || held(Target::Undo)) && self.undo_button().contains(x, y)
@@ -1546,6 +1546,11 @@ impl Scene {
         let inside = x >= middle.x && x < middle.x + middle.w;
         let nearest = places.into_iter().min_by(|a, b| away(a).total_cmp(&away(b)));
         if inside { Some(None) } else { nearest }.filter(|_| free)
+    }
+
+    /// 위의 줄의 빈 곳을 두드려 버튼을 옮길 수 있는 판인지 여부.
+    pub(super) fn can_move(&self) -> bool {
+        self.keys.gestures().moves && self.mic_above() && !self.low()
     }
 
     /// 위의 줄의 빈 곳을 두 번 두드리면 둘째로 두드린 곳의 자리로 버튼을 옮긴다. 옮겼는지를 돌려준다.
@@ -2070,7 +2075,8 @@ impl Scene {
             return self.fan().spot(UNDO);
         }
         if let Some(side) = self.strip_side() {
-            let [paste, _] = self.passing_width();
+            // 어느 쪽에서나 붙여넣기가 되돌리기의 왼쪽이다. 옮길 때 둘이 엇갈리지 않는다.
+            let paste = if side == Side::Left { self.passing_width()[0] } else { 0.0 };
             return self.seat_from(side, self.kept_width() + paste, self.undo_width());
         }
         if self.mic_centered() {
@@ -2094,7 +2100,8 @@ impl Scene {
             return self.clip_in_row(self.tail() - self.reserved());
         }
         if let Some(side) = self.strip_side() {
-            return self.seat_from(side, self.kept_width(), self.dp(SEAT));
+            let undo = if side == Side::Right { self.passing_width()[1] } else { 0.0 };
+            return self.seat_from(side, self.kept_width() + undo, self.dp(SEAT));
         }
         if self.mic_centered() {
             let slot = self.slot();
@@ -2164,7 +2171,7 @@ impl Scene {
     }
 
     /// 그림과 네 글자의 이름이 들어가는 버튼의 폭.
-    fn named(&self) -> f32 {
+    pub(super) fn named(&self) -> f32 {
         self.dp(S10) + self.sp(56.0)
     }
 
