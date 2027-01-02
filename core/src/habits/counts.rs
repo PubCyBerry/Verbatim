@@ -3,6 +3,8 @@
 //! 글자로 남기는 것은 서로 다른 때에 여러 번 쓴 것뿐이다. 그 전에는 [`Key`]를 섞은 해시로만 알아본다. 한 번 이어진 낱말도 그렇게 해야, 이어진 것을
 //! 따라가 한 번 쓴 문장을 되살릴 수 없다.
 
+use std::collections::HashMap;
+
 use super::{
     file::{File, Old, VERSION},
     plain::{is_number, learnable, spoken_words, starts_number},
@@ -10,7 +12,7 @@ use super::{
 use crate::{
     keyed::Key,
     keys::{
-        Text, lexicon,
+        Text, hangul, lexicon,
         words::{Best, Own, SHOWN, Strokes, from, rank, write},
     },
     refine::words::split_josa,
@@ -32,9 +34,6 @@ const OWN: f32 = 8.0;
 const HALF: f32 = 5000.0;
 /// 앱의 낱말 목록을 이만큼의 낱말을 쓴 글로 본다. 그보다 많이 쓰면 사용자가 쓴 비율이 더 무겁다.
 const LISTED: f32 = 200.0;
-/// 다 적은 뒤에 다음 낱말을 제안하는 가장 낮은 확률. 맞지 않는 제안이 늘 떠 있지 않게 한다.
-const LIKELY: f32 = 0.1;
-
 /// 문장의 처음에 쓴 낱말로 기억하는 수.
 const MOST_FIRST: usize = 64;
 /// 이어진 둘의 해시에서 문장의 처음을 나타내는 글. 낱말에는 이 글자가 없다.
@@ -314,7 +313,7 @@ impl Counts {
 
     /// 기록에서 빌린 낱말을 바꾼다.
     pub fn lend(&mut self, key: &Key, mut lent: Lent) {
-        lent.0.retain(|(_, word)| self.barred.binary_search(&key.hash(&[word])).is_err());
+        lent.retain(|(_, word)| self.barred.binary_search(&key.hash(&[word])).is_err());
         self.lent = lent;
     }
 
@@ -334,12 +333,15 @@ impl Counts {
         let same = |other: &str| Strokes::of(other).is_some_and(|other| other.get() == strokes.get());
         self.list.retain(|known| known.strokes != strokes.get());
         self.settle();
-        for (_, lent) in self.lent.0.extract_if(.., |(form, _)| form == strokes.get()) {
-            let hash = key.hash(&[&lent]);
+        for (_, lent) in
+            from(&self.lent.words, strokes.get(), |(form, _)| form).filter(|(form, _)| form == strokes.get())
+        {
+            let hash = key.hash(&[lent]);
             if let Err(at) = self.barred.binary_search(&hash) {
                 self.barred.insert(at, hash);
             }
         }
+        self.lent.retain(|(form, _)| form != strokes.get());
         // 앱에 든 목록은 바꿀 수 없으므로 지운 것을 따로 적어 둔다.
         let listed = lexicon::starting(strokes.get()).next().map(|(listed, _)| listed).filter(|listed| same(listed));
         if let Some(listed) = listed.filter(|listed| !self.hidden.iter().any(|hidden| hidden == listed)) {
@@ -356,17 +358,19 @@ impl Counts {
         });
     }
 
-    /// `typed`로 시작하는 낱말. `typed`가 비었으면 `previous`의 다음에 쓸 낱말이다. 쓸 확률이 높은 것이 처음이다.
+    /// `typed`로 시작하는 낱말. 쓸 확률이 높은 것이 처음이다.
     pub fn suggest(&self, key: &Key, own: &Own, typed: &str, previous: &str, out: &mut Vec<Text>) {
         let mut choice = Choice::new(self, key, own, typed, previous);
-        if !typed.is_empty() {
-            choice.offer_learned();
-            choice.offer_listed();
-        } else if !previous.is_empty() {
-            // 문장의 처음에는 붙여넣기 버튼을 두고, 한 글자라도 적은 뒤에 제안한다.
-            choice.offer_next();
-        }
+        choice.offer_learned();
+        choice.offer_listed();
         write(&choice.best, typed, out);
+    }
+
+    /// `previous`의 다음에 쓸 낱말. 비어 있으면 문장의 처음이고, 확률이 `least`보다 낮은 것은 뺀다.
+    pub fn next_words(&self, key: &Key, own: &Own, previous: &str, least: f32, out: &mut Vec<Text>) {
+        let mut choice = Choice::new(self, key, own, "", previous);
+        choice.offer_next(least);
+        write(&choice.best, "", out);
     }
 
     /// 저장할 모양. 이어진 것에는 낱말 대신 `words`에서의 번호를 적는다.
@@ -474,25 +478,102 @@ impl Counts {
     }
 }
 
-/// 저장해 둔 기록에 있는 낱말. 글쇠의 순서로 정렬되어 있다.
+/// 저장해 둔 기록에 있는 낱말과 이어진 차례.
 ///
-/// 한 번만 말한 낱말은 통계에 글자로 남기지 않지만, 받아쓴 글은 기록에 있다. 기록이 있는 동안에만 메모리에 두므로, 기록을 지우면 함께 없어진다.
+/// 한 번만 말한 것은 통계에 글자로 남기지 않지만, 받아쓴 글은 기록에 있다. 기록이 있는 동안에만 메모리에 두므로, 기록을 지우면 함께 없어진다.
 #[derive(Clone, Debug, Default)]
-pub struct Lent(Vec<(Vec<u8>, String)>);
+pub struct Lent {
+    /// 낱말의 글쇠와 글자. 글쇠의 순서로 정렬되어 있다. 아래의 번호는 여기에서의 자리다.
+    words: Vec<(Vec<u8>, String)>,
+    /// 번호의 순서로 정렬되어 있다.
+    turns: Vec<Turn>,
+}
+
+/// 낱말 `from`의 뒤에 `to`가 온 횟수.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Turn {
+    from: u32,
+    to: u32,
+    count: u32,
+}
+
+/// 낱말 대신 문장의 처음을 가리키는 번호.
+const OPENING: u32 = u32::MAX;
 
 impl Lent {
     pub fn of(texts: &[impl AsRef<str>]) -> Self {
+        let mut pairs = HashMap::new();
         let mut words = Vec::new();
         for text in texts {
-            spoken_words(text.as_ref(), |word, _| words.extend([word, split_josa(word).0]));
+            spoken_words(text.as_ref(), |word, previous| {
+                words.extend([word, split_josa(word).0]);
+                *pairs.entry((previous, word)).or_insert(0) += 1;
+            });
         }
-        // 앱의 목록에 없는 로마자는 비밀번호일 수 있다.
-        let words = words.into_iter().filter(|word| learnable(word) && wanted(word) == TRUSTED);
-        let mut list: Vec<_> =
+        words.sort_unstable();
+        words.dedup();
+        let words = words.into_iter().filter(|word| lendable(word));
+        let mut words: Vec<_> =
             words.filter_map(|word| Some((Strokes::of(word)?.get().to_vec(), word.to_owned()))).collect();
-        list.sort();
-        list.dedup();
-        Self(list)
+        words.sort_unstable();
+        let mut lent = Self { words, turns: Vec::new() };
+        // 빌리지 않는 낱말의 앞뒤에서는 차례가 끊긴다.
+        let turn = |((from, to), count)| Some(Turn { from: lent.find(from)?, to: lent.find(to)?, count });
+        let mut turns: Vec<_> = pairs.into_iter().filter_map(turn).collect();
+        turns.sort_unstable();
+        lent.turns = turns;
+        lent
+    }
+
+    /// `keeps`가 거짓인 낱말과 거기에서 이어지는 차례를 버린다.
+    fn retain(&mut self, keeps: impl Fn(&(Vec<u8>, String)) -> bool) {
+        let kept = (0..).zip(&self.words).filter(|(_, word)| keeps(word)).map(|(old, _)| old);
+        let places: HashMap<u32, u32> = kept.zip(0..).chain([(OPENING, OPENING)]).collect();
+        if places.len() <= self.words.len() {
+            let place = |number| places.get(&number).copied();
+            let moved = |turn: Turn| Some(Turn { from: place(turn.from)?, to: place(turn.to)?, ..turn });
+            self.turns = std::mem::take(&mut self.turns).into_iter().filter_map(moved).collect();
+            self.words.retain(keeps);
+        }
+    }
+
+    /// 낱말의 번호. 비어 있으면 문장의 처음이다.
+    fn find(&self, word: &str) -> Option<u32> {
+        if word.is_empty() {
+            return Some(OPENING);
+        }
+        let strokes = Strokes::of(word)?;
+        let at = self.words.partition_point(|(form, known)| (form.as_slice(), known.as_str()) < (strokes.get(), word));
+        self.words.get(at).filter(|(_, known)| known == word).map(|_| at as u32)
+    }
+
+    /// 낱말 `previous`의 뒤에 온 것. 비어 있으면 문장의 처음이다.
+    fn after(&self, previous: &str) -> &[Turn] {
+        let Some(from) = self.find(previous) else { return &[] };
+        let start = self.turns.partition_point(|turn| turn.from < from);
+        let length = self.turns[start..].partition_point(|turn| turn.from == from);
+        &self.turns[start..start + length]
+    }
+
+    /// 앞의 낱말이 같은 `turns`에서 글쇠가 `form`인 `word`의 횟수.
+    fn times(&self, turns: &[Turn], form: &[u8], word: &str) -> f32 {
+        let place = |turn: &Turn| {
+            let (known, text) = &self.words[turn.to as usize];
+            (known.as_slice(), text.as_str()).cmp(&(form, word))
+        };
+        turns.binary_search_by(place).map_or(0.0, |at| turns[at].count as f32)
+    }
+}
+
+/// 기록에서 빌려도 되는 낱말인지 여부. 앱의 목록에 없는 로마자는 비밀번호일 수 있다.
+///
+/// "수", "더", "안"처럼 한 글자인 말도 빌려야 차례가 끊기지 않는다. 숫자를 읽은 글자는 번호일 수 있어 뺀다.
+fn lendable(word: &str) -> bool {
+    let mut letters = word.chars();
+    let one = |c: char| hangul::is_syllable(c) && !is_number(word);
+    match (letters.next(), letters.next()) {
+        (Some(c), None) => one(c),
+        _ => learnable(word) && wanted(word) == TRUSTED,
     }
 }
 
@@ -514,7 +595,9 @@ struct Choice<'a> {
     typed: &'a str,
     /// 앞의 낱말 뒤에 쓴 낱말. 앞의 낱말이 없으면 문장의 처음에 쓴 낱말이다.
     next: &'a [(String, f32)],
-    /// `next`의 횟수를 더한 값.
+    /// 기록에서 앞의 낱말 뒤에 온 낱말.
+    lent: &'a [Turn],
+    /// `next`와 `lent`의 횟수를 더한 값.
     all: f32,
     best: Best<'a>,
 }
@@ -526,8 +609,9 @@ impl<'a> Choice<'a> {
             "" => &counts.first[..],
             _ => known().map_or(&[][..], |at| &counts.list[at].next),
         };
-        let all = next.iter().map(|(_, count)| count).sum();
-        Self { counts, key, own, typed, next, all, best: [(0, ""); SHOWN] }
+        let lent = counts.lent.after(previous);
+        let all = next.iter().map(|(_, count)| *count).chain(lent.iter().map(|turn| turn.count as f32)).sum();
+        Self { counts, key, own, typed, next, lent, all, best: [(0, ""); SHOWN] }
     }
 
     /// 사용자의 사전과 배운 낱말, 기록에 있는 낱말. 한 번만 말해 글자로 남지 않은 낱말도 기록에 있는 동안에는 제안한다.
@@ -535,8 +619,10 @@ impl<'a> Choice<'a> {
         let Some(strokes) = Strokes::of(self.typed) else { return };
         let start = strokes.get();
         let (own, lent) =
-            (from(&self.own.0, start, |(form, _)| form), from(&self.counts.lent.0, start, |(form, _)| form));
+            (from(&self.own.0, start, |(form, _)| form), from(&self.counts.lent.words, start, |(form, _)| form));
         let known = from(&self.counts.list, start, |word| &word.strokes).map(|word| (&word.strokes, &word.word));
+        // 한 글자인 것은 차례를 잇는 데만 쓴다.
+        let lent = lent.filter(|(_, word)| word.chars().nth(1).is_some());
         for (form, word) in own.chain(lent).map(|(form, word)| (form, word)).chain(known) {
             self.offer(form, word, None, 0.0);
         }
@@ -555,11 +641,15 @@ impl<'a> Choice<'a> {
     }
 
     /// 앞의 낱말 다음에 쓸 낱말.
-    fn offer_next(&mut self) {
+    fn offer_next(&mut self, least: f32) {
         for (word, _) in self.next {
             if let Some(strokes) = Strokes::of(word) {
-                self.offer(strokes.get(), word, lexicon::level(word), LIKELY);
+                self.offer(strokes.get(), word, lexicon::level(word), least);
             }
+        }
+        for turn in self.lent {
+            let (form, word) = &self.counts.lent.words[turn.to as usize];
+            self.offer(form, word, lexicon::level(word), least);
         }
     }
 
@@ -572,11 +662,11 @@ impl<'a> Choice<'a> {
         let word = known.filter(|_| !own).map_or(word, |known| &known.word);
         // 글자로 남지 않은 낱말도 해시나 기록으로 알아본다. 한 번만 써도 다음부터 앞에 나온다.
         let once = || {
-            let lent = counts.lent.0.binary_search_by(|(lent, _)| lent.as_slice().cmp(form)).is_ok();
+            let lent = counts.lent.words.binary_search_by(|(lent, _)| lent.as_slice().cmp(form)).is_ok();
             f32::from(lent || counts.once.has(stage(self.key, [word, ""], 1)))
         };
         let count = known.map_or_else(once, |known| known.count) + if own { OWN } else { 0.0 };
-        let chance = self.chance(word, count, level);
+        let chance = self.chance(form, word, count, level);
         // "Me"를 적었으면 "me"는 "Me"로 바뀌어 적던 글과 같아진다.
         let capital = self.typed.starts_with(|c: char| c.is_ascii_uppercase());
         let done = word == self.typed
@@ -590,15 +680,13 @@ impl<'a> Choice<'a> {
     ///
     /// 사용자가 쓴 비율과 목록의 비율을 섞고, 앞의 낱말 뒤에 쓴 비율을 다시 섞는다. 앞의 낱말 뒤에 온 낱말이 여러 가지일수록 다음에도 다른
     /// 낱말이 올 수 있으므로 앞의 낱말을 덜 믿는다(Witten-Bell).
-    fn chance(&self, word: &str, count: f32, level: Option<u8>) -> f32 {
+    fn chance(&self, form: &[u8], word: &str, count: f32, level: Option<u8>) -> f32 {
         let korean = word.chars().next().is_some_and(|c| !c.is_ascii());
         let listed = level.map_or(0.0, |level| lexicon::share(level, korean));
         let alone = (count + LISTED * listed) / (self.counts.all + LISTED);
-        if self.next.is_empty() {
-            return alone;
-        }
-        let after = self.next.iter().find(|(next, _)| next == word).map_or(0.0, |(_, count)| *count);
-        let doubt = self.next.len() as f32 + 1.0;
+        let learned = self.next.iter().find(|(next, _)| next == word).map_or(0.0, |(_, count)| *count);
+        let after = learned + self.counts.lent.times(self.lent, form, word);
+        let doubt = (self.next.len() + self.lent.len()) as f32 + 1.0;
         (after + doubt * alone) / (self.all + doubt)
     }
 }

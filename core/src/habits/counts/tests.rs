@@ -61,7 +61,7 @@ impl User {
         let (key, mut out) = (key(), Vec::new());
         let mut choice = Choice::new(&self.counts, &key, own, typed, previous);
         if typed.is_empty() {
-            choice.offer_next()
+            choice.offer_next(0.0)
         } else {
             choice.offer_learned()
         }
@@ -296,7 +296,7 @@ fn a_new_keyboard_suggests_common_words() {
     assert!(new.filled("Th").contains(&"The".to_owned()));
     assert!(new.filled("mond").contains(&"Monday".to_owned()));
     // 적은 것이 없으면 무엇을 적을지 짐작하지 않는다.
-    assert!(new.filled("").is_empty());
+    assert!(new.known("", "").is_empty());
     // 다 적은 낱말은 제안하지 않는다.
     assert!(!new.filled("안녕하세요").contains(&"안녕하세요".to_owned()));
 }
@@ -489,7 +489,6 @@ fn a_word_seldom_said_next_is_not_offered() {
         user.say(&format!("오늘 {word}"), 9);
     }
     assert!(!user.known("", "오늘").contains(&"회의".to_owned()));
-    assert!(user.filled("").is_empty());
 }
 
 #[test]
@@ -516,7 +515,8 @@ fn a_broken_count_does_not_spoil_the_rest() {
 fn words_lent_by_the_records_are_suggested_but_not_saved() {
     let mut user = User::default();
     user.counts.lend(&key(), Lent::of(&["판교역에 가자 hong@example.com Kubernetes 010-1234-5678"]));
-    assert_eq!(user.known("판", "")[..], ["판교역", "판교역에"]);
+    // 문장의 처음에 말한 것이 앞이다.
+    assert_eq!(user.known("판", "")[..], ["판교역에", "판교역"]);
     assert!(user.known("hong", "").is_empty() && user.known("kub", "").is_empty() && user.known("exa", "").is_empty());
     assert!(!user.json().contains("판교역") && user.words().is_empty());
     // 띄어 적은 번호와 말로 읽은 이메일은 조각도 빌리지 않는다.
@@ -532,4 +532,50 @@ fn words_lent_by_the_records_are_suggested_but_not_saved() {
     user.counts.lend(&key(), Lent::of(&["판교역에 가자"]));
     assert_eq!(user.known("판", ""), ["판교역에"]);
     assert!(!user.json().contains("판교역"));
+}
+
+/// 기록에서 빌린 차례로 `previous`의 뒤에 제안하는 낱말.
+fn next(user: &User, previous: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    user.counts.next_words(&key(), &Own::default(), previous, 0.0, &mut out);
+    out.iter().map(|text| text.to_string()).collect()
+}
+
+#[test]
+fn words_follow_as_the_records_say() {
+    let mut user = User::default();
+    user.counts.lend(&key(), Lent::of(&["나는 할 수 있어. 오늘 할 일이 많아", "내일 할 일이 많아"]));
+    // 한 글자인 낱말에서도 끊기지 않는다.
+    assert_eq!(next(&user, "할"), ["일이", "수"]);
+    assert_eq!(next(&user, "수"), ["있어"]);
+    // 비어 있으면 문장의 처음이다.
+    let first = next(&user, "");
+    assert!(first.len() == 3 && ["나는", "오늘", "내일"].iter().all(|word| first.contains(&(*word).to_owned())));
+    assert!(next(&user, "많아").is_empty() && next(&user, "없는").is_empty());
+    // 저장하지 않고, 기록을 지우면 없어진다.
+    assert!(user.words().is_empty() && user.counts.file(&key()).next.is_empty());
+    user.counts.lend(&key(), Lent::default());
+    assert!(next(&user, "할").is_empty());
+}
+
+#[test]
+fn what_must_not_be_lent_breaks_the_order() {
+    let mut user = User::default();
+    user.counts
+        .lend(&key(), Lent::of(&["비밀번호는 1234 그거야", "암호는 Zorkle 그거야", "번호는 공일공 사팔 그거야"]));
+    for word in ["비밀번호는", "암호는", "번호는", "사팔", "zorkle", "1234"] {
+        assert!(next(&user, word).is_empty(), "{word}");
+    }
+}
+
+#[test]
+fn a_forgotten_word_takes_its_order_with_it() {
+    let mut user = User::default();
+    let texts = ["다온이 내일 온대", "다온이 내일 간대"];
+    user.counts.lend(&key(), Lent::of(&texts));
+    user.counts.forget(&key(), "내일");
+    assert!(next(&user, "다온이").is_empty() && next(&user, "내일").is_empty());
+    user.counts.lend(&key(), Lent::of(&texts));
+    assert!(next(&user, "다온이").is_empty());
+    assert_eq!(next(&user, ""), ["다온이"]);
 }

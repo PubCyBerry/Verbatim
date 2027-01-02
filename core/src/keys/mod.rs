@@ -1393,7 +1393,8 @@ impl Keys {
         if !self.editor.suggest {
             return;
         }
-        let (previous, word) = words::last_words(self.sheet.before());
+        let before = self.sheet.before();
+        let (previous, word) = words::last_words(before);
         self.typed.clear();
         self.typed.push_str(word);
         self.typed.push_str(&self.sheet.composed());
@@ -1402,12 +1403,19 @@ impl Keys {
         if !self.typed.is_empty() && !self.picked {
             self.memory.suggest(&self.own, &self.typed, previous, words);
         }
-        let last = if self.typed.is_empty() { previous } else { &self.typed };
-        self.memory.suggest(&self.own, "", last, next);
+        let (last, least) = match self.typed.as_str() {
+            "" => (previous, 0.0),
+            typed => (typed, words::LIKELY),
+        };
+        next.clear();
+        if !last.is_empty() || words::is_over(before) {
+            // 빈 칸에는 붙여넣기 버튼을 두고, 한 글자라도 적은 뒤에 제안한다.
+            self.memory.next_words(&self.own, last, least, next);
+        }
         next.retain(|word| !words.contains(word) && **word != *last);
         // 검색어에는 이모지를 쓰지 않는다.
         let fits = !self.editor.field.phrase;
-        let emoji = fits.then(|| matching::matching(self.sheet.before(), last)).flatten().and_then(Text::new);
+        let emoji = fits.then(|| matching::matching(before, last)).flatten().and_then(Text::new);
         // 종류마다 한 자리를 먼저 주고, 남은 자리는 적는 낱말에 준다.
         let room = words::SHOWN - usize::from(emoji.is_some());
         words.truncate(room - next.len().min(1));

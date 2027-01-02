@@ -184,6 +184,11 @@ impl Habits {
         inner.counts.suggest(&inner.key, own, typed, previous, out);
     }
 
+    pub fn next_words(&self, own: &Own, previous: &str, least: f32, out: &mut Vec<Text>) {
+        let inner = self.lock();
+        inner.counts.next_words(&inner.key, own, previous, least, out);
+    }
+
     /// 낱말을 잊는다.
     pub fn forget(&self, word: &str) {
         let mut inner = self.lock();
