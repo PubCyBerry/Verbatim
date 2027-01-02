@@ -44,13 +44,21 @@ pub fn spells_number(word: &str) -> bool {
     !word.is_empty() && word.chars().take(2).all(numeral) && !word.starts_with("천천")
 }
 
-/// 번호나 비밀번호를 말하기 바로 앞의 낱말인지 여부. "카드 번호는", "계좌", "인증번호가"
-fn leads_to_secret(word: &str) -> bool {
-    const KOREAN: [&str; 5] = ["계좌", "비번", "암호", "패스워드", "주민등록"];
-    const ENGLISH: [&str; 4] = ["password", "passcode", "pin", "account"];
-    word.contains("번호")
-        || KOREAN.iter().any(|head| word.starts_with(head))
-        || ENGLISH.iter().any(|whole| word.eq_ignore_ascii_case(whole))
+/// 비밀번호나 번호를 말할 때 쓰는 낱말인지 여부. 낱말의 일부여도 된다. "새비번은", "인증번호가", "OTP는"
+fn names_secret(word: &str) -> bool {
+    #[rustfmt::skip]
+    const KOREAN: [&str; 11] = ["비번", "번호", "암호", "패스워드", "인증", "코드", "핀", "계좌", "카드", "주민", "여권"];
+    // "opinion"의 "pin"은 아니다.
+    const ENGLISH: [&str; 9] = ["otp", "pin", "pins", "code", "codes", "account", "password", "passwords", "passcode"];
+    let latin = word.trim_matches(|c: char| !c.is_ascii_alphabetic());
+    KOREAN.iter().any(|name| word.contains(name)) || ENGLISH.iter().any(|name| latin.eq_ignore_ascii_case(name))
+}
+
+/// `before`의 뒤에 적는 말 바로 앞의 낱말로 볼 것. `previous`이지만, 세 낱말 안에 비밀번호나 번호를 말할 때 쓰는 낱말이 있으면 그것이다. 그 뒤의 말은
+/// [`may_follow`]가 막는다. 비밀번호는 "튤립"처럼 흔한 낱말일 수 있다.
+pub fn leading<'a>(before: &'a str, previous: &'a str) -> &'a str {
+    const NEAR: usize = 3;
+    before.split_whitespace().rev().take(NEAR).find(|word| names_secret(word)).unwrap_or(previous)
 }
 
 /// `previous`의 뒤에 `word`가 온 것을 세고 제안해도 되는지 여부. 번호나 비밀번호의 일부일 수 있으면 거짓이다.
@@ -63,7 +71,7 @@ pub fn may_follow(previous: &str, word: &str) -> bool {
     ];
     let counts = |word: &str| ENGLISH.iter().any(|number| word.eq_ignore_ascii_case(number));
     let korean = spells_number(previous) || spells_number(word);
-    !leads_to_secret(previous) && !korean && !(counts(previous) && counts(word))
+    !names_secret(previous) && !korean && !(counts(previous) && counts(word))
 }
 
 /// 배워도 되는 낱말인지 여부. 숫자가 있거나 숫자를 읽은 말이면 전화번호나 인증 번호일 수 있어 배우지 않는다.
@@ -96,7 +104,8 @@ pub fn spoken_words<'a>(text: &'a str, mut found: impl FnMut(&'a str, &'a str)) 
         let address = mark || after_address || reads_address(next);
         (after_number, after_address) = (number, mark);
         if !split && !address && is_plain(piece) {
-            found(word, previous);
+            let at = piece.as_ptr() as usize - text.as_ptr() as usize;
+            found(word, leading(&text[..at], previous));
         }
         // 문장 부호 뒤의 낱말은 이어진 것으로 보지 않는다.
         previous = if piece.ends_with(word) && !address { word } else { "" };
@@ -116,13 +125,26 @@ mod tests {
         for word in ["두", "세", "한", "삼월", "오전", "이번", "일단", "천천히", "사람", ""] {
             assert!(!spells_number(word), "{word}");
         }
-        for word in ["비밀번호는", "계좌", "계좌번호", "번호는", "인증번호가", "주민번호", "비번", "Password"]
-        {
-            assert!(leads_to_secret(word), "{word}");
+        for word in [
+            "비밀번호는",
+            "계좌",
+            "계좌번호",
+            "번호는",
+            "인증번호가",
+            "주민번호",
+            "비번",
+            "Password",
+            "새비번은",
+            "OTP는",
+            "코드",
+        ] {
+            assert!(names_secret(word), "{word}");
         }
-        for word in ["번개", "카드", "pink", "계획", ""] {
-            assert!(!leads_to_secret(word), "{word}");
+        for word in ["번개", "pink", "opinion", "계획", ""] {
+            assert!(!names_secret(word), "{word}");
         }
+        assert_eq!(leading("새비번은 음 그게 ", "그게"), "새비번은");
+        assert_eq!(leading("새비번은 음 그게 아마 ", "아마"), "아마");
         for (previous, word) in
             [("one", "two"), ("Nine", "oh"), ("double", "seven"), ("번호는", "우리집"), ("이", "팔")]
         {

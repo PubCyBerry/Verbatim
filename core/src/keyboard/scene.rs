@@ -3187,7 +3187,9 @@ impl Scene {
             (self.dirty, self.renamed) = (true, true);
         }
         // 이모지는 잊을 것이 없다.
-        let is_word = |index: usize| self.suggested.get(index).is_some_and(|one| one.what != keys::What::Emoji);
+        let forgets = self.keys.may_forget();
+        let is_word =
+            |index: usize| forgets && self.suggested.get(index).is_some_and(|one| one.what != keys::What::Emoji);
         let held = self.fingers.iter_mut().find_map(|finger| match finger.target {
             Some(Target::Suggestion(index)) if finger.since + FORGET <= now && is_word(index) => {
                 finger.target = None;

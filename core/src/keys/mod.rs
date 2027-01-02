@@ -37,7 +37,7 @@ pub use words::{Own, Suggestion, What};
 
 use crate::{
     dictionary::Entry,
-    habits::{Habits, Permit, TalkPermit, is_plain},
+    habits::{Habits, Permit, TalkPermit, is_plain, leading},
 };
 use aim::Sample;
 use sheet::Sheet;
@@ -993,6 +993,11 @@ impl Keys {
         self.spend_shift();
     }
 
+    /// 제안한 낱말을 잊게 해도 되는지 여부. 기기가 잠긴 동안에는 다른 사람이 누를 수 있다.
+    pub fn may_forget(&self) -> bool {
+        !self.editor.locked
+    }
+
     /// 배운 낱말을 잊는다. 사용자가 제안을 길게 눌러 지울 때 쓴다.
     pub fn forget(&mut self, word: &str) {
         self.memory.habits.forget(word);
@@ -1385,7 +1390,8 @@ impl Keys {
             Piece::Foreign => {}
             Piece::Picked(word) => {
                 let head = text.find(&*word).map_or("", |at| &before[..start + at + word.len()]);
-                self.memory.type_word(&permit, &word, words::last_words(head).0, false);
+                let previous = leading(&head[..head.len() - word.len()], words::last_words(head).0);
+                self.memory.type_word(&permit, &word, previous, false);
             }
             Piece::Typed => {
                 let mut end = start;
@@ -1406,6 +1412,7 @@ impl Keys {
             return;
         }
         let head = &before[..before.len() - word.len()];
+        let previous = leading(head, previous);
         // 문장의 첫 글자여서 대문자로 적은 낱말은 소문자로 배운다.
         let first = self.editor.caps != Caps::Never && sheet::capital(head, Caps::Sentences, true);
         let plain = word.chars().skip(1).all(|c| !c.is_uppercase());
@@ -1452,7 +1459,7 @@ impl Keys {
         let ends = self.used && self.sheet.after().is_none_or(char::is_whitespace);
         if ends && (!last.is_empty() || words::is_over(before)) {
             // 빈 칸에는 붙여넣기 버튼을 두고, 한 글자라도 적은 뒤에 제안한다.
-            habits.next_words(own, last, least, next);
+            habits.next_words(own, leading(before, leading(&self.typed, last)), least, next);
         }
         next.retain(|word| !words.contains(word) && **word != *last);
         // 검색어에는 이모지를 쓰지 않는다.

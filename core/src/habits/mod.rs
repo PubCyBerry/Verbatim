@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub use counts::Lent;
 use counts::{Counts, Place};
 pub use file::{File, Old};
-pub(crate) use plain::is_plain;
+pub(crate) use plain::{is_plain, leading};
 
 use crate::{
     keyed::Key,
