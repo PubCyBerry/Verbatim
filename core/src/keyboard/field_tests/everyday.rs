@@ -15,7 +15,7 @@ const PLACES: [(&str, Place); 7] = [
     ("모두 고름", ("첫말 고름 끝말", "", Some((0, 8)))),
 ];
 
-const ACTS: [&str; 20] = [
+const ACTS: [&str; 22] = [
     "그대로",
     "조합",
     "조합하고 띄움",
@@ -36,6 +36,8 @@ const ACTS: [&str; 20] = [
     "닫았다 엶",
     "화면 돌림",
     "마이크 다시",
+    "고르고 마이크 다시",
+    "말한 것 고르고 마이크 다시",
 ];
 
 const TIMES: [&str; 6] = ["말하기 전", "첫 글 뒤", "둘째 글 뒤", "첫 말 뒤", "마친 뒤", "정리한 뒤"];
@@ -115,6 +117,17 @@ fn act(keyboard: &mut Keyboard, name: &str, parted: &mut bool) -> String {
             keyboard.close(false);
             keyboard.input.now += 300;
             keyboard.turn();
+        }
+        "고르고 마이크 다시" | "말한 것 고르고 마이크 다시" => {
+            let text: String = keyboard.input.text.iter().collect();
+            let word = if name.starts_with("말한") { "아침" } else { "첫말" };
+            let Some(at) = text.find(word) else { return String::new() };
+            let at = text[..at].chars().count();
+            choose(keyboard, at..at + 2);
+            keyboard.wait(300);
+            keyboard.listening = false;
+            keyboard.tidy();
+            keyboard.start();
         }
         "마이크 다시" => {
             keyboard.listening = false;
@@ -438,6 +451,46 @@ fn a_word_selected_right_after_the_speech_is_replaced_by_the_next() {
                 let text = keyboard.input.text();
                 let right = text.starts_with("첫말 ") && text.contains("새 낱말 끝말 내일 아침에 만나요");
                 assert!(right && !text.contains("고름"), "{app:?} {tidies} {gap}: {text:?}");
+            }
+        }
+    }
+}
+
+/// 앱이 멈춰 이어지는 말을 아직 보내지 못한 채, 읽을 수 없는 다른 칸이 열린다. 기다리다가 모르는 칸에 이어 적지 않는다.
+#[test]
+fn a_tail_is_not_added_to_a_field_that_does_not_answer() {
+    for (app, next) in [App::Plain, App::Paragraphs].into_iter().flat_map(|app| [(app, "첫말 끝말"), (app, "")]) {
+        for (silent, wait) in [500, 1700, 20_000].into_iter().flat_map(|silent| [(silent, 0), (silent, 1000)]) {
+            for (closes, way) in [(false, Way::Anew), (false, Way::Renewed), (true, Way::Anew), (true, Way::Renewed)] {
+                let mut keyboard = Keyboard::new(app, FIELD, false, ("앞말 ", ""));
+                keyboard.start();
+                keyboard.wait(300);
+                say(&mut keyboard, false, 0, SegmentState::Listening, "에어로스");
+                keyboard.wait(1000);
+                keyboard.input.silent = keyboard.input.now + 60_000;
+                // 앱이 같은 칸을 한 번 다시 열어, 뒤에 온 말을 아직 보내지 않는다.
+                keyboard.reopen();
+                keyboard.wait(wait);
+                say(&mut keyboard, false, 0, SegmentState::Listening, "에어로스 미스는 남은");
+                if closes {
+                    keyboard.close(false);
+                }
+                let now = keyboard.input.now;
+                keyboard.input = Input::new(app, (next, ""));
+                (keyboard.input.now, keyboard.input.silent) = (now + 300, now + 300 + silent);
+                keyboard.session.pen.open();
+                let opening = keyboard.opening(way, Reading::Failed);
+                keyboard.closed = false;
+                let edits = keyboard.session.reopen(opening);
+                if edits.is_none() {
+                    // 앱에는 받아쓰는 글이 없다.
+                    keyboard.session.typing = Some(Typing::default());
+                    keyboard.typing().end();
+                    keyboard.session.stale = true;
+                }
+                keyboard.write(edits.unwrap_or_default());
+                keyboard.wait(30_000);
+                assert_eq!(keyboard.input.text(), next, "{app:?} {silent} {wait} {closes}");
             }
         }
     }
