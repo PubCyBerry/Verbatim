@@ -1,7 +1,8 @@
-//! 자판의 위의 줄에서 버튼을 모은 쪽이 바뀔 때, 버튼이 새 자리로 가는 것. 옅어지는 것은 없다.
+//! 자판의 위의 줄에서 버튼을 모은 쪽이 바뀔 때, 줄에 있는 것이 새 자리로 가는 것. 옅어지는 것은 없다.
 //!
-//! 마이크 버튼은 보이는 채로 미끄러진다. 음성 키보드와 이모지 버튼은 늘 마이크보다 바깥에 있으므로, 있던 쪽의 모서리로 들어가고 가는 쪽의 모서리에서
-//! 나온다. 그래서 쪽마다 하나씩 두고, 쓰지 않는 쪽의 것은 화면의 밖에 둔다. 나눈 판에서는 마이크 버튼도 쪽마다 하나씩이다.
+//! 모두 보이는 채로 미끄러진다. 음성 키보드와 이모지 버튼은 늘 마이크보다 바깥에 있으므로, 있던 쪽의 모서리로 들어가고 가는 쪽의 모서리에서 나온다.
+//! 그래서 쪽마다 하나씩 두고, 쓰지 않는 쪽의 것은 화면의 밖에 둔다. 나눈 판에서는 마이크 버튼도 쪽마다 하나씩이다. 붙여넣기, 되돌리기, 알약은 하나씩이고
+//! 마이크 버튼과 엇갈리면 그 밑으로 지나간다.
 //!
 //! 누르는 자리는 바로 바뀌고 그림만 뒤따라간다.
 
@@ -14,10 +15,12 @@ use crate::keys::Side;
 /// 새 자리까지 가는 시간(ms). 천천히 출발해 천천히 멈춘다.
 const SLIDES: f32 = 320.0;
 
-/// [`Scene::slide`]가 돌려주는 차례. 음성 키보드, 이모지, 마이크가 왼쪽의 것부터 있다.
-const ROW: usize = 6;
+/// [`Scene::slide`]가 돌려주는 차례. 음성 키보드, 이모지, 마이크가 왼쪽의 것부터 있고 나머지는 하나씩이다.
+const ROW: usize = 9;
 pub(super) const MIC_LEFT: usize = 2;
 pub(super) const MIC_RIGHT: usize = 5;
+pub(super) const PASTE: usize = 6;
+pub(super) const UNDO: usize = 7;
 
 /// 0으로 줄어드는 거리. 도중에 새로 출발하면 그때의 빠르기를 이어받는다.
 #[derive(Clone, Copy, Debug)]
@@ -51,15 +54,21 @@ impl Away {
     }
 }
 
+/// 줄에 있는 것 하나가 멈춰 있을 자리. 줄에 없으면 `None`이다.
+type Home = Option<Rect>;
+
 /// 마지막으로 그린 것.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sliding {
     side: Option<Side>,
     /// 화면의 폭과 마이크 버튼이 쪽마다 있는지 여부. 달라지면 줄이 이어지지 않는다.
     board: (f32, bool),
-    /// 버튼마다 누르는 자리에서 떨어진 거리와 더 넓은 폭.
+    homes: [Home; ROW],
+    /// 누르는 자리에서 떨어진 거리와 더 넓은 폭.
     off: [[Away; 2]; ROW],
     drawn: [Rect; ROW],
+    /// 버튼을 모은 쪽이 바뀐 것이 아닌데 자리가 바뀐 횟수. 그때는 미끄러지지 않고 새것으로 나타난다.
+    turns: [u32; ROW],
 }
 
 impl Sliding {
@@ -68,39 +77,46 @@ impl Sliding {
     }
 }
 
-/// 왼쪽 끝과 오른쪽 끝.
-pub(super) type Lane = (f32, f32);
-
-/// `from`부터 `to`까지 있는 것이 `lane`에 들어가려고 밀린 거리.
-pub(super) fn pushed((from, to): Lane, lane: Lane) -> f32 {
-    (lane.0 - from).max(0.0) + (lane.1 - to).min(0.0)
-}
-
 impl Scene {
-    /// 버튼을 그릴 자리. 쓰지 않는 것은 화면의 밖에 있다.
+    /// 줄에 있는 것을 그릴 자리. 쓰지 않는 쪽의 버튼은 화면의 밖에 있다.
     pub(super) fn slide(&self, now: u64) -> [Rect; ROW] {
-        let (side, apart) = (self.strip_side(), self.mics_apart());
+        let (side, board) = (self.strip_side(), (self.shape.width, self.mics_apart()));
         let homes = self.homes(now);
-        let board = (self.shape.width, apart);
+        let at = homes.map(Option::unwrap_or_default);
         // 줄이 그대로 이어질 때만 움직인다.
         let last = self.slid.get().filter(|last| last.board == board && !self.is_still() && !self.emojis_open());
-        let mut next = last.unwrap_or(Sliding { side, board, off: [[Away::NONE; 2]; ROW], drawn: homes });
-        if next.side != side {
-            // 그림이 지금 있는 자리에서 빠르기를 이어받아 새 자리로 간다.
-            for ((off, was), home) in next.off.iter_mut().zip(next.drawn).zip(homes) {
-                *off = [(off[0], was.x - home.x), (off[1], was.w - home.w)].map(|(off, from)| Away {
+        let fresh = Sliding { side, board, homes, off: [[Away::NONE; 2]; ROW], drawn: at, turns: [0; ROW] };
+        let mut next = last.unwrap_or(fresh);
+        for (i, home) in at.iter().enumerate() {
+            let (was, off) = (next.drawn[i], next.off[i]);
+            if next.homes[i].is_none() || homes[i].is_none() {
+                next.off[i] = [Away::NONE; 2];
+            } else if next.side != side {
+                // 그림이 지금 있는 자리에서 빠르기를 이어받아 새 자리로 간다.
+                next.off[i] = [(off[0], was.x - home.x), (off[1], was.w - home.w)].map(|(off, from)| Away {
                     from,
                     speed: off.speed(now),
                     since: now,
                 });
+            } else if i >= PASTE && next.homes[i] != homes[i] {
+                (next.off[i], next.turns[i]) = ([Away::NONE; 2], next.turns[i].wrapping_add(1));
             }
-            next.side = side;
+            let off = next.off[i];
+            next.drawn[i] = Rect { x: home.x + off[0].at(now), w: home.w + off[1].at(now), ..*home };
         }
-        for ((drawn, off), home) in next.drawn.iter_mut().zip(next.off).zip(homes) {
-            *drawn = Rect { x: home.x + off[0].at(now), w: home.w + off[1].at(now), ..home };
-        }
+        (next.side, next.homes) = (side, homes);
         self.slid.set(Some(next));
         self.make_way(next.drawn)
+    }
+
+    /// 지금 줄에 있는 것이 미끄러지고 있는지 여부.
+    pub(super) fn is_sliding(&self, now: u64) -> bool {
+        self.slid.get().is_some_and(|sliding| sliding.moves(now))
+    }
+
+    /// `item`을 그릴 때의 열쇠. 미끄러지는 동안에는 그대로다.
+    pub(super) fn turn(&self, item: usize) -> u32 {
+        self.slid.get().map_or(0, |sliding| sliding.turns[item])
     }
 
     /// 도중에 방향을 바꾸면 마이크 버튼이 조금 더 가다가 돌아온다. 그만큼 바깥의 버튼을 밀고 간다.
@@ -117,8 +133,8 @@ impl Scene {
         drawn
     }
 
-    /// 버튼이 멈춰 있을 자리.
-    fn homes(&self, now: u64) -> [Rect; ROW] {
+    /// 멈춰 있을 자리.
+    fn homes(&self, now: u64) -> [Home; ROW] {
         let (side, strip) = (self.strip_side(), self.strip());
         let [mut left, mut right] = [Side::Left, Side::Right].map(|side| self.seats_of(side));
         // 모두 화면의 밖으로 나가는 거리. 묶음이 함께 움직인다.
@@ -134,43 +150,17 @@ impl Scene {
         } else if side.is_none() {
             right[2] = self.mic_button();
         }
-        let ([a, b, c], [d, e, f]) = (left, right);
-        [a, b, c, d, e, f]
-    }
-
-    /// 지금 그린 마이크 버튼의 왼쪽과 오른쪽에서, 되돌리기와 붙여넣기 버튼이 들어갈 수 있는 곳. 나눈 판에서는 두 마이크 버튼의 사이 하나다.
-    pub(super) fn lanes(&self, now: u64) -> [Lane; 2] {
-        let [voice, _, twin, voice_right, _, mic] = self.slide(now);
-        let edge = self.edge_width();
-        let (from, to) = (voice.x + edge, voice_right.x + voice_right.w - edge);
-        match (self.mic_above(), self.mics_apart()) {
-            (false, _) => [(from, to); 2],
-            (_, true) => [(twin.x + twin.w, mic.x); 2],
-            _ => [(from, mic.x), (mic.x + mic.w, to)],
-        }
-    }
-
-    /// 붙여넣을 내용이나 바꿀 말을 보여 주는 알약이 줄에 없는지 여부.
-    pub(super) fn pill_free(&self) -> bool {
-        self.previewed().is_none() && self.hinted().is_none()
-    }
-
-    /// 되돌리기나 붙여넣기 버튼의 자리인 `seat`가 지나가는 버튼에 밀린 거리. 둘이 나란히 있으면 함께 밀린다. 알약이 있으면 그 글의
-    /// 위로 밀려 가게 되므로 제자리에 둔다.
-    pub(super) fn pushed(&self, seat: Rect, now: u64) -> f32 {
-        if !self.pill_free() {
-            return 0.0;
-        }
-        let right = |seat: Rect| seat.center().0 > self.mic_button().center().0;
-        let both = [(self.paste_shown(), self.paste_button()), (self.undo_shown(), self.undo_button())];
-        let beside = both.into_iter().filter(|&(shown, other)| shown && right(other) == right(seat));
-        let all = beside.fold(seat, |all, (_, other)| all.union(other));
-        pushed((all.x, all.x + all.w), self.lanes(now)[usize::from(right(seat))])
+        let ([a, b, c], [d, e, f]) = (left.map(Some), right.map(Some));
+        let free = self.previewed().is_none();
+        let paste = (free && (self.paste_shown() || self.paste_lingers())).then(|| self.paste_button());
+        let undo = self.undo_shown().then(|| self.undo_button());
+        let pill = (!free || self.hinted().is_some()).then(|| self.pill_button());
+        [a, b, c, d, e, f, paste, undo, pill]
     }
 
     /// 버튼이 미끄러지는 동안 그 뒤를 바탕으로 덮는다. 지나가는 자리의 글과 겹쳐 보이지 않는다.
     pub(super) fn cover(&self, canvas: &mut dyn Canvas, button: Rect, now: u64) {
-        if self.slid.get().is_some_and(|sliding| sliding.moves(now)) {
+        if self.is_sliding(now) {
             canvas.round_rect(button, 0.0, self.theme.canvas);
         }
     }

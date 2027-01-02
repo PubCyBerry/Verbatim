@@ -10,6 +10,7 @@ use super::{
     scene::{Enter, Order, Scene, Shape, Target},
     sudden_tests::{Seen, What, dice},
 };
+use crate::clip::Preview;
 use crate::keys::{Code, Cursor, Editor, Memory, Side};
 
 const START: Cursor = Cursor { start: 0, end: 0, composed: -1 };
@@ -25,7 +26,22 @@ const BOARDS: [(&str, f32, f32, bool); 6] = [
     ("태블릿 가로 나눔", 1318.0, 824.0, true),
 ];
 
-const ROWS: [&str; 6] = ["비어 있음", "글을 친 뒤", "낱말의 제안", "알림", "붙여넣기 버튼", "듣는 중"];
+const ROWS: [&str; 11] = [
+    "비어 있음",
+    "글을 친 뒤",
+    "낱말의 제안",
+    "알림",
+    "붙여넣기 버튼",
+    "듣는 중",
+    "되돌리기",
+    "붙여넣기와 되돌리기",
+    "복사한 글",
+    "찍은 화면",
+    "바꿀 말",
+];
+
+/// 알약이 있는 줄. 가운데로 정한 마이크 버튼이 줄의 끝에 있다.
+const PILLS: [&str; 3] = ["복사한 글", "찍은 화면", "바꿀 말"];
 
 /// 두드리는 때와 횟수.
 const TIMES: [&str; 5] = ["멈춰 있음", "옮겨지는 도중", "방금 옮긴 직후", "세 번", "네 번"];
@@ -43,7 +59,8 @@ fn name(place: Option<Side>) -> &'static str {
 struct Buttons {
     strip: Rect,
     width: f32,
-    clip: Option<Rect>,
+    /// 알약의 바탕의 색.
+    fill: u32,
     found: Vec<(String, (f32, f32), f32)>,
 }
 
@@ -54,24 +71,38 @@ impl Canvas for Buttons {
             && y + size / 2.0 > 0.0
             && y - size / 2.0 < self.strip.h;
         let shown = matches!(icon, Icon::Voice | Icon::Smile | Icon::Mic | Icon::Paste | Icon::Undo);
-        if inside && shown && self.clip.is_none_or(|clip| y + size / 2.0 > clip.y) {
+        if inside && shown {
             self.found.push((format!("{icon:?}"), (x, y), (color.0 >> 24) as f32 / 255.0));
         }
     }
 
-    fn clipped(&mut self, rect: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
-        let outer = self.clip.replace(rect);
+    fn clipped(&mut self, _: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
         draw(self);
-        self.clip = outer;
     }
 
-    fn round_rect(&mut self, _: Rect, _: f32, _: Color) {}
+    fn round_rect(&mut self, rect: Rect, _: f32, color: Color) {
+        let tall = (30.0..40.0).contains(&rect.h) && rect.w > 60.0;
+        if color.0 & 0x00ff_ffff == self.fill && tall && rect.y < self.strip.h {
+            self.found.push(("알약".to_owned(), rect.center(), (color.0 >> 24) as f32 / 255.0));
+        }
+    }
+
     fn shape(&mut self, _: &[Step], _: f32, _: Color) {}
-    fn picture(&mut self, _: Rect, _: f32, _: f32) {}
-    fn text(&mut self, _: &str, _: (f32, f32), _: Align, _: Type, _: Color) {}
+
+    fn picture(&mut self, rect: Rect, _: f32, alpha: f32) {
+        self.found.push(("찍은 화면".to_owned(), rect.center(), alpha));
+    }
+
+    fn text(&mut self, text: &str, (x, y): (f32, f32), _: Align, _: Type, color: Color) {
+        // 되돌리기의 이름은 버튼이 넓어지면서 드러난다.
+        if y < self.strip.h && !["실행취소", "붙여넣기"].contains(&text) {
+            let name = if text.contains('→') { "바꿀 말" } else { "글" };
+            self.found.push((name.to_owned(), (x, y), (color.0 >> 24) as f32 / 255.0));
+        }
+    }
 
     fn width(&mut self, text: &str, kind: Type) -> f32 {
-        text.chars().count() as f32 * kind.size
+        text.chars().map(crate::keyboard::fit_tests::advance).sum::<f32>() * kind.size
     }
 
     fn ink(&mut self, text: &str, kind: Type) -> Rect {
@@ -118,6 +149,20 @@ impl Rig {
             "낱말의 제안" => self.key(Code::Char('ㄱ')),
             "알림" => self.scene.notify("되돌릴 내용이 없습니다".to_owned(), self.now),
             "붙여넣기 버튼" => self.scene.set_copied(true),
+            "되돌리기" => self.scene.set_tidied(true, self.now),
+            "붙여넣기와 되돌리기" => {
+                self.scene.set_copied(true);
+                self.scene.set_tidied(true, self.now);
+            }
+            "복사한 글" => {
+                self.scene.set_copied(true);
+                self.scene.set_preview(Some(Preview::Line("관리사무소 앞으로 와 주세요, 세 시까지요".to_owned())));
+            }
+            "찍은 화면" => {
+                self.scene.set_image(1, true, true);
+                self.scene.set_preview(Some(Preview::Line("방금 찍은 화면".to_owned())));
+            }
+            "바꿀 말" => self.scene.set_hint(Some(("헥사곤".to_owned(), "Hexagon".to_owned()))),
             "듣는 중" => self.scene.set_face(Face::Listening { since: self.now, unheard: None }, self.now),
             _ => {}
         }
@@ -155,7 +200,9 @@ impl Rig {
     /// 위의 줄에 보이는 버튼의 그림마다 이름과 가운데와, 옅어진 정도.
     fn bodies(&mut self) -> Vec<(String, (f32, f32), f32)> {
         self.now += 16;
-        let mut seen = Buttons { strip: self.scene.strip(), width: self.scene.shape.width, ..Buttons::default() };
+        let (strip, width, fill) =
+            (self.scene.strip(), self.scene.shape.width, self.scene.theme().fill.0 & 0x00ff_ffff);
+        let mut seen = Buttons { strip, width, fill, ..Buttons::default() };
         self.scene.draw(&mut seen, self.now);
         seen.found
     }
@@ -266,8 +313,8 @@ fn run(
         watch(&mut rig, 176);
     }
     watch(&mut rig, 1_500);
-    // 옮기지 않는 때에는 가운데로 정한 버튼이 줄의 끝에 있기도 하므로, 그린 것이 아니라 정한 것을 본다.
-    let went = if stays(board.0, row) { Some(rig.scene.toward()) } else { rig.place() };
+    // 옮기지 않는 때와 알약이 있는 줄에서는 가운데로 정한 버튼이 줄의 끝에 있기도 하므로, 그린 것이 아니라 정한 것을 본다.
+    let went = if stays(board.0, row) || PILLS.contains(&row) { Some(rig.scene.toward()) } else { rig.place() };
     Some((went, faults))
 }
 
@@ -305,7 +352,7 @@ fn two_taps_bring_the_microphone_to_the_tapped_place_in_every_case() {
         }
     }
     assert!(wrong.is_empty(), "\n{wrong}");
-    assert!(cases > 900, "{cases}");
+    assert!(cases > 1_500, "{cases}");
 }
 
 /// 버튼의 폭은 자리마다 같고, 옮겨지는 동안 커지거나 작아지지 않는다.
@@ -354,14 +401,15 @@ fn the_microphone_stops_where_it_was_last_sent() {
     }
 }
 
-/// 버튼은 옅어지며 사라지거나 나타나지 않는다. 보이는 채로 미끄러지거나, 화면의 모서리나 줄의 위아래 끝으로 들어가고 거기에서 나온다. 한 프레임에
+/// 버튼은 옅어지며 사라지거나 나타나지 않는다. 보이는 채로 미끄러지거나, 화면의 모서리로 들어가고 모서리에서 나온다. 한 프레임에
 /// 건너뛰는 것도 없고, 앞에도 뒤에도 있는 것은 그 자리에 그대로 있다.
 #[test]
 fn nothing_fades_or_jumps_while_the_buttons_move() {
     for board in BOARDS.iter().filter(|board| board.0 != "휴대폰 가로") {
-        for (row, emojis) in
-            [("비어 있음", true), ("비어 있음", false), ("붙여넣기 버튼", true), ("붙여넣기 버튼", false)]
-        {
+        let rows = ROWS.into_iter().filter(|row| !["글을 친 뒤", "낱말의 제안", "알림", "듣는 중"].contains(row));
+        for (row, emojis) in rows.flat_map(|row| [(row, true), (row, false)]) {
+            // 버튼의 폭보다 멀리 건너뛰지 않는다. 아주 넓은 나눈 판에서는 줄을 가로지르는 것이 그만큼 빠르다.
+            let most = (board.1 * 0.065).max(44.0);
             for (from, to, turns) in PLACES
                 .into_iter()
                 .flat_map(|from| PLACES.map(|to| (from, to)))
@@ -380,19 +428,28 @@ fn nothing_fades_or_jumps_while_the_buttons_move() {
                     let bodies = rig.bodies();
                     let case = format!("{} {row} {emojis} {from:?} {to:?} {turns:?} {frame}", board.0);
                     for (name, (x, y), alpha) in &bodies {
+                        // 자리가 모자라 바꿀 말을 뺐던 좁은 알약은, 다 미끄러진 뒤에 제자리에서 글만 바뀐다.
+                        if row == "바꿀 말" && ["바꿀 말", "글"].contains(&&**name) && !rig.scene.is_sliding(rig.now)
+                        {
+                            continue;
+                        }
                         assert!(*alpha > 0.99, "{case}: {name} {alpha}");
                         // 보이던 것은 이어서 오고, 새로 보이는 것은 끝에서 나온다.
-                        let near = last.iter().any(|(other, at, _)| {
-                            other == name && (at.0 - x).abs() < board.1 * 0.15 && (at.1 - y).abs() < 14.0
-                        });
-                        let enters = *x < 24.0 || *x > board.1 - 24.0 || !(10.0..34.0).contains(y);
+                        let near = last
+                            .iter()
+                            .any(|(other, at, _)| other == name && (at.0 - x).abs() < most && (at.1 - y).abs() < 0.5);
+                        let enters = *x < 24.0 || *x > board.1 - 24.0;
                         assert!(near || enters, "{case}: {name} {x} {y}: {last:?}");
                     }
                     for (name, (x, y), _) in &last {
-                        let near = bodies.iter().any(|(other, at, _)| {
-                            other == name && (at.0 - x).abs() < board.1 * 0.15 && (at.1 - y).abs() < 14.0
-                        });
-                        let leaves = *x < 24.0 || *x > board.1 - 24.0 || !(10.0..34.0).contains(y);
+                        if row == "바꿀 말" && ["바꿀 말", "글"].contains(&&**name) && !rig.scene.is_sliding(rig.now)
+                        {
+                            continue;
+                        }
+                        let near = bodies
+                            .iter()
+                            .any(|(other, at, _)| other == name && (at.0 - x).abs() < most && (at.1 - y).abs() < 0.5);
+                        let leaves = *x < 24.0 || *x > board.1 - 24.0;
                         assert!(near || leaves, "{case}: {name} {x} {y} 사라짐: {bodies:?}");
                     }
                     last = bodies;
@@ -488,6 +545,28 @@ fn listening_ends_at_the_microphone_and_the_wave_opens_beside_it() {
                 let inner = if mic.center().0 < strip.center().0 { mic.x + mic.w + 4.0 } else { mic.x - 4.0 };
                 assert_eq!(under(inner), Some(Target::Expand), "{case}");
             }
+        }
+    }
+}
+
+/// 복사한 것이나 바꿀 말의 알약이 있어도 두드릴 빈 곳이 있다. 알약을 두드린 것은 옮기는 것이 아니다.
+#[test]
+fn there_is_room_to_tap_beside_a_pill() {
+    for (board, place) in BOARDS.iter().flat_map(|board| PLACES.map(|place| (board, place))) {
+        if board.0 == "휴대폰 가로" {
+            continue;
+        }
+        for row in PILLS {
+            let rig = Rig::new(board, place, row);
+            let strip = rig.scene.strip();
+            let y = strip.center().1;
+            let free: Vec<_> = (0..strip.w as usize)
+                .filter_map(|x| rig.scene.vacant(strip.x + x as f32, y, rig.now))
+                .filter(|to| *to != place)
+                .collect();
+            assert!(free.len() >= 40, "{} {place:?} {row}: {}", board.0, free.len());
+            let (x, y) = rig.scene.pill_button().center();
+            assert_eq!(rig.scene.vacant(x, y, rig.now), None);
         }
     }
 }

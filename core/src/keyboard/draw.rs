@@ -4,11 +4,12 @@
 
 use super::{
     Face,
-    fading::{self, Part, finish, finish_below, finish_buttons, finish_row, show},
+    fading::{Part, finish, finish_below, finish_buttons, finish_row, show},
     fan::{PIECES, bulb},
     moving::{Moving, Wave},
     paint::{Align, Canvas, Color, Faded, Icon, Rect, Type},
-    scene::{BOARD, ERASE, Enter, Inside, Row, SPACE, SPEECH, SPEECH_END, Scene, Target, UNDO},
+    scene::{BOARD, ERASE, Enter, Inside, Row, SEAT, SPACE, SPEECH, SPEECH_END, Scene, Target, UNDO},
+    sliding,
 };
 use crate::tokens::{
     EMOJI, HAIR, ICON_FLAT, ICON_L, ICON_M, ICON_S, ICON_XL, LARGE_HINTS, LARGE_ICONS, LARGE_LETTERS, LARGE_WORDS,
@@ -106,7 +107,7 @@ impl Scene {
         // 떠 있는 것은 한 덩어리로 점에서 커지고 점으로 줄어든다. 옆면에 붙어 있으면 옆면의 점이다.
         let center = self.fan().area().center();
         let (fade, scale) = (part(seen, 0.0, 0.4), mix(0.06, 1.0, seen));
-        self.draw_all(&mut Faded { canvas, fade, scale, center, moved: (0.0, 0.0) }, now);
+        self.draw_all(&mut Faded { canvas, fade, scale, center }, now);
     }
 
     fn draw_all(&self, canvas: &mut dyn Canvas, now: u64) {
@@ -173,17 +174,11 @@ impl Scene {
     fn draw_strip(&self, canvas: &mut dyn Canvas, now: u64) {
         if self.voice() {
             self.slid.set(None);
-            self.fades.borrow_mut().set_row(None);
             // 마이크 버튼은 고리의 것이 되어 날아간다.
             self.fades.borrow_mut().hand_over(Part::Mic, self.mic_name());
             return self.draw_strip_leaving(canvas, now);
         }
-        let [voice, emojis, twin, voice_right, emojis_right, mic] = self.slide(now);
-        self.fades.borrow_mut().set_row(self.pill_free().then(|| fading::Row {
-            rect: self.strip(),
-            side: self.strip_name(),
-            lanes: self.lanes(now),
-        }));
+        let [voice, emojis, twin, voice_right, emojis_right, mic, ..] = self.slide(now);
         let room = self.draw_strip_words(canvas, now);
         finish_row(&self.fades, canvas, self.still, now);
         if let Some(room) = room {
@@ -239,16 +234,18 @@ impl Scene {
             });
             return Some(room);
         }
-        self.draw_clip(canvas, [self.theme.fill, self.theme.press], (room, 0.0), now);
-        if self.previewed().is_none() && (self.paste_shown() || self.paste_lingers()) {
-            self.draw_paste(canvas, room, now);
+        // 알약과 엇갈리는 버튼은 그 밑으로 지나간다.
+        let [.., paste, undo, pill] = self.slide(now);
+        if self.undo_shown() {
+            self.draw_undo(canvas, undo, room, now);
         }
+        if self.previewed().is_none() && (self.paste_shown() || self.paste_lingers()) {
+            self.draw_paste(canvas, paste, room, now);
+        }
+        self.draw_clip(canvas, pill, [self.theme.fill, self.theme.press], (room, 0.0), now);
         // 마이크 버튼이 비켜 준 뒤에 보인다. 치는 동안에는 이미 비켜 있어 바로 보인다.
         self.draw_suggestions(canvas, room * (1.0 - part(self.mic_away(now), 0.0, 0.5)), now);
         self.draw_arranging(canvas, room, now);
-        if self.undo_shown() {
-            self.draw_undo(canvas, room, now);
-        }
         Some(room)
     }
 
@@ -299,19 +296,29 @@ impl Scene {
         });
     }
 
+    /// 이름이 들어갈 만큼 넓어진 정도(0~1). 미끄러지는 동안에는 그 사이에 있다.
+    fn named_part(&self, button: Rect) -> f32 {
+        part(button.w, self.dp(SEAT), self.named())
+    }
+
+    /// 그림의 옆에 적는 이름. 버튼의 밖은 잘린다.
+    fn draw_name(&self, canvas: &mut dyn Canvas, button: Rect, name: &str, x: f32, ink: Color) {
+        canvas.clipped(button, &mut |canvas| {
+            canvas.text(name, (x + self.dp(S4), button.center().1), Align::Start, self.label(), ink);
+        });
+    }
+
     /// 위의 줄의 붙여넣기 버튼.
-    fn draw_paste(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
+    fn draw_paste(&self, canvas: &mut dyn Canvas, button: Rect, room: f32, now: u64) {
         let (dim, aside) = self.refusal(Target::Paste, now);
-        let (room, button) = (room * mix(1.0, DIM, dim) * self.vacated(now), self.paste_button());
+        let room = room * mix(1.0, DIM, dim) * self.vacated(now);
         // 접히는 알약과 겹치지 않게 다 접힌 뒤에 나타난다.
         let room = room * (1.0 - self.clip.grown(now));
-        let seat = button.x;
-        let button = Rect { x: button.x + aside + self.pushed(button, now), ..button };
+        let button = Rect { x: button.x + aside, ..button };
         self.draw_touch(canvas, button, Target::Paste, now);
-        let named = button.w > self.dp(REACH);
-        let (x, y) = if named { (button.x + self.dp(S5), button.center().1) } else { button.center() };
-        // 흔들리는 거리는 빼고, 자리가 바뀌면 다른 것으로 본다.
-        let key = format!("{} {named} {:.0}", self.pictured, seat);
+        let named = self.named_part(button);
+        let (x, y) = (button.x + mix(self.dp(SEAT / 2.0), self.dp(S5), named), button.center().1);
+        let key = format!("{} {}", self.pictured, self.turn(sliding::PASTE));
         self.show(canvas, (Part::Paste, &key), None, now, &mut |canvas| {
             if self.pictured {
                 // 세로로 긴 화면처럼 보이게 하고, 밝은 화면도 바탕과 구별되게 테두리를 두른다.
@@ -322,33 +329,29 @@ impl Scene {
             } else {
                 self.draw_icon(canvas, Icon::Paste, (x, y), self.dp(ICON_S), self.theme.ink_2.fade(room));
             }
-            if named {
-                let at = (x + self.dp(S4), y);
-                canvas.text(say::keyboard::paste(), at, Align::Start, self.label(), self.theme.ink_2.fade(room));
+            if named > 0.0 {
+                self.draw_name(canvas, button, say::keyboard::paste(), x, self.theme.ink_2.fade(room));
             }
         });
     }
 
     /// 위의 줄의 되돌리기나 지우기 버튼.
-    fn draw_undo(&self, canvas: &mut dyn Canvas, room: f32, now: u64) {
-        let seat = self.undo_button();
-        let button = Rect { x: seat.x + self.pushed(seat, now), ..seat };
+    fn draw_undo(&self, canvas: &mut dyn Canvas, button: Rect, room: f32, now: u64) {
         // 줄어드는 알약이 비켜 준 뒤에 나타난다.
-        let end = self.clip.end(now).filter(|_| self.strip_side().is_none());
+        let end = self.clip.end(now).filter(|_| self.strip_side().is_none() && !self.is_sliding(now));
         let over = end.map_or(0.0, |end| (end - button.x) / self.dp(S5));
         let room = room * (1.0 - over.clamp(0.0, 1.0));
         self.draw_touch(canvas, button, Target::Undo, now);
-        let small = button.w <= self.dp(REACH);
+        let named = self.named_part(button);
         let name = if self.reverts() { say::terms::undo() } else { say::terms::delete() };
-        let key = format!("{} {:.0}", if small { "" } else { name }, seat.x);
+        let key = format!("{name} {}", self.turn(sliding::UNDO));
         self.show(canvas, (Part::Undo, &key), None, now, &mut |canvas| {
-            if small {
-                let ink = self.theme.ink_2.fade(room);
-                return self.draw_icon(canvas, Icon::Undo, button.center(), self.dp(ICON_M), ink);
+            let (x, ink) = (button.x + mix(self.dp(SEAT / 2.0), self.dp(S5), named), self.theme.ink_2.fade(room));
+            let size = self.dp(mix(ICON_M, ICON_S, named));
+            self.draw_icon(canvas, Icon::Undo, (x, button.center().1), size, ink);
+            if named > 0.0 {
+                self.draw_name(canvas, button, name, x, ink);
             }
-            let ((x, y), ink) = ((button.x + self.dp(S5), button.center().1), self.theme.ink_2.fade(room));
-            self.draw_icon(canvas, Icon::Undo, (x, y), self.dp(ICON_S), ink);
-            canvas.text(name, (x + self.dp(S4), y), Align::Start, self.label(), ink);
         });
     }
 
@@ -475,7 +478,7 @@ impl Scene {
         let back = theme.fill.mix(theme.key, lifted);
         let (fade, passes) = (come(0.35) * (1.0 - folded), self.note_passes());
         let clip = |canvas: &mut dyn Canvas| {
-            self.draw_clip(canvas, [back, theme.press], (fade, lifted), now);
+            self.draw_clip(canvas, Rect::default(), [back, theme.press], (fade, lifted), now);
         };
         if self.voice() && passes {
             clip(canvas);

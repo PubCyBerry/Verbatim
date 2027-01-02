@@ -197,8 +197,15 @@ fn alike(a: &Mark, b: &Mark) -> bool {
                 && sizes < 2.0 * JUMP
                 && [0, 8, 16].map(channels).iter().all(|&d| d < 90)
         }
+        // 알약이 좁아지거나 넓어지면 글의 뒤가 이어서 줄거나 는다.
+        (What::Text(a), What::Text(b)) => a == b || shortened(a, b) || shortened(b, a),
         _ => a.what == b.what,
     }
+}
+
+/// `short`가 `long`의 뒤를 말줄임표로 줄인 것인지 여부.
+fn shortened(short: &str, long: &str) -> bool {
+    short.split_once('…').is_some_and(|(kept, rest)| long.starts_with(kept) && long.ends_with(rest))
 }
 
 /// 고리의 띠처럼 여러 조각으로 나뉘거나 이어지는 도형은 둘레의 점마다 가까이에 있던 것을 찾는다.
