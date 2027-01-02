@@ -406,6 +406,7 @@ impl Controller {
             self.follow_locale();
             self.tidy_records();
             self.look_for_work();
+            self.go_on_updating();
         } else {
             if !self.view.read(|s| Work::of(s).idle()) {
                 self.owes_notifications.store(true, Ordering::SeqCst);

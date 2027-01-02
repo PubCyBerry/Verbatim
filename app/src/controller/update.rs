@@ -23,6 +23,8 @@ pub(super) struct Updating {
     /// 마지막으로 찾은 새 버전.
     found: Mutex<Option<Release>>,
     cancel: AtomicBool,
+    /// 설치를 허용해 달라고 시스템의 설정을 열었는지 여부. 허용하고 돌아오면 이어서 한다.
+    asked: AtomicBool,
 }
 
 impl Updating {
@@ -80,6 +82,11 @@ impl Controller {
     /// 찾은 새 버전을 받아 설치한다. 설치를 마치면 시스템이 앱을 끝낸다.
     pub(super) fn update_app(&'static self) {
         let Some(release) = self.updating.found.lock().unwrap().clone() else { return self.check_update() };
+        // 허용하지 않은 채 설치를 맡기면, 사용자가 허용하러 간 사이에 시스템이 그 설치를 취소한다.
+        if !platform::may_install() {
+            self.updating.asked.store(true, Ordering::Relaxed);
+            return platform::ask_to_install();
+        }
         let Some(turn) = Turn::take() else { return };
         self.updating.cancel.store(false, Ordering::Relaxed);
         self.show_update(Status::Receiving(Transfer { total_bytes: release.bytes, ..Transfer::default() }));
@@ -106,6 +113,13 @@ impl Controller {
                 self.show_update(Status::Failed(trouble));
             }
         });
+    }
+
+    /// 앱이 다시 보인다. 시스템의 설정에서 허용하고 돌아왔으면 하던 업데이트를 이어서 한다.
+    pub(super) fn go_on_updating(&'static self) {
+        if self.updating.asked.swap(false, Ordering::Relaxed) && platform::may_install() {
+            self.update_app();
+        }
     }
 
     pub(super) fn cancel_update(&self) {

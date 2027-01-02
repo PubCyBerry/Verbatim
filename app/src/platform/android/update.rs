@@ -26,7 +26,7 @@ use verbatim_engine::{error, info};
 use super::{
     APP, App, describe, dirs, language_tags, on_ui_thread, package_uri, service, system_service, to_text, with_env,
 };
-use crate::{CONTROLLER, controller::Unfinished, prefs, update};
+use crate::{CONTROLLER, VERSION, controller::Unfinished, prefs, update};
 
 const RECEIVER: &str = "dev.verbatim.demo.Updated";
 const JOB: &str = "dev.verbatim.demo.UpdateJob";
@@ -249,6 +249,7 @@ fn updated(env: &mut JNIEnv, intent: &JObject) -> JniResult<()> {
         }
         DONE => {
             info!("Verbatim", "update: installed");
+            update::tidy(&dirs().files, VERSION);
             if by_user {
                 follow_locale();
                 service::tell_received(&say::app::updated(&number));
