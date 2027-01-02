@@ -10,7 +10,7 @@ description: 앱의 화면과 조작과 설정, 모델을 받는 방법
 
 | 홈 | 사전 | 음성 모델 | 설정 |
 |---|---|---|---|
-| <img src="../screen-home.png" alt="받아쓴 시간과 모델과 최근 기록이 있는 홈" width="180"> | <img src="../screen-dictionary.png" alt="직접 추가한 단어와 자동 학습된 단어와 단축어가 있는 사전" width="180"> | <img src="../screen-models.png" alt="음성 모델마다 처리 시간과 오류율과 용량을 적은 목록" width="180"> | <img src="../screen-settings.png" alt="모델과 받아쓰기와 키보드의 설정" width="180"> |
+| <img src="../screen-home.png" alt="받아쓴 시간과 모델과 최근 기록이 있는 홈" width="180"> | <img src="../screen-dictionary.png" alt="직접 추가한 단어와 자동 학습된 단어와 단축어가 있는 사전" width="180"> | <img src="../screen-models.png" alt="음성 모델마다 처리 시간과 오류율과 용량을 적은 목록" width="180"> | <img src="../screen-settings.png" alt="모델과 받아쓰기의 설정" width="180"> |
 
 | 화면 | 내용 |
 |---|---|
