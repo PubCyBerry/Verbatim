@@ -306,8 +306,8 @@ impl View {
     /// 바뀐 목록을 보내고, 새로 열리는 화면에도 보낼 수 있게 갖고 있는다.
     pub fn set_list(&self, list: Event) {
         let mut data = self.lock();
-        // 음성 키보드는 기록과 사용량을 쓰지 않는다. 기록이 많으면 옮기는 데에도 시간이 걸린다.
-        if !matches!(list, Event::Records(_) | Event::Usage(_)) {
+        // 음성 키보드는 기록과 사용량, 목소리를 아는 사람을 쓰지 않는다. 기록이 많으면 옮기는 데에도 시간이 걸린다.
+        if !matches!(list, Event::Records(_) | Event::Usage(_) | Event::People(_)) {
             data.send_to_keyboard(list.clone());
         }
         if data.shown().is_some() {

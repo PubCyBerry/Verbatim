@@ -207,6 +207,29 @@ words! {
     text_to_insert { ko: "문구", en: "Phrase", ja: "入力する文章", zh: "要插入的文字" }
     phrase_removed { ko: "단축어를 삭제했습니다", en: "Shortcut deleted", ja: "定型文を外しました", zh: "已移除常用语" }
 
+    // 목소리를 아는 사람
+    people { ko: "화자", en: "Speakers", ja: "話者", zh: "说话人" }
+    people_count(count: usize) {
+        ko: format!("{count}명"),
+        en: count.to_string(),
+        ja: format!("{count}人"),
+        zh: format!("{count}人"),
+    }
+    /// 이 사람의 목소리를 배운 기록의 수와 그 길이. `time`은 "5분"처럼 적은 길이다.
+    talks(count: usize, time: &str) {
+        ko: format!("대화 {count}번, {time}"),
+        en: format!("{}, {time}", many(count, "conversation", "conversations")),
+        ja: format!("会話{count}回、{time}"),
+        zh: format!("{count}次对话，{time}"),
+    }
+    person_removed { ko: "화자를 삭제했습니다", en: "Speaker deleted", ja: "話者を削除しました", zh: "已删除说话人" }
+    no_people {
+        ko: "저장된 화자가 없습니다",
+        en: "No saved speakers",
+        ja: "保存した話者はいません",
+        zh: "没有保存的说话人",
+    }
+
     // 내가 쓰는 말
     /// 고친 낱말과 메신저의 말투를 함께 배운다.
     learn_fixes { ko: "자동 학습", en: "Auto-learn", ja: "自動学習", zh: "自动学习" }
@@ -241,6 +264,9 @@ mod tests {
             (&["1"], || speakers(1)),
             (&["7"], || speakers(7)),
             (&["7"], || tidied_places(7)),
+            (&["7"], || people_count(7)),
+            (&["1", "X"], || talks(1, "X")),
+            (&["7", "X"], || talks(7, "X")),
             (&["7:05"], || written_until("7:05")),
             (&["X"], || play("X")),
             (&["X"], || forget("X")),

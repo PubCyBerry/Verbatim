@@ -6,6 +6,7 @@ use verbatim_core::{
     fmt,
     ipc::{Event, Level},
     lessons::Lesson,
+    people::Known,
     phrases::Phrase,
     record::{Keep, Record, Source, Summary, Usage},
     say,
@@ -50,6 +51,8 @@ pub struct Data {
     /// 사용자가 고친 낱말에서 배운 말.
     pub lessons: Vec<Lesson>,
     pub phrases: Vec<Phrase>,
+    /// 목소리를 아는 사람.
+    pub people: Vec<Known>,
     /// 목록에서 연 기록.
     pub record: Option<Record>,
     /// 그 앞에 열었던 기록. 새것이 뒤에 있다. 돌아왔을 때 앱의 답을 기다리는 동안 보여 준다.
@@ -70,6 +73,7 @@ impl Data {
             dictionary: Vec::new(),
             lessons: Vec::new(),
             phrases: Vec::new(),
+            people: Vec::new(),
             record: None,
             seen: Vec::new(),
             found: None,
@@ -248,6 +252,7 @@ impl Data {
             Event::Dictionary(entries) => self.dictionary.clone_from(entries),
             Event::Lessons(lessons) => self.lessons.clone_from(lessons),
             Event::Phrases(phrases) => self.phrases.clone_from(phrases),
+            Event::People(people) => self.people.clone_from(people),
             // 화면의 모양은 `Screen::resize`가, 알림은 `Screen`이 받는다.
             Event::Alike(_)
             | Event::Trimmed { .. }

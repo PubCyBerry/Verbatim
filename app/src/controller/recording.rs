@@ -809,16 +809,22 @@ impl Controller {
     }
 
     pub(super) fn on_speakers(&self, speakers: Speakers) {
-        let Speakers { id, turns, wall_ms } = speakers;
+        let Speakers { id, turns, pcm, wall_ms } = speakers;
         let described: Vec<String> = turns
             .iter()
             .map(|t| format!("S{}@{:.2}-{:.2}", t.speaker, t.start_ms as f64 / 1e3, t.end_ms as f64 / 1e3))
             .collect();
         info!("Verbatim", "speakers #{id} wall={wall_ms}ms {}", described.join(" "));
+        let ears = self.ears();
         self.edit(id, |s| {
             s.hear(turns);
-            s.labeling = false;
+            // 목소리까지 들은 뒤에 끝난 것으로 본다.
+            s.labeling = ears.is_some();
         });
+        if let Some(ears) = ears {
+            self.hear_voices(id, &pcm, &*ears);
+            self.edit(id, |s| s.labeling = false);
+        }
     }
 
     /// 지금 설정과 사전으로 전사를 요청하는 값.

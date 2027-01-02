@@ -85,7 +85,7 @@ impl Controller {
             drop(sessions);
             return match written {
                 Ok(Some(record)) if same => {
-                    self.view.answer(Event::Record(Box::new(record)));
+                    self.view.answer(Event::Record(Box::new(record.for_screen())));
                     self.show_records();
                     Put::Done
                 }
@@ -121,7 +121,7 @@ impl Controller {
             // 화면에는 목록에서 연 기록으로 보인다.
             let mut shown = after.clone();
             shown.segments.retain(|segment| segment.state == SegmentState::Done);
-            self.view.answer(Event::Record(Box::new(shown)));
+            self.view.answer(Event::Record(Box::new(shown.for_screen())));
         } else if after.segments.len() == before.segments.len() {
             for segment in changed {
                 self.view.edit_segment(segment.id, |known| known.clone_from(segment));

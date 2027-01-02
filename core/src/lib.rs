@@ -49,6 +49,7 @@ pub mod pack;
 pub mod page;
 pub mod paint;
 pub mod partial;
+pub mod people;
 pub mod phrases;
 pub mod play;
 pub mod polish;

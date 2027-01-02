@@ -9,6 +9,7 @@ use crate::{
     lessons::Lesson,
     mishear,
     moves::Reach,
+    people::Known,
     phrases::Phrase,
     play::Play,
     record::{Record, Summary, Usage},
@@ -220,6 +221,15 @@ pub enum Command {
     },
     /// 부르는 말이 이것인 글을 지운다.
     DeletePhrase(String),
+    /// 목소리를 아는 사람의 이름을 바꾼다. 이미 있는 이름이면 한 사람으로 모은다.
+    RenamePerson {
+        old: String,
+        new: String,
+    },
+    /// 목소리를 아는 사람을 지운다. 지난 기록에 적힌 이름은 그대로 둔다.
+    RemovePerson(String),
+    /// 마지막에 지운 사람을 되돌린다.
+    RestorePerson,
     /// 모델을 받는다. 지금 데이터 요금이 드는 연결이면 받지 않고 [`Event::CostsData`]로 묻는다. [`Self::DownloadNpu`]도 같다.
     Download(Model),
     /// [`Event::CostsData`]의 답. `free_only`면 데이터 요금이 들지 않는 연결을 기다려 받고, 아니면 어느 연결로든 받는다.
@@ -323,6 +333,8 @@ pub enum Event {
     Lessons(Vec<Lesson>),
     /// 자주 쓰는 글.
     Phrases(Vec<Phrase>),
+    /// 목소리를 아는 사람의 목록.
+    People(Vec<Known>),
     /// 데이터 요금이 드는 연결에서 받기를 눌렀다. 어떻게 받을지 [`Command::DownloadOver`]로 답한다.
     CostsData(Fetch),
     /// 알림을 허용해 달라고 묻기 전에 까닭을 보여 준다. [`Command::AllowNotifications`]로 답한다.

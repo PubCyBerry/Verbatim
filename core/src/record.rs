@@ -40,6 +40,15 @@ pub struct Record {
     pub source: Source,
     /// 화자 번호와 사용자가 붙인 이름.
     pub names: Vec<(i32, String)>,
+    /// 앱이 목소리를 알아보고 붙인 이름. 사용자가 붙인 것이 아니므로 [`Self::names`]에 넣지 않는다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guessed: Vec<(i32, String)>,
+    /// 앱이 붙인 이름을 사용자가 지웠는지 여부. 그 뒤에는 앱이 이 기록에 이름을 더 붙이지 않는다.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unguessed: bool,
+    /// 이 기록에서 얻은 지문을 가리키는 무작위 번호. 지문을 얻은 적이 없으면 `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub talk: Option<u64>,
     /// 사용자가 자기라고 표시한 화자. 합치면 [`Self::me`]가 따라간다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own: Option<i32>,
@@ -372,6 +381,9 @@ mod tests {
             id: 7,
             source: Source::Keyboard,
             names: vec![(2, "민지".to_owned())],
+            guessed: Vec::new(),
+            unguessed: false,
+            talk: None,
             own: None,
             moves: Vec::new(),
             apart: Vec::new(),

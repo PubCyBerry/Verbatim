@@ -205,6 +205,9 @@ pub struct Reading {
     shares: Rc<RefCell<Shares>>,
     /// 화자의 목록을 옆으로 민 거리와, 끌기 시작할 때의 거리.
     people: (f32, f32),
+    /// 마지막으로 보인 화자의 이름과, 이름이 마지막으로 바뀐 때.
+    named: HashMap<i32, String>,
+    renamed: Option<Time>,
     /// 글의 위에서 함께 스크롤되는 줄이 차지하는 높이.
     pub above: f32,
     /// 마지막으로 배치한 [`Self::above`].
@@ -237,6 +240,8 @@ impl Reading {
             selectable: Vec::new(),
             shares: Rc::default(),
             people: (0.0, 0.0),
+            named: HashMap::new(),
+            renamed: None,
             above: 0.0,
             was_above: 0.0,
         }
@@ -368,10 +373,27 @@ impl Reading {
     /// 화자의 목록이 차지하는 높이. 화자가 한 명이면 0이다.
     pub fn people_height(&mut self, source: Source, room: &mut Room) -> f32 {
         self.cast = Cast::of(source.segments);
+        self.note_names(source, room.now);
         // 말풍선에 담을지는 여기에서만 정한다. 혼자 말한 글은 큰 상자 하나가 되므로 글만 둔다. 받아쓰는 동안에도 글로 두었다가, 마치면
         // 말풍선으로 바꾼다. 말하는 도중에 화자가 늘 때마다 글의 크기가 달라지면 읽기 어렵다.
         self.talk = !self.cast.is_empty() && !source.live;
         if self.cast.is_empty() { 0.0 } else { Self::people_row(room) + room.dp(PEOPLE - ROW) }
+    }
+
+    /// 화자의 이름이 바뀌었으면 그때를 적는다. 배치하기 전에 부른다.
+    fn note_names(&mut self, source: Source, now: Time) {
+        for speaker in self.speakers() {
+            let name = speaker_name(source.names, speaker);
+            let before = self.named.insert(speaker, name.clone());
+            if before.is_some_and(|before| before != name) {
+                self.renamed = Some(now);
+            }
+        }
+    }
+
+    /// 화자의 이름이 바뀌어, 새 이름이 나타나고 옆의 것이 비켜 가는 중인지 여부.
+    fn is_renamed(&self, now: Time) -> bool {
+        self.renamed.is_some_and(|at| now < at + GLIDE.duration())
     }
 
     /// 이름을 보여 주는 화자.
@@ -629,7 +651,7 @@ impl Reading {
             if let Some(turn) = turn {
                 self.bubble(source, turn, number, rest.shifted(left, origin), || ride(index), room, items);
             } else if let Some(speaker) = speaker {
-                items.push(self.name(source, speaker, number, top, ride(index), room));
+                items.extend(self.name(source, speaker, number, top, || ride(index), room));
             }
             let look = Paragraph { ride: ride(index), version, colors: room.colors, mine, metrics, width };
             let rect = Rect::new(left + rest.x, top, width, height);
@@ -715,7 +737,8 @@ impl Reading {
         let avatar = Avatar::new(speaker, source.names, &speakers, room);
         let look = Portrait { ride: ride(), avatar, version: hash.finish() };
         let at = Rect::new(rect.x - room.dp(BESIDE) - size, top, size, size);
-        let mut item = Item::new(Id("avatar", number), at, Look::Live(Rc::new(look)));
+        let enter = if self.is_renamed(room.now) { Enter::Follow } else { Enter::Fade };
+        let mut item = Item::new(named("avatar", number, &name), at, Look::Live(Rc::new(look)));
         (item.glides, item.enter) = (false, enter);
         items.push(item);
 
@@ -728,8 +751,11 @@ impl Reading {
         let look =
             Title { ride: ride(), words, inside, baseline: room.metrics(LABEL).baseline, above, ink: colors.ink_2 };
         let height = above + title + pad.1;
-        let mut item =
-            Item::new(Id("name", number), Rect::new(at.x, top - above, width, height), Look::Live(Rc::new(look)));
+        let mut item = Item::new(
+            named("name", number, &name),
+            Rect::new(at.x, top - above, width, height),
+            Look::Live(Rc::new(look)),
+        );
         (item.glides, item.enter) = (false, enter);
         items.push(item.act(Act::Own("speaker", speaker as u64), Press::Small).node(Role::Button, name));
     }
@@ -773,7 +799,15 @@ impl Reading {
     }
 
     /// 문단 위의 화자 이름. 누르면 누구의 말인지 바꾼다.
-    fn name(&self, source: Source, speaker: i32, number: u64, top: f32, ride: Ride, room: &mut Room) -> Item {
+    fn name(
+        &self,
+        source: Source,
+        speaker: i32,
+        number: u64,
+        top: f32,
+        ride: impl Fn() -> Ride,
+        room: &mut Room,
+    ) -> [Item; 2] {
         let (dot, gap, height) = (room.dp(S2), room.dp(S2), Self::name_height(room));
         let name = speaker_name(source.names, speaker);
         let line = shortened(&name, LABEL, Self::width(room) - dot - gap, room);
@@ -781,9 +815,9 @@ impl Reading {
         // 눌리는 곳은 앞 문단과의 사이까지 넓힌다. 아래로 넓히면 글의 첫 줄을 가린다.
         let above = (room.dp(REACH) - height).max(0.0);
         let colors = room.colors;
-        let look = Name {
-            ride,
-            letters: line.letters,
+        let look = |letters: Option<Letters>| Name {
+            ride: ride(),
+            letters,
             dot,
             gap,
             height,
@@ -794,9 +828,13 @@ impl Reading {
         };
         let width = (dot + gap + line.width).max(room.dp(REACH));
         let rect = Rect::new(Self::left(room), top - height - above, width, above + height);
-        let mut item = Item::new(Id("name", number), rect, Look::Live(Rc::new(look)));
-        item.glides = false;
-        item.act(Act::Own("move", number), Press::Small).node(Role::Button, name)
+        let mut point = Item::new(Id("point", number), rect, Look::Live(Rc::new(look(None))));
+        let mut item = Item::new(named("name", number, &name), rect, Look::Live(Rc::new(look(Some(line.letters)))));
+        (point.glides, item.glides) = (false, false);
+        if self.is_renamed(room.now) {
+            item.enter = Enter::Follow;
+        }
+        [point, item.act(Act::Own("move", number), Press::Small).node(Role::Button, name)]
     }
 
     /// 듣는 동안 글의 끝에 두는 점. 글이 없으면 그 자리에 `text`를 적는다.
@@ -872,8 +910,13 @@ impl Reading {
             let mark = badge(&own);
             let wide = dot + 2.0 * gap + name.width + mark + percent.width;
             let color = tint(speaker, &speakers, &colors);
-            let look = Look::paint(|painter| {
+            let renamed = self.is_renamed(room.now);
+            let point = Look::paint(|painter| {
                 painter.fill(Rect::new(0.0, (height - dot) / 2.0, dot, dot), dot / 2.0, color);
+            });
+            let point = Item::new(Id("person-point", speaker as u64), Rect::new(x, y, dot, height), point).pinned();
+            items.push(Item { glides: renamed, ..point });
+            let look = Look::paint(|painter| {
                 let (at, all) = ((height - label.line) / 2.0 + label.baseline, 0..name.letters.units().len());
                 painter.glyphs(&name.letters, all, dot + gap, at, LABEL, colors.ink_2);
                 let (at, all) = (at, 0..percent.letters.units().len());
@@ -896,15 +939,18 @@ impl Reading {
                     );
                 }
             });
-            let button = Item::new(Id("person", speaker as u64), Rect::new(x, y, wide, height), look).pinned();
+            let id = named("person", speaker as u64, &text);
+            let button = Item::new(id, Rect::new(x, y, wide, height), look).pinned();
             let button = button.act(Act::Own("speaker", speaker as u64), Press::Small);
             let value = if source.me == Some(speaker) {
                 format!("{}, {share}%", say::records::me())
             } else {
                 format!("{share}%")
             };
+            let enter = if renamed { Enter::Follow } else { button.enter };
             items.push(Item {
-                glides: false,
+                glides: renamed,
+                enter,
                 node: Some(Node { value: Some(value), ..Node::new(Role::Button, text) }),
                 ..button
             });
@@ -981,6 +1027,13 @@ fn number((segment, run): Key) -> u64 {
 }
 
 /// [`number`]를 되돌린 것.
+/// 이름이 바뀌면 다른 것이 되어, 앞의 이름이 사라지고 새 이름이 나타난다.
+fn named(kind: &'static str, number: u64, name: &str) -> Id {
+    let mut hash = DefaultHasher::new();
+    (number, name).hash(&mut hash);
+    Id(kind, hash.finish())
+}
+
 fn key(number: u64) -> Key {
     ((number >> 12) as i32, (number & 0xfff) as usize)
 }
@@ -1485,7 +1538,8 @@ impl Live for Orphans {
 
 struct Name {
     ride: Ride,
-    letters: Letters,
+    /// 적을 이름. `None`이면 그 앞의 점이다. 이름이 바뀌어도 점은 그대로 있게 따로 그린다.
+    letters: Option<Letters>,
     dot: f32,
     gap: f32,
     height: f32,
@@ -1498,7 +1552,7 @@ struct Name {
 
 impl Live for Name {
     fn version(&self) -> u64 {
-        self.letters.id() << 32 | u64::from(self.color.0)
+        self.letters.as_ref().map_or(0, Letters::id) << 32 | u64::from(self.color.0)
     }
 
     fn next(&self, _: Time) -> Next {
@@ -1507,9 +1561,11 @@ impl Live for Name {
 
     fn draw(&self, _: Time, painter: &mut dyn Painter) {
         let Self { dot, gap, height, metrics, above, .. } = *self;
-        painter.fill(Rect::new(0.0, above + (height - dot) / 2.0, dot, dot), dot / 2.0, self.color);
+        let Some(letters) = &self.letters else {
+            return painter.fill(Rect::new(0.0, above + (height - dot) / 2.0, dot, dot), dot / 2.0, self.color);
+        };
         let baseline = above + (height - metrics.line) / 2.0 + metrics.baseline;
-        painter.glyphs(&self.letters, 0..self.letters.units().len(), dot + gap, baseline, LABEL, self.ink);
+        painter.glyphs(letters, 0..letters.units().len(), dot + gap, baseline, LABEL, self.ink);
     }
 
     fn shift(&self, now: Time) -> ((f32, f32), Time) {

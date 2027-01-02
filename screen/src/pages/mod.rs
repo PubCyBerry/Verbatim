@@ -10,6 +10,7 @@ mod gestures;
 pub mod history;
 pub(crate) mod home;
 mod models;
+pub mod people;
 pub mod phrases;
 mod record;
 mod settings;
@@ -33,6 +34,7 @@ pub fn open(name: PageName, data: &Data) -> Box<dyn Page> {
         PageName::About => Box::<about::About>::default(),
         PageName::Compare => Box::<compare::Compare>::default(),
         PageName::Autofill => Box::<autofill::Autofill>::default(),
+        PageName::People => Box::<people::People>::default(),
         PageName::Gestures => Box::<gestures::Gestures>::default(),
         PageName::Typing => Box::<typing::Typing>::default(),
         PageName::Shortcut => Box::<shortcut::Shortcut>::default(),

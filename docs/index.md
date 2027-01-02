@@ -84,6 +84,8 @@ okf_version: "0.2"
 
 * [말로 시킨 대로 글을 고치는 기능을 뺌](decisions/0031-remove-editing-by-voice.md) - 연필 버튼과 말로 글을 고치는 기능을 모두 빼고, 손으로 고치기와 자동 정리만 남긴 결정과 다시 볼 조건 (accepted)
 
+* [이름을 붙인 사람의 목소리를 기록과 따로 기기에 쌓아 다음 녹음에서 알아봄](decisions/0032-keep-voices-apart-from-records.md) - 사람마다 목소리의 특징을 기록과 녹음과 따로 저장하는 형식, 배우고 빼는 때, 기기 밖으로 내보내지 않는 것, 특징을 구하는 모델을 정한 결정 (accepted)
+
 # docs/development
 
 * [자동 시험](development/autotest.md) - adb로 샘플 음성을 받아쓰게 하는 방법과 extra, 결과로 찍히는 줄, 기록 꺼내기, 성능 측정

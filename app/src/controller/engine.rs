@@ -15,6 +15,7 @@ use verbatim_core::{
     device::Device,
     fmt,
     lessons::Past,
+    people::Ears,
     say,
     settings::{Change, Settings},
     state::{self, Ready},
@@ -27,6 +28,7 @@ use verbatim_engine::{
     followup::SpeakerLabeler,
     info, npu,
     vad::Vad,
+    voices::VoiceModel,
     worker::AsrWorker,
 };
 
@@ -568,6 +570,7 @@ impl Controller {
                     millis(started)
                 );
                 *self.labeler.write().unwrap() = Some(labeler);
+                *self.ears.write().unwrap() = open_ears(threads);
             }
             Err(e) => {
                 error!("Verbatim", "could not open the diarizer: {e}");
@@ -579,10 +582,23 @@ impl Controller {
     pub(super) fn close_labeler(&self) {
         // 쓰기 lock을 놓은 뒤에 정리해야 한다. 정리하는 동안 끝난 구간의 결과가 이 lock을 읽을 수 있다.
         let labeler = self.labeler.write().unwrap().take();
+        if labeler.is_some() {
+            // 화자를 나누지 않는 동안에는 누구인지 알아볼 것도 없다.
+            *self.ears.write().unwrap() = None;
+        }
         *self.diarizer_weights.lock().unwrap() = None;
         drop(labeler);
         self.stop_labeling();
     }
+}
+
+/// 앱에 넣은, 목소리의 특징을 구하는 모델을 연다. 화자 구분 모델과 함께 열고 닫는다. 열지 못하면 사람을 알아보지 않을 뿐이다.
+fn open_ears(threads: usize) -> Option<Arc<dyn Ears>> {
+    let started = Instant::now();
+    let model = VoiceModel::open(threads);
+    let model = model.inspect_err(|e| error!("Verbatim", "could not open the voice model: {e}")).ok()?;
+    info!("Verbatim", "voice model ready: loadMs={}", millis(started));
+    Some(Arc::new(model))
 }
 
 /// 전사 모델이 쓰는 CPU 스레드 수. encoder를 NPU가 맡으면 모델마다 정해 둔 수까지만 쓴다.
