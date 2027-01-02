@@ -973,3 +973,29 @@ fn a_late_app_keeps_the_speech_and_the_letters() {
         }
     }
 }
+
+/// 앱이 답하지 않는 동안 친 낱자는 하나씩 뒤에 더하므로 밑줄이 마지막 낱자에만 있다. 답이 온 뒤에 친 글쇠는 조합하던 글자를 모두 바꾼다.
+#[test]
+fn letters_typed_while_the_app_is_silent_are_replaced_together() {
+    let mut keyboard = typist(App::Plain, ("앞말 ", ""), true);
+    keyboard.listening = true;
+    keyboard.start();
+    keyboard.next = 1;
+    let hear = |keyboard: &mut Keyboard, state, text: &str| {
+        keyboard.hear(&Segment { id: 0, state, text: text.to_owned(), ..Segment::default() });
+        keyboard.tidy();
+    };
+    hear(&mut keyboard, SegmentState::Listening, "내일");
+    keyboard.wait(300);
+    keyboard.input.silent = u64::MAX;
+    hear(&mut keyboard, SegmentState::Done, "내일 봐요.");
+    for (i, key) in "ㄴㆍㆍㅡ ".chars().enumerate() {
+        if i == 3 {
+            keyboard.input.silent = 0;
+            keyboard.wait(100);
+        }
+        press(&mut keyboard, key);
+    }
+    keyboard.wait(5000);
+    assert_eq!(keyboard.input.text(), "앞말 내일 봐요뇨 ");
+}

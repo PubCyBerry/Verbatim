@@ -307,7 +307,7 @@ impl Pen {
         typing: &Typing,
         written: Written,
     ) -> Result<(), <L as Line>::Error> {
-        if written != Written::Lost && typing.shows_only_hand() && self.desk.is_marked_too_far() {
+        if written != Written::Lost && typing.shows_only_hand() && self.desk.is_marked_apart() {
             // 자판이 다음 글자를 입력란에 바로 보내면 밑줄 친 글을 모두 바꾼다.
             self.desk.underline_soft(line)?;
         }

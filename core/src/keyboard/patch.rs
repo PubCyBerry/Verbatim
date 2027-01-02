@@ -952,8 +952,8 @@ impl Desk {
     pub fn is_pending(&self) -> bool {
         // 확정한 글에 밑줄이 남아 있으면 자판이 쓰는 글자가 그 글을 덮는다.
         let marked = self.soft.is_empty() && self.patch.marked;
-        // 확정한 글까지 밑줄이 있으면, 조합하던 글자를 바꾸는 글이 그것까지 덮는다.
-        let marked = marked || self.is_marked_too_far();
+        // 밑줄이 조합하던 글자와 맞지 않으면, 그 글자를 바꾸는 글이 확정한 글까지 덮거나 끝의 낱자만 바꾼다.
+        let marked = marked || self.is_marked_apart();
         let landed = self.patch.sent.is_empty() && self.patch.sure == rest(&self.patch.gone, &self.want());
         !self.is_empty() && (marked || !landed)
     }
@@ -970,10 +970,10 @@ impl Desk {
         self.firm.chars().chain(self.soft.chars()).last().filter(|_| !told && self.is_pending())
     }
 
-    /// 확정한 글에도 밑줄이 있는지 여부. 한 번에 바꾸느라 함께 친 것이다.
-    pub fn is_marked_too_far(&self) -> bool {
+    /// 밑줄이 바뀔 수 있는 글과 다른 자리에서 시작하는지 여부. 한 번에 바꾸느라 확정한 글에도 쳤거나, 답하지 않는 앱에 끝의 글자만 더했다.
+    pub fn is_marked_apart(&self) -> bool {
         let last = self.patch.last.strip_suffix(self.soft.as_str()).filter(|_| !self.soft.is_empty());
-        last.zip(self.patch.under).is_some_and(|(firm, from)| from < firm.len())
+        last.zip(self.patch.under).is_some_and(|(firm, from)| from != firm.len())
     }
 
     /// 밑줄을 바뀔 수 있는 글에만 둔다. 읽지 못했거나 앱이 지난 글을 주면 그대로다. 지난 커서의 자리에 치면 다음 글이 말한 글을 덮는다.
