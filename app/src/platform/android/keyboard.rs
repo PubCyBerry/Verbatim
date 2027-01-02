@@ -569,8 +569,10 @@ pub(super) fn prepare_main(env: &mut JNIEnv, context: &JObject) -> JniResult<()>
     let class = load_class(env, context, "dev.verbatim.demo.KeyTasks")?;
     let callback = env.new_object(class, "()V", &[])?;
     let looper = env.call_static_method("android/os/Looper", "getMainLooper", "()Landroid/os/Looper;", &[])?.l()?;
-    let signature = "(Landroid/os/Looper;Landroid/os/Handler$Callback;)V";
-    let handler = env.new_object("android/os/Handler", signature, &[(&looper).into(), (&callback).into()])?;
+    // 화면을 그리는 차례를 기다리지 않는 일로 넘긴다. 듣는 동안에는 쉬지 않고 그리므로, 기다리면 말한 글이 그리는 만큼씩 늦는다.
+    let signature = "(Landroid/os/Looper;Landroid/os/Handler$Callback;)Landroid/os/Handler;";
+    let arguments = [(&looper).into(), (&callback).into()];
+    let handler = env.call_static_method("android/os/Handler", "createAsync", signature, &arguments)?.l()?;
     let _ = MAIN.set(Main { handler: env.new_global_ref(&handler)? });
     // 키보드가 닫힌 뒤에도 프로세스가 끝날 때까지 듣는다. 키보드의 context로 들으면 없어진 키보드가 메모리에 남는다.
     let app = env.call_method(context, "getApplicationContext", "()Landroid/content/Context;", &[])?.l()?;
