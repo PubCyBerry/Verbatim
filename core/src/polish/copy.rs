@@ -112,9 +112,9 @@ impl Copy {
         places
     }
 
-    /// 다 적은 글 `answer`에 옮긴 낱말들. 옮겨 적은 글이 아니면 `None`이다. 같은 낱말이 여럿이면 `late`가
-    /// 참일 때 뒤의 것을, 아니면 앞의 것을 옮긴 것으로 본다.
-    pub fn kept(&self, answer: &str, late: bool) -> Option<Vec<bool>> {
+    /// 다 적은 글 `answer`에 옮긴 낱말마다 그것이 끝나는 자리. 뺀 낱말은 `None`이고, 옮겨 적은 글이 아니면 전체가 `None`이다. 같은 낱말이
+    /// 여럿이면 `late`가 참일 때 뒤의 것을, 아니면 앞의 것을 옮긴 것으로 본다.
+    pub fn kept(&self, answer: &str, late: bool) -> Option<Vec<Option<usize>>> {
         let mut steps: Vec<BTreeMap<Place, Place>> = Vec::new();
         let mut places = vec![START];
         for &byte in answer.as_bytes() {
@@ -130,12 +130,11 @@ impl Copy {
         }
         let ends = places.into_iter().filter(|place| place.ends());
         let mut place = if late { ends.max() } else { ends.min() }?;
-        let mut kept = vec![false; self.words.len()];
-        for from in steps.iter().rev() {
-            if let At::Word(word, ..) = place.at {
-                kept[usize::from(word)] = true;
-            } else if matches!(place.at, At::After(0) | At::Ended) {
-                kept[usize::from(place.next) - 1] = true;
+        let mut kept = vec![None; self.words.len()];
+        for (at, from) in steps.iter().enumerate().rev() {
+            // 줄의 끝에서만 쓰는 꼴은 뒤의 부호까지 `Ended`다. 거꾸로 가므로 낱말의 끝이 남는다.
+            if matches!(place.at, At::After(0) | At::Ended) {
+                kept[usize::from(place.next) - 1] = Some(at + 1);
             }
             place = from[&place];
         }
@@ -442,7 +441,7 @@ mod tests {
         assert!(fits("문 좀 닫아줘.", "문 좀 닫아 줘."));
         assert_eq!(
             Copy::new("가요 가요 나").kept("가요 나.", true),
-            Some(vec![false, true, true]),
+            Some(vec![None, Some(6), Some(10)]),
             "the later of the same words is the one that was kept"
         );
     }

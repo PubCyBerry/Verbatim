@@ -368,13 +368,6 @@ fn number(words: &[Word], at: usize) -> Option<(Value, usize)> {
     }
     // "삼대이", "3대2로"
     if let Some((a, b)) = core.split_once('대') {
-        let whole = |text: &str| {
-            if matches!(text, "영" | "공") {
-                Some(0)
-            } else {
-                text.parse::<i64>().ok().or_else(|| sino(text).map(|n| n as i64))
-            }
-        };
         let tail = b.find(|c: char| !(is_digit(c) || is_sino(c) || c == '영')).unwrap_or(b.len());
         // "삼대이에요"의 "이에요"는 수가 아니다.
         let second = if is_value_tail(&b[tail..]) { whole(&b[..tail]) } else { None };
@@ -386,13 +379,6 @@ fn number(words: &[Word], at: usize) -> Option<(Value, usize)> {
     if words.get(at + 1).is_some_and(|word| word.core == "대")
         && let Some(last) = words.get(at + 2)
     {
-        let whole = |text: &str| {
-            if matches!(text, "영" | "공") {
-                Some(0)
-            } else {
-                text.parse::<i64>().ok().or_else(|| sino(text).map(|n| n as i64))
-            }
-        };
         let cut = |text: &'_ str| text.find(|c: char| !(is_digit(c) || is_sino(c) || c == '영')).unwrap_or(text.len());
         let end = cut(&last.core);
         if (core == "영" || last.core.starts_with('영'))
@@ -745,6 +731,19 @@ fn clock(minutes: i64, half: Option<i64>, end: usize) -> (Value, usize) {
     (Value::Time { minutes, half }, end)
 }
 
+/// "삼대이", "3대2"의 한쪽
+fn whole(text: &str) -> Option<i64> {
+    if matches!(text, "영" | "공") {
+        return Some(0);
+    }
+    text.parse().ok().or_else(|| sino(text).map(|n| n as i64)).filter(fits)
+}
+
+/// [`SCALE`]을 곱해도 넘치지 않는지 여부.
+fn fits(n: &i64) -> bool {
+    n.checked_mul(SCALE).is_some()
+}
+
 /// 부호로 이어진 수. "010-1234-5678", "2.1.3", "2/3", "19:30"
 fn code(core: &str) -> Option<Value> {
     let end = core.find(|c: char| !(is_digit(c) || matches!(c, '-' | '.' | '/' | ':'))).unwrap_or(core.len());
@@ -753,7 +752,7 @@ fn code(core: &str) -> Option<Value> {
     let count = |c: char| text.trim_start_matches('-').matches(c).count();
     let two = |c: char| -> Option<(i64, i64)> {
         let (a, b) = text.split_once(c)?;
-        Some((a.parse().ok()?, b.parse().ok()?))
+        Some((a.parse().ok().filter(fits)?, b.parse().ok().filter(fits)?))
     };
     if count(':') == 1 {
         let (a, b) = two(':')?;
@@ -930,6 +929,15 @@ mod tests {
 
     fn values(text: &str) -> Vec<Value> {
         facts(&words(text)).into_iter().map(|fact| fact.value).collect()
+    }
+
+    #[test]
+    fn a_number_too_long_to_scale_does_not_overflow() {
+        for text in ["12345678901234567대3", "12345678901234567 대 영", "1:12345678901234567", "12345678901234567/3"]
+        {
+            values(text);
+        }
+        assert_eq!(values("3대2"), [Value::Pair(':', 3 * SCALE, 2 * SCALE)]);
     }
 
     #[test]
