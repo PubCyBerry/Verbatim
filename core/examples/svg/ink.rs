@@ -1,4 +1,4 @@
-//! Roboto와 Noto Sans KR의 글자가 실제로 칠해지는 자리. 글꼴이 없는 곳(예제의 그림과 시험)에서 쓴다.
+//! 앱에 담은 글꼴의 글자가 실제로 칠해지는 자리. 글꼴이 없는 곳(예제의 그림과 시험)에서 쓴다.
 
 use std::{collections::HashMap, sync::OnceLock};
 

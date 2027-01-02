@@ -2,9 +2,19 @@
 //!
 //! DirectWrite가 고른 글리프를 글마다 한 번 받아 둔다. 글의 일부만 그려도 글자의 모양과 폭이 달라지지 않는다.
 
-use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop, ops::Range, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    mem::ManuallyDrop,
+    ops::Range,
+    rc::Rc,
+};
 
-use verbatim_core::paint::{Bounds, Face, Han, Letter, Letters, Metrics, Rect, Ruler, Spot, Tint};
+use verbatim_core::{
+    font::{FAMILY, FILE},
+    paint::{Bounds, Face, Han, Letter, Letters, Metrics, Rect, Ruler, Spot, Tint},
+    tokens::MIDDLE,
+};
 use windows::{
     Win32::Graphics::DirectWrite::*,
     core::{BOOL, HSTRING, IUnknown, Interface, Ref, Result, implement, w},
@@ -17,23 +27,36 @@ const UNUSED: u64 = 240;
 const FIELDS: usize = 8;
 /// 줄을 나누지 않는 글의 폭.
 const ENDLESS: f32 = 1.0e6;
-/// 글자의 밑선에서 줄의 가운데까지(글자 크기에 대한 비율). Noto Sans KR에서 칠해지는 부분의 가운데가 한글은 0.375, 숫자와 대문자는
-/// 0.368이다. 글꼴에 적힌 위아래 여백으로 구하면 글이 버튼의 가운데에서 벗어난다.
-const MIDDLE: f32 = 0.37;
 
-/// 이 PC에서 쓸 글꼴. Noto Sans KR은 굵기가 이어져 있어 휴대폰의 글과 인상이 같다. 없으면 어느 Windows에나 있는 맑은 고딕을 쓴다.
+/// 앱의 글꼴. 읽지 못하면 오류다.
 pub fn family() -> Result<&'static str> {
-    let mut found = BOOL::default();
-    // SAFETY: 적을 자리는 부르는 동안 살아 있고, 받은 것은 참조를 세는 COM 객체다.
-    unsafe {
-        let factory: IDWriteFactory2 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-        let mut fonts = None;
-        factory.cast::<IDWriteFactory>()?.GetSystemFontCollection(&mut fonts, false)?;
-        if let Some(fonts) = fonts {
-            fonts.FindFamilyName(w!("Noto Sans KR"), &mut 0, &mut found)?;
-        }
+    bundled()?;
+    Ok(FAMILY)
+}
+
+/// 앱에 담은 글꼴만 있는 모음. 설치하지 않고 이 앱에서만 쓴다.
+fn bundled() -> Result<IDWriteFontCollection> {
+    thread_local! {
+        static FONTS: OnceCell<IDWriteFontCollection> = const { OnceCell::new() };
     }
-    Ok(if found.as_bool() { "Noto Sans KR" } else { "Malgun Gothic" })
+    FONTS.with(|known| {
+        if let Some(fonts) = known.get() {
+            return Ok(fonts.clone());
+        }
+        // SAFETY: 글꼴 파일은 프로세스가 끝날 때까지 그 자리에 있고, 받은 것은 참조를 세는 COM 객체다.
+        let fonts = unsafe {
+            let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let loader = factory.CreateInMemoryFontFileLoader()?;
+            factory.RegisterFontFileLoader(&loader)?;
+            // 파일의 주인을 넘기지 않으면 DirectWrite가 파일을 통째로 베낀다.
+            let file =
+                loader.CreateInMemoryFontFileReference(&factory, FILE.as_ptr().cast(), FILE.len() as u32, &loader)?;
+            let fonts = factory.CreateFontSetBuilder()?;
+            fonts.AddFontFile(&file)?;
+            factory.CreateFontCollectionFromFontSet(&fonts.CreateFontSet()?)?.cast()?
+        };
+        Ok(known.get_or_init(|| fonts).clone())
+    })
 }
 
 /// 다른 앱의 입력란이 쓰는 글꼴. 그 칸의 글에 이어 적는 글에 쓴다.
@@ -127,6 +150,8 @@ struct Kept<T> {
 pub struct Fonts {
     pub(crate) factory: IDWriteFactory2,
     family: HSTRING,
+    /// `family`를 찾는 곳. 없으면 시스템의 글꼴에서 찾는다.
+    collection: Option<IDWriteFontCollection>,
     /// 1 sp의 px.
     scale: f32,
     generation: u32,
@@ -146,6 +171,7 @@ impl Fonts {
             // SAFETY: 받은 것은 참조를 세는 COM 객체다.
             factory: unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? },
             family: family.into(),
+            collection: if family == FAMILY { Some(bundled()?) } else { None },
             scale,
             generation: 0,
             fonts: HashMap::new(),
@@ -196,7 +222,8 @@ impl Fonts {
         let font = unsafe {
             let weight = DWRITE_FONT_WEIGHT(face.weight().into());
             let (style, stretch) = (DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL);
-            let format = self.factory.CreateTextFormat(&self.family, None, weight, style, stretch, em, language)?;
+            let fonts = self.collection.as_ref();
+            let format = self.factory.CreateTextFormat(&self.family, fonts, weight, style, stretch, em, language)?;
             format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, metrics.baseline)?;
             let typography = self.factory.CreateTypography()?;
             // 글자마다 잰 폭의 합과 한 줄로 그린 폭이 같아야 한다.
@@ -518,5 +545,31 @@ impl IDWriteTextRenderer_Impl for Taker_Impl {
         _: Ref<IUnknown>,
     ) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use verbatim_core::paint::Style;
+
+    use super::*;
+
+    #[test]
+    fn the_bundled_font_is_used_at_each_weight() {
+        let mut fonts = Fonts::new(family().unwrap(), 100.0).unwrap();
+        let mut wide = |text: &str, style: Style| {
+            let (mut widths, face) = (Vec::new(), Face::new(style));
+            fonts.widths(&Letters::from(text), face, &mut widths);
+            let kind = style.value();
+            widths.iter().sum::<f32>() / (kind.size * 100.0) - kind.spacing * widths.len() as f32
+        };
+        // 글꼴 파일에 적힌 폭. 한글은 굵기가 달라도 같고, 숫자는 굵을수록 넓다.
+        for style in [Style::Body, Style::Label] {
+            assert!((wide("가", style) - 0.864).abs() < 0.002, "{style:?}: {}", wide("가", style));
+        }
+        assert!((wide("0", Style::Body) - 0.596).abs() < 0.002, "{}", wide("0", Style::Body));
+        assert!((wide("0", Style::Label) - 0.617).abs() < 0.002, "{}", wide("0", Style::Label));
+        // 없는 글자는 시스템의 글꼴로 이어진다.
+        assert!(wide("漢", Style::Body) > 0.9);
     }
 }

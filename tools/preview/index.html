@@ -5,12 +5,12 @@
     <title>Verbatim 미리 보기</title>
     <link rel="icon" href="data:," />
     <style>
-      body { margin: 0; padding: 24px; display: flex; gap: 32px; align-items: flex-start; font: 14px/20px system-ui, sans-serif; background: #d8dae0; color: #111318; }
+      body { margin: 0; padding: 24px; display: flex; gap: 32px; align-items: flex-start; font: 14px/20px "Pretendard Variable", system-ui, sans-serif; background: #d8dae0; color: #111318; }
       /* hidden이면 화면 밖의 입력란에 초점이 갈 때 브라우저가 canvas를 밀어 올린다. */
       #stage { position: relative; flex: none; overflow: clip; }
       #screen { display: block; touch-action: none; }
       @keyframes show { from { opacity: 0; } }
-      #field { position: absolute; box-sizing: border-box; padding: 0; border: 0; outline: 0; background: none; color: #808692; font-family: system-ui, sans-serif; }
+      #field { position: absolute; box-sizing: border-box; padding: 0; border: 0; outline: 0; background: none; color: #808692; font-family: "Pretendard Variable", system-ui, sans-serif; }
       #tools { display: grid; gap: 12px; width: 280px; }
       #tools label { display: flex; gap: 8px; align-items: center; }
       #log { margin: 0; padding: 0; list-style: none; max-height: 420px; overflow: auto; font: 12px/18px ui-monospace, monospace; word-break: break-all; }

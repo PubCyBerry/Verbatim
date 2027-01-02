@@ -22,9 +22,9 @@ use crate::{DEVICES, Options, board, document, shots};
 
 const CSS: &str = "
 .design { display: block; padding: 24px 20px 64px; background: #fff; max-width: 720px; margin: auto; }
-.design h1 { font: 700 28px/36px system-ui, sans-serif; letter-spacing: -.03em; margin: 0 0 32px; }
-.design h2 { font: 600 17px/24px system-ui, sans-serif; margin: 40px 0 12px; }
-.design h3 { font: 500 14px/20px system-ui, sans-serif; color: #5b606b; margin: 20px 0 8px; }
+.design h1 { font: 700 28px/36px 'Pretendard Variable', system-ui, sans-serif; letter-spacing: -.03em; margin: 0 0 32px; }
+.design h2 { font: 600 17px/24px 'Pretendard Variable', system-ui, sans-serif; margin: 40px 0 12px; }
+.design h3 { font: 500 14px/20px 'Pretendard Variable', system-ui, sans-serif; color: #5b606b; margin: 20px 0 8px; }
 .design .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 12px; }
 .design .mode { border-radius: 20px; padding: 16px; margin-bottom: 12px; font-size: 12px; line-height: 16px; }
 .design .chip { height: 44px; border-radius: 12px; margin-bottom: 4px; box-shadow: inset 0 0 0 1px #80808040; }
@@ -34,7 +34,7 @@ const CSS: &str = "
 .design .box { background: #e8e9ed; width: 88px; height: 64px; }
 .design .shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .design .shots img { width: 100%; max-width: none; max-height: none; border-radius: 20px; }
-.design .shots svg { width: 100%; border-radius: 20px; font-family: system-ui, sans-serif; }
+.design .shots svg { width: 100%; border-radius: 20px; font-family: 'Pretendard Variable', system-ui, sans-serif; }
 .design .rail { position: relative; height: 44px; border-radius: 22px; background: #f6f6f8; }
 .design .rail i { position: absolute; left: 6px; top: 6px; width: 32px; height: 32px; border-radius: 16px; background: #111318; animation: 2.4s infinite both; }
 @media (prefers-reduced-motion: reduce) { .design .rail i { animation: none; } }
