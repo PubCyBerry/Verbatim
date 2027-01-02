@@ -113,6 +113,8 @@ impl Phone {
             let before = String::from_utf16_lossy(&self.text[start..self.cursor.0]);
             let prompt = std::mem::replace(&mut self.prompt, false);
             self.run(|keys| keys.sync(&before));
+            let after = char::decode_utf16(self.text[self.cursor.1..].iter().copied()).next();
+            self.keys.set_after(after.map(|c| c.unwrap_or('?')));
             self.prompt = prompt;
         }
     }
@@ -1020,6 +1022,96 @@ fn the_follower_is_put_after_the_word_being_typed() {
     phone.type_keys("ㅅㅐㅇㅇㅣㄹ ");
     pick(&mut phone, "🎂");
     assert_eq!(phone.text(), "생일 축하해🎉 생일 🎂 ");
+}
+
+/// `before`와 `after`의 사이에 커서를 둔 키보드.
+fn between(before: &str, after: &str) -> Phone {
+    let phone = birthday(PLAIN, 0);
+    let mut phone = Phone::with(phone.keys, PLAIN, 0, &format!("{before}{after}"));
+    let at = before.encode_utf16().count();
+    phone.touch(at, at);
+    phone
+}
+
+#[test]
+fn a_pick_in_the_middle_fits_what_is_behind() {
+    for (after, text, next) in [
+        // 낱말의 가운데이다.
+        ("에 뒤", "엄마 생일에 뒤", ""),
+        ("", "엄마 생일 ", "엄마 생일 축하해 "),
+        ("\n뒤", "엄마 생일 \n뒤", "엄마 생일 축하해 \n뒤"),
+        // 뒤에 있던 칸을 지나간다.
+        (" 뒤", "엄마 생일 뒤", "엄마 생일 축하해 뒤"),
+        (".", "엄마 생일.", "엄마 생일 축하해."),
+    ] {
+        let mut phone = between("엄마 ", after);
+        phone.type_keys("ㅅㅐㅇㅇㅣ");
+        pick(&mut phone, "생일");
+        assert_eq!(phone.text(), text, "{after:?}");
+        if next.is_empty() {
+            assert!(offered(&phone).is_empty(), "{:?}", offered(&phone));
+            continue;
+        }
+        // 띄우지 않았어도 고른 낱말에 이어 적을 것은 내지 않는다.
+        assert_eq!(offered(&phone), [">축하해", "🎂"], "{after:?}");
+        pick(&mut phone, "축하해");
+        assert_eq!(phone.text(), next, "{after:?}");
+    }
+    let mut phone = between("엄마 생일", " 뒤");
+    pick(&mut phone, "🎂");
+    assert_eq!(phone.text(), "엄마 생일🎂 뒤");
+    phone.type_keys("ㅇㅏ");
+    assert_eq!(phone.text(), "엄마 생일🎂 아뒤");
+}
+
+#[test]
+fn the_space_put_by_a_suggestion_is_not_sent() {
+    // 보내는 칸과 줄을 바꾸는 칸.
+    for (ime_options, text) in [(4, "생일"), (0, "생일 \n")] {
+        let mut phone = birthday(PLAIN, ime_options);
+        phone.type_keys("ㅅㅐㅇㅇㅣ");
+        pick(&mut phone, "생일");
+        phone.press(Code::Enter);
+        assert_eq!(phone.text(), text);
+        assert_eq!(phone.others.contains(&Action::Submit), ime_options == 4);
+    }
+    // 손으로 띄운 칸은 보낸다.
+    let mut phone = birthday(PLAIN, 4);
+    phone.type_keys("ㅅㅐㅇㅇㅣㄹ \n");
+    assert_eq!(phone.text(), "생일 ");
+}
+
+#[test]
+fn a_picked_word_being_corrected_is_completed_again() {
+    let mut phone = birthday(PLAIN, 0);
+    phone.type_keys("ㅅㅐㅇㅇㅣ");
+    pick(&mut phone, "생일");
+    phone.type_keys("<<");
+    assert!(phone.text() == "생" && offered(&phone)[0].starts_with('='), "{:?}", offered(&phone));
+}
+
+#[test]
+fn a_picked_word_erased_at_once_is_not_counted() {
+    let count = |erases: bool| {
+        let mut phone = birthday(PLAIN, 0);
+        mark(&mut phone, '(');
+        phone.type_keys("ㅅㅐㅇㅇㅣ");
+        pick(&mut phone, "생일");
+        if erases {
+            phone.run(|keys| {
+                keys.sheet.out.clear();
+                keys.erase(true);
+                &keys.sheet.out
+            });
+            assert_eq!(phone.text(), "(");
+        }
+        phone.type_keys("ㅇㅏ ");
+        phone.keys.memory.habits.touch();
+        let file = serde_json::to_value(phone.keys.memory.habits.take_changed().unwrap()).unwrap();
+        let words = file["words"].as_array().unwrap();
+        words.iter().find(|known| known[0] == "생일").unwrap()[1].as_f64().unwrap().round()
+    };
+    assert_eq!(count(false), count(true) + 1.0);
 }
 
 #[test]

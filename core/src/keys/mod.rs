@@ -805,6 +805,11 @@ impl Keys {
         self.sheet.reading()
     }
 
+    /// 커서 바로 뒤의 글자. [`Self::open`]과 [`Self::sync`] 뒤에 부른다. 글의 끝이거나 읽지 못했으면 `None`이다.
+    pub fn set_after(&mut self, after: Option<char>) {
+        self.sheet.set_after(after);
+    }
+
     /// 커서 앞의 글을 [`Self::reading`]만큼 다시 읽었다.
     pub fn sync(&mut self, before: &str) -> &[Action] {
         self.sheet.out.clear();
@@ -920,6 +925,8 @@ impl Keys {
     }
 
     /// 제안을 넣고 뒤를 한 칸 띄운다. 지우기 한 번이면 그 칸만 없어져 조사를 이어 적을 수 있다.
+    ///
+    /// 글의 가운데이면 뒤에 있는 칸을 그대로 쓰고, "제미나|로"처럼 글자나 부호가 붙어 있으면 띄우지 않는다. 다음 낱말은 뒤의 낱말과 띄운다.
     pub fn pick(&mut self, index: usize) -> &[Action] {
         self.sheet.leave_aside();
         self.sheet.out.clear();
@@ -933,8 +940,18 @@ impl Keys {
         } else {
             self.put_word(text, what);
         }
-        self.sheet.put(" ");
-        (self.just, self.sample) = (Just { gap: true, ..Just::default() }, None);
+        let gap = match self.sheet.after() {
+            None | Some('\n') => true,
+            Some(c) if c.is_whitespace() => {
+                self.sheet.step_over();
+                false
+            }
+            Some(c) => what == What::Next && sheet::is_word(c),
+        };
+        if gap {
+            self.sheet.put(" ");
+        }
+        (self.just, self.sample) = (Just { gap, ..Just::default() }, None);
         self.settle();
         &self.sheet.out
     }
@@ -1192,6 +1209,9 @@ impl Keys {
             }
             (Code::Space, _) => self.space(just, now),
             (Code::Enter, _) => {
+                if self.editor.submits && just.gap && self.sheet.before().ends_with(' ') {
+                    self.sheet.cut(1);
+                }
                 self.end_piece();
                 if self.editor.submits { self.sheet.out.push(Action::Submit) } else { self.sheet.put("\n") }
             }
@@ -1310,10 +1330,12 @@ impl Keys {
         }
         // 낱말을 다 지웠다. 더 지우면 앞의 낱말이고, 그 낱말은 이 키보드로 적은 것이 아닐 수 있다.
         let in_word = self.sheet.glyph().is_some() || !sheet::split_word(self.sheet.before()).1.is_empty();
-        (self.fresh, self.picked) = (self.fresh && in_word, self.picked && in_word);
+        // 저절로 띄운 칸만 지웠으면 고른 낱말은 그대로다.
+        let gap = just.gap && !word;
+        (self.fresh, self.picked) = (self.fresh && in_word, self.picked && in_word && gap);
         // 조각을 다 지웠거나, 고른 제안을 지웠다. 지운 제안은 바라던 낱말이 아니다.
         let left = self.sheet.before().chars().next_back().is_some_and(|c| !c.is_whitespace());
-        if matches!(self.piece, Piece::Picked(_)) && !just.gap || self.sheet.glyph().is_none() && !left {
+        if matches!(self.piece, Piece::Picked(_)) && !gap || self.sheet.glyph().is_none() && !left {
             self.piece = Piece::Foreign;
         }
         self.settle();
@@ -1408,13 +1430,15 @@ impl Keys {
             typed => (typed, words::LIKELY),
         };
         next.clear();
-        if !last.is_empty() || words::is_over(before) {
+        // "제미나|로"처럼 낱말의 가운데이면, 다음에 쓸 것을 넣을 때 뒤의 글자가 떨어진다.
+        let ends = self.typed.is_empty() || !self.sheet.after().is_some_and(sheet::is_word);
+        if ends && (!last.is_empty() || words::is_over(before)) {
             // 빈 칸에는 붙여넣기 버튼을 두고, 한 글자라도 적은 뒤에 제안한다.
             self.memory.next_words(&self.own, last, least, next);
         }
         next.retain(|word| !words.contains(word) && **word != *last);
         // 검색어에는 이모지를 쓰지 않는다.
-        let fits = !self.editor.field.phrase;
+        let fits = ends && !self.editor.field.phrase;
         let emoji = fits.then(|| matching::matching(before, last)).flatten().and_then(Text::new);
         // 종류마다 한 자리를 먼저 주고, 남은 자리는 적는 낱말에 준다.
         let room = words::SHOWN - usize::from(emoji.is_some());

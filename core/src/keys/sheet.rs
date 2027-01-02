@@ -65,6 +65,8 @@ pub struct Sheet {
     aside: Option<Carried>,
     /// 커서의 위치. 고른 글이 있으면 그 시작이다. 알 수 없으면 `None`.
     at: Option<i32>,
+    /// 커서 바로 뒤의 글자. 글의 끝이거나 모르면 `None`이다. 이 자판으로 적는 동안에는 바뀌지 않는다.
+    after: Option<char>,
     /// 글을 골랐는지 여부.
     selected: bool,
     /// 글을 읽을 수 없는 입력란인지 여부.
@@ -88,6 +90,7 @@ impl Sheet {
             earlier: Vec::with_capacity(EARLIER),
             aside: None,
             at: None,
+            after: None,
             selected: false,
             raw: false,
             pending: Vec::with_capacity(PENDING),
@@ -212,6 +215,23 @@ impl Sheet {
         self.shown = self.underlined();
     }
 
+    /// 입력란을 열거나 커서가 옮겨진 뒤에 읽은, 커서 바로 뒤의 글자를 적어 둔다.
+    pub fn set_after(&mut self, after: Option<char>) {
+        self.after = after;
+    }
+
+    pub fn after(&self) -> Option<char> {
+        self.after
+    }
+
+    /// 커서 뒤에 있는 띄어쓰기를 지나간다. 그 뒤의 글자는 모른다.
+    pub fn step_over(&mut self) {
+        self.push(" ");
+        self.out.push(Action::Cursor(1));
+        self.reach(1);
+        self.after = None;
+    }
+
     /// 입력란의 글을 읽었다. 아는 글이 아니면 받아쓴 글이나 붙여넣은 글이 들어왔거나 커서가 옮겨진 것이다.
     fn read(&mut self, before: &str) {
         let known = self.typed && before == self.before;
@@ -220,6 +240,7 @@ impl Sheet {
         self.before.push_str(tail(before, KEPT));
         self.at = Some(self.seen.start).filter(|&at| at >= 0);
         self.selected = self.seen.start != self.seen.end;
+        self.after = None;
         self.pending.clear();
     }
 
@@ -456,7 +477,7 @@ impl Sheet {
 
     /// 커서가 어디로 갔는지 알 수 없다.
     pub fn lose(&mut self) {
-        self.at = None;
+        (self.at, self.after) = (None, None);
         self.pending.clear();
     }
 
