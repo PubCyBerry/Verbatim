@@ -12,7 +12,7 @@ use std::{
 use super::{
     Face,
     clipping::Clip,
-    draw::{mix, part},
+    draw::{TWIN, mix, part},
     fading::{Fades, Part},
     fan::Fan,
     moving::{Moving, Scroll, Wave},
@@ -1452,7 +1452,12 @@ impl Scene {
         Rect { x, w, ..strip }
     }
 
-    /// 손 쪽 끝에 늘 있는 버튼의 폭. 음성 키보드, 마이크, 이모지의 차례다.
+    /// 마이크 버튼이 음성 키보드 버튼보다 바깥에 있는지 여부. 나눈 판에서는 손이 정해져도 양쪽에 둘 때의 자리와 폭을 그대로 쓴다.
+    pub(super) fn mic_outside(&self) -> bool {
+        self.keys.splits() && self.mic_width() > 0.0
+    }
+
+    /// 손 쪽 끝에 늘 있는 버튼의 폭. 음성 키보드, 마이크, 이모지의 차례다. 나눈 판에서는 마이크가 먼저다.
     fn kept_width(&self) -> f32 {
         self.board_width() + self.mic_width() + if self.emojis_shown() { self.dp(SEAT) } else { 0.0 }
     }
@@ -1470,6 +1475,9 @@ impl Scene {
     }
 
     fn mic_long(&self) -> f32 {
+        if self.keys.splits() {
+            return self.dp(MIC);
+        }
         // 음성 키보드와 이모지 버튼, 그리고 그 네 배의 글이 들어갈 자리를 뺀 나머지.
         (self.strip().w - self.dp(6.0 * SEAT)).clamp(self.dp(MIC), self.dp(MIC_LONG))
     }
@@ -1610,7 +1618,7 @@ impl Scene {
     pub(super) fn mic_home_of(&self, side: Option<Side>) -> Rect {
         let (strip, w) = (self.strip(), self.mic_long());
         match side {
-            Some(side) => self.seat_from(side, self.board_width(), w),
+            Some(side) => self.seat_from(side, if self.mic_outside() { 0.0 } else { self.board_width() }, w),
             None => Rect { x: strip.x + (strip.w - w) / 2.0, w, ..strip },
         }
     }
@@ -1618,10 +1626,11 @@ impl Scene {
     /// 듣는 동안의 파형의 자리. 버리기와 완료를 뺀 나머지를 모두 쓴다. 줄의 끝까지 쓰는 쪽은 아래 키의 끝에 맞춘다.
     pub(super) fn wave_of(&self, side: Option<Side>) -> Rect {
         let (strip, seat, edge) = (self.strip(), self.dp(SEAT), self.beside());
+        let ends = seat + if self.mic_outside() { self.dp(MIC) } else { seat };
         let (from, to) = match side {
-            Some(Side::Left) => (2.0 * seat, edge),
-            Some(Side::Right) => (edge, 2.0 * seat),
-            None if self.paired() => (self.dp(MIC) + seat, self.dp(MIC)),
+            Some(Side::Left) => (ends, edge),
+            Some(Side::Right) => (edge, ends),
+            None if self.mic_outside() => (ends, self.dp(MIC)),
             None => (seat, seat),
         };
         Rect { x: strip.x + from, w: strip.w - from - to, ..strip }
@@ -1666,7 +1675,7 @@ impl Scene {
                     Some(now) if self.shown.at(now) > 0.01 && !self.paired() => {
                         self.between(|side| side.map_or_else(|| self.mic_roaming(now), |_| self.mic_home_of(side)))
                     }
-                    Some(now) => self.slide(now)[2].map_or_else(|| self.mic_button(), |(mic, _)| mic),
+                    Some(now) => self.slide(now)[2].0,
                 };
                 self.pill(twin.unwrap_or_else(mic))
             }
@@ -1768,6 +1777,9 @@ impl Scene {
             let Some(side) = self.strip_side() else { return [self.first(), self.slot()] };
             // 완료는 시작한 마이크 버튼의 자리에서 눌린다. 그림은 버튼 하나의 폭이고, 그 옆은 파형이 쓴다.
             let seat = self.dp(SEAT);
+            if self.mic_outside() {
+                return [self.first(), self.mic_button()];
+            }
             let done = (self.board_width() + self.mic_width() - seat).max(seat);
             return [self.seat_from(side, 0.0, seat), self.seat_from(side, seat, done)];
         }
@@ -1778,7 +1790,10 @@ impl Scene {
     /// 자판에서 완료의 그림을 두는 자리. 손이 정해졌으면 버리기의 옆이다.
     pub(super) fn done_mark(&self) -> Rect {
         let seat = self.dp(SEAT);
-        self.strip_side().map_or_else(|| self.end_zones()[1], |side| self.seat_from(side, seat, seat))
+        match self.strip_side() {
+            Some(side) if !self.mic_outside() => self.seat_from(side, seat, seat),
+            _ => self.end_zones()[1],
+        }
     }
 
     /// 위의 줄의 왼쪽 끝에 자판과 음성 판을 서로 바꾸는 버튼을 둘지 여부. 음성 판이 없는 입력란에는 앱을 여는 버튼을 둔다.
@@ -1798,11 +1813,9 @@ impl Scene {
 
     fn seat_of_first(&self) -> Rect {
         let (strip, w) = (self.strip(), self.dp(SEAT));
-        if let Some(twin) = self.mic_twin() {
-            return Rect { x: twin.x + twin.w, w, ..strip };
-        }
         match self.strip_side() {
-            Some(side) => self.seat_from(side, 0.0, w),
+            Some(side) => self.seat_from(side, if self.mic_outside() { self.mic_width() } else { 0.0 }, w),
+            None if self.mic_outside() => Rect { x: strip.x + self.mic_width(), w, ..strip },
             None => Rect { w, ..strip },
         }
     }
@@ -1892,6 +1905,16 @@ impl Scene {
     /// 거기에 모은다.
     pub(super) fn paired(&self) -> bool {
         self.mic_above() && self.keys.board().split && self.strip_side().is_none()
+    }
+
+    /// 듣기가 끝난 막대가 왼쪽의 마이크 버튼으로 돌아가는지 여부.
+    pub(super) fn lands_left(&self) -> bool {
+        self.mic_outside() && self.strip_side().map_or(self.from_left, |side| side == Side::Left)
+    }
+
+    /// 막대가 나오거나 돌아가는 마이크 버튼의 열쇠.
+    pub(super) fn mic_name(&self) -> &'static str {
+        if self.from_left { TWIN } else { "" }
     }
 
     /// 양쪽에 둘 때 왼쪽의 마이크 버튼. 오른쪽의 것은 [`Self::mic_button`]이다. 듣는 동안에는 둘 다 완료가 된다.
@@ -3193,6 +3216,7 @@ impl Scene {
     /// 듣는 동안의 막대와 음성 판의 마이크 버튼이 자판의 마이크 버튼에서 나오게 한다.
     fn lift_mic(&mut self, now: u64) {
         if self.mic_shown() {
+            self.from_left = self.lands_left();
             // 판을 바꾼 뒤에는 마이크 버튼의 자리를 알 수 없으므로 지금 적어 둔다.
             // 막대가 아직 돌아오는 중이면 거기에서 이어 간다.
             self.bar_from = if self.shown.at(now) > 0.5 && !self.voice() {
@@ -3203,7 +3227,7 @@ impl Scene {
             self.slot = Slot::Button;
             self.flown.jump(0.0);
             // 버튼이 나타나는 중이면 지금 보이는 만큼에서 이어 간다.
-            let seen = (self.fades.borrow().seen(Part::Mic, now) * self.mic_hopped()).max(self.shown.at(now));
+            let seen = self.fades.borrow().seen((Part::Mic, self.mic_name()), now).max(self.shown.at(now));
             self.shown.jump(seen);
             self.lands = None;
         }

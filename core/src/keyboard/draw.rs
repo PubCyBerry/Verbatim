@@ -16,7 +16,7 @@ use crate::tokens::{
 };
 use crate::{
     catalog::{self, LANGUAGES},
-    keys::{self, Code, Key, Kind, Language, Layer, Shift, emoji},
+    keys::{self, Code, Key, Kind, Language, Layer, Shift, Side, emoji},
     say,
     spring::{GLIDE, PRESSED, PRESSED_WIDE},
 };
@@ -34,10 +34,10 @@ pub(super) const SHADOW: [(f32, f32); 5] = [(9.0, 0.012), (7.0, 0.016), (5.0, 0.
 /// 누르는 것이 아니라 상태만 알리는 그림의 진하기.
 const STATE: f32 = 0.75;
 
-/// 할 수 없는 일을 시킨 버튼의 그림에 남기는 진하기.
-/// 나눈 자판에서 왼쪽에 하나 더 있는 마이크 버튼의 이름.
-const TWIN: &str = "왼쪽";
+/// 나눈 자판에서 왼쪽 끝에 있는 마이크 버튼의 이름.
+pub(super) const TWIN: &str = "왼쪽";
 
+/// 할 수 없는 일을 시킨 버튼의 그림에 남기는 진하기.
 const DIM: f32 = 0.3;
 
 /// 띄어쓰기를 미는 동안 두 언어의 이름이 떨어져 있는 거리(dp).
@@ -174,28 +174,24 @@ impl Scene {
         if self.voice() {
             self.slid.set(None);
             // 마이크 버튼은 고리의 것이 되어 날아간다.
-            self.fades.borrow_mut().hand_over(Part::Mic, if self.from_left { TWIN } else { "" });
+            self.fades.borrow_mut().hand_over(Part::Mic, self.mic_name());
             return self.draw_strip_leaving(canvas, now);
         }
-        let [voice, emojis, mic, twin] = self.slide(now);
+        let [voice, emojis, (mic, _)] = self.slide(now);
         let room = self.draw_strip_words(canvas, now);
         finish_row(&self.fades, canvas, self.still, now);
         if let Some(room) = room {
-            if let Some((voice, shown)) = voice {
-                self.draw_voice_button(canvas, voice, room * shown, now);
-            }
-            if let Some((emojis, shown)) = emojis {
-                self.draw_emojis_button(canvas, emojis, room * shown, now);
-            }
+            self.draw_voice_button(canvas, voice.0, room * voice.1, now);
+            self.draw_emojis_button(canvas, emojis.0, room * emojis.1, now);
         }
         finish_buttons(&self.fades, canvas, self.still, now);
         if !self.emojis_open() && self.mic_above() {
             let seen = self.strip_seen(now);
-            for (name, button) in [(TWIN, twin), ("", mic)] {
-                if let Some((button, shown)) = button {
-                    self.draw_mic(canvas, name, button, [seen, shown], now);
-                }
+            if let Some(twin) = self.mic_twin() {
+                self.draw_mic(canvas, TWIN, twin, seen, now);
             }
+            let left = self.mic_outside() && self.strip_side() == Some(Side::Left);
+            self.draw_mic(canvas, if left { TWIN } else { "" }, mic, seen, now);
         }
     }
 
@@ -245,6 +241,11 @@ impl Scene {
         Some(room)
     }
 
+    /// 음성 키보드와 이모지 버튼의 열쇠. 나눈 자판에서는 미끄러지지 않고, 반대쪽으로 옮기면 한쪽이 옅어지는 동안 다른 쪽이 나타난다.
+    fn corner(&self) -> &'static str {
+        if self.mic_outside() && self.strip_side() == Some(Side::Right) { "right" } else { "" }
+    }
+
     /// 자판의 위의 줄에서 음성 판을 여는 버튼.
     fn draw_voice_button(&self, canvas: &mut dyn Canvas, button: Rect, room: f32, now: u64) {
         if !self.opens_voice() || self.emojis_open() {
@@ -256,21 +257,21 @@ impl Scene {
         }
         // 옆으로 납작한 그림이라 다른 버튼보다 조금 크게 그려야 같은 크기로 보인다.
         let ink = self.theme.ink_2.fade(room);
-        self.show(canvas, (Part::Voice, ""), None, now, &mut |canvas| {
+        self.show(canvas, (Part::Voice, self.corner()), None, now, &mut |canvas| {
             self.draw_icon(canvas, Icon::Voice, button.center(), self.dp(ICON_FLAT), ink);
         });
     }
 
-    /// 위의 줄의 마이크 버튼. 자리를 옮기는 동안 글의 위를 지나가므로 나중에 그린다. `room`은 줄에서, `shown`은 새 자리로 가는 동안 보이는 정도다.
-    fn draw_mic(&self, canvas: &mut dyn Canvas, name: &str, button: Rect, [room, shown]: [f32; 2], now: u64) {
+    /// 위의 줄의 마이크 버튼. 자리를 옮기는 동안 글의 위를 지나가므로 나중에 그린다.
+    fn draw_mic(&self, canvas: &mut dyn Canvas, name: &str, button: Rect, room: f32, now: u64) {
         self.cover(canvas, button, now);
         // 막대가 돌아오는 쪽만 막대에 자리를 내어 준다.
-        let lands = (name == TWIN) == self.from_left;
+        let lands = (name == TWIN) == self.lands_left();
         let room = if lands { room * (1.0 - self.shown.at(now)) } else { room };
         // 나눈 자판에서는 완료와 자리가 같다. 그것이 사라진 뒤에 나타난다.
-        let room = if self.paired() { room * (1.0 - self.fades.borrow().going(Part::Done, now)) } else { room };
+        let room = if self.mic_outside() { room * (1.0 - self.fades.borrow().going(Part::Done, now)) } else { room };
         // 다시 받아쓰는 동안에는 나눈 자판의 양쪽 마이크가 그대로 있다.
-        let room = room.max(part(self.offers.at(now), 0.4, 1.0)) * shown;
+        let room = room.max(part(self.offers.at(now), 0.4, 1.0));
         let pressed = self.touched(Target::Mic, now);
         let (off, aside) = (self.muted.at(now).clamp(0.0, 1.0), self.refusal(Target::Mic, now).1);
         let pill = self.pill(button).scaled(mix(1.0, PRESSED_WIDE, pressed));
@@ -409,7 +410,7 @@ impl Scene {
         }
         let icon = if self.emojis_open() { Icon::Keyboard } else { Icon::Smile };
         self.draw_touch(canvas, button, Target::Emojis, now);
-        let (name, ink) = (if self.emojis_open() { "open" } else { "" }, self.theme.ink_2);
+        let (name, ink) = (if self.emojis_open() { "open" } else { self.corner() }, self.theme.ink_2);
         self.show(canvas, (Part::Emojis, name), None, now, &mut |canvas| {
             self.draw_icon(canvas, icon, button.center(), self.dp(ICON_M), ink.fade(room));
         });
