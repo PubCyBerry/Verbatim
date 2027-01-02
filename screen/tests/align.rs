@@ -45,7 +45,7 @@ const HIDDEN: [&str; 2] = ["listed", "ended"];
 const BARS: [&str; 10] = ["tab", "tabs", "mic", "pill", "veil", "brim", "ground", "away", "scrim", "chosen"];
 
 /// 끝에 맞추지 않는 것. 사람의 이름은 원의 가운데에 맞춘다. 까닭은 `docs/standards/design.md`의 "정렬"에 있다.
-const APART: [&str; 7] = ["days", "weekdays", "slider", "only", "sort", "phrase", "known"];
+const APART: [&str; 8] = ["week", "days", "weekdays", "slider", "only", "sort", "phrase", "known"];
 
 /// 그린 것 하나. 길이의 단위는 dp다.
 #[derive(Clone, Debug)]

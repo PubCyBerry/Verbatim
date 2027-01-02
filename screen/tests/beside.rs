@@ -444,7 +444,8 @@ fn home_without_records_keeps_to_one_column() {
     assert!(widest(&rig) > 1_200.0);
     rig.screen.apply(Event::Records(Vec::new()), rig.at());
     rig.wait(1_000);
-    assert!(widest(&rig) <= 620.0, "{}", widest(&rig));
+    // 큰 숫자는 칠해지는 자리를 맞추려고 2 dp쯤 왼쪽에서 시작한다.
+    assert!(widest(&rig) <= 622.0, "{}", widest(&rig));
 }
 
 /// 찾는 말을 쳐도 남아 있는 단어는 한 번도 옅어지지 않는다. 자리를 옮기면 사라졌다 나타나지 않고 미끄러진다.

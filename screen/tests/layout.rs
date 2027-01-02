@@ -889,7 +889,7 @@ fn everything_fits_above_the_keyboard() {
 const NEAR: f32 = 6.0;
 
 /// 끝에 맞추지 않은 것. 까닭은 `docs/standards/design.md`의 "정렬"에 있다.
-const APART: [&str; 7] = ["weekdays", "days", "switch", "slider", "said", "caret", "caret-left"];
+const APART: [&str; 8] = ["week", "weekdays", "days", "switch", "slider", "said", "caret", "caret-left"];
 
 /// 글의 길이를 따라 놓여 오른쪽 끝에는 맞추지 않는 것.
 const LOOSE: [&str; 4] = ["sort", "only", "lesson", "phrase"];
@@ -1064,7 +1064,8 @@ fn large_screens_keep_the_words_in_a_column() {
                 if lists && ink.item.starts_with("tab(") {
                     continue;
                 }
-                let near = (1.5 / density).max(0.5);
+                // 홈의 큰 숫자는 칠해지는 자리를 맞추려고 조금 왼쪽에서 시작한다.
+                let near = if ink.item.starts_with("week(") { 2.0 } else { (1.5 / density).max(0.5) };
                 assert!(from >= left - near && to <= left + width + near, "{name} is outside {left}~{}", left + width);
             }
         }
