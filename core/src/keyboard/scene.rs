@@ -1140,8 +1140,17 @@ impl Scene {
         self.snug = snug;
     }
 
-    pub fn is_snug(&self) -> bool {
-        self.snug
+    /// 시스템이 높이 `tall`(px)까지 쓰라고 할 때 키보드의 View가 차지하는 높이. `tall`을 정해 주지 않았으면 0이다.
+    ///
+    /// Android 13에서는 시스템이 창의 아래쪽을 내비게이션 막대의 자리로 떼어, 쓸 수 있는 높이가 창보다 작다. 넘치면 맨 아랫줄이 막대에 가린다.
+    /// 창을 필요한 만큼만 두면 이 높이는 앞에서 정한 높이이므로 보지 않는다.
+    pub fn measure(&mut self, mut shape: Shape, tall: f32) -> f32 {
+        if tall > 0.0 && !self.snug {
+            shape.top = shape.top.max(shape.screen - tall);
+        }
+        self.resize(shape);
+        self.lay();
+        self.height() + self.headroom()
     }
 
     /// 지금 필요한 만큼 위를 비우고 배치한다.

@@ -661,3 +661,23 @@ fn the_ring_follows_a_status_bar_that_is_told_late() {
         }
     }
 }
+
+#[test]
+fn the_keyboard_fits_in_the_height_the_system_gives() {
+    // 내비게이션 막대의 자리로 떼는 높이(dp).
+    for carved in [0.0, 24.0, 48.0] {
+        for (seed, size) in (0..).zip(SIZES.into_iter().chain((0..300).map(random))) {
+            let case = Case { snug: false, ..Case::new(size, seed) };
+            for voice in [false, true] {
+                let mut scene = case.scene(voice, true);
+                let shape = case.shape();
+                let tall = shape.screen - shape.top - (carved * case.dp).round();
+                let used = scene.measure(shape, tall);
+                // 낮은 화면에서는 글자 자판만으로도 더 높을 수 있다. 그때는 위를 비우지 않는다.
+                let most = tall.max(scene.height());
+                // 자리와 높이를 저마다 반올림하므로 1 px는 어긋날 수 있다.
+                assert!(used <= most + 1.0, "{case:?} voice={voice} carved={carved}: {used} of {tall}");
+            }
+        }
+    }
+}
