@@ -522,9 +522,14 @@ impl Stack {
         let face = Face::new(Style::Head);
         let button = room.dp(REACH);
         let height = room.dp(TALL_BUTTON).max(room.metrics(face).line);
-        // 목록이 옆에 있으면 돌아갈 곳이 없다.
+        // 목록이 옆에 있으면 돌아갈 곳이 없다. 목록의 큰 제목과 밑선을 맞춘다.
         if room.beside.is_some() {
-            return self.heading(name, self.left, face, room);
+            let base = |face: Face, room: &mut Room| room.metrics(face).baseline - room.metrics(face).line / 2.0;
+            let down = (base(Face::new(Style::Title), room) - base(face, room)).round();
+            self.y += down;
+            self.heading(name, self.left, face, room);
+            self.y -= down;
+            return;
         }
         let at = (self.left, self.y + ((height - button) / 2.0).round());
         self.items.push(icon_button(Id::one("back"), Icon::Left, terms::back(), at, true, Act::Back, room));

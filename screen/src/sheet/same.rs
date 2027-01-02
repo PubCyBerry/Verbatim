@@ -18,7 +18,7 @@ use crate::{
     item::{Act, Id, Item, Keys, Look, Order, Press, Role},
     page::Room,
     stage::Time,
-    widgets::{BODY, Button, Input, Kind, LABEL, Living, Row, Side, Stack, Words, pair},
+    widgets::{BODY, Button, Input, Kind, LABEL, Living, Row, Side, Stack, Words, pair, starting},
 };
 
 pub struct Same {
@@ -155,13 +155,15 @@ impl Same {
     /// 바른 말을 직접 적는 줄.
     fn write_row(stack: &mut Stack, room: &mut Room) {
         let (glyph, gap, colors) = (room.dp(ICON_M), room.dp(S3), room.colors);
+        // 위의 글과 왼쪽 끝이 같게 칠한 부분을 맞춘다.
+        let (center, start) = (starting(Icon::Fix, glyph, 0.0), Icon::Fix.ink().w * glyph / Icon::BOX + gap);
         let width = stack.width;
-        let name = Words::new(say::sheets::type_it(), BODY, width - glyph - gap, room);
+        let name = Words::new(say::sheets::type_it(), BODY, width - start, room);
         let height = room.dp(TALL_ROW).max(name.height() + room.dp(S4) * 2.0);
         let look = Look::paint(|painter| {
-            painter.icon(Icon::Fix, (glyph / 2.0, height / 2.0), glyph, 0.0, colors.ink_2);
+            painter.icon(Icon::Fix, (center, height / 2.0), glyph, 0.0, colors.ink_2);
             let top = (height - name.height()) / 2.0;
-            name.draw(painter, (glyph + gap, top), width - glyph - gap, Side::Start, colors.ink);
+            name.draw(painter, (start, top), width - start, Side::Start, colors.ink);
         });
         let rect = Rect::new(stack.left, stack.y, width, height);
         let item = Item::new(Id::one("write"), rect, look).act(Act::Own("write", 0), Press::Wide);
