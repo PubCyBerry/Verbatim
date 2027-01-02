@@ -177,7 +177,7 @@ pub fn run(trial: Option<Trial>) {
                     taste: kept,
                     pane,
                     ghost: Ghost::open(),
-                    fonts: family().and_then(|family| Fonts::new(family, 1.0)).ok(),
+                    fonts: Fonts::new(family(), 1.0).ok(),
                     left: String::new(),
                     undo: None,
                     until: None,

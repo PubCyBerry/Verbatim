@@ -355,7 +355,7 @@ mod tests {
                 let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
                 CreateWindowExW(WS_EX_TOPMOST, class, None, style, 0, 0, 400, 200, None, None, None, None).unwrap()
             };
-            apply(window, family().unwrap(), Some((field, sizes(face, 1.0)))).unwrap();
+            apply(window, family(), Some((field, sizes(face, 1.0)))).unwrap();
             let page = Self { window, edit: current().unwrap().edit };
             page.pump();
             page

@@ -87,7 +87,7 @@ impl Drop for Ghost {
 
 fn run(told: &Receiver<Note>, own: &AtomicIsize) -> windows::core::Result<()> {
     let float = Float::through()?;
-    let mut glass = Glass::new(float.window(), family()?, 1.0, 1.0)?;
+    let mut glass = Glass::new(float.window(), family(), 1.0, 1.0)?;
     own.store(float.handle(), Ordering::Relaxed);
     let started = Instant::now();
     let mut line: Option<Line> = None;
