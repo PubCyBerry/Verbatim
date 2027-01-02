@@ -890,9 +890,11 @@ impl Screen {
         }
     }
 
-    /// 화면 낭독기나 키보드로 한 화면쯤 민다. 더 갈 곳이 없으면 `false`.
-    pub fn scroll(&mut self, forward: bool, now: Time) -> bool {
-        let (place, far) = (self.scrolls(), self.shape.height * 0.6);
+    /// 화면 낭독기나 키보드로 한 화면쯤 민다. 더 갈 곳이 없으면 `false`. `x`는 낭독기가 읽는 항목이나 마우스의 자리이고, 목록이
+    /// 나란하면 그 쪽을 민다.
+    pub fn scroll(&mut self, forward: bool, x: Option<f32>, now: Time) -> bool {
+        let place = x.map_or_else(|| self.scrolls(), |x| self.scrolls_at(x));
+        let far = self.shape.height * 0.6;
         self.handle(place);
         let by = if forward { far } else { -far };
         self.board_mut(place).is_some_and(|board| board.scroll.goes(by, now) && board.scroll.glide(by, now))

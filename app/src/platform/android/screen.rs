@@ -1004,9 +1004,10 @@ extern "system" fn create_node(mut env: JNIEnv, _: JObject, id: jint) -> jobject
 extern "system" fn perform(mut env: JNIEnv, _: JObject, id: jint, action: jint, _: JObject) -> jboolean {
     let done = with_ui(|ui| {
         let Ui { screen, entries, focus, .. } = ui;
+        let at = focus.at();
         focus.perform(entries, id, action, || match action {
             reader::FORWARD | reader::BACKWARD if id == reader::HOST => {
-                screen.scroll(action == reader::FORWARD, clock())
+                screen.scroll(action == reader::FORWARD, at.map(|(x, _)| x), clock())
             }
             reader::CLICK => screen.perform(id, Gesture::Click, clock()),
             reader::HOLD => screen.perform(id, Gesture::Hold, clock()),
