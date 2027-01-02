@@ -311,7 +311,7 @@ fn the_microphone_grows_into_the_bar_without_jumping() {
     assert_eq!(ink, pill, "both ends have the same color in the light theme");
     let width = |rig: &Rig| rig.fills(ink).iter().map(|rect| rect.w).fold(0.0, f32::max);
     rig.frame(900);
-    assert_eq!(width(&rig), MIC_WIDE);
+    assert_eq!(width(&rig), rig.find("받아쓰기 시작").unwrap().rect.w);
     rig.listen(true, 1000);
     let mut last = width(&rig);
     for now in (1008..2000).step_by(8) {
@@ -619,7 +619,7 @@ fn the_microphone_moves_from_the_left_to_the_bar_below_and_back() {
     fn walk(marks: &[Mark], (x, y): (f32, f32), ink: verbatim_core::paint::Color, found: &mut Vec<Rect>) {
         for mark in marks {
             match mark {
-                Mark::Fill { rect, color, .. } if *color == ink && rect.w > RAIL_MIC - 4.0 => {
+                Mark::Fill { rect, color, .. } if *color == ink && rect.w > BAR - 2.0 * MIC_INSIDE - 4.0 => {
                     found.push(rect.shifted(x, y))
                 }
                 Mark::Posed { pose, marks, .. } => walk(marks, (x + pose.x, y + pose.y), ink, found),
@@ -660,4 +660,38 @@ fn the_microphone_moves_from_the_left_to_the_bar_below_and_back() {
             assert_eq!(last, mic);
         }
     }
+}
+
+/// 마이크 버튼이 으뜸이다. 고른 탭의 바탕은 막대의 끝과 나란하고, 어느 크기에서나 마이크 버튼보다 작다.
+#[test]
+fn the_microphone_is_larger_than_the_chosen_tab() {
+    let sizes = [(280.0, 653.0), (344.0, 882.0), (360.0, 780.0), (436.0, 824.0), (673.0, 841.0), (824.0, 1318.0)];
+    for (width, height) in sizes.into_iter().chain([(841.0, 673.0), (1318.0, 824.0), (1920.0, 1080.0)]) {
+        let marked = |name: &str| {
+            let mut rig = Rig::new(Shape { width, height, ..SHAPE });
+            rig.tell(0);
+            rig.frame(1_000);
+            let page = TABS.iter().find(|tab| (tab.2)() == name).unwrap().0;
+            rig.screen.go(Act::Open(page), ms(1_000));
+            (1..80).for_each(|i| _ = rig.frame(1_000 + i * 16));
+            let marks = rig.fills(rig.screen.colors().fill.fade(0.6));
+            let [mark] = marks[..] else { panic!("{width} {name}: {marks:?}") };
+            (mark, rig.find("받아쓰기 시작").unwrap().rect)
+        };
+        for (_, _, name) in TABS {
+            let (mark, mic) = marked(name());
+            assert!(mark.w < mic.w && mark.h < mic.h, "{width} {}: {mark:?} {mic:?}", name());
+        }
+        // 첫 칸의 왼쪽과 끝 칸의 오른쪽은 막대의 위아래와 같은 만큼 떨어진다.
+        let (first, last) = (marked(terms::home()).0, marked(terms::settings()).0);
+        let beside = dock_is_beside(width, height);
+        let long = if beside { RAIL } else { (width - 2.0 * BESIDE).min(MOST_BAR) };
+        let end = if beside { first.x + first.w } else { last.x + last.w };
+        assert_eq!((first.x, long - end), (INSIDE, INSIDE), "{width}");
+        assert!(beside || first.y == INSIDE && first.h == BAR - 2.0 * INSIDE, "{width}: {first:?}");
+    }
+}
+
+fn dock_is_beside(width: f32, height: f32) -> bool {
+    beside(&Shape { width, height, ..SHAPE }, PageName::Home) > 0.0
 }
