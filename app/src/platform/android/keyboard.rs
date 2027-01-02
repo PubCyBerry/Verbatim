@@ -1145,8 +1145,10 @@ impl Keyboard {
             return Ok(());
         }
         if self.scene.keys().selected(cursor) {
-            let length = self.scene.keys().reading();
+            let (length, since) = (self.scene.keys().reading(), uptime());
             let before = self.text_before(env, length)?;
+            // 늦게 답하는 앱에는 더 묻지 않는다.
+            let quick = before.is_some() && uptime() - since <= QUICK;
             // 읽지 못했어도 커서가 조합하는 글의 바로 뒤에 있으면 이어서 조합한다.
             let composing = cursor.start == cursor.end && cursor.composed == cursor.end;
             if before.is_some() || !composing {
@@ -1154,6 +1156,8 @@ impl Keyboard {
                     self.act(env, action)?;
                 }
             }
+            let after = if quick { self.text_near(env, "getTextAfterCursor", 1)? } else { None };
+            self.scene.keys().set_after(after.and_then(|after| after.chars().next()));
             let before = before.map(|before| nearest(&before).to_owned());
             self.compare(env, before.as_deref())?;
             self.scene.refresh(uptime());
@@ -2953,7 +2957,7 @@ impl Keyboard {
         let told = read.is_none();
         self.readable |= !told;
         let read = match read {
-            None => self.initial_text(env, info)?,
+            None => read_near(env, info, "getInitialTextBeforeCursor", BEFORE)?,
             read => read,
         };
         self.session.typing = typing;
@@ -3074,6 +3078,9 @@ impl Keyboard {
             self.scene.keys().hold_on();
         }
         self.scene.open(editor, &before, cursor, enter, voice);
+        // 앱에 묻지 않고, 입력란을 열면서 함께 알려 준 것을 쓴다.
+        let after = read_near(env, info, "getInitialTextAfterCursor", 1)?;
+        self.scene.keys().set_after(after.and_then(|after| after.chars().next()));
         self.scene.wait_again(uptime());
         if let Some(notice) = notice {
             self.scene.notify(notice, uptime());
@@ -3153,14 +3160,6 @@ impl Keyboard {
             goes_on
         })?;
         Ok((read, goes_on))
-    }
-
-    /// 앱이 입력란을 열면서 함께 알려 준, 커서 앞의 글.
-    fn initial_text(&self, env: &mut JNIEnv, info: &JObject) -> JniResult<Option<String>> {
-        let arguments = [JValue::Int(BEFORE as i32), JValue::Int(0)];
-        let form = "(II)Ljava/lang/CharSequence;";
-        let text = env.call_method(info, "getInitialTextBeforeCursor", form, &arguments)?.l()?;
-        if text.is_null() { Ok(None) } else { to_text(env, &text).map(Some) }
     }
 
     /// 시스템에서 고른 이 키보드의 종류와 언어. 다른 키보드의 마이크 키로 열었으면 종류가 `voice`다.
@@ -3863,6 +3862,9 @@ fn take_cursors(env: &mut JNIEnv) {
 
 /// 앱이 커서의 자리를 알려 주기를 기다리는 시간(ms). 자리를 알려 준 적이 있거나 멈춰 있던 앱에서만 기다린다. 오지 않으면 받아쓰던 칸으로 본다.
 const STUCK: u64 = 2000;
+
+/// 입력란을 읽는 데 이보다 오래 걸린 앱에는 커서 뒤의 글자까지 묻지 않는다(ms).
+const QUICK: u64 = 50;
 
 /// 다른 스레드에서 입력란을 읽는다. 답은 [`Keyboard::field_read`]가 받는다.
 ///
