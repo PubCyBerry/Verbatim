@@ -26,6 +26,7 @@ pub mod marks;
 pub mod moving;
 pub mod offering;
 pub mod paint;
+pub mod patch;
 pub mod pen;
 #[cfg(test)]
 mod place_tests;
