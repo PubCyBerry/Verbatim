@@ -122,7 +122,7 @@ extern "system" fn on_back(mut env: JNIEnv, activity: JObject) {
     }
 }
 
-/// 예전 방식의 뒤로 가기. 새 방식을 켜지 않은 Android 14까지(`res/values/back.xml`)에서 [`on_back`] 대신 온다.
+/// 예전 방식의 뒤로 가기. 새 방식을 켜지 않은 Android 13(`res/values/back.xml`)에서 [`on_back`] 대신 온다.
 #[unsafe(export_name = "Java_dev_verbatim_demo_MainActivity_onBackPressed")]
 extern "system" fn on_back_pressed(env: JNIEnv, activity: JObject) {
     on_back(env, activity);
