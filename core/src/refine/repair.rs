@@ -762,7 +762,7 @@ fn thing(doc: &mut Doc, cue: Cue, end: usize) -> bool {
         let article = |t: &Token| t.among(&["the", "a", "an"]);
         let alike = owned(&tokens[*from]) && article(&tokens[*from]) == article(&new[0]);
         // "Take the book from the shelf, I mean, the magazine"는 책을 고친 것일 수 있다. 새로 말한 것이 장소일 때만 장소를 바꾼다.
-        let before = &tokens[floor..from.saturating_sub(1)];
+        let before = &tokens[floor..from.saturating_sub(1).max(floor)];
         let other = !led
             && lead.is_some_and(|t| t.among(&PREPOSITIONS) || t.among(&["near", "behind", "outside", "inside"]))
             && (before.iter().any(|t| owned(t) || t.among(&OBJECTS)) || before.iter().skip(1).any(name));

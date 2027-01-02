@@ -297,6 +297,19 @@ mod tests {
         }
     }
 
+    /// 둘째 문장을 시작하자마자 고쳐 말해도 앱이 끝나지 않는다.
+    #[test]
+    fn a_sentence_can_begin_with_what_is_mended() {
+        for (said, wanted) in [
+            ("The library, I mean, the cafe.", "The library, I mean, the cafe."),
+            ("Library, I mean, the cafe.", "Library, I mean, the cafe."),
+            ("At the library, I mean, the cafe.", "At the cafe."),
+            ("Meet me at the library, I mean, the cafe.", "Meet me at the cafe."),
+        ] {
+            assert_eq!(refine(&format!("Okay. {said}"), &[], None, Rules::ALL).text, format!("Okay. {wanted}"));
+        }
+    }
+
     #[test]
     fn an_amount_is_replaced_as_a_whole_or_left_alone() {
         for (said, wanted) in [
