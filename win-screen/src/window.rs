@@ -708,7 +708,7 @@ fn run(
         surface: None,
         taste,
         dark_title: false,
-        family: family()?.to_owned(),
+        family: family().to_owned(),
         since: Instant::now(),
         next: Next::Vsync,
         hidden: false,

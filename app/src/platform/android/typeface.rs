@@ -8,10 +8,12 @@ use jni::{
     objects::{GlobalRef, JValue},
 };
 use verbatim_core::font::{FILE, WEIGHTS};
+use verbatim_engine::error;
 
 /// 굵기가 `weight`인 글꼴. 이 글꼴에 없는 글자는 시스템의 글꼴로 이어진다.
 ///
-/// 굵기마다 한 번만 만든다. 글꼴 파일은 라이브러리에 들어 있는 것을 복사하지 않고 읽는다.
+/// 굵기마다 한 번만 만든다. 글꼴 파일은 라이브러리에 들어 있는 것을 복사하지 않고 읽는다. 읽지 못하면 시스템의 글꼴을 쓴다. 키보드를 아예 쓰지
+/// 못하는 것보다 낫다.
 pub fn typeface(env: &mut JNIEnv, weight: i32) -> JniResult<GlobalRef> {
     static MADE: Mutex<Option<HashMap<i32, GlobalRef>>> = Mutex::new(None);
     let weight = weight.clamp(WEIGHTS[0], WEIGHTS[1]);
@@ -20,9 +22,23 @@ pub fn typeface(env: &mut JNIEnv, weight: i32) -> JniResult<GlobalRef> {
     if let Some(typeface) = made.get(&weight) {
         return Ok(typeface.clone());
     }
-    let typeface = env.with_local_frame(16, |env| make(env, weight))?;
+    let typeface = env.with_local_frame(16, |env| make(env, weight)).or_else(|e| {
+        env.exception_clear()?;
+        error!("Verbatim", "could not open the bundled font at {weight}: {e}");
+        env.with_local_frame(8, |env| usual(env, weight))
+    })?;
     made.insert(weight, typeface.clone());
     Ok(typeface)
+}
+
+/// 시스템의 글꼴.
+fn usual(env: &mut JNIEnv, weight: i32) -> JniResult<GlobalRef> {
+    const TYPEFACE: &str = "android/graphics/Typeface";
+    let usual = env.get_static_field(TYPEFACE, "DEFAULT", "Landroid/graphics/Typeface;")?.l()?;
+    let form = "(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;";
+    let arguments = [(&usual).into(), JValue::Int(weight), JValue::Bool(0)];
+    let typeface = env.call_static_method(TYPEFACE, "create", form, &arguments)?.l()?;
+    env.new_global_ref(typeface)
 }
 
 fn make(env: &mut JNIEnv, weight: i32) -> JniResult<GlobalRef> {

@@ -28,10 +28,9 @@ const FIELDS: usize = 8;
 /// 줄을 나누지 않는 글의 폭.
 const ENDLESS: f32 = 1.0e6;
 
-/// 앱의 글꼴. 읽지 못하면 오류다.
-pub fn family() -> Result<&'static str> {
-    bundled()?;
-    Ok(FAMILY)
+/// 앱의 글꼴. 앱에 담은 것을 읽지 못하면 어느 Windows에나 있는 맑은 고딕을 쓴다.
+pub fn family() -> &'static str {
+    if bundled().is_ok() { FAMILY } else { "Malgun Gothic" }
 }
 
 /// 앱에 담은 글꼴만 있는 모음. 설치하지 않고 이 앱에서만 쓴다.
@@ -556,7 +555,7 @@ mod tests {
 
     #[test]
     fn the_bundled_font_is_used_at_each_weight() {
-        let mut fonts = Fonts::new(family().unwrap(), 100.0).unwrap();
+        let mut fonts = Fonts::new(family(), 100.0).unwrap();
         let mut wide = |text: &str, style: Style| {
             let (mut widths, face) = (Vec::new(), Face::new(style));
             fonts.widths(&Letters::from(text), face, &mut widths);

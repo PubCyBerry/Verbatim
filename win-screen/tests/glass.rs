@@ -37,7 +37,7 @@ fn pill(pen: &mut Pen, density: f32) {
 
 #[test]
 fn nothing_is_drawn_around_the_pill_but_its_shadow() {
-    let mut sketch = Sketch::new(Gpu::software().unwrap(), family().unwrap(), 2.0, 1.0).unwrap();
+    let mut sketch = Sketch::new(Gpu::software().unwrap(), family(), 2.0, 1.0).unwrap();
     let (width, height) = ((SIZE.0 * 2.0) as u32, (SIZE.1 * 2.0) as u32);
     let sheet = sketch.gpu().sheet(width, height).unwrap();
     sketch.draw(&sheet, Color(0), |pen| pill(pen, 2.0)).unwrap();
@@ -53,7 +53,7 @@ fn nothing_is_drawn_around_the_pill_but_its_shadow() {
 
 #[test]
 fn text_for_a_field_is_drawn_where_it_was_measured() {
-    let mut sketch = Sketch::new(Gpu::software().unwrap(), family().unwrap(), 1.0, 1.0).unwrap();
+    let mut sketch = Sketch::new(Gpu::software().unwrap(), family(), 1.0, 1.0).unwrap();
     let sheet = sketch.gpu().sheet(400, 80).unwrap();
     let mut widths = Vec::new();
     for (family, size) in [("Segoe UI", 20.0), ("Malgun Gothic", 20.0), ("Malgun Gothic", 40.0), ("없는 글꼴", 20.0)]
@@ -138,7 +138,7 @@ fn what_is_behind_shows_through_and_keeps_the_focus() {
     };
     pump();
     let front = unsafe { GetForegroundWindow() };
-    let mut glass = Glass::new(small, family().unwrap(), 1.0, 1.0).unwrap();
+    let mut glass = Glass::new(small, family(), 1.0, 1.0).unwrap();
     // 처음 그린 뒤에 보여야 빈 창이 번쩍이지 않는다.
     glass.draw(size(1.0), |pen| pill(pen, 1.0)).unwrap();
     unsafe {
@@ -179,7 +179,7 @@ fn what_is_behind_shows_through_and_keeps_the_focus() {
 #[test]
 fn text_sits_in_the_middle_of_its_line() {
     // 크게 그려야 밑선을 px에 맞춘 차이가 묻힌다.
-    for family in [family().unwrap(), "Malgun Gothic"] {
+    for family in [family(), "Malgun Gothic"] {
         let mut sketch = Sketch::new(Gpu::software().unwrap(), family, 8.0, 1.0).unwrap();
         let sheet = sketch.gpu().sheet(1200, 400).unwrap();
         let face = Face::new(Style::Label);

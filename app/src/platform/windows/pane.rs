@@ -80,7 +80,7 @@ fn run(told: &Receiver<Note>, own: &AtomicIsize, pressed: impl Fn(Press)) -> win
     own.store(float.handle(), Ordering::Relaxed);
     let started = Instant::now();
     let (mut look, mut density) = (Look::read(), float.density());
-    let mut glass = Glass::new(float.window(), family()?, density, look.text)?;
+    let mut glass = Glass::new(float.window(), family(), density, look.text)?;
     let new = |look: &Look, density| {
         let colors = if look.dark { Colors::DARK } else { Colors::LIGHT };
         Bubble::new(colors, density, look.still)

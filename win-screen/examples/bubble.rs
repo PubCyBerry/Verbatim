@@ -21,7 +21,7 @@ fn main() -> windows::core::Result<()> {
     let density: f32 = arguments.get(1).map_or(2.0, |density| density.parse().expect("the density is a number"));
     // SAFETY: 프로그램이 끝날 때까지 연다.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
-    let mut sketch = Sketch::new(Gpu::software()?, family()?, density, 1.0)?;
+    let mut sketch = Sketch::new(Gpu::software()?, family(), density, 1.0)?;
     let left = Show::Left {
         why: "커서가 이동해 입력을 중지했습니다".into(),
         text: "장소는 도서관 2층 회의실이고, 올 때 자료를 가져오면 돼요.".into(),

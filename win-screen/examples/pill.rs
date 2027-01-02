@@ -17,7 +17,7 @@ fn main() -> windows::core::Result<()> {
     let density: f32 = arguments.get(1).map_or(1.0, |density| density.parse().expect("the density is a number"));
     // SAFETY: 프로그램이 끝날 때까지 연다.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
-    let mut sketch = Sketch::new(Gpu::software()?, family()?, density, 1.0)?;
+    let mut sketch = Sketch::new(Gpu::software()?, family(), density, 1.0)?;
     let dp = |length: f32| length * density;
     let sheet = sketch.gpu().sheet(dp(280.0) as u32, dp(150.0) as u32)?;
 
