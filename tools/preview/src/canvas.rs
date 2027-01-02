@@ -10,9 +10,13 @@ use std::{
 };
 
 use js_sys::{Array, Intl, Object, Reflect};
-use verbatim_core::paint::{
-    Bounds, Color, Face, Han, Icon, LayerId, Letter, Letters, Metrics, Painter, Pose, Rect, Ruler, Run, Shadow, Spot,
-    Step, Tint,
+use verbatim_core::{
+    font::FAMILY,
+    paint::{
+        Bounds, Color, Face, Han, Icon, LayerId, Letter, Letters, Metrics, Painter, Pose, Rect, Ruler, Run, Shadow,
+        Spot, Step, Tint,
+    },
+    tokens::MIDDLE,
 };
 use verbatim_screen::{Mark, ROOT, Stage, record};
 use wasm_bindgen::{JsCast, JsValue};
@@ -163,10 +167,7 @@ impl Ruler for Canvas {
         let kind = face.style.value();
         let scale = self.density * self.text;
         let (em, line) = (kind.size * scale, (kind.line * scale).round());
-        // Roboto의 높이. PC의 글꼴로 정하면 기기에서는 들어가는 글자의 끝이 잘려 보인다.
-        const UP: f32 = 0.928;
-        const DOWN: f32 = 0.244;
-        let baseline = ((line + (UP - DOWN) * em) / 2.0).round();
+        let baseline = (line / 2.0 + MIDDLE * em).round();
         let metrics = Metrics { em, line, baseline, fonts: self.fonts };
         self.metrics.insert(face, metrics);
         metrics
@@ -493,11 +494,10 @@ fn context(element: &HtmlCanvasElement) -> CanvasRenderingContext2d {
     element.get_context("2d").ok().flatten().expect("Chrome has a 2D canvas").unchecked_into()
 }
 
-/// 기기의 글꼴과는 폭이 다를 수 있다.
 fn use_face(context: &CanvasRenderingContext2d, face: Face, scale: f32) {
     let kind = face.style.value();
     let size = kind.size * scale;
-    context.set_font(&format!("{} {size}px system-ui, sans-serif", face.weight()));
+    context.set_font(&format!("{} {size}px '{FAMILY}', system-ui, sans-serif", face.weight()));
     let lang = match face.han {
         Han::System | Han::Korean => "ko",
         Han::Japanese => "ja",

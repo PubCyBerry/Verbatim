@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use verbatim_core::font::{FAMILY, FILE};
 use wasm_bindgen_cli_support::Bindgen;
 
 use crate::tool::{output, root, run};
@@ -31,7 +32,13 @@ pub fn build() -> Result<PathBuf> {
     ensure!(!script.contains("</script"), "the generated JavaScript would end its own element");
     let wasm = base64(&fs::read(made.join("verbatim_preview_bg.wasm"))?);
     // 페이지를 다 읽기 전에 실행을 마친다. Chrome은 페이지를 다 읽은 때의 내용을 돌려준다(`shots`).
-    let start = format!("wasm_bindgen.initSync({{ module: Uint8Array.from(atob('{wasm}'), c => c.charCodeAt(0)) }});");
+    // 글꼴도 같은 까닭으로 바이트에서 바로 연다. 주소로 적으면 첫 그림을 그릴 때까지 읽지 못한다.
+    let font = base64(FILE);
+    let start = format!(
+        "const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));\n\
+         document.fonts.add(new FontFace('{FAMILY}', bytes('{font}'), {{ weight: '45 930' }}));\n\
+         wasm_bindgen.initSync({{ module: bytes('{wasm}') }});"
+    );
 
     let page = fs::read_to_string(root().join("tools/preview/index.html"))?;
     let mark = "<!-- code -->";
@@ -86,8 +93,10 @@ pub fn docs() -> Result<()> {
     for (caption, picture) in KEYBOARD {
         let (_, rest) = sheet.split_once(&format!("<figcaption>{caption}</figcaption>")).context(caption)?;
         let (svg, _) = rest.split_once("</figure>").context(caption)?;
-        let style = "margin:0;font-family:'Noto Sans KR','Malgun Gothic',sans-serif";
-        fs::write(&path, format!("<meta charset=utf-8><body style=\"{style}\">{svg}"))?;
+        let style = format!("margin:0;font-family:'{FAMILY}',sans-serif");
+        // 글꼴은 도구가 만든 파일의 첫 `<style>`이 읽는다.
+        let (head, _) = sheet.split_once("body{").context("the sheet has no font")?;
+        fs::write(&path, format!("{head}</style><body style=\"{style}\">{svg}"))?;
         let image = docs.join(format!("keyboard-{picture}.png"));
         output(
             chrome()?

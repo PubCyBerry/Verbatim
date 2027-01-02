@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use verbatim_core::{
+    font::FAMILY,
     habits::Permit,
     ipc::Level,
     keyboard::{
@@ -72,7 +73,7 @@ pub fn show(html: &mut String) {
         sheet.get_context("2d").ok().flatten().expect("Chrome has a 2D canvas").unchecked_into();
     let wide = |text: &str, kind: Type| {
         let weight = if kind.medium { 500 } else { 400 };
-        context.set_font(&format!("{weight} {}px system-ui, sans-serif", kind.size));
+        context.set_font(&format!("{weight} {}px '{FAMILY}', system-ui, sans-serif", kind.size));
         context.measure_text(text).map_or(0.0, |metrics| metrics.width() as f32)
     };
     for (name, voice, run) in PIECES {

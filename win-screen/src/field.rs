@@ -5,18 +5,22 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::Once,
 };
 
-use verbatim_core::paint::{Color, Metrics};
+use verbatim_core::{
+    font::FILE,
+    paint::{Color, Metrics},
+};
 use verbatim_screen::{Field, Keys};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
-            ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateRectRgn, DC_BRUSH, DEFAULT_CHARSET,
-            DeleteObject, GetDC, GetStockObject, GetTextMetricsW, GetWindowRgnBox, HDC, HFONT, InvalidateRect,
-            OUT_DEFAULT_PRECIS, RGN_ERROR, ReleaseDC, SelectObject, SetBkColor, SetDCBrushColor, SetTextColor,
-            SetWindowRgn, TEXTMETRICW,
+            ANTIALIASED_QUALITY, AddFontMemResourceEx, CLIP_DEFAULT_PRECIS, CreateFontW, CreateRectRgn, DC_BRUSH,
+            DEFAULT_CHARSET, DeleteObject, GetDC, GetStockObject, GetTextMetricsW, GetWindowRgnBox, HDC, HFONT,
+            InvalidateRect, OUT_DEFAULT_PRECIS, RGN_ERROR, ReleaseDC, SelectObject, SetBkColor, SetDCBrushColor,
+            SetTextColor, SetWindowRgn, TEXTMETRICW,
         },
         UI::{
             Controls::{EM_SETMARGINS, EM_SETSEL},
@@ -143,8 +147,19 @@ pub(crate) fn recolor(surface: Color) {
     }
 }
 
+/// 입력란은 DirectWrite가 아니라 GDI로 글을 그리므로, 앱에 담은 글꼴을 GDI에도 알린다. 이 앱에서만 보인다.
+fn share_font() {
+    static SHARED: Once = Once::new();
+    // SAFETY: 글꼴 파일은 프로세스가 끝날 때까지 그 자리에 있다. 실패하면 GDI가 시스템의 글꼴로 그린다.
+    SHARED.call_once(|| unsafe {
+        let mut count = 0;
+        AddFontMemResourceEx(FILE.as_ptr().cast(), FILE.len() as u32, None, &raw mut count);
+    });
+}
+
 impl Input {
     fn open(parent: HWND, family: &str, field: Field, metrics: Metrics) -> Result<Self> {
+        share_font();
         let lines = if field.keys == Keys::Enter { ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN } else { 0 };
         let style = WS_CHILD | WINDOW_STYLE(if lines == 0 { ES_AUTOHSCROLL } else { lines } as u32);
         // SAFETY: 창과 글꼴은 이 스레드가 만들고 `drop`이 없앤다. 넘긴 글은 부르는 동안 살아 있다.
